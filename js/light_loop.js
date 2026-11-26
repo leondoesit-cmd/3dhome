@@ -33,24 +33,43 @@ export var LOOP_MAX = 192;
 export var LOOP_STRIDE = 5; // vec4s per light
 
 /* the lights the loop takes over: punctual, no shadow, nothing projected */
-export function loopable(light) {
+export function loopable(light, shadows = true) {
   if (!light || !(light.isPointLight || light.isSpotLight)) return false;
-  if (light.castShadow) return false;
+  if (shadows && light.castShadow) return false;
   if (light.isSpotLight && (light.map || light.colorNode)) return false;
   return true;
 }
 
-/* split a render's lights: three keeps `kept`, the loop draws `looped` */
-export function splitLights(lights, kept, looped, max) {
+/* split a render's lights: three keeps `kept`, the loop draws `looped`.
+   `mapless` (optional) also lists the kept lights that cast a shadow but are
+   otherwise loopable: on a surface with no shadow map to sample (one that
+   receives none) such a light is lit exactly like an unshadowed one, so the
+   loop carries it there and three keeps it only for the receivers. */
+export function splitLights(lights, kept, looped, max, shadows = true, mapless = null) {
   kept.length = 0;
   looped.length = 0;
+  if (mapless) mapless.length = 0;
   for (var i = 0; i < lights.length; i++) {
     var l = lights[i];
-    if (looped.length < max && loopable(l)) looped.push(l);
-    else kept.push(l);
+    if (looped.length < max && loopable(l, shadows)) looped.push(l);
+    else {
+      kept.push(l);
+      if (mapless && shadows && loopable(l, false)) mapless.push(l);
+    }
   }
   // three adds lights in id order (sortLights), so the loop does too
   looped.sort(function (a, b) { return a.id - b.id; });
+  if (mapless) {
+    mapless.sort(function (a, b) { return a.id - b.id; });
+    if (mapless.length > max - looped.length) mapless.length = Math.max(0, max - looped.length);
+  }
+}
+
+/* No shadow map reaches this surface: every light that casts one is lit
+   here as an unshadowed light would be (room_bounce's masked node takes the
+   same branch: hasMap needs a receiver and shadows on). */
+export function surfaceHasNoMap(object, renderer) {
+  return !(object && object.receiveShadow && renderer && renderer.shadowMap && renderer.shadowMap.enabled);
 }
 
 /* One light's slots, as the shader reads them:
@@ -97,6 +116,8 @@ export function createLightLoop(THREE, TSL, opts) {
       for (var i = 0; i < LOOP_MAX * LOOP_STRIDE; i++) this.data.push(new THREE.Vector4());
       this.lightsArray = TSL.uniformArray(this.data, "vec4").setGroup(TSL.renderGroup);
       this.count = TSL.uniform(0, "int").setGroup(TSL.renderGroup);
+      // the unshadowed lights plus the shadow casters, for mapless surfaces
+      this.countAll = TSL.uniform(0, "int").setGroup(TSL.renderGroup);
       /* Packed inside the array's own per-render update, right before it
          copies the elements into the buffer the GPU reads. As a separate
          node update it could run after that copy (three orders them by
@@ -109,27 +130,30 @@ export function createLightLoop(THREE, TSL, opts) {
       };
     }
     pack(frame) {
-      var looped = this.owner._looped, cam = frame.camera, r = frame.renderer, data = this.data;
-      var n = Math.min(looped.length, LOOP_MAX);
-      for (var i = 0; i < n; i++) {
-        var l = looped[i];
+      var looped = this.owner._looped, mapless = this.owner._mapless, cam = frame.camera, r = frame.renderer, data = this.data;
+      var n = Math.min(looped.length, LOOP_MAX), all = Math.min(n + mapless.length, LOOP_MAX);
+      for (var i = 0; i < all; i++) {
+        var l = i < n ? looped[i] : mapless[i - n];
         wp.setFromMatrixPosition(l.matrixWorld);
         vp.copy(wp).applyMatrix4(cam.matrixWorldInverse);
         if (l.isSpotLight) tp.setFromMatrixPosition(l.target.matrixWorld);
-        packLight(packed, 0, l, vp, wp, tp, opts.maskRoom ? opts.maskRoom(l, r) : -1);
+        // a caster's mask where it has no map: the masked node's noShadowMask
+        packLight(packed, 0, l, vp, wp, tp, opts.maskRoom ? opts.maskRoom(l, i < n ? r : null) : -1);
         for (var s = 0; s < LOOP_STRIDE; s++) {
           var q = s * 4;
           data[i * LOOP_STRIDE + s].set(packed[q], packed[q + 1], packed[q + 2], packed[q + 3]);
         }
       }
       this.count.value = n;
+      this.countAll.value = all;
     }
     setup(builder) {
       var hoisted = opts.hoist ? opts.hoist() : [];
       hoisted.forEach(function (node) { node.toVar(); });
       var positionView = builder.context.positionView || TSL.positionView;
       var self = this, lightsArray = this.lightsArray;
-      TSL.Loop(this.count, function (it) {
+      var count = this.owner.takesMapless(builder) ? this.countAll : this.count;
+      TSL.Loop(count, function (it) {
         var i = it.i, base = i.mul(LOOP_STRIDE);
         var s0 = lightsArray.element(base), s1 = lightsArray.element(base.add(1)),
           s2 = lightsArray.element(base.add(2)), s3 = lightsArray.element(base.add(3)),
@@ -167,28 +191,42 @@ export function createLightLoop(THREE, TSL, opts) {
       this._all = [];
       this._kept = [];
       this._looped = [];
+      this._mapless = [];
       this._loopNode = new LoopedLightsNode(this);
       this.loopOn = true;
     }
     setLights(lights) {
       this._all = lights;
       if (this.loopOn) {
-        splitLights(lights, this._kept, this._looped, LOOP_MAX);
+        splitLights(lights, this._kept, this._looped, LOOP_MAX, opts.shadows?.() ?? true, this._mapless);
         this._lights = this._kept;
       } else {
         this._looped.length = 0;
+        this._mapless.length = 0;
         this._lights = lights;
       }
       return this;
+    }
+    /* A surface no shadow map reaches loops over the casters too, so its
+       shader holds one light block, not one per shadowed lamp. The choice
+       is per surface and fixed: three keys every program on receiveShadow. */
+    takesMapless(builder) {
+      return this.loopOn && surfaceHasNoMap(builder.object, builder.renderer);
     }
     getLights() {
       return this._all;
     }
     customCacheKey() {
-      return super.customCacheKey() + (this.loopOn ? 1 : 0);
+      // which kept casters the loop can also carry: at LOOP_MAX the unshadowed
+      // lights can crowd one out, and a mapless shader must then draw it itself
+      return super.customCacheKey() + (this.loopOn ? 1 : 0) + ":" + this._mapless.length;
     }
     setupLightsNode(builder) {
       var nodes = super.setupLightsNode(builder);
+      if (this.loopOn && this.takesMapless(builder) && this._mapless.length) {
+        var mapless = new Set(this._mapless);
+        nodes = nodes.filter(function (node) { return !node.light || !mapless.has(node.light); });
+      }
       if (this.loopOn) nodes.push(this._loopNode);
       return nodes;
     }

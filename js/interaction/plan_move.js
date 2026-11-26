@@ -76,7 +76,7 @@ function movePlanItemGroup(x, z) {
     it: o.it, dx: o.x + shift.dx - o.it.x, dz: o.z + shift.dz - o.it.z,
   }));
   const changed = moves.filter(o => o.dx || o.dz);
-  if (!changed.length) return;
+  if (!changed.length) return false;
   commitPending();
   releaseLockedRiders(changed.map(o => o.it), released);
   armDragProxy(true);
@@ -90,6 +90,7 @@ function movePlanItemGroup(x, z) {
     for (const child of carryChildren(it, dx, dz, moved)) touchItem3D(child, "move");
   }
   for (const { it } of changed) refreshSupport(it);
+  return true;
 }
 
 function moveRoomItems(room, dx, dz) {
@@ -392,15 +393,20 @@ function wirePlanMove() {
     if (S.action === "item" && S.sel && (S.sel.kind === "item" || S.sel.kind === "items")) {
       // Alt suspends automatic facing for this drag only.
       S.orientHold = !!e.altKey;
-      var tx = px - S.dragOff.x, tz = pz - S.dragOff.z;
-      if (S.sel.kind === "items") movePlanItemGroup(tx, tz);
+      var tx = px - S.dragOff.x, tz = pz - S.dragOff.z, moved = false;
+      if (S.sel.kind === "items") moved = movePlanItemGroup(tx, tz);
       else moveItemTo(S.sel.ref, tx, tz, {
         released: interactionLocals.releasedRiders,
-        onMove: () => armDragProxy(true),
+        onMove: () => { moved = true; armDragProxy(true); },
       });
       // nothing but the piece's own transform moved — a whole-scene rebuild per
-      // pointermove is what made dragging feel like it lagged a second behind
-      render2D();
+      // pointermove is what made dragging feel like it lagged a second behind.
+      // While a snap holds the piece in place nothing in the model changed
+      // (the stack label and snap flash are HUD), so the spatial index stays
+      // valid too; before the piece first moves the drag proxy is not up yet,
+      // and render2D() would repaint the whole plan on every move of the hold.
+      if (moved) render2D();
+      else requestRenderHUDVisual();
       return;
     }
     if (S.action === "node" && S.nodeDrag) {

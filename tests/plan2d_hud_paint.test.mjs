@@ -91,6 +91,27 @@ test("a model change in the same frame still invalidates and paints the model", 
   flush();
 });
 
+test("a piece held by its snap repaints the HUD only; once it moves the model paints", () => {
+  room();
+  const bed = { id: "bed1", type: "bed", x: 300, z: 200, w: 160, d: 200, rot: 0 };
+  S.items = [bed];
+  S.tool = "select"; S.action = "item"; S.sel = { kind: "item", ref: bed };
+  S.dragOff = { x: 0, z: 0 };
+  flush();
+  planIndex.stats();
+  // the cursor at the piece's own position: the drag resolves to where it is
+  move(300, 200);
+  assert.deepEqual([bed.x, bed.z], [300, 200], "the piece is held");
+  assert.equal(planIndex.isStale(), false, "a held move leaves the model, and its index, as they were");
+  assert.equal(frames.length, 1, "one HUD paint is queued");
+  flush();
+  move(340, 200); // past any hold: the piece moves
+  assert.notEqual(bed.x, 300, "the piece follows the cursor");
+  assert.equal(planIndex.isStale(), true, "a real move paints the model");
+  flush();
+  S.action = null; S.sel = null; S.items = [];
+});
+
 test("a middle / Space drag pans while a drafting tool is armed", () => {
   for (const tool of ["wall", "arcwall", "rect", "slabvoid", "select"]) {
     room();

@@ -256,6 +256,15 @@ export function wallCurveGeom(wall, nodes) {
   return normalizeWallGeometry(wall, nodes);
 }
 
+/** The points normalizeWallGeometry reads from `nodes` (ends, arc centre),
+    resolved by the same calls: everything about a wall's geometry that is not
+    on the wall itself (room_summary keys its cache on these). */
+export function wallNodePoints(wall, nodes) {
+  if (!wall || typeof wall !== "object") return null;
+  const spec = curveSpec(wall);
+  return [nodePoint(nodes, wall.a ?? spec.a), nodePoint(nodes, wall.b ?? spec.b), centerPoint(wall, spec, nodes)];
+}
+
 /** Sample a centre-line point at clamped arc length s. */
 export function pointAtWall(wall, s, nodes) {
   const geometry = wallCurveGeom(wall, nodes);
