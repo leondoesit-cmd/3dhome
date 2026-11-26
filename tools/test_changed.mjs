@@ -486,12 +486,32 @@ function main() {
     : note ? ` (${note})`
     : editor ? ` (${viaEditor.size} from ${declCount} changed declarations)` : "";
   console.log(`running ${files.length} test files${detail}`);
-  const res = spawnSync(process.execPath, [
-    "--test", "--test-timeout=600000",
-    "--test-reporter=./tools/test_reporter_failures.mjs",
-    ...nodeArgs, ...files,
-  ], { cwd: ROOT, stdio: "inherit" });
-  process.exit(res.status ?? 1);
+  const head = ["--test", "--test-timeout=600000", "--test-reporter=./tools/test_reporter_failures.mjs", ...nodeArgs];
+  let status = 0;
+  for (const batch of commandBatches(files, head)) {
+    if (batch.length < files.length) console.log(`batch of ${batch.length} files`);
+    const res = spawnSync(process.execPath, [...head, ...batch], { cwd: ROOT, stdio: "inherit" });
+    if (res.error) console.error(`could not start the test run: ${res.error.code || res.error.message}`);
+    if (res.status !== 0) status = res.status ?? 1;
+  }
+  process.exit(status);
+}
+
+/* Windows caps a command line at 32,767 characters; every test path on one
+   line passed that at ~980 files and spawnSync failed with ENAMETOOLONG,
+   which looked like a silent exit 1 with no test run. Split the files into
+   runs that each stay well under the cap (also fine on other systems). */
+export function commandBatches(files, head, limit = 30000) {
+  const base = process.execPath.length + head.join(" ").length + 1;
+  const batches = [];
+  let batch = [], size = base;
+  for (const f of files) {
+    if (batch.length && size + f.length + 1 > limit) { batches.push(batch); batch = []; size = base; }
+    batch.push(f);
+    size += f.length + 1;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
 }
 
 function isMainModule() {
