@@ -48,7 +48,7 @@ test('room cache paints at backing resolution, blits at CSS size and reuses unch
     roomLayer: { key: '', canvas: null }, set_roomLayer(value) { return ctx.roomLayer = value; },
     document: { createElement: () => cache },
     paintRooms: () => { paints++; }, pc: { drawImage: (...args) => draws.push(args) },
-    planStyle: () => 'technical', userLayerKey: () => '',
+    planStyle: () => 'technical',
   });
   vm.runInContext(sourceFunctionText(source, 'drawCachedRooms'), ctx);
   ctx.drawCachedRooms();
@@ -58,7 +58,7 @@ test('room cache paints at backing resolution, blits at CSS size and reuses unch
   assert.deepEqual(draws.at(-1).slice(1), [0, 0, 400, 300]);
   ctx.drawCachedRooms();
   assert.equal(paints, 1);
-  assert.equal(hiddenQueries, 1);
+  assert.equal(hiddenQueries, 2, 'visibility is recomputed when the bitmap is reused');
   ctx.plan.width = 400; ctx.plan.height = 300;
   ctx.drawCachedRooms();
   assert.equal(paints, 2, 'DPR changes invalidate the bitmap');

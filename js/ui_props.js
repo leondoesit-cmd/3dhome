@@ -1,4 +1,5 @@
 import { fillRoomBoundaries } from "./ui_room_boundaries.js";
+import "./ui_props/item_layer.js";
 import { roomMeasurements } from "./room_summary.js";
 import { roomClearArea } from "./room_area.js";
 import { S, hexStr, TILE } from "./state.js";

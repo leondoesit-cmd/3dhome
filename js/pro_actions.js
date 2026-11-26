@@ -19,7 +19,8 @@ import { stairText } from "./stair_strings.js";
 import { pushHistory } from "./history.js";
 import { render2D } from "./plan2d.js";
 import { roofFromWalls } from "./roof.js";
-import { attach as stackAttach, wouldCycle as stackWouldCycle, reseat as stackReseat } from "./stack.js";
+import { attach as stackAttach, releaseLockedRiders, wouldCycle as stackWouldCycle, reseat as stackReseat } from "./stack.js";
+import { refLocked } from "./user_layers.js";
 import { sectionDrawingSVG } from "./section_drawing.js";
 import { mkItem } from "./furniture_api.js";
 import { makeSpec, defaultPreset, cabRun, STD } from "./cabinet.js";
@@ -230,8 +231,10 @@ function openStack() {
   form.onsubmit = event => {
     event.preventDefault();
     const host = hosts[Number(select.value)];
-    if (!host || !S.items.includes(item) || !S.items.includes(host)) return;
-    pushHistory(); item.x = host.x; item.z = host.z; stackAttach(item, host); stackReseat(item);
+    if (!host || !S.items.includes(item) || !S.items.includes(host) || refLocked(item)) return;
+    pushHistory();
+    releaseLockedRiders(item);
+    item.x = host.x; item.z = host.z; stackAttach(item, host); stackReseat(item);
     S.dirty3D = true; render2D(); dialog.close();
   };
   dialog.appendChild(form); dialog.addEventListener("close", () => dialog.remove(), { once: true }); document.body.appendChild(dialog); dialog.showModal();

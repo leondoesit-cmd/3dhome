@@ -28,7 +28,8 @@ import { itemOutline, outlineExtent } from "../item_outline.js";
 import { isOnWall, onWallByType, wallSnapSegments } from "../item_orient.js";
 import { attachToMarker, markers } from "../markers.js";
 import { inputIs3D, inputScale, plannerInputView } from "../planner_input.js";
-import { attach as stackAttach, descendantsOf, detach as stackDetach, findSupport, reseat as stackReseat, rotateWith } from "../stack.js";
+import { attach as stackAttach, descendantsOf, detach as stackDetach, findSupport, releaseLockedRiders, reseat as stackReseat, rotateWith } from "../stack.js";
+import { refLocked } from "../user_layers.js";
 import { rayToWallPlane, snapOnWall, wallPlanePose } from "../wall_plane_snap.js";
 
 // 2D: another wall takes the piece when the pointer is this much nearer to its face (cm)
@@ -312,10 +313,9 @@ function vspanOf(o) {
 }
 
 /** One frame of the drag. false: not an on-wall piece (or Alt, or no walls):
- *  moveItemTo carries on as for any piece. hooks = { apply, flash }:
- *  layout_drag.js applyResolvedItemTranslation and hit_test.js flashSnap. */
+ *  moveItemTo carries on as for any piece. */
 export function wallPlaneDrag(it, nx, nz, hooks) {
-  if (!it || S.orientHold || !isOnWall(it)) return false;
+  if (!it || refLocked(it) || S.orientHold || !isOnWall(it)) return false;
   var span = itemVSpan(it), h = span && span.hi > span.lo ? span.hi - span.lo : num(it.h, 0);
   var riders = descendantsOf(it, new Set([it]), []), skip = new Set([it.id]);
   riders.forEach(function (r) { skip.add(r.id); });
@@ -341,7 +341,13 @@ export function wallPlaneDrag(it, nx, nz, hooks) {
   });
   if (!r) return false;
   live = { id: it.id, token: S.dragOff, wallId: r.wallId, memo: r.memo };
-  applyPose(it, r, hooks);
+  var delta = norm(r.rot - norm(num(it.rot, 0)));
+  var turns = delta > 1e-6 && delta < 360 - 1e-6;
+  if (turns || r.x !== it.x || r.z !== it.z || r1(r.elev) !== span?.lo) {
+    if (hooks?.beforeMove) hooks.beforeMove();
+    else releaseLockedRiders(it);
+    applyPose(it, r, hooks, turns ? delta : 0);
+  }
   S.itemSnapWall = r.wallId;
   S.stackHost = null;
   lastView = { id: it.id, x: it.x, z: it.z, elev: it.elev, frame: r.frame, snap: r.snap, ext: r.ext, wallId: r.wallId };
@@ -352,9 +358,8 @@ export function wallPlaneDrag(it, nx, nz, hooks) {
   return true;
 }
 
-function applyPose(it, r, hooks) {
-  var delta = norm(r.rot - norm(num(it.rot, 0)));
-  if (delta > 1e-6 && delta < 360 - 1e-6) {
+function applyPose(it, r, hooks, delta) {
+  if (delta) {
     it.rot = r.rot;
     rotateWith(it, delta, new Set([it])).forEach(function (c) { touchItem3D(c, "move"); });
   }
@@ -405,13 +410,14 @@ export function onWallToggleOutcome(it, walls) {
 /** The itemOnWall action's edit (history and repaint are the caller's).
  *  -> "on" | "off" | "always" (a type that is always on a wall) | "nowall". */
 export function toggleOnWall(it) {
-  if (!it) return null;
+  if (!it || refLocked(it)) return null;
   if (onWallByType(it.type) && !(it.hold && it.hold.onWall)) return "always";
   if (it.hold && it.hold.onWall) {
     // back to the floor, or onto whatever it now stands over
+    var released = new Set(releaseLockedRiders(it));
     delete it.hold.onWall;
     delete it.elev;
-    var host = findSupport(it, it.x, it.z);
+    var host = findSupport(it, it.x, it.z, released);
     if (host) stackAttach(it, host);
     stackReseat(it);
     touchAll(it);
@@ -422,6 +428,7 @@ export function toggleOnWall(it) {
   if (!fit) return "nowall";
   var w = wallById(fit.wallId);
   if (!w) return "nowall";
+  releaseLockedRiders(it);
   if (it.on != null) stackDetach(it);
   var delta = norm(fit.rot - norm(num(it.rot, 0)));
   if (delta > 1e-6 && delta < 360 - 1e-6) { it.rot = fit.rot; rotateWith(it, delta, new Set([it])); }

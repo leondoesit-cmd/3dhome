@@ -22,15 +22,12 @@
    the long-standing "grabbed the wall instead of the TV" bug without making
    walls invisible to the mouse.
 
-   IMPORT RULE: this module may import from `state.js` and nothing else in
-   `js/`. Every hit-test and paint module imports THIS one, so any back-edge is
-   an import cycle — `tools/module_check.mjs` and `tools/link_check.mjs` both
-   run over the graph, but a cycle here would be felt first as a module that
-   loads with half its bindings still in the temporal dead zone. */
+   Every hit-test and paint module imports this one. Keep its dependencies
+   limited to shared state and pure view policy. */
 import { S, LAYER_IDS, defaultLayers } from "./state.js";
-/* The one exception to the import rule above: user_layers.js imports
-   state.js and nothing else, so it cannot close a cycle through here. */
-import { refLocked } from "./user_layers.js";
+import { ITEM_CATEGORIES, categoryState } from "./item_categories.js";
+import { effectivePhaseView, PHASE_VIEWS } from "./phase_view.js";
+import { refLocked, userLayers } from "./user_layers.js";
 
 /* The layer TABLE and its defaults live in state.js, next to the rest of S, so
    that S is well-formed for a module that reads `S.layers` without importing
@@ -71,6 +68,8 @@ const KIND_LAYER = {
    from a previous session behind. */
 export function resetLayers() {
   S.layers = defaultLayers();
+  S.phaseView = "all";
+  S.layerSolo = null;
   S.workSet = "furniture";
   S.workSetPinned = false;
   return S.layers;
@@ -105,6 +104,35 @@ export function isLayerHidden(id) {
 export function isLayerLocked(id) {
   var L = layerState(id);
   return !!L && !!L.locked;
+}
+
+export function soloVis(visById, id, solo) {
+  if (solo?.target === id) return { vis: { ...solo.saved }, solo: null };
+  const vis = Object.fromEntries(LAYER_IDS.map(layer => [layer, layer === id ? "show" : "ghost"]));
+  return { vis, solo: { target: id, saved: solo?.saved ?? { ...visById } } };
+}
+
+/* A stored solo counts only while the layers still look soloed: other code
+   (the services route view, presets) writes visibility directly, and a solo
+   record that no longer matches must not claim "Interior only". */
+export function soloApplies(solo = S.layerSolo) {
+  if (!solo || !S.layers) return false;
+  return LAYER_IDS.every(id => {
+    var L = S.layers[id];
+    return !!L && (id === solo.target ? L.vis === "show" : L.vis !== "show");
+  });
+}
+
+export function hiddenSummary() {
+  const sub = layerState("furniture")?.sub;
+  return {
+    hidden: LAYER_IDS.filter(isLayerHidden),
+    faded: LAYER_IDS.filter(isLayerGhosted),
+    userHidden: userLayers().filter(layer => layer?.vis === "hide").map(layer => layer.name),
+    categoriesHidden: ITEM_CATEGORIES.filter(id => sub?.[id]?.vis === "hide" || sub?.[id]?.vis === "ghost"),
+    solo: soloApplies() ? S.layerSolo.target : null,
+    phase: effectivePhaseView(S.phaseView, S.walls),
+  };
 }
 
 /* `autoLock` is the only field in the layer record that this module stores
@@ -175,10 +203,24 @@ export function enterFloorWorkSet(scene) {
    it lives on a hidden layer, the selection itself otherwise. Only "hide"
    drops it; a faded layer stays selectable by design. A multi-selection is one
    kind, so it is on one layer. */
-export function selectionAfterHide(sel) {
+export function selectionAfterHide(sel, hiddenWalls) {
   if (!sel) return sel;
   var id = layerOf(sel.kind);
-  return id && isLayerHidden(id) ? null : sel;
+  if (id && isLayerHidden(id)) return null;
+  if (hiddenWalls) {
+    if (sel.kind === "wall" && hiddenWalls[sel.ref.id]) return null;
+    if (sel.kind === "opening" && hiddenWalls[sel.ref.wall]) return null;
+    if (sel.kind === "walls" && sel.refs.some(wall => hiddenWalls[wall.id])) return null;
+    /* A corner (a node id) whose every wall is hidden: Delete on it would
+       remove walls the user cannot see. */
+    var nodeHidden = function (n) {
+      var arms = (S.walls || []).filter(function (w) { return w.a === n || w.b === n; });
+      return arms.length > 0 && arms.every(function (w) { return hiddenWalls[w.id]; });
+    };
+    if (sel.kind === "node" && nodeHidden(sel.ref)) return null;
+    if (sel.kind === "nodes" && (sel.refs || []).some(nodeHidden)) return null;
+  }
+  return sel;
 }
 
 /* 0 focused / 1 visible-but-not-focused / Infinity unreachable.
@@ -295,6 +337,31 @@ export function layerAllowsSnapKind(kind) {
 var PREFS = "home3d_layers";
 var VIS = { show: 1, ghost: 1, hide: 1 };
 
+function validVis(value) {
+  return typeof value === "string" && VIS[value] === 1;
+}
+
+function loadCategoryStates(sub) {
+  if (!sub || typeof sub !== "object" || Array.isArray(sub)) return;
+  for (const id of ITEM_CATEGORIES) {
+    const src = sub[id];
+    if (!src || typeof src !== "object" || Array.isArray(src)) continue;
+    const vis = validVis(src.vis), locked = typeof src.locked === "boolean";
+    if (vis || locked) {
+      const state = categoryState(id);
+      if (vis) state.vis = src.vis;
+      if (locked) state.locked = src.locked;
+    }
+  }
+}
+
+function loadSolo(solo) {
+  if (!LAYER_IDS.includes(solo?.target) || !LAYER_IDS.every(id => validVis(solo.saved?.[id])))
+    return null;
+  const saved = Object.fromEntries(LAYER_IDS.map(id => [id, solo.saved[id]]));
+  return { target: solo.target, saved };
+}
+
 function triState(v) {
   return v === true || v === false ? v : null;
 }
@@ -322,15 +389,19 @@ export function initLayers() {
         var src = p.layers[id];
         if (!src || typeof src !== "object") return;
         var L = S.layers[id];
-        if (typeof src.vis === "string" && VIS[src.vis] === 1) L.vis = src.vis;
+        if (validVis(src.vis)) L.vis = src.vis;
         if (typeof src.locked === "boolean") L.locked = src.locked;
         if (typeof src.autoLock === "boolean") L.autoLock = src.autoLock;
         L.pickOverride = triState(src.pickOverride);
         L.snapOverride = triState(src.snapOverride);
       });
+    loadCategoryStates(p.layers?.furniture?.sub);
     if (typeof p.workSet === "string" && (p.workSet === "all" || LAYER_IDS.indexOf(p.workSet) !== -1))
       S.workSet = p.workSet;
     if (typeof p.workSetPinned === "boolean") S.workSetPinned = p.workSetPinned;
+    S.layerSolo = loadSolo(p.layerSolo);
+    if (!soloApplies()) S.layerSolo = null;
+    if (PHASE_VIEWS.includes(p.phaseView)) S.phaseView = p.phaseView;
   } catch (err) {
     /* corrupt prefs are not worth a broken planner — defaults stand */
   }
@@ -341,7 +412,8 @@ export function initLayers() {
 export function saveLayers() {
   try {
     if (typeof localStorage === "undefined") return;
-    var out = { layers: {}, workSet: S.workSet, workSetPinned: !!S.workSetPinned };
+    var out = { layers: {}, workSet: S.workSet, workSetPinned: !!S.workSetPinned, layerSolo: S.layerSolo };
+    out.phaseView = PHASE_VIEWS.includes(S.phaseView) ? S.phaseView : "all";
     LAYER_IDS.forEach(function (id) {
       var L = S.layers[id];
       out.layers[id] = {
@@ -352,6 +424,7 @@ export function saveLayers() {
         snapOverride: triState(L.snapOverride),
       };
     });
+    out.layers.furniture.sub = S.layers.furniture.sub;
     localStorage.setItem(PREFS, JSON.stringify(out));
   } catch (err) {
     /* a full or disabled quota must never break an edit */

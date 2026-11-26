@@ -163,10 +163,8 @@ export function applyLayers3D() {
   });
   // a ghost swap hands a faded near wall's clones back: fade it again
   updateSeeThrough(true);
-  // ...and un-ghosting the Furniture layer hands back a faded user layer's
-  itemCache.forEach(function (c) {
-    if (c.g.userData.userGhost || (c.g.userData.item && c.g.userData.item.ulayer)) syncUserGhost(c.g);
-  });
+  // Reapply category and user layer fading after the Interior root changes.
+  itemCache.forEach(function (c) { syncUserGhost(c.g); });
   set_needsRender(true);
 }
 
@@ -245,7 +243,10 @@ function buildAndCache(it) {
   dropItem(it.id);
   var missed = textureMisses();
   var g = buildItem(it);
-  if (g) itemCache.set(it.id, { g: g, sig: itemSig(it), catalogRev: catalogRev, missedTexture: textureMisses() !== missed });
+  if (g) {
+    itemCache.set(it.id, { g: g, sig: itemSig(it), catalogRev: catalogRev, missedTexture: textureMisses() !== missed });
+    syncUserGhost(g);
+  }
   return g;
 }
 
@@ -266,22 +267,21 @@ function syncItems(hid) {
     }
     // A procedural builder can upgrade its item's canonical definition.
     definitions.delete(S.parametric?.definitions?.[it.definitionId]);
-    var g = buildAndCache(it);
-    if (g) syncUserGhost(g);
+    buildAndCache(it);
   });
   Array.from(itemCache.keys()).forEach(function (id) {
     if (!live[id]) dropItem(id);
   });
 }
 
-/* A piece on a faded user layer (js/user_layers.js) is ghosted on its own,
-   with the same clone-and-park swap the Furniture layer's ghost uses. The two
+/* A piece on a faded user layer or category is ghosted on its own,
+   with the same clone-and-park swap the Interior layer's ghost uses. The two
    share the meshes: the layer ghost skips a mesh that is already ghosted, and
    un-ghosting the layer hands every clone back, so applyLayers3D() runs this
    again for every cached piece afterwards. */
 function syncUserGhost(g) {
   var it = g && g.userData.item;
-  var want = !!(it && it.ulayer && itemUserVis(it) === "ghost");
+  var want = !!(it && itemUserVis(it) === "ghost");
   if (want) {
     ghostSwap(g, true);
     g.userData.userGhost = true;

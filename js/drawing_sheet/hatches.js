@@ -30,6 +30,33 @@ export function bandKind(band, wall) {
 }
 
 export const HATCH_KINDS = ["concrete", "masonry", "partition", "insulation", "membrane", "finish"];
+export const DEMOLITION_DASH_MM = [2, 1];
+
+export function wallOutlineRing(wall) {
+  const ring = wall.outline?.length > 2 ? wall.outline : wall.bands?.length === 1 ? wall.bands[0].poly : null;
+  return ring?.length > 2 ? ring : null;
+}
+
+/* The dashed ring of a wall to demolish must sit on its MATERIAL, not on the
+   centred `outline`: a wall drawn from one face (datum side-a/side-b) has its
+   layers offset from the centreline. A straight wall's layer strips are convex
+   and side by side, so their hull is the wall's footprint, ends included; a
+   one-strip wall (a curved one among them) uses that strip as it is. */
+function hull(points) {
+  const p = points.slice().sort((a, b) => a.x - b.x || a.z - b.z);
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+  const lower = [], upper = [];
+  for (const q of p) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop(); lower.push(q); }
+  for (const q of p.slice().reverse()) { while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop(); upper.push(q); }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+export function demolitionRing(wall) {
+  const polys = (wall.bands || []).map((b) => b.poly).filter((poly) => poly?.length > 2);
+  if (polys.length === 1) return polys[0];
+  if (polys.length > 1) { const ring = hull(polys.flat()); if (ring.length > 2) return ring; }
+  return wallOutlineRing(wall);
+}
 
 /* The fill a kind gets in a standard: "solid" | "diag" | "cross" | "grey" |
    "batt" | "none". */
@@ -91,13 +118,22 @@ function linesPath(lines, pts) {
    those pieces only, so walls of one material read as one area, and
    `layerLines` are the joints between layers; without them each closed
    outline and band is drawn.
-   Returns {defs, svg, kinds} — `kinds` the set of band kinds drawn (the
-   legend lists them). The caller wraps `svg` in the openings mask. */
+   Returns {defs, svg, kinds} — the legend kinds drawn. The caller wraps
+   `svg` in the openings mask. */
 export function wallsSVG(walls, std, ctx) {
   const { mm, pts } = ctx;
   const fills = new Set(), angles = new Set(), kinds = new Set();
   const body = [], joints = [], outlines = [];
   (walls || []).forEach((w) => {
+    const pen = `stroke-width="${mm(w.exterior ? PENS.cutOuter : PENS.cutInner)}"`;
+    if (w.demolish) {
+      const ring = demolitionRing(w);
+      if (ring) {
+        outlines.push(`<polygon points="${pts(ring)}" ${pen} fill="none" stroke-dasharray="${DEMOLITION_DASH_MM.map(mm).join(" ")}"/>`);
+        kinds.add("wall_demolition");
+      }
+      return;
+    }
     (w.bands || []).forEach((b) => {
       if (!b.poly || b.poly.length < 3) return;
       const kind = bandKind(b, w), fill = hatchFor(kind, std), angle = fill === "batt" ? bandAngle(b.poly) : 0;
@@ -110,12 +146,11 @@ export function wallsSVG(walls, std, ctx) {
       if (w.bands.length > 1 && !w.layerLines) joints.push(`<polygon points="${pts(b.poly)}"/>`);
     });
     if (w.layerLines && w.layerLines.length) joints.push(`<path d="${linesPath(w.layerLines, pts)}"/>`);
-    const pen = `stroke-width="${mm(w.exterior ? PENS.cutOuter : PENS.cutInner)}"`;
     if (w.ink) {
       if (w.ink.length) outlines.push(`<path d="${linesPath(w.ink, pts)}" ${pen}/>`);
       return;
     }
-    const ring = w.outline && w.outline.length > 2 ? w.outline : (w.bands && w.bands.length === 1 ? w.bands[0].poly : null);
+    const ring = wallOutlineRing(w);
     if (ring) outlines.push(`<polygon points="${pts(ring)}" ${pen}/>`);
   });
   const svg = `<g class="wall-fill" stroke="none">${body.join("")}</g>` +

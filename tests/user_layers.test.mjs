@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { S } from "../js/state.js";
 import {
-  userLayers, addUserLayer, removeUserLayer, renameUserLayer, assignUserLayer, itemsOnUserLayer,
+  userLayers, addUserLayer, removeUserLayer, renameUserLayer, assignUserLayer, itemsOnUserLayer, layerChoiceOf,
   itemUserVis, itemUserLocked, itemUserUnpickable, refLocked, hideUserLayerItems, userLayerKey, nextUserLayerName,
 } from "../js/user_layers.js";
 import { canDrag } from "../js/layers.js";
@@ -41,6 +41,17 @@ test("user layers: create, name, assign, take off, delete", () => {
   assert.equal(nextUserLayerName("Layer"), "Layer 1");
 });
 
+test("user layers: selection choice reports none, one layer or mixed membership", () => {
+  const none = { kind: "none", id: null }, mixed = { kind: "mixed", id: null };
+  const layers = [{ id: "a" }, { id: "b" }];
+  assert.deepEqual(layerChoiceOf([]), none);
+  assert.deepEqual(layerChoiceOf([{}, { ulayer: null }]), none);
+  assert.deepEqual(layerChoiceOf([{ ulayer: "a" }, { ulayer: "a" }]), { kind: "one", id: "a" });
+  assert.deepEqual(layerChoiceOf([{ ulayer: "a" }, { ulayer: "b" }], layers), mixed);
+  assert.deepEqual(layerChoiceOf([{}, { ulayer: "a" }], layers), mixed);
+  assert.deepEqual(layerChoiceOf([{ ulayer: "missing" }, {}], layers), none);
+});
+
 test("user layers: hidden pieces leave through hiddenSets, faded ones stop picking", () => {
   fresh();
   const L = addUserLayer("Rented");
@@ -48,6 +59,10 @@ test("user layers: hidden pieces leave through hiddenSets, faded ones stop picki
   assert.equal(itemUserVis(S.items[2]), "show");
   L.vis = "hide";
   assert.deepEqual(hideUserLayerItems({}), { c: 1 });
+  // an unmatched id that names an Object.prototype key is on no layer
+  S.items[1].ulayer = "constructor";
+  assert.deepEqual(hideUserLayerItems({}), { c: 1 }, "a stray id is not hidden");
+  delete S.items[1].ulayer;
   assert.equal(hiddenSets().items.c, 1, "the shared hidden set carries it");
   assert.ok(userLayerKey().includes(":hide"), "cache keys see the change");
   L.vis = "ghost";
@@ -115,8 +130,8 @@ test("the 3D view honours the switch, the stub and the kept wall", async () => {
   assert.match(nav, /wallsButton\(\)/);
 });
 
-test("the Layers tab carries workspaces, counts, the floor reference and user layers", async () => {
-  const src = await readFile(new URL("../js/ui_layers.js", import.meta.url), "utf8");
+test("the Layers tab carries workspaces, counts, the floor reference and user layers", () => {
+  const src = moduleSource("js/ui_layers.js");
   for (const p of ["build", "furnish", "services", "present"]) assert.match(src, new RegExp("\\b" + p + ": \\{"));
   assert.match(src, /function selectLayer\(/);
   assert.match(src, /function followReference\(/);

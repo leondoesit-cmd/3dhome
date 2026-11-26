@@ -16,7 +16,8 @@
    would pull it back otherwise), the 3D view is told per piece. */
 import { S, touchItem3D } from "./state.js";
 import { flabel, itemVSpan } from "./furniture.js";
-import { carryChildren, descendantsOf, detach as stackDetach, reseat as stackReseat } from "./stack.js";
+import { carryChildren, descendantsOf, detach as stackDetach, releaseLockedRiders, reseat as stackReseat } from "./stack.js";
+import { refLocked } from "./user_layers.js";
 import { pushHistory } from "./history.js";
 import { broadcastPlanOp, itemMovePlanOps } from "./plan_sync.js";
 import { render2D } from "./plan2d.js";
@@ -38,6 +39,7 @@ function allKeeps() {
 /* Move a piece (and what stands on it) by a translation; dy re-hangs it. */
 function moveItemBy(it, d) {
   var out = [], dx = n(d.dx, 0), dz = n(d.dz, 0), dy = n(d.dy, 0);
+  if (dx || dz || dy) releaseLockedRiders(it);
   if (dx || dz) {
     it.x = n(it.x, 0) + dx; it.z = n(it.z, 0) + dz;
     carryChildren(it, dx, dz, new Set([it]), out);
@@ -76,7 +78,8 @@ function repaint() {
  *  pieces it moved (already broadcast). */
 export function reseatKeptItems(opts) {
   opts = opts || {};
-  var r = reseatKept(S.items, { scene: keepScene, me: keepItem, move: moveItemBy, skip: opts.skip }, opts.only ? { only: opts.only } : null);
+  var skip = function (it) { return refLocked(it) || (opts.skip && opts.skip(it)); };
+  var r = reseatKept(S.items, { scene: keepScene, me: keepItem, move: moveItemBy, skip: skip }, opts.only ? { only: opts.only } : null);
   sync(r.moved);
   return r.moved;
 }
@@ -129,7 +132,7 @@ export function keepName(k) {
 export function setDistance(it, src, cm, opts) {
   opts = opts || {};
   if (!it) return { error: "invalid" };
-  if (it.locked) return { error: "locked" };
+  if (refLocked(it)) return { error: "locked" };
   var scene = keepScene(), me = keepItem(it), keep = toKeep(src, me, scene);
   if (!keep) return { error: "invalid" };
   var keeps = normalizeKeeps(it.keep), plan = planDistance(keeps, keep, cm, me, scene);

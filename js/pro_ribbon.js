@@ -804,10 +804,11 @@ function buildRibbon() {
   // ...and so does the work set when it follows the tool (ribbonTabForWorkSet)
   var seenWorkSet = null;
   function followWorkSet(e) {
-    if (!ribbon || (S.workSet === seenWorkSet && !(e && e.detail && e.detail.resync))) return;
+    var explicit = e?.detail?.explicit;
+    if (!ribbon || (S.workSet === seenWorkSet && !explicit && !e?.detail?.resync)) return;
     seenWorkSet = S.workSet;
     var on = ribbon.querySelector(".pr-tab.on"), cur = on ? tabs[+on.dataset.proTab] : null;
-    var next = ribbonTabForWorkSet(S.workSet, cur && cur[0]);
+    var next = ribbonTabForWorkSet(S.workSet, cur && cur[0], explicit);
     var i = next ? tabs.findIndex(function (t) { return t[0] === next; }) : -1;
     if (i >= 0) renderGroups(i);
   }

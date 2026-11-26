@@ -25,6 +25,7 @@ import { t } from "./i18n.js";
 import { markers, markerItem, markerLabel } from "./markers.js";
 import { measure4, markerOrigin } from "./measure.js";
 import { layerRank } from "./layers.js";
+import { itemUserUnpickable, itemUserVis } from "./user_layers.js";
 
 export const ELEV_VIEWS = ["front", "back", "left", "right"];
 export function isElevation() {
@@ -580,10 +581,12 @@ function drawItemElev(pc, view, it) {
   var x0 = X(r.lo), x1 = X(r.hi), yTop = Y(sp.hi), yBot = Y(sp.lo);
   var sel = (S.sel && S.sel.kind === "item" && S.sel.ref === it) ||
     (S.sel && S.sel.kind === "items" && S.sel.refs.indexOf(it) !== -1);
+  var baseAlpha = pc.globalAlpha;
+  var alpha = baseAlpha * (itemUserVis(it) === "ghost" ? 0.35 : 1);
   pc.fillStyle = fcolor(it);
-  pc.globalAlpha = it.type === "rug" ? 0.85 : 0.96;
+  pc.globalAlpha = alpha * (it.type === "rug" ? 0.85 : 0.96);
   pc.fillRect(x0, yTop, x1 - x0, yBot - yTop);
-  pc.globalAlpha = 1;
+  pc.globalAlpha = alpha;
   pc.lineWidth = sel ? 3 : 1.3;
   pc.strokeStyle = sel ? "#3f6b78" : "#8a7f68";
   pc.strokeRect(x0, yTop, x1 - x0, yBot - yTop);
@@ -599,6 +602,7 @@ function drawItemElev(pc, view, it) {
     pc.fillStyle = "#2f2d28";
     pc.fillText(nm, cx, cy);
   }
+  pc.globalAlpha = baseAlpha;
 }
 
 function openingContains(w, s, y) {
@@ -957,6 +961,7 @@ export function elevationHit(px, py) {
   var u = (px - TF.ox) / TF.sc, v = (TF.y0 - py) / TF.sc;
   var best = null, bestDepth = -Infinity;
   if (layerRank("furniture") !== Infinity) vis.items.forEach(function (it) {
+    if (itemUserUnpickable(it)) return;
     var r = itemURange(view, it), sp = itemVSpan(it);
     if (u >= r.lo && u <= r.hi && v >= sp.lo && v <= sp.hi) {
       var d = projDepth(view, it.x, it.z);

@@ -6,6 +6,7 @@ import { isElevation } from "../elevation.js";
 import { detectRooms, hiddenSets, roomFloor, roomHidden, roomsTopologyKey, wallBandOutline, wallById, wallGeom, wallOutline, wallPointAt, wallTangentAt } from "../geometry.js";
 import { t } from "../i18n.js";
 import { itemCorners } from "../measure.js";
+import { effectivePhaseView, phaseWallDemolish, phaseWallShown } from "../phase_view.js";
 import { floorImageFor, floorImageSource } from "../plan_material_fill.js";
 import { patternFill } from "../plan_patterns.js";
 import { isPresentation, planStyle, planTheme } from "../plan_style.js";
@@ -17,9 +18,8 @@ import { eraseHover } from "../plan2d/overlays.js";
 import { floorMeanColor, floorPaintCanvas, groundPaintCanvas } from "../primitives.js";
 import { FILL2D, S, TILE, clamp, fin } from "../state.js";
 import { openingHasSwingConflict } from "../swing_clearance.js";
-import { userLayerKey } from "../user_layers.js";
 import { normalizeWallKind } from "../wall_curves.js";
-import { normalizeWall } from "../wall_types.js";
+import { normalizeWall, wallPhase } from "../wall_types.js";
 import { wallInkAll } from "../wall_ink.js";
 import {
   LAWN_MARGIN, PAVE_CM, WARN_COL, angleGuideAnimOn, angleGuideLastFrame,
@@ -83,10 +83,11 @@ function canvasDpr() {
   return plan && S.CW ? plan.width / S.CW : 1;
 }
 function drawPresentationWalls(walls) {
+  var view = effectivePhaseView(S.phaseView, S.walls);
   var list = walls.filter(function (w) {
     if (!w || !S.nodes[w.a] || !S.nodes[w.b]) return false;
-    var ph = w.phase || "new";
-    return normalizeWallKind(w) !== "roomDivider" && ph !== "demolition" && ph !== "demolish";
+    var phase = wallPhase(w);
+    return normalizeWallKind(w) !== "roomDivider" && phaseWallShown(phase, view) && !phaseWallDemolish(phase, view);
   });
   if (!list.length) return;
   var th = planTheme(), dpr = canvasDpr(), mass = new Path2D();
@@ -270,7 +271,6 @@ function drawCachedRooms() {
         var ftKey = ft ? ft.length + ":" + ft.slice(-24) + ":" + (S.roomMeta[r.key].floorScale || "") : "";
         return r.key + (roomHidden(r.key) ? "h" : "") + (roomFloor(r.key) || "") + ftKey;
       })
-      .concat("ul=" + userLayerKey()) // hiddenSets() also answers for user layers
       .join(";") +
     "|" + planStyle() + "|" + (pixelW / (S.CW || 1)) +
     (S.site && S.site.enabled && S.site.show2D ? "|site" : "");
@@ -281,7 +281,7 @@ function drawCachedRooms() {
     roomLayer.canvas.height === pixelH
   ) {
     pc.drawImage(roomLayer.canvas, 0, 0, S.CW, S.CH);
-    return { rooms: roomLayer.rooms, hid: roomLayer.hid };
+    return { rooms: rooms, hid: hiddenSets(rooms) };
   }
   var hid = hiddenSets(rooms);
   if (typeof document === "undefined") {
@@ -296,7 +296,7 @@ function drawCachedRooms() {
   ctx.clearRect(0, 0, c.width, c.height);
   ctx.setTransform(pixelW / S.CW, 0, 0, pixelH / S.CH, 0, 0);
   paintRooms(ctx, rooms, pixelW / (S.CW || 1));
-  set_roomLayer({ key: key, canvas: c, rooms: rooms, hid: hid });
+  set_roomLayer({ key: key, canvas: c });
   pc.drawImage(c, 0, 0, S.CW, S.CH);
   return { rooms: rooms, hid: hid };
 }

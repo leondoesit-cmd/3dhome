@@ -1,5 +1,5 @@
 import {S} from './state.js';
-import {detectRooms,wallBandOutline,wallGeom} from './geometry.js';
+import {detectRooms,jointContext,wallBandOutline,wallGeom} from './geometry.js';
 import {wallLayerBands} from './wall_types.js';
 import {normalizeWallKind} from './wall_curves.js';
 import {openingCorners} from './slab_openings.js';
@@ -15,14 +15,28 @@ let signature="", cached=null;
 export function activeFloorArea(){
  const key=JSON.stringify([S.nodes,S.walls,S.wallTypes,S.openings,S.slabOpenings,S.roomMeta],withoutImages);
  if(key===signature&&cached)return cached;
- const rooms=detectRooms(),wallSolids=[],apertures=[];let unresolved=false;
+ const report=floorAreaForRooms(detectRooms());
+ signature=key;cached=report;return report;
+}
+
+/* `wallPool` (a renovation view's walls, js/phase_view.js) gives the area of
+   that view. Two rules keep it honest: every wall is normalized BEFORE the
+   joint context is built, so outlines and joins see the same layer-derived
+   thickness; and room metadata (room type decides living vs. terrace area)
+   applies only to rooms that also exist in the live plan; a room that exists
+   only in this view must not inherit a stale type through a reused key. */
+export function floorAreaForRooms(rooms, wallPool){
  const catalog=JSON.parse(JSON.stringify({wallTypes:S.wallTypes||[],walls:[]}));
- for(const original of S.walls){
-  const wall=JSON.parse(JSON.stringify(original,withoutImages));
-  const bands=wallLayerBands(wall,catalog),geom=wallGeom(wall);
-  if(!geom||geom.kind==='arc'||['roomDivider','railing','half'].includes(normalizeWallKind(wall))||['demolition','demolish'].includes(wall.phase)){unresolved=true;continue;}
+ const copies=(wallPool||S.walls).map(original=>{const wall=JSON.parse(JSON.stringify(original,withoutImages));return {wall,bands:wallLayerBands(wall,catalog)};});
+ const context=wallPool&&jointContext(null,copies.map(c=>c.wall));
+ const live=wallPool&&new Set(detectRooms().map(r=>r.key));
+ const metadata=wallPool?Object.fromEntries(Object.entries(S.roomMeta||{}).filter(([key])=>live.has(key))):S.roomMeta;
+ const wallSolids=[],apertures=[];let unresolved=false;
+ for(const {wall,bands} of copies){
+  const model=wall,geom=wallGeom(model);
+  if(!geom||geom.kind==='arc'||['roomDivider','railing','half'].includes(normalizeWallKind(wall))||(!wallPool&&['demolition','demolish'].includes(wall.phase))){unresolved=true;continue;}
   for(const band of bands){
-   const outline=wallBandOutline(wall,band.start,band.end);
+   const outline=wallBandOutline(model,band.start,band.end,undefined,false,context);
    if(!outline){unresolved=true;continue;}
    wallSolids.push({id:wall.id,points:[outline.a0,outline.b0,outline.b1,outline.a1]});
   }
@@ -34,5 +48,5 @@ export function activeFloorArea(){
   }
  }
  const voids=(S.slabOpenings||[]).map(openingCorners);
- signature=key;cached=projectAreaReport({rooms,wallSolids,voids,apertures,metadata:S.roomMeta,unresolved});return cached;
+ return projectAreaReport({rooms,wallSolids,voids,apertures,metadata,unresolved});
 }

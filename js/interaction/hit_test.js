@@ -463,8 +463,9 @@ function alignItem(nx, nz, it, opts) {
     nodesX.push(S.nodes[k].x);
     nodesZ.push(S.nodes[k].z);
   }
+  var hiddenItems = hiddenSets().items;
   S.items.forEach(function (o) {
-    if (o === it) return;
+    if (o === it || hiddenItems[o.id] || itemUserUnpickable(o)) return;
     var oe = halfExtents(o);
     itemsX.push(o.x, o.x - oe.hx, o.x + oe.hx);
     itemsZ.push(o.z, o.z - oe.hz, o.z + oe.hz);

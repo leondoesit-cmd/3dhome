@@ -101,16 +101,16 @@ function cutParams(e, others) {
    { outline, segments: [[p, q]], layers: [[p, q]], arc }. `armsAt(node)` lists
    the walls at a node (defaults to a scan of S.walls); `bands` are the wall's
    layer bands ({ start, end }) when the caller has them. */
-export function wallInk(w, armsAt, bands) {
+export function wallInk(w, armsAt, bands, context) {
   armsAt = armsAt || function (node) {
     return S.walls.filter(function (ow) { return ow.a === node || ow.b === node; });
   };
-  var outline = wallOutline(w);
+  var outline = wallOutline(w, undefined, context);
   if (!outline || outline.length < 3) return { outline: outline, segments: [], paths: [], layers: [], arc: false };
   var g = wallNodeGeom(w), arc = g.kind === "arc", mine = edgesOf(outline);
   if (arc) return { outline: outline, segments: mine, paths: [{ pts: outline.slice(), closed: true }], layers: [], arc: true };
   var nbs = mergeNeighbours(w, armsAt).map(function (n) {
-    var poly = wallOutline(n.wall) || [], edges = edgesOf(poly), ng = wallNodeGeom(n.wall);
+    var poly = wallOutline(n.wall, undefined, context) || [], edges = edgesOf(poly), ng = wallNodeGeom(n.wall);
     return { mode: n.mode, poly: poly, edges: edges,
       ends: edges.filter(function (e) { return !alongWall(e, ng); }) };
   }).filter(function (n) { return n.poly.length > 2; });
@@ -136,7 +136,7 @@ export function wallInk(w, armsAt, bands) {
       else segments.push(run = [a, b]);
     }
   });
-  return { outline: outline, segments: segments, paths: chainSegments(segments), layers: layerLines(w, bands), arc: false };
+  return { outline: outline, segments: segments, paths: chainSegments(segments), layers: layerLines(w, bands, context), arc: false };
 }
 
 /* The kept segments joined end to end into polylines ({ pts, closed }), so a
@@ -169,15 +169,16 @@ export function chainSegments(segs) {
 
 /* The boundaries between a wall's layer bands, each a segment along the wall
    between the same end cuts the band fills use. */
-function layerLines(w, bands) {
+function layerLines(w, bands, context) {
   if (!bands) {
     try {
-      bands = wallLayerBands(JSON.parse(JSON.stringify(w)), { wallTypes: JSON.parse(JSON.stringify(S.wallTypes || [])), walls: [] });
+      // Normalization replaces the catalogue and layer arrays on these owners.
+      bands = wallLayerBands({ ...w }, { wallTypes: S.wallTypes, walls: [] });
     } catch (e) { bands = []; }
   }
   var out = [];
   for (var i = 1; i < bands.length; i++) {
-    var q = wallBandOutline(w, bands[i].start, bands[i].start);
+    var q = wallBandOutline(w, bands[i].start, bands[i].start, undefined, false, context);
     if (q) out.push([q.a0, q.b0]);
   }
   return out;
@@ -217,6 +218,12 @@ export function wallInkAll(walls, opts) {
    stable wall list and can also share keys. The HUD normalizes a wall just
    before drawing it, so reads the current keys when that wall needs ink. */
 export function wallInkPass(opts) {
+  const context = opts?.context;
+  // Phase sheets share one junction context for the outlines and ink.
+  if (context) {
+    const armsAt = node => context.arms.get(node);
+    return (w, keys, paintedBands) => wallInk(w, armsAt, opts.bandsOf ? opts.bandsOf(w) : paintedBands, context);
+  }
   var bandsOf = opts && opts.bandsOf, at = new Map();
   ((opts && opts.pool) || S.walls || []).forEach(function (w) {
     [w.a, w.b].forEach(function (n, i) {
@@ -239,7 +246,7 @@ export function wallInkPass(opts) {
     return key;
   }
   function armsAt(n) { return at.get(n) || []; }
-  return function (w, keys) {
+  return function (w, keys, paintedBands) {
     var near = new Set([w]);
     [w.a, w.b].forEach(function (n) {
       armsAt(n).forEach(function (ow) {
@@ -250,7 +257,7 @@ export function wallInkPass(opts) {
     var key = Array.from(near, function (ow) { return keyFor(ow, keys); }).sort().join("\n"),
       hit = inkCache.get(w);
     if (!bandsOf && hit && hit.key === key) return hit.ink;
-    var ink = wallInk(w, armsAt, bandsOf ? bandsOf(w) : undefined);
+    var ink = wallInk(w, armsAt, bandsOf ? bandsOf(w) : paintedBands);
     if (!bandsOf) inkCache.set(w, { key: key, ink: ink });
     return ink;
   };

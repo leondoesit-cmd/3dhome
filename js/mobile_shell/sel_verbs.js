@@ -32,6 +32,7 @@ function selActionList() {
   var delBtn = { icon: "ph-trash", label: t("m_a_del"), danger: true, run: function () { run("deleteSel"); } };
   var dupBtn = { icon: "ph-copy", label: t("m_a_dup"), run: function () { run("dupSel"); } };
   var finishBtn = { icon: "ph-paint-brush-broad", label: t("m_a_finish"), run: function () { run("openTextureGallery"); } };
+  var layerBtn = { icon: "ph-folder-simple", label: t("ul_assign"), run: function () { run("assignToLayer"); } };
 
   if (kind === "item") {
     /* Orienting a piece is the most repeated edit in a furnished plan and it
@@ -41,6 +42,7 @@ function selActionList() {
       finishBtn,
       onWallVerb(S.sel.ref),
       propsBtn,
+      layerBtn,
       dupBtn,
       delBtn,
     ].filter(Boolean);
@@ -50,6 +52,7 @@ function selActionList() {
       { icon: "ph-arrow-clockwise", label: t("m_a_rot90"), run: function () { run("rotSel90"); } },
       dupBtn,
       propsBtn,
+      layerBtn,
       delBtn,
     ];
   }

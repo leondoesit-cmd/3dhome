@@ -75,7 +75,7 @@ export function drawCabinetPlanSwings(context,P,sx,sz) {
 /* A piece on a faded user layer (js/user_layers.js) draws at a third of its
    strength; the hidden ones never get here (hiddenSets). */
 function drawItem(it) {
-  if (it && it.ulayer && itemUserVis(it) === "ghost") {
+  if (it && itemUserVis(it) === "ghost") {
     pc.save();
     pc.globalAlpha *= 0.35;
     try {
@@ -137,9 +137,10 @@ function drawItemInner(it) {
   }
   rr(-w / 2, -d / 2, w, d, 5);
   pc.fillStyle = fcolor(it);
-  pc.globalAlpha = it.type === "rug" ? 0.85 : 1;
+  var baseAlpha = pc.globalAlpha;
+  if (it.type === "rug") pc.globalAlpha *= 0.85;
   pc.fill();
-  pc.globalAlpha = 1;
+  pc.globalAlpha = baseAlpha;
   pc.lineWidth = isSel ? 3 : 1.4;
   pc.strokeStyle = isSel && eraseHover("item", it) ? ERASE_COL : isSel ? "#3f6b78" : "#b3a586";
   pc.stroke();

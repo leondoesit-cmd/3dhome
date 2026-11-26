@@ -20,7 +20,7 @@ import { fmtLen, fmtAreaM2 } from "./display_units.js";
 import { render2D, frameBounds } from "./plan2d.js";
 import { select, fillProps } from "./ui_props.js";
 import { pushHistory } from "./history.js";
-import { orphanChildren } from "./stack.js";
+import { orphanChildren, releaseLockedRiders } from "./stack.js";
 import {
   ensureMEP, MEP_SYS, MEP_SYS_ORDER, sysLabel, nodeLabel, runLabel,
   getMEPState, mepBOM, runLength, deleteMEP,
@@ -31,6 +31,7 @@ import { broadcastPlanOp } from "./plan_sync.js";
 import { syncLocks, syncClears, pruneIgnored } from "./constraint_engine.js";
 import { renderWarnPanel } from "./ui_warn.js";
 import { roomClearArea } from "./room_area.js";
+import { refLocked } from "./user_layers.js";
 
 function treeRow(label, locked, isSel, onSel, onLock, onDelete, onFrame, code) {
   var row = document.createElement("div");
@@ -99,16 +100,50 @@ function frameTreeTarget(sel, bounds) {
 
 // remove a single item (shared by every item row's ✕ button)
 function deleteItem(it) {
+  if (refLocked(it)) return;
   pushHistory();
+  releaseLockedRiders(it);
   S.items = S.items.filter(function (x) {
     return x !== it;
   });
-  // anything that was standing on it comes down to the floor
   orphanChildren(null);
   if (S.sel && S.sel.kind === "item" && S.sel.ref === it) select(null);
   S.dirty3D = true;
   refreshTree();
   render2D();
+}
+
+const itemDeleteControls = new Map();
+
+function itemTreeRow(it) {
+  var row = treeRow(
+    flabel(it.type),
+    !!it.locked,
+    S.sel && S.sel.kind === "item" && S.sel.ref === it,
+    function () {
+      select({ kind: "item", ref: it });
+      render2D();
+    },
+    function () {
+      pushHistory();
+      it.locked = !it.locked;
+      refreshTree();
+      render2D();
+    },
+    () => deleteItem(it),
+    () => frameTreeTarget({ kind: "item", ref: it }, itemBounds(it)),
+    partCode("item", it.id),
+  );
+  var del = row.querySelector(".trDel");
+  del.hidden = refLocked(it);
+  itemDeleteControls.set(del, it);
+  return row;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("layers:changed", function () {
+    itemDeleteControls.forEach((it, del) => { del.hidden = refLocked(it); });
+  });
 }
 
 function fmtILS(n) {
@@ -412,6 +447,7 @@ export function refreshTree() {
   });
   updateCost();
   var body = document.getElementById("treeBody");
+  itemDeleteControls.clear();
   if (!body) return;
   body.innerHTML = "";
   var assigned = {};
@@ -523,27 +559,7 @@ export function refreshTree() {
     body.appendChild(head);
     inR.forEach(function (it) {
       assigned[it.id] = 1;
-      var row = treeRow(
-        flabel(it.type),
-        !!it.locked,
-        S.sel && S.sel.kind === "item" && S.sel.ref === it,
-        function () {
-          select({ kind: "item", ref: it });
-          render2D();
-        },
-        function () {
-          it.locked = !it.locked;
-          refreshTree();
-          render2D();
-        },
-        function () {
-          deleteItem(it);
-        },
-        function () {
-          frameTreeTarget({ kind: "item", ref: it }, itemBounds(it));
-        },
-        partCode("item", it.id),
-      );
+      var row = itemTreeRow(it);
       if (hiddenR) row.classList.add("hid"); // hidden with its room
       body.appendChild(row);
     });
@@ -563,29 +579,7 @@ export function refreshTree() {
     h.textContent = t("tr_outside");
     body.appendChild(h);
     outside.forEach(function (it) {
-      body.appendChild(
-        treeRow(
-          flabel(it.type),
-          !!it.locked,
-          S.sel && S.sel.kind === "item" && S.sel.ref === it,
-          function () {
-            select({ kind: "item", ref: it });
-            render2D();
-          },
-          function () {
-            it.locked = !it.locked;
-            refreshTree();
-            render2D();
-          },
-          function () {
-            deleteItem(it);
-          },
-          function () {
-            frameTreeTarget({ kind: "item", ref: it }, itemBounds(it));
-          },
-          partCode("item", it.id),
-        ),
-      );
+      body.appendChild(itemTreeRow(it));
     });
   }
   var mkCount = appendPointsGroup(body);

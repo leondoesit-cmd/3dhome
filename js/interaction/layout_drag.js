@@ -4,7 +4,7 @@
 import { executeCommand, openingPlaceCommand, roomCreateCommand } from "../commands/index.js";
 import { canWeld, captureClear, captureLock, settleNewWalls } from "../constraint_engine.js";
 import { detectRooms, itemsInRoom, roomByKey, usedNodes, wallById, wallGeom } from "../geometry.js";
-import { pushHistory } from "../history.js";
+import { commitPending, pushHistory } from "../history.js";
 import { t } from "../i18n.js";
 import { alignItem, flashSnap } from "../interaction/hit_test.js";
 import { snapMul } from "../interaction/wall_snap.js";
@@ -26,10 +26,11 @@ import { detachNodesFromWalls } from "../mep.js";
 import { placementBatchFitsScene, requiresTabletop } from "../placement_resolver.js";
 import { dropPoint, render2D } from "../plan2d.js";
 import { inputIs3D, plannerInputView } from "../planner_input.js";
-import { attach as stackAttach, carryChildren, descendantsOf, detach as stackDetach, findSupport, hostOf, orphanChildren, reseat as stackReseat, rotateWith, topOf, wouldCycle } from "../stack.js";
+import { attach as stackAttach, carryChildren, descendantsOf, detach as stackDetach, findSupport, hostOf, inLockedStack, orphanChildren, releaseLockedRiders, reseat as stackReseat, rotateWith, topOf, wouldCycle } from "../stack.js";
 import { S, touchItem3D, uid } from "../state.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { fillProps, flash, refreshTree, select, syncStairVoids } from "../ui.js";
+import { refLocked } from "../user_layers.js";
 import { addAxisAlignment, addAxisDistance, addCoincident, addDistance, addEqualAngle, addFixed, anchorNode, angleSectorAtNode, mergeAnchorNodes, nodeAnchor, pinnedNodes, pruneCons, removeCon, solveWallCons, wallCons } from "../wall_constraints.js";
 import { resolveWallDrawDefaults } from "../wall_draw.js";
 import {
@@ -317,7 +318,7 @@ export function openSegment(s, width, height) {
   var made = placeOpeningOnSelected("passage", { s: s, width: width, height: height, sill: 0 });
   if (made) flash(t("f_segOpened", { w: Math.round(made.width), h: Math.round(made.height) }));
 }
-/* Delete a whole room: its items, the walls that bound it alone, and their
+/* Delete a whole room: its unlocked items, the walls that bound it alone, and their
    openings. A wall shared with a neighbouring room is kept — it still bounds
    that room — so deleting one of two rooms leaves the survivor intact and the
    party wall standing. Undoable like every other structural edit. */
@@ -340,7 +341,8 @@ export function deleteRoom(key) {
   key.split(",").forEach(function (id) {
     if (!shared[id]) kill[id] = 1;
   });
-  var dead = itemsInRoom(r);
+  var dead = itemsInRoom(r).filter(it => !refLocked(it));
+  releaseLockedRiders(dead);
   S.items = S.items.filter(function (it) {
     return dead.indexOf(it) === -1;
   });
@@ -374,10 +376,12 @@ export function deleteRoom(key) {
 }
 
 export function rotateRoom(deg) {
-  if (!S.sel || S.sel.kind !== "room") return;
+  if (!S.sel || S.sel.kind !== "room" || !normalizedRotation(deg)) return;
   var r = roomByKey(S.sel.ref);
   if (!r) return;
+  var items = itemsInRoom(r).filter(it => !inLockedStack(it));
   pushHistory();
+  releaseLockedRiders(items);
   var a = (deg * Math.PI) / 180,
     ca = Math.cos(a),
     sa = Math.sin(a),
@@ -394,7 +398,7 @@ export function rotateRoom(deg) {
     n.z = Math.round((cz + dx * sa + dz * ca) * 10) / 10;
   });
   // items in the room rotate with it (position about the room center + own heading)
-  itemsInRoom(r).forEach(function (it) {
+  items.forEach(function (it) {
     var dx = it.x - cx,
       dz = it.z - cz;
     it.x = Math.round((cx + dx * ca - dz * sa) * 10) / 10;
@@ -426,6 +430,10 @@ function normalizedRotation(value) {
   return ((Number(value) || 0) % 360 + 360) % 360;
 }
 
+function supportChanges(it, host) {
+  return host ? it.on !== host.id || it.elev !== topOf(host) : it.on != null;
+}
+
 /* Apply an already-resolved translation. This is deliberately below every
    pointer/model intent resolver: it never grids, aligns, auto-faces or reads
    viewport/modifier state. Drag calls it once per frame; a prepared command
@@ -438,7 +446,8 @@ function applyResolvedItemTranslation(it, x, z, options) {
   var host = null;
   if (options.resolveSupport !== false) {
     var oldOn = it.on, oldElev = it.elev;
-    host = findSupport(it, it.x, it.z);
+    host = options.supportHost === undefined
+      ? findSupport(it, it.x, it.z, options.released) : options.supportHost;
     if (host) stackAttach(it, host);
     else if (it.on != null) stackDetach(it);
     /* Changing this item's own elevation changes the top inherited by every
@@ -487,11 +496,23 @@ function commitItemPlacement(it, placement, env) {
   // the work-set rule) commits exactly what it previewed.
   var allowed = env && env.services && typeof env.services.canPlaceItem === "function"
     ? env.services.canPlaceItem(it) : canDrag({ kind: "item", ref: it });
-  if (!it || it.locked || !allowed)
-    return { ok: false, reason: it && it.locked ? "ITEM_LOCKED" : "PERMISSION_DENIED" };
-  var changed = [it], oldRot = normalizedRotation(it.rot);
+  if (!it || refLocked(it) || !allowed)
+    return { ok: false, reason: refLocked(it) ? "ITEM_LOCKED" : "PERMISSION_DENIED" };
+  var oldRot = normalizedRotation(it.rot);
+  var nextRot = placement.rotationSpecified ? normalizedRotation(placement.rotation) : oldRot;
+  var delta = nextRot - oldRot;
+  if (Number(placement.x) === Number(it.x) && Number(placement.z) === Number(it.z) && !delta) {
+    if (placement.holdWallId != null) {
+      var wall = wallById(placement.holdWallId);
+      if (wall) holdToWall(it, wall, 0);
+    }
+    if (placement.rotationSpecified && placement.markRotationUser) markManualRot(it);
+    return { ok: true, changedIds: [it.id] };
+  }
+  var released = env?.placementReleasedRiders || new Set();
+  var changed = [it, ...releaseLockedRiders(it, released)];
+  env?.placementMovedItems?.add(it);
   if (placement.rotationSpecified) {
-    var nextRot = normalizedRotation(placement.rotation), delta = nextRot - oldRot;
     it.rot = nextRot;
     var spun = new Set(env && env.placementBatchItems || []); spun.add(it);
     rotateWith(it, delta, spun).forEach(function(child) { changed.push(child); });
@@ -499,6 +520,7 @@ function commitItemPlacement(it, placement, env) {
   applyResolvedItemTranslation(it, placement.x, placement.z, {
     resolveSupport: !(env && env.placementBatchItems),
     excludedItems: env && env.placementBatchItems,
+    released: released,
   }).forEach(function(entry) {
     if (changed.indexOf(entry) === -1) changed.push(entry);
   });
@@ -533,6 +555,8 @@ function beforePlacementCommandBatch(entries, env) {
   if (semantic.length && !placementBatchFitsScene(currentPlacementScene(), semantic))
     return { ok: false, reason: "PLACEMENT_GEOMETRY_CHANGED" };
   env.placementBatchItems = items.size ? items : null;
+  env.placementMovedItems = new Set();
+  env.placementReleasedRiders = new Set();
   env.newItemCommands = entries.flatMap((entry, index) => entry.commandId === "item.place" ? [index] : []);
   env.furnishBatchStart = entries?.length > 1 && entries.every(e => e.commandId === "item.place") ? S.items.length : null;
   return { ok: true };
@@ -547,12 +571,17 @@ function afterPlacementCommandBatch(_entries, env) {
       linkFurnishedSets(fresh.filter(item => members.has(item)), uid);
     }
   }
-  var items = env.placementBatchItems;
+  var items = env.placementMovedItems;
   if (!items) return { ok: true };
   var changed = [];
   items.forEach(function(item) {
     var oldOn = item.on, oldElev = item.elev;
-    var host = findSupport(item, item.x, item.z);
+    var host = findSupport(item, item.x, item.z, env.placementReleasedRiders);
+    if (supportChanges(item, host)) {
+      for (const rider of releaseLockedRiders(item, env.placementReleasedRiders)) {
+        changed.push({ kind: "item", id: rider.id });
+      }
+    }
     if (host) stackAttach(item, host);
     else if (item.on != null) stackDetach(item);
     stackReseat(item);
@@ -568,6 +597,8 @@ function afterPlacementCommandBatch(_entries, env) {
 
 function cleanupPlacementCommandBatch(_entries, env) {
   env.placementBatchItems = null;
+  env.placementMovedItems = null;
+  env.placementReleasedRiders = null;
   env.newItemCommands = null;
   env.furnishBatchStart = null;
 }
@@ -633,19 +664,41 @@ function dragAim() {
   return [aim.nx, aim.nz, aim.x, aim.z].every(function (n) { return Number.isFinite(Number(n)); }) ? aim : null;
 }
 
-export function moveItemTo(it, nx, nz) {
+export function moveItemTo(it, nx, nz, { released = new Set(), onMove } = {}) {
+  if (!it || refLocked(it)) return;
+  function beforeMove() {
+    commitPending();
+    releaseLockedRiders(it, released);
+    onMove?.();
+  }
   // a piece that lives on a wall is dragged across it (js/interaction/wall_plane_drag.js)
-  if (wallPlaneDrag(it, nx, nz, { apply: applyResolvedItemTranslation, flash: flashSnap })) return void (wallSnapMemo = null);
+  if (wallPlaneDrag(it, nx, nz, { apply: applyResolvedItemTranslation, flash: flashSnap, beforeMove })) return void (wallSnapMemo = null);
   var tx = Math.round(nx / 2) * 2,
     tz = Math.round(nz / 2) * 2;
   /* Which way it faces is settled BEFORE the position snap, not after: turning
      a piece changes its footprint, and the flush-to-wall snap below measures
      that footprint. Deciding afterwards left a bed snapped flush by its side
      and then turned, i.e. standing half inside the wall. (js/item_orient.js) */
-  var host = findSupport(it, tx, tz);
-  var faced = applyAutoFace(it, tx, tz, { host: host });
-  // a piece standing on this one turns with it, exactly as a manual rotation
-  if (faced) rotateWith(it, faced, new Set([it]));
+  var host = findSupport(it, tx, tz, released), oldRot = it.rot;
+  var faced = applyAutoFace(it, tx, tz, { host: host }), nextRot = it.rot, target;
+  try {
+    // Alignment uses the original item's identity to skip its own edges.
+    target = resolveFloorItemDrag(it, nx, nz, tx, tz, host);
+  } finally {
+    if (faced) it.rot = oldRot;
+  }
+  if (!faced && target.x === it.x && target.z === it.z) return;
+  host = findSupport(it, target.x, target.z, released);
+  S.stackHost = host;
+  beforeMove();
+  if (faced) {
+    it.rot = nextRot;
+    rotateWith(it, faced, new Set([it])).forEach(child => touchItem3D(child, "move"));
+  }
+  applyResolvedItemTranslation(it, target.x, target.z, { supportHost: host, touch3D: true });
+}
+
+function resolveFloorItemDrag(it, nx, nz, tx, tz, host) {
   /* Walls (js/item_wall_snap.js): flush to the aimed or nearest wall first,
      then item/corner alignment only along that wall, then the collision pass
      on the aligned point. Alt (S.orientHold) frees the whole gesture;
@@ -671,7 +724,7 @@ export function moveItemTo(it, nx, nz) {
   S.itemSnapWall = flushTo ? flushTo.wallId : null;
   wallSnapMemo = flushTo ? { id: it.id, wallId: flushTo.wallId, side: flushTo.side, corner: w.corner } : null;
   flashSnap(it, flushTo ? "wall:" + flushTo.wallId : a.key);
-  applyResolvedItemTranslation(it, c.x, c.z, { trackDragState: true, touch3D: true });
+  return c;
 }
 
 /* A multi-selection drag (a kitchen run, a table with its chairs): the set

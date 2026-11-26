@@ -23,10 +23,11 @@
   flex-wrap: wrap; row-gap: 4px; white-space: nowrap;
 }
 .sheet-toolbar .sheet-field { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-muted); }
+.sheet-toolbar .sheet-field[hidden] { display: none; }
 .sheet-toolbar select {
   /* the app's generic select rules squeeze controls; these read in full */
   flex: none; width: auto !important; min-width: 5.5rem; max-width: 15rem !important;
-  height: 28px; padding: 0 22px 0 6px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 7px;
+  height: 28px; padding-inline: 6px 22px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 7px;
   background: var(--btn-bg); color: var(--text-main); font: inherit; font-size: 12.5px;
 }
 .sheet-toolbar .sheet-sep { width: 1px; align-self: stretch; margin: 4px 2px; background: var(--border-color); flex: none; }
@@ -36,7 +37,15 @@
   background: transparent; color: var(--text-main); font-size: 12.5px; font-weight: 600; cursor: pointer;
 }
 .sheet-toolbar .sheet-btn i { font-size: 16px; }
-.sheet-toolbar .sheet-btn:hover { background: var(--btn-bg-hover); }
+.sheet-toolbar .sheet-btn[hidden] { display: none; }
+.sheet-toolbar .sheet-btn:disabled { opacity: 0.45; cursor: default; }
+.sheet-toolbar .sheet-btn:not(:disabled):hover { background: var(--btn-bg-hover); }
+.sheet-toolbar .sheet-go { max-width: min(100%, 16rem); }
+.sheet-toolbar .sheet-go > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sheet-toolbar .sheet-go:dir(rtl) i { transform: scaleX(-1); }
+.sheet-toolbar .sheet-btn[data-changed]::after {
+  content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent);
+}
 .sheet-toolbar .sheet-btn.primary { background: var(--accent); color: var(--accent-contrast, #fff); padding: 0 10px; }
 .sheet-toolbar .sheet-zoom-label { min-width: 3.2em; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .sheet-toolbar .sheet-sources { position: relative; flex: none; font-size: 12px; }
@@ -49,12 +58,11 @@
 }
 .sheet-toolbar .sheet-sources-body .sheet-note { margin: 0 0 8px; color: var(--text-muted); }
 
-/* a narrow work area: field names and button words go, the selects shrink;
-   on a phone the bar wraps to two rows rather than hiding Print off-screen */
+/* A narrow work area uses icon buttons and wraps the toolbar. */
 #view-sheet { container-type: inline-size; }
 @container (max-width: 760px) {
   .sheet-toolbar .sheet-field > span,
-  .sheet-toolbar .sheet-btn.labelled > span { display: none; }
+  .sheet-toolbar .sheet-btn.labelled:not(.sheet-go) > span { display: none; }
   .sheet-toolbar select { max-width: 11rem !important; }
   .sheet-toolbar .sheet-btn.primary { padding: 0 6px; }
 }

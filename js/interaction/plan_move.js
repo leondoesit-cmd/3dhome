@@ -5,6 +5,7 @@ import { entryOpen } from "../cad_hud.js";
 import { fitCabHover, fitCabMove } from "../interaction/fit_cabinet_tool.js";
 import { canWeld, enforceLocks, hitWarning, snapshotNodes } from "../constraint_engine.js";
 import { elevDragItemTo, elevDragOpeningTo, elevDragTo, elevPick, elevationHit } from "../elevation.js";
+import { itemVSpan } from "../furniture.js";
 import { detectRooms, equalWallAngleTranslation, snapAdj, usedNodes, wallById, wallGeom, wallProject } from "../geometry.js";
 import { commitPending } from "../history.js";
 import { hitItem, hitNode, hitWall, planPickSurface, tolCm, updateWallProbe } from "../interaction/hit_test.js";
@@ -23,7 +24,7 @@ import { modelHoverUnchanged } from "../plan2d/select_hover.js";
 import { inputBounds, inputScale, planRotRad, wx, wz } from "../planner_input.js";
 import { corridorRect, solveDock, translateRect } from "../room_dock.js";
 import { detachRoomSeam } from "../room_graph.js";
-import { carryChildren, detach as stackDetach, refreshSupport } from "../stack.js";
+import { carryChildren, detach as stackDetach, inLockedStack, refreshSupport, releaseLockedRiders } from "../stack.js";
 import { S, SNAP_GRID, clamp, fin, touchItem3D } from "../state.js";
 import { touchPrecisionTrialOwns, updateTouchPrecisionTrial } from "../touch_precision_ui.js";
 import { setConstraintHover, syncWarnHighlight } from "../ui_warn.js";
@@ -31,7 +32,7 @@ import { fillProps, select } from "../ui.js";
 import { solveWallCons } from "../wall_constraints.js";
 import { offsetSideFromCursor } from "../wall_draw.js";
 import {
-  dropDragProxy, interactionLocals, isElevation, pickCon,
+  armDragProxy, dropDragProxy, interactionLocals, isElevation, pickCon,
 } from "../interaction.js";
 
 /* Shift flips ORTHO the moment it goes down or up, not at the next mouse move:
@@ -53,12 +54,63 @@ function wireOrthoHoldKeys() {
   window.addEventListener("blur", function () { replayOrthoHold(false); });
 }
 
+function movePlanElevItem(it, e) {
+  const target = elevDragItemTo({ ...it }, e.offsetX, e.offsetY, S.elevGrab);
+  if (!target || (target.x === it.x && target.z === it.z && target.elev === itemVSpan(it).lo)) return;
+  commitPending();
+  releaseLockedRiders(it, interactionLocals.releasedRiders);
+  if (it.on != null) stackDetach(it);
+  Object.assign(it, target);
+  touchItem3D(it, "move");
+  S.dirty3D = true;
+  render2D();
+}
+
+function movePlanItemGroup(x, z) {
+  const orig = S.dragOrig, released = interactionLocals.releasedRiders;
+  if (!orig.length) return;
+  const cx = orig.reduce((sum, o) => sum + o.x, 0) / orig.length;
+  const cz = orig.reduce((sum, o) => sum + o.z, 0) / orig.length;
+  const shift = groupWallMove(orig, Math.round(x / 2) * 2 - cx, Math.round(z / 2) * 2 - cz);
+  const moves = orig.filter(o => !inLockedStack(o.it, released)).map(o => ({
+    it: o.it, dx: o.x + shift.dx - o.it.x, dz: o.z + shift.dz - o.it.z,
+  }));
+  const changed = moves.filter(o => o.dx || o.dz);
+  if (!changed.length) return;
+  commitPending();
+  releaseLockedRiders(changed.map(o => o.it), released);
+  armDragProxy(true);
+  const moved = new Set(moves.map(o => o.it));
+  for (const { it, dx, dz } of changed) {
+    it.x += dx;
+    it.z += dz;
+    touchItem3D(it, "move");
+  }
+  for (const { it, dx, dz } of changed) {
+    for (const child of carryChildren(it, dx, dz, moved)) touchItem3D(child, "move");
+  }
+  for (const { it } of changed) refreshSupport(it);
+}
+
+function moveRoomItems(room, dx, dz) {
+  if (!room.items) return;
+  if (!room.itemsMoving) {
+    if (!dx && !dz) return;
+    room.items = room.items.filter(o => !inLockedStack(o.it));
+    releaseLockedRiders(room.items.map(o => o.it), interactionLocals.releasedRiders);
+    room.itemsMoving = true;
+  }
+  for (const o of room.items) {
+    o.it.x = o.x + dx;
+    o.it.z = o.z + dz;
+  }
+}
+
 // lifted out of initInteraction()
 function wirePlanMove() {
   wireOrthoHoldKeys();
   interactionLocals.planMove = function (e) {
     if (isElevation()) {
-      // items, openings and points are live in the two elevation axes
       if (S.action === "markerElev" && S.sel && S.sel.kind === "marker") {
         commitPending();
         var dp = elevDragTo(S.sel.ref, e.offsetX, e.offsetY);
@@ -70,12 +122,7 @@ function wirePlanMove() {
         return;
       }
       if (S.action === "itemElev" && S.sel && S.sel.kind === "item") {
-        commitPending();
-        if (S.sel.ref.on != null) stackDetach(S.sel.ref);
-        elevDragItemTo(S.sel.ref, e.offsetX, e.offsetY, S.elevGrab);
-        touchItem3D(S.sel.ref, "move");
-        S.dirty3D = true;
-        render2D();
+        movePlanElevItem(S.sel.ref, e);
         return;
       }
       if (S.action === "openingElev" && S.sel && S.sel.kind === "opening") {
@@ -343,41 +390,14 @@ function wirePlanMove() {
     }
     if (S.action === "itemRotate") return void itemRotateMove(e, px, pz);
     if (S.action === "item" && S.sel && (S.sel.kind === "item" || S.sel.kind === "items")) {
-      commitPending();
-      /* Alt suspends the automatic facing for THIS drag only (endAction clears
-         it). The angle a piece was given by hand is otherwise remembered for
-         good, which is too big a commitment for "just this once". */
+      // Alt suspends automatic facing for this drag only.
       S.orientHold = !!e.altKey;
-      if (S.sel.kind === "items") {
-        var tarX = Math.round((px - S.dragOff.x) / 2) * 2;
-        var tarZ = Math.round((pz - S.dragOff.z) / 2) * 2;
-        var cx = 0, cz = 0;
-        S.dragOrig.forEach(function(o) { cx += o.x; cz += o.z; });
-        cx /= S.dragOrig.length; cz /= S.dragOrig.length;
-        var mdx = tarX - cx, mdz = tarZ - cz;
-        var gm = groupWallMove(S.dragOrig, mdx, mdz); mdx = gm.dx; mdz = gm.dz;
-        // pieces standing on a dragged piece travel with it — but only once, so
-        // a selection holding both a table and the lamp on it stays put
-        var movedSet = new Set();
-        S.dragOrig.forEach(function(o) { movedSet.add(o.it); });
-        var frameMoves = S.dragOrig.map(function(o) {
-          return { entry: o, dx: o.x + mdx - o.it.x, dz: o.z + mdz - o.it.z };
-        });
-        frameMoves.forEach(function(move) {
-           var o = move.entry;
-           o.it.x += move.dx;
-           o.it.z += move.dz;
-           touchItem3D(o.it, "move");
-        });
-        frameMoves.forEach(function (move) {
-          carryChildren(move.entry.it, move.dx, move.dz, movedSet).forEach(function (c) {
-            touchItem3D(c, "move");
-          });
-        });
-        S.dragOrig.forEach(function (o) { refreshSupport(o.it); });
-      } else {
-        moveItemTo(S.sel.ref, px - S.dragOff.x, pz - S.dragOff.z);
-      }
+      var tx = px - S.dragOff.x, tz = pz - S.dragOff.z;
+      if (S.sel.kind === "items") movePlanItemGroup(tx, tz);
+      else moveItemTo(S.sel.ref, tx, tz, {
+        released: interactionLocals.releasedRiders,
+        onMove: () => armDragProxy(true),
+      });
       // nothing but the piece's own transform moved — a whole-scene rebuild per
       // pointermove is what made dragging feel like it lagged a second behind
       render2D();
@@ -679,11 +699,7 @@ function wirePlanMove() {
          the whole rule: the room moves, the corridor wall keeps its length. */
       S.jointsReleased += enforceLocks(beforeRoom, []);
       solveWallCons();
-      if (S.dragRoom.items)
-        S.dragRoom.items.forEach(function (o) {
-          o.it.x = o.x + dx + ax;
-          o.it.z = o.z + dz + az;
-        });
+      moveRoomItems(S.dragRoom, dx + ax, dz + az);
       S.dirty3D = true;
       render2D();
       return;

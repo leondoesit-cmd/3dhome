@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { S } from "../js/state.js";
+import { hiddenSets } from "../js/geometry.js";
 import {
   LAYER_IDS,
   layerState,
@@ -15,10 +16,15 @@ import {
   workSetOnFloorEntry,
   enterFloorWorkSet,
   layerTagKind,
+  soloVis,
+  soloApplies,
 } from "../js/layers.js";
+import { PHASE_VIEWS } from "../js/phase_view.js";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleSource } from "./helpers/module_source.mjs";
+import { stripComments } from "./source.mjs";
 
-const uiSrc = readFileSync(new URL("../js/ui_layers.js", import.meta.url), "utf8");
+const uiSrc = moduleSource("js/ui_layers.js");
 const chromeSrc = readFileSync(new URL("../js/planner_chrome.js", import.meta.url), "utf8");
 
 // The real ui_layers functions, run against the real layer state with the
@@ -26,11 +32,15 @@ const chromeSrc = readFileSync(new URL("../js/planner_chrome.js", import.meta.ur
 function uiLayers() {
   const ctx = {
     S,
+    hiddenSets,
     LAYER_IDS,
     layerState,
     applyAutoLock,
     setWorkLayer,
     selectionAfterHide,
+    soloVis,
+    soloApplies,
+    PHASE_VIEWS,
     saveLayers() {},
     window: { dispatchEvent() {} },
     CustomEvent: class {},
@@ -57,7 +67,7 @@ function uiLayers() {
       },
     },
   };
-  for (const name of ["commit", "setWorkSet", "applyPreset", "soloed", "solo"]) {
+  for (const name of ["dropHiddenSelection", "commit", "setWorkSet", "applyPreset", "soloed", "solo"]) {
     ctx[name] = runInNewContext("(" + sourceFunctionText(uiSrc, name) + ")", ctx);
   }
   return ctx;
@@ -68,12 +78,36 @@ function fresh() {
   S.sel = null;
 }
 
+test("committing a renovation view clears hidden wall and opening selections", t => {
+  fresh();
+  const walls = S.walls;
+  t.after(() => { S.walls = walls; fresh(); });
+  const existing = { id: 1, phase: "existing" };
+  const demolished = { id: 2, phase: "demolition" };
+  S.walls = [existing, demolished];
+  S.phaseView = "new";
+  const ui = uiLayers();
+  for (const selection of [
+    { kind: "wall", ref: demolished },
+    { kind: "opening", ref: { wall: demolished.id } },
+    { kind: "walls", refs: [existing, demolished] },
+  ]) {
+    S.sel = selection;
+    ui.commit();
+    assert.equal(S.sel, null);
+  }
+  const visible = { kind: "opening", ref: { wall: existing.id } };
+  S.sel = visible;
+  ui.commit();
+  assert.equal(S.sel, visible);
+});
+
 test("A2: a hidden layer is shown when it becomes the work set; faded stays faded", () => {
   fresh();
   const ui = uiLayers();
   ui.applyPreset("furnish");
   assert.equal(layerState("mep").vis, "hide");
-  ui.setWorkSet("mep", true); // the row click and Shift+1..5 come through here
+  ui.setWorkSet("mep", true); // the work-set row comes through here
   assert.equal(S.workSet, "mep");
   assert.equal(layerState("mep").vis, "show");
 
@@ -175,7 +209,8 @@ test("A4: adding a floor resets the work set; switching does only onto an empty 
   const callers = chromeSrc.split("workSetForNewFloor(").length - 1;
   assert.equal(callers, 1, "called once, from addFloorFromUI only");
   // the floor strip's switch goes through the empty-floor decision
-  assert.match(sourceFunctionText(chromeSrc, "renderFloorTabs"), /switchFloor\(floor\.id\);\s*\/\/[^\n]*\n\s*if \(enterFloorWorkSet\(S\)\) syncWorkSetUI\(\);/);
+  const switchTab = sourceFunctionText(chromeSrc, "renderFloorTabs");
+  assert.match(stripComments(switchTab), /switchFloor\(floor\.id\);\s*if \(enterFloorWorkSet\(S\)\) syncWorkSetUI\(\);/);
   // ...and the ribbon is told to resync even when the work set did not change
   assert.match(sourceFunctionText(chromeSrc, "syncWorkSetUI"), /new CustomEvent\("layers:changed", \{ detail: \{ resync: true \} \}\)/);
   const floors = readFileSync(new URL("../js/floors.js", import.meta.url), "utf8");

@@ -6,17 +6,19 @@
    #center-canvas and calls showDrawingView(); any other view takes the class
    off and fires "drawing-view:leave".
 
-   A slim toolbar holds the standard, paper and scale, zoom, Print and
-   Download SVG. The page pans and zooms like a document viewer: wheel or
+   The toolbar holds saved drawings, sheet choices, zoom, Print and Download SVG.
+   The page pans and zooms like a document viewer: wheel or
    pinch to zoom about the pointer, drag to pan, double-click or Fit for the
    whole page. It re-renders from the live plan on entry and, debounced, after
    each 2D re-render (an undo, a floor switch, a collaborator's edit).
 
    The standard is a project setting, S.workspace.draftingStandard (absent =
    automatic: follows the code-check jurisdiction), saved and undone with the
-   rest of the workspace like S.workspace.codeProfile. Paper and scale are
+   rest of the workspace like S.workspace.codeProfile. Paper, scale and phase are
    per-print choices and stay in the view. */
 import { S } from "./state.js";
+import { detectRooms } from "./geometry.js";
+import { effectivePhaseView, isRenovation, PHASE_VIEWS } from "./phase_view.js";
 import { getLang, t, onLangChange } from "./i18n.js";
 import { draftingStandard, draftingStandardIds, IMPERIAL_SCALE_LABELS } from "./drafting_standards.js";
 import { draftText } from "./drafting_strings.js";
@@ -27,6 +29,9 @@ import { onAfterRender } from "./plan2d.js";
 import { PX_PER_MM, zoomAbout, fitPage, sheetPageMm } from "./sheet_viewer.js";
 import { select } from "./ui_props.js";
 import { openSheetInfo } from "./ui_pro_drawing_info.js";
+import { floorById } from "./floors.js";
+import { drawingScaleDenominators } from "./saved_drawings.js";
+import { createSavedDrawings, drawingDownloadName } from "./ui_pro_drawing/saved.js";
 
 const AUTO = "auto";
 const RERENDER_MS = 400;
@@ -53,21 +58,25 @@ export function standardName(std, lang) {
 /* Scales offered for a standard: its own first, then coarser ones for a plan
    too big for them. US scales print as 1/4" = 1'-0". */
 export function scaleChoices(std) {
-  if (std.imperial) return [48, 96, 192].map((d) => ({ denom: d, label: IMPERIAL_SCALE_LABELS[d] }));
-  const list = [...new Set(std.scales.concat([100, 200]))].sort((a, b) => a - b);
-  return list.map((d) => ({ denom: d, label: "1:" + d }));
+  return drawingScaleDenominators(std).map((d) => ({ denom: d, label: scaleLabel(std, d) }));
 }
 
-/* What the view would print, from its three choices. */
+const scaleLabel = (std, d) => (std.imperial && IMPERIAL_SCALE_LABELS[d]) || "1:" + d;
+
+/* What the view would print. */
 export function sheetFor(choice) {
-  const opts = { standard: choice.standard };
+  const opts = { standard: choice.standard, phase: choice.phase };
   if (choice.paper && choice.paper !== AUTO) opts.paper = choice.paper;
   if (choice.scale && choice.scale !== AUTO) opts.scale = Number(choice.scale);
   if (choice.furniture) opts.furniture = true;
   return toConstructionSVG(opts);
 }
 
-const V = { pane: null, active: false, svg: "", page: null, view: { zoom: 1, x: 0, y: 0 }, fitted: false, timer: 0, hooked: false, furniture: false, picked: null };
+export function drawingPhaseChoice(choice, plannerView, walls) {
+  return { phase: effectivePhaseView(choice ?? plannerView, walls), visible: isRenovation(walls) };
+}
+
+const V = { pane: null, active: false, svg: "", page: null, view: { zoom: 1, x: 0, y: 0 }, fitted: false, timer: 0, hooked: false, furniture: false, picked: null, phase: null };
 
 const resolve = (id) => currentDraftingStandard({ workspace: { ...(S.workspace || {}), draftingStandard: id === AUTO ? undefined : id } });
 
@@ -75,11 +84,13 @@ function applyView() {
   const svg = V.pane && V.pane.querySelector(".sheet-page > svg");
   if (!svg || !V.page) return;
   const { zoom, x, y } = V.view;
-  svg.setAttribute("width", (V.page.w * zoom).toFixed(1));
-  svg.setAttribute("height", (V.page.h * zoom).toFixed(1));
+  const width = (V.page.w * zoom).toFixed(1), height = (V.page.h * zoom).toFixed(1);
+  if (svg.getAttribute("width") !== width) svg.setAttribute("width", width);
+  if (svg.getAttribute("height") !== height) svg.setAttribute("height", height);
   const page = svg.parentNode;
   page.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-  V.pane.querySelector(".sheet-zoom-label").textContent = Math.round((zoom / PX_PER_MM) * 100) + "%";
+  const label = V.pane.querySelector(".sheet-zoom-label"), percent = Math.round((zoom / PX_PER_MM) * 100) + "%";
+  if (label.textContent !== percent) label.textContent = percent;
 }
 
 /* Zoom so a paper millimetre is a millimetre on screen (CSS 96 dpi). */
@@ -106,18 +117,61 @@ function zoomBy(factor, cx, cy) {
 
 function control(name) { return V.pane.querySelector(`[data-sheet="${name}"]`); }
 
-function fillChoices() {
+function fillChoices(pins) {
   const std = resolve(control("standard").value);
   const paper = control("paper"), scale = control("scale");
-  const keepPaper = paper.value, keepScale = scale.value;
+  const keepPaper = pins?.paper ?? paper.value, keepScale = pins?.scale ?? scale.value;
   paper.textContent = "";
   paper.appendChild(option(AUTO, draftText("pro_drawing_best_fit")));
   std.papers.filter((p) => PAPER_SIZES[p]).forEach((p) => paper.appendChild(option(p, p.replace(/^Arch/, "Arch "))));
   scale.textContent = "";
   scale.appendChild(option(AUTO, draftText("pro_drawing_best_fit")));
   scaleChoices(std).forEach((s) => scale.appendChild(option(String(s.denom), s.label)));
+  // An automatic standard can resolve to a different profile after a project or language change.
+  if (pins && ![...paper.options].some((o) => o.value === keepPaper))
+    paper.appendChild(option(keepPaper, keepPaper.replace(/^Arch/, "Arch ")));
+  if (pins && ![...scale.options].some((o) => o.value === keepScale))
+    scale.appendChild(option(keepScale, scaleLabel(std, keepScale)));
   paper.value = [...paper.options].some((o) => o.value === keepPaper) ? keepPaper : AUTO;
   scale.value = [...scale.options].some((o) => o.value === keepScale) ? keepScale : AUTO;
+}
+
+function readDrawingChoice() {
+  return {
+    floorId: floorById(S.workspace.activeFloor)?.id ?? null,
+    standard: control("standard").value,
+    paper: control("paper").value,
+    scale: control("scale").value,
+    phase: V.phase ?? control("phase").value,
+    furniture: V.furniture,
+  };
+}
+
+function applyDrawingChoice(choice) {
+  control("standard").value = choice.standard;
+  V.phase = choice.phase;
+  V.furniture = control("furniture").checked = choice.furniture;
+  fillChoices(choice);
+}
+
+function setExportReady(ready) {
+  V.renderedFor = ready ? {
+    project: S.workspace.documentKey,
+    floor: S.workspace.activeFloor,
+    drawing: V.savedView?.selectedDrawing(),
+  } : null;
+  for (const button of V.exports ?? []) button.disabled = !ready;
+}
+
+function setSheetAvailable(available) {
+  const port = V.pane.querySelector(".sheet-viewport");
+  port.inert = !available;
+  port.querySelector(".sheet-page").hidden = !available;
+  for (const node of V.pane.querySelectorAll(".sheet-toolbar :is(select,input,button):not([data-sheet-saved])"))
+    node.disabled = !available;
+  V.pane.querySelector(".sheet-sources").hidden = !available;
+  if (!available) V.pane.querySelector(".sheet-info-pop")?.remove();
+  setExportReady(false);
 }
 
 function fillSources(std) {
@@ -171,15 +225,31 @@ function explainLayout(std) {
    mark, Paper/Scale reasons, sources and the fit. */
 function render(entry) {
   if (!V.pane) return;
+  const selection = V.savedView?.prepare();
+  if (selection) {
+    setSheetAvailable(!selection.blocked);
+    if (selection.blocked) { V.savedView.showActions(selection); return; }
+  }
   // an undo or a loaded project can change the standard under the view
   const pick = control("standard"), saved = S.workspace && S.workspace.draftingStandard;
-  const want = saved && draftingStandard(saved) ? saved : AUTO;
+  const want = selection?.drawing ? pick.value : saved && draftingStandard(saved) ? saved : AUTO;
   if (pick.value !== want) { pick.value = want; fillChoices(); }
   const std = resolve(pick.value);
-  const svg = sheetFor({ standard: std, paper: control("paper").value, scale: control("scale").value, furniture: V.furniture });
+  if (selection && V.pane.dataset.standard !== std.id)
+    fillChoices(selection.drawing ? readDrawingChoice() : undefined);
+  /* V.phase stays unset until the user (or a saved drawing) picks one: a
+     fallback stored here would freeze "all" from a new-build storey and keep
+     it after a switch to a renovation storey. */
+  const { phase, visible } = drawingPhaseChoice(V.phase, S.phaseView, S.walls);
+  const phaseSelect = control("phase");
+  phaseSelect.closest("label").hidden = !visible;
+  phaseSelect.value = phase;
+  const svg = sheetFor({ standard: std, paper: control("paper").value, scale: control("scale").value, furniture: V.furniture, phase });
   V.pane.dataset.standard = std.id;
+  if (selection) V.savedView.showActions(selection);
   if (svg === V.svg) {
     if (entry === true && V.page) { markPicked(); explainLayout(std); fillSources(std); fit(); }
+    if (selection) setExportReady(!!svg);
     return;
   }
   const page = sheetPageMm(svg), resized = !V.page || page.w !== V.page.w || page.h !== V.page.h;
@@ -191,10 +261,14 @@ function render(entry) {
   explainLayout(std);
   fillSources(std);
   if (resized || V.fitted) fit(); else applyView();
+  if (selection) setExportReady(!!svg);
 }
 
 function scheduleRender() {
   if (!V.active) return;
+  const rendered = V.renderedFor;
+  if (rendered && (rendered.project !== S.workspace.documentKey || rendered.floor !== S.workspace.activeFloor ||
+      rendered.drawing !== V.savedView?.selectedDrawing())) setExportReady(false);
   clearTimeout(V.timer);
   V.timer = setTimeout(() => { if (V.active) render(); }, RERENDER_MS);
 }
@@ -213,6 +287,8 @@ function toolbar() {
     bar.appendChild(l);
     return s;
   };
+  V.savedView ??= createSavedDrawings({ readChoice: readDrawingChoice, applyChoice: applyDrawingChoice, render, isActive: () => V.active });
+  V.savedView.bind(select, button);
   const std = select("standard", draftText("pro_drawing_standard"));
   // "Automatic: Israel" — the profile's long name in brackets goes in the tooltip
   const autoName = standardName(resolve(AUTO), lang);
@@ -223,6 +299,9 @@ function toolbar() {
   std.value = saved && draftingStandard(saved) ? saved : AUTO;
   select("paper", draftText("pro_drawing_paper"));
   select("scale", draftText("pro_drawing_scale"));
+  const phase = select("phase", t("lay_phase"));
+  PHASE_VIEWS.forEach((id) => phase.appendChild(option(id, t("lay_phase_" + id))));
+  phase.addEventListener("change", () => { V.phase = phase.value; render(); });
   // loose furniture is off on a working drawing; built-in fixtures always show
   const furn = el("label", null, "sheet-check");
   const box = document.createElement("input");
@@ -232,7 +311,7 @@ function toolbar() {
   box.addEventListener("change", () => { V.furniture = box.checked; render(); });
   furn.append(box, el("span", draftText("pro_drawing_furniture")));
   bar.appendChild(furn);
-  const button = (icon, label, fn, cls) => {
+  function button(icon, label, fn, cls) {
     const b = el("button", null, "sheet-btn" + (cls ? " " + cls : ""));
     b.type = "button";
     b.title = label;
@@ -242,7 +321,7 @@ function toolbar() {
     b.addEventListener("click", fn);
     bar.appendChild(b);
     return b;
-  };
+  }
   bar.appendChild(el("span", null, "sheet-sep"));
   button("ph-magnifying-glass-minus", draftText("pro_drawing_zoom_out"), () => zoomBy(1 / 1.25));
   bar.appendChild(el("span", "100%", "sheet-zoom-label"));
@@ -251,11 +330,25 @@ function toolbar() {
   button("ph-ruler", draftText("pro_drawing_actual"), actualSize, "actual");
   bar.appendChild(el("span", null, "sheet-sep"));
   button("ph-identification-card", draftText("pro_drawing_info"), (ev) => openSheetInfo(ev.currentTarget, render), "labelled");
-  button("ph-printer", draftText("pro_drawing_print"), () => printSheetSVG(V.svg, t("sheet_floor_plan")), "labelled primary");
-  button("ph-download-simple", draftText("pro_drawing_download"), () => downloadText("home3d-drawing-" + (V.pane.dataset.standard || "sheet") + ".svg", V.svg, "image/svg+xml"), "labelled");
+  V.exports = [
+    button("ph-printer", draftText("pro_drawing_print"), (event) => {
+      if (event.currentTarget.disabled || !V.svg) return;
+      const title = V.savedView.selectedDrawing()?.name ?? t("sheet_floor_plan");
+      printSheetSVG(V.svg, title.replace(/&/g, "&amp;"));
+    }, "labelled primary"),
+    button("ph-download-simple", draftText("pro_drawing_download"), (event) => {
+      if (event.currentTarget.disabled || !V.svg) return;
+      const name = V.savedView.selectedDrawing()?.name ?? V.pane.dataset.standard ?? "sheet";
+      downloadText(drawingDownloadName(name), V.svg, "image/svg+xml");
+    }, "labelled"),
+  ];
+  setExportReady(false);
   bar.appendChild(el("details", null, "sheet-sources"));
 
   std.addEventListener("change", () => {
+    // a saved drawing selected, or still SHOWN in the picker (an undo removed it
+    // and the debounced render has not caught up): its standard is its own
+    if (V.savedView.selectedDrawing() || control("drawing").value) { fillChoices(); render(); return; }
     // the standard belongs to the project: an undoable edit that also autosaves
     pushHistory(draftText("pro_drawing_standard"));
     if (std.value === AUTO) delete S.workspace.draftingStandard;
@@ -336,8 +429,14 @@ function wireViewport(port) {
 /* A tap on the sheet selects the room or opening under it in the planner
    (the inspector beside the view shows it); the sheet marks the pick. */
 function pickAt(cx, cy) {
-  const hit = document.elementsFromPoint(cx, cy).find((n) => n.closest && n.closest("#view-sheet [data-sel]"));
-  const node = hit && hit.closest("[data-sel]");
+  let liveRoomKeys;
+  const node = document.elementsFromPoint(cx, cy).map((n) => n.closest?.("#view-sheet [data-sel]")).find((candidate) => {
+    if (!candidate) return false;
+    const sel = candidate.getAttribute("data-sel");
+    if (!sel.startsWith("room:")) return true;
+    liveRoomKeys ||= new Set(detectRooms().map((room) => room.key));
+    return liveRoomKeys.has(sel.slice(5));
+  });
   const [kind, id] = node ? String(node.getAttribute("data-sel")).split(/:(.*)/s) : [];
   if (kind === "room" && id) select({ kind: "room", ref: id });
   else if (kind === "opening") {
@@ -364,6 +463,10 @@ function buildPane(host) {
   pane.hidden = true;
   V.pane = pane;
   pane.appendChild(toolbar());
+  if (V.rebuildChoice) {
+    applyDrawingChoice(V.rebuildChoice);
+    V.rebuildChoice = null;
+  }
   const port = el("div", null, "sheet-viewport");
   port.tabIndex = 0;
   port.setAttribute("role", "img");
@@ -372,7 +475,11 @@ function buildPane(host) {
   pane.appendChild(port);
   wireViewport(port);
   host.appendChild(pane);
-  if (window.ResizeObserver) new ResizeObserver(() => { if (V.active && V.fitted) fit(); }).observe(port);
+  V.observer?.disconnect();
+  if (window.ResizeObserver) {
+    V.observer = new ResizeObserver(() => { if (V.active && V.fitted) fit(); });
+    V.observer.observe(port);
+  }
   return pane;
 }
 
@@ -386,6 +493,9 @@ function hookOnce() {
   onLangChange(() => {
     if (!V.pane) return;
     const host = V.pane.parentNode, wasActive = V.active;
+    if (V.savedView) V.rebuildChoice = readDrawingChoice();
+    V.observer?.disconnect();
+    V.observer = null;
     V.pane.remove();
     V.pane = null; V.svg = ""; V.page = null;
     if (wasActive && host) showDrawingView(host);
@@ -397,11 +507,12 @@ export function showDrawingView(host = document.getElementById("center-canvas"))
   if (!host) return null;
   hookOnce();
   if (!V.pane || !V.pane.isConnected) { V.svg = ""; V.page = null; buildPane(host); }
+  if (!V.active && !V.savedView?.selectedDrawing()) V.phase = null;
   V.active = true;
   V.pane.hidden = false;
   // the plan's drawing tools have nothing to draw on here (css dims them)
   document.body.classList.add("sheet-view-on");
-  fillChoices();
+  fillChoices(V.savedView?.selectedDrawing() ? readDrawingChoice() : undefined);
   V.fitted = true;
   render(true);
   requestAnimationFrame(() => { if (V.active && V.fitted) fit(); });
@@ -411,6 +522,7 @@ export function showDrawingView(host = document.getElementById("center-canvas"))
 
 export function hideDrawingView() {
   V.active = false;
+  setExportReady(false);
   document.body.classList.remove("sheet-view-on");
   clearTimeout(V.timer);
   if (V.pane) V.pane.hidden = true;

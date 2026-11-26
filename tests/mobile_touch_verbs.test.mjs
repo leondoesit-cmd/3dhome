@@ -114,8 +114,6 @@ test("the quarter turn ignores the 15/45/90 step control the phone cannot see", 
     /rotStep\(\)/,
     "the one-tap rotate must not obey a step the user cannot see while pressing it",
   );
-  // Locked pieces are skipped rather than silently turned.
-  assert.match(ui, /rotPicks\.filter\(function \(it\) \{ return it && !it\.locked; \}\)/);
 });
 
 test("View is a switcher on tap and a menu on hold", () => {

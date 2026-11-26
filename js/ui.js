@@ -6,6 +6,7 @@ import "./room_summary.js";
 import "./ui_planning_guide.js";
 import { newDocumentKey, normalizeBaselines, normalizeRedesign, mergeBaselineArchives } from "./redesign.js";
 import { normalizePlanningGuide } from "./planning_guide.js";
+import { normalizeDrawings } from "./saved_drawings.js";
 import { displayUnit, fmtLen, writeLen, parseLen } from "./display_units.js";
 import { inferDomainFromElementId } from "./unit_settings.js";
 import "./pro_shell.js";
@@ -46,7 +47,7 @@ import {
 } from "./wall_constraints.js";
 import { placeSquareArm } from "./joint_square.js";
 import {
-  pushHistory, commitPending, currentHistoryId, beginHistoryTransaction,
+  pushHistory, cancelPending, commitPending, currentHistoryId, beginHistoryTransaction,
   commitHistoryTransaction, abortHistoryTransaction,
 } from "./history.js";
 import { usedCustomModels, refreshCatalogSelect } from "./model_catalog.js";
@@ -65,10 +66,10 @@ import {
   reseat,
   rotateWith,
   descendantsOf,
-  orphanChildren,
-  normalizeStacks,
+  orphanChildren, releaseLockedRiders, normalizeStacks,
   findSupport,
 } from "./stack.js";
+import { refLocked } from "./user_layers.js";
 
 const UI_COMMAND_HISTORY = Object.freeze({
   current: currentHistoryId,
@@ -168,7 +169,9 @@ function restack(it) {
   });
 }
 function turnItem(it, deg) {
+  if (refLocked(it)) return;
   var d = deg - (it.rot || 0);
+  if (d % 360) releaseLockedRiders(it);
   it.rot = deg;
   /* Typed or clicked, this angle is the user's. The automatic facing
      (js/item_orient.js) never touches the piece again until "face by
@@ -537,9 +540,8 @@ function applyDataRequest(d, requestGeneration) {
         lightOn: it.lightOn,
         lightI: fin(it.lightI) ? it.lightI : undefined,
         lightColor: fin(it.lightColor) ? it.lightColor : undefined,
-        // spotlight shape — written by the inspector's light controls. This
-        // mapper is a whitelist, so any new item field must be added here or
-        // it silently vanishes on load/import.
+        // Spotlight shape from the inspector's light controls. This mapper
+        // whitelists persisted item fields.
         spot: it.spot ? true : undefined,
         cone: fin(it.cone) ? it.cone : undefined,
         pitch: fin(it.pitch) ? it.pitch : undefined,
@@ -566,6 +568,7 @@ function applyDataRequest(d, requestGeneration) {
         rotUser: it.rotUser ? 1 : undefined, keep: keptOnLoad(it.keep), // kept distances (js/item_keep.js), cleaned
         locked: !!it.locked,
         groupId: it.groupId,
+        ulayer: typeof it.ulayer === "string" && it.ulayer.length > 0 && it.ulayer.length <= 40 ? it.ulayer : undefined,
         // the piece's style variant (see furniture.js) — a plain id
         variant: typeof it.variant === "string" ? it.variant : undefined,
         /* A modular cabinet's whole design lives in `it.cab` (cabinet.js): its
@@ -600,6 +603,7 @@ function applyDataRequest(d, requestGeneration) {
   if (d.workspace && typeof d.workspace === "object") {
     const previousWorkspace = S.workspace;
     S.workspace = { ...d.workspace, survey:normalizeSurvey(d.workspace.survey), navigationProfile:normalizeNavigationProfile(d.workspace.navigationProfile), guidance: normalizePlanningGuide(d.workspace.guidance) };
+    if (Object.hasOwn(d.workspace, "drawings")) S.workspace.drawings = normalizeDrawings(d.workspace.drawings);
     S.workspace.documentKey = typeof d.workspace.documentKey === "string" && d.workspace.documentKey ? d.workspace.documentKey : newDocumentKey();
     S.workspace.baselines = normalizeBaselines(d.workspace.baselines);
     if (previousWorkspace?.documentKey === S.workspace.documentKey)
@@ -1042,16 +1046,9 @@ export function addFurnItem(type) {
      measured first, the object is chosen whenever you have decided. */
   var mk = S.sel && S.sel.kind === "marker" ? S.sel.ref : null;
   if (mk) {
-    pushHistory();
     var held = markerItem(mk);
-    if (held) {
-      S.items = S.items.filter(function (i) {
-        return i !== held;
-      });
-      orphanChildren(null);
-    }
-    var placed = placeOnMarker(mk, type);
-    if (!placed) {
+    if (refLocked(held)) return;
+    if (!replaceMarkerItem(mk, type, held)) {
       flash(t("f_placeFail"), "error");
       return;
     }
@@ -1074,6 +1071,28 @@ export function addFurnItem(type) {
   var cx = Math.round(p.x / 2) * 2,
     cz = Math.round(p.z / 2) * 2;
   placeFurnAt(type, cx, cz);
+}
+function replaceMarkerItem(mk, type, held) {
+  if (!FURN[type] || !fin(mk.x) || !fin(mk.z)) return null;
+  cancelPending();
+  const edit = beginHistoryTransaction();
+  let placed;
+  try {
+    if (held) {
+      releaseLockedRiders(held);
+      S.items = S.items.filter(it => it !== held);
+      orphanChildren(null);
+    }
+    placed = placeOnMarker(mk, type);
+  } finally {
+    if (placed) commitHistoryTransaction(edit);
+    else {
+      abortHistoryTransaction(edit);
+      const marker = S.markers.find(m => m.id === mk.id);
+      if (marker) select({ kind: "marker", ref: marker });
+    }
+  }
+  return placed;
 }
 export function syncEnvUI() {
   document.getElementById("hour").value = S.hour;

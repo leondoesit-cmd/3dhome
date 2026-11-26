@@ -2,6 +2,7 @@ import {shapeBoundarySignature} from "./room_shapes.js";
 // Pure topology / geometry helpers over the wall graph (no DOM, no THREE).
 import { S, WALL_H, WALL_T, fin, clamp, uid } from "./state.js";
 import { hideUserLayerItems } from "./user_layers.js";
+import { phaseHiddenWalls } from "./phase_view.js";
 import {
   wallCurveGeom,
   pointAtWall,
@@ -405,11 +406,16 @@ function firstFinite() {
 // guess: opening reassignment, splice, undo and retained-reference edits are
 // all visible on the very next public call. Within that calculation index the
 // openings once, instead of scanning the project for every arm and face.
-function jointContext(nodeIds) {
-  var arms = new Map(nodeIds.map(function (id) { return [id, []]; }));
-  S.walls.forEach(function (wall) {
-    if (arms.has(wall.a)) arms.get(wall.a).push(wall);
-    if (wall.b !== wall.a && arms.has(wall.b)) arms.get(wall.b).push(wall);
+function jointContext(nodeIds, walls = S.walls) {
+  var arms = new Map(nodeIds?.map(id => [id, []]));
+  function add(id, wall) {
+    var list = arms.get(id);
+    if (list) list.push(wall);
+    else if (!nodeIds) arms.set(id, [wall]);
+  }
+  walls.forEach(function (wall) {
+    add(wall.a, wall);
+    if (wall.b !== wall.a) add(wall.b, wall);
   });
   return { arms: arms, openings: null };
 }
@@ -653,21 +659,10 @@ export function tJoinStep(w, end, atHeight, context) {
     minusJoint: along(tm),
   };
 }
-/* The wall's four drawn corners, mitered against whatever stands at each end:
-   [a-side+, b-side+, b-side-, a-side-] in world cm. This is the outline the
-   plan fills and the 3D wall shears its end faces to, so a 60-degree corner
-   closes the same way a square one does.
-
-   A mixed-thickness T-branch inserts the two step corners after the a-end
-   (and between the b-end pair) so the fill follows the through-run's step
-   instead of shearing a gap across it.
-
-   `atHeight` is forwarded to the joint so a 3D band above a half-wall cap
-   does not inherit that short neighbour's mitre. */
-/* The four mitred end corners WITHOUT any T-step joints: [a+, b+, b-, a-].
-   Kept separate from wallOutline because the step insertion changes the array
-   length, and anything that wants to interpolate "the a end" or "the b end"
-   (wallBandOutline) must key off corners, not positions in a spliced list. */
+/* The four mitred end corners in world cm: [a+, b+, b-, a-].
+   wallBandOutline interpolates these corners before wallOutline inserts any
+   mixed-thickness T-step joints. atHeight excludes neighbours that stop below
+   the 3D band so a cap does not affect the mitre above it. */
 function wallBaseCorners(w, atHeight, context) {
   var g = wallGeom(w),
     h = (w.thickness || 0) / 2,
@@ -688,10 +683,11 @@ function wallBaseCorners(w, atHeight, context) {
     m = corner(-1);
   return [p[0], p[1], m[1], m[0]];
 }
-export function wallOutline(w, atHeight) {
+export function wallOutline(w, atHeight, context) {
   var g = wallGeom(w);
   if (g && g.kind === "arc") return curvedWallOutline(w, w.thickness || 0, S.nodes);
-  var context = jointContext([w.a, w.b]), out = wallBaseCorners(w, atHeight, context);
+  context ||= jointContext([w.a, w.b]);
+  var out = wallBaseCorners(w, atHeight, context);
   if (!out) return null;
   var stepB = tJoinStep(w, "b", atHeight, context),
     stepA = tJoinStep(w, "a", atHeight, context);
@@ -708,10 +704,10 @@ export function wallOutline(w, atHeight) {
    wallOutline's polygon, so indexing THAT array assumes a length it no
    longer has (a b-end step shifted every later slot by two). */
 // `measure`: every corner as the face meeting point (the mitre), for dimensions
-export function wallBandOutline(w, offset0, offset1, atHeight, measure) {
+export function wallBandOutline(w, offset0, offset1, atHeight, measure, context) {
   if (!w) return null;
-  var ctx = measure ? Object.assign(jointContext([w.a, w.b]), { measure: true }) : undefined,
-    base = wallBaseCorners(w, atHeight, ctx),
+  if (measure) context = { ...(context || jointContext([w.a, w.b])), measure: true };
+  var base = wallBaseCorners(w, atHeight, context),
     h = (w.thickness || 0) / 2;
   if (!base) return null;
   function at(minus, plus, offset) {
@@ -1025,8 +1021,14 @@ export function detectRoomCycles() {
   }
   var signature = topologySignature();
   if (roomCycleCache.sig === signature) return roomCycleCache.rooms;
+  var rooms = roomCyclesOf(S.walls);
+  roomCycleCache = { sig: signature, rooms: rooms };
+  return rooms;
+}
+
+export function roomCyclesOf(walls) {
   var he = [];
-  S.walls.forEach(function (w) {
+  walls.forEach(function (w) {
     he.push({ f: w.a, t: w.b, w: w });
     he.push({ f: w.b, t: w.a, w: w });
   });
@@ -1149,7 +1151,6 @@ export function detectRoomCycles() {
       });
     }
   }
-  roomCycleCache = { sig: signature, rooms: rooms };
   return rooms;
 }
 
@@ -1356,6 +1357,7 @@ export function hiddenSets(rooms) {
   var res = { items: {}, walls: {} };
   // pieces on a hidden user layer (js/user_layers.js) leave by the same door
   hideUserLayerItems(res.items);
+  phaseHiddenWalls(S.walls, S.phaseView, res.walls);
   if (!anyRoomHidden()) return res;
   rooms = rooms || detectRooms();
   var hid = rooms.filter(function (r) {

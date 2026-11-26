@@ -1,3 +1,6 @@
+import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
+import { wallPhase } from "../wall_types.js";
+
 // Straight-wall joins depend on all arms at either endpoint, including their
 // far endpoints and openings. Preserve full values and array order; no rounded
 // coordinates or lossy hashes are used. Unsupported builders bypass reuse.
@@ -22,6 +25,7 @@ function texToken(wall) {
 }
 
 export function createWallBuildKeys(state) {
+  const phaseView = effectivePhaseView(state.phaseView, state.walls);
   // Everything below is built on demand: only reuse candidates ask for a key,
   // and a key reads only the candidate's own arms.
   let types = null;
@@ -47,6 +51,7 @@ export function createWallBuildKeys(state) {
     const neighbors = indexes.map(index => state.walls[index]);
     const ids = new Set(neighbors.map(other => String(other.id)));
     return JSON.stringify([neighbors.map(dataOf),
-      state.openings.filter(opening => ids.has(String(opening.wall))), types, options]);
+      state.openings.filter(opening => ids.has(String(opening.wall))), types, options,
+      phaseWallDemolish(wallPhase(wall), phaseView)]);
   };
 }

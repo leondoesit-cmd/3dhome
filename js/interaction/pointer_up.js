@@ -14,22 +14,23 @@ import { finalizeItemPlacement, rotateRoom } from "../interaction/layout_drag.js
 import { itemRotateUp } from "../interaction/item_rotate.js";
 import { commitRoute, commitWallBite, finishDraw, setTool, syncElevationTools, wallPoint } from "../interaction/mep_tools.js";
 import { arcWallPoint, armRoomStamp, buildDragCorridor, connectFusedWalls, cycleRoomStampConnMode, disarmRoomStamp, flipRoomStampDoorWall, fuseDroppedRoom, rehomeDraggedRoom, resizeRoomStamp, rotateRoomStamp } from "../interaction/room_tools.js";
-import { rotateItems } from "../interaction/view3d_edit.js";
+import { broadcastItemDrag, rotateItems } from "../interaction/view3d_edit.js";
 import { agentCommandEnvironment, deleteSel, endConPick } from "../interaction/wall_edit.js";
 import { snapWallPoint } from "../interaction/wall_snap.js";
 import { reseatHeldItems } from "../item_align.js";
 import { reseatKeptItems } from "../item_keep_edit.js";
-import { markManualRot, rotStep } from "../item_orient.js";
+import { rotStep } from "../item_orient.js";
 import { markerItem, moveMarker, releaseIfMoved } from "../markers.js";
 import { cancelRoute, ensureMEP } from "../mep.js";
-import { broadcastPlanOp, itemMovePlanOps } from "../plan_sync.js";
+import { broadcastPlanOp } from "../plan_sync.js";
 import { plan, render2D } from "../plan2d.js";
 import { inputBounds, inputIs3D, inputScale, registerPlannerController, setPlannerInputView, toBasePx, wx, wz } from "../planner_input.js";
-import { carryChildren, refreshSupport } from "../stack.js";
+import { carryChildren, inLockedStack, refreshSupport, releaseLockedRiders } from "../stack.js";
 import { S, clamp, throttle } from "../state.js";
 import { releaseTouchPrecisionTrial, touchPrecisionTrialOwns } from "../touch_precision_ui.js";
 import { setConstraintHover, syncWarnHighlight } from "../ui_warn.js";
-import { fillProps, flash, placeFurnAt, refreshTree, select, setLockStruct, syncStairVoids } from "../ui.js";
+import { fillProps, flash, placeFurnAt, refreshTree, select, setLockStruct, syncStairVoids, turnItem } from "../ui.js";
+import { refLocked } from "../user_layers.js";
 import { isWalk } from "../view3d.js";
 import { finishItemDrop3D } from "../view3d/items_layers.js";
 import { cancelFitCab, fitCabUp } from "../interaction/fit_cabinet_tool.js";
@@ -42,6 +43,13 @@ import {
    tool down. Exported so the 3D pane's Cancel button (js/build3d_ui.js) runs
    exactly the keyboard's path. */
 export function escapePlanDraft() {
+  /* Esc in the middle of a drag that has already changed the plan puts it all
+     back, the same rollback a cancelled pointer gets (endAction): the piece
+     returns and anything it carried or left behind is re-linked as before. */
+  if (S.action && S.action !== "pan" && interactionLocals.gestureSession) {
+    window.dispatchEvent(new CustomEvent("planner-cancel-gesture"));
+    return;
+  }
   // Esc during a live drag abandons the gesture's selection while the
   // pointer is still down; the proxy is keyed on objects rather than the
   // selection, so it would otherwise stay up with nothing driving it.
@@ -71,6 +79,17 @@ export function escapePlanDraft() {
   }
   render2D();
   if (cancelledTutorDraft) window.dispatchEvent(new CustomEvent("planner-draft-cancel"));
+}
+
+function finishPlanItemDrag(sel, released) {
+  const roots = sel.kind === "item" ? [sel.ref] : sel.refs.filter(it => !inLockedStack(it, released));
+  const heldWall = sel.kind === "item" && S.itemSnapWall != null ? wallById(S.itemSnapWall) : null;
+  for (const item of roots) {
+    finalizeItemPlacement(item, { releaseMarker: true, holdWallId: heldWall?.id });
+    if (syncStairVoids(item)) render2D();
+  }
+  broadcastItemDrag(roots, released);
+  fillProps();
 }
 
 // lifted out of initInteraction()
@@ -108,7 +127,8 @@ function wireLongPressAndPointerUp() {
     // gesture is guaranteed to be over. It has to run before the settle solve
     // below moves the rest of the drawing, and it forces the full model paint
     // that puts the dragged object back onto the document image.
-    dropDragProxy();
+    var released = new Set(interactionLocals.releasedRiders);
+    var itemMoved = dropDragProxy();
     endSnapSession();
     (0, interactionLocals.stopAutoPan)();
     if (e && touchPrecisionTrialOwns(e.pointerId)) {
@@ -184,7 +204,7 @@ function wireLongPressAndPointerUp() {
       render2D(); return;
     }
     if (S.action === "room" && S.dragRoom) {
-      S.dragRoom.items.forEach(function (o) { releaseIfMoved(o.it); });
+      if (S.dragRoom.itemsMoving) S.dragRoom.items.forEach(function (o) { releaseIfMoved(o.it); });
       var draggedKey = S.sel && S.sel.kind === "room" ? S.sel.ref : null;
       var fusedWalls = fuseDroppedRoom(S.dragRoom);
       rehomeDraggedRoom(S.dragRoom, draggedKey);
@@ -289,24 +309,11 @@ function wireLongPressAndPointerUp() {
     // An object dragged clear of the point it was standing on frees that point.
     // Room drags carry their contents, so those count too.
     if (S.action === "itemRotate") itemRotateUp();
-    if (S.action === "item" && S.sel) {
-      /* A piece dropped flush against a wall is held to it from now on. Only
-         when the flush snap actually engaged during THIS drag — inferring it
-         from the final position alone would grab pieces that merely happen to
-         end up near a wall, which is most of them in a small room. */
-      var heldWall = S.itemSnapWall != null && wallById(S.itemSnapWall);
-      if (S.sel.kind === "item") finalizeItemPlacement(S.sel.ref, {
-        releaseMarker: true, holdWallId: heldWall && heldWall.id,
-      });
-      else if (S.sel.kind === "items") S.sel.refs.forEach(function(item) {
-        finalizeItemPlacement(item, { releaseMarker: true });
-      });
+    if (S.action === "item") {
+      if (itemMoved && S.sel && (S.sel.kind === "item" || S.sel.kind === "items"))
+        finishPlanItemDrag(S.sel, released);
       S.itemSnapWall = null;
-      S.orientHold = false; // Alt was for that gesture, not for the session
-      /* The drag may have turned the piece for you (js/item_orient.js), so the
-         inspector's rotation has to be re-read — a number that disagrees with
-         the plan is worse than no number. */
-      fillProps();
+      S.orientHold = false;
     }
     /* A side pushed up against the neighbouring room has to JOIN it, exactly
        as a whole dragged room does — otherwise resizing a room until it
@@ -362,11 +369,10 @@ function wireLongPressAndPointerUp() {
       });
       fillProps();
     }
-    if (S.action === "item" && S.sel && (S.sel.kind === "item" || S.sel.kind === "items")) {
-      var movedRoots = S.sel.kind === "item" ? [S.sel.ref] : S.sel.refs;
-      // a dragged flight of stairs takes its stairwell void with it
-      movedRoots.forEach(function(item) { if (syncStairVoids(item)) render2D(); });
-      itemMovePlanOps(movedRoots, S.items).forEach(broadcastPlanOp);
+    if (S.action === "itemElev" && released.size && S.sel?.kind === "item") {
+      broadcastItemDrag([S.sel.ref], released);
+    } else if (S.action === "room" && released.size) {
+      broadcastItemDrag([], released);
     } else if (S.action === "opening" && S.sel && S.sel.kind === "opening") {
       broadcastPlanOp({ type: "openingSet", id: S.sel.ref.id, fields: { s: S.sel.ref.s } });
     } else if (S.action === "slabvoid" && S.sel && S.sel.kind === "slabvoid") {
@@ -613,14 +619,15 @@ function wirePlanListeners() {
          turns the other way — one key for both directions beats two. */
       var rStep = rotStep() * (e.shiftKey ? -1 : 1);
       if (S.sel && S.sel.kind === "item") {
+        if (refLocked(S.sel.ref)) return;
         pushHistory();
-        S.sel.ref.rot = (((S.sel.ref.rot + rStep) % 360) + 360) % 360;
-        markManualRot(S.sel.ref);
+        turnItem(S.sel.ref, ((((S.sel.ref.rot || 0) + rStep) % 360) + 360) % 360);
         S.dirty3D = true;
         fillProps();
         render2D();
-      } else if (S.sel && S.sel.kind === "items") rotateItems(rStep);
-      else if (S.sel && S.sel.kind === "room") rotateRoom(rStep);
+      } else if (S.sel && S.sel.kind === "items") {
+        if (!S.sel.refs.some(refLocked)) rotateItems(rStep);
+      } else if (S.sel && S.sel.kind === "room") rotateRoom(rStep);
       else if (S.sel && S.sel.kind === "slabvoid") {
         pushHistory();
         S.sel.ref.rot = (((S.sel.ref.rot + rStep) % 360) + 360) % 360;
@@ -629,7 +636,7 @@ function wirePlanListeners() {
         render2D();
         broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
       }
-    }     else if (e.key === "1") setTool("select");
+    } else if (e.key === "1") setTool("select");
     else if (e.key === "2") setTool("wall");
     else if (e.key === "3") setTool("door");
     else if (e.key === "4") setTool("window");
@@ -668,13 +675,14 @@ function wirePlanListeners() {
       (S.sel.kind === "item" || S.sel.kind === "items")
     ) {
       e.preventDefault();
-      // group rapid keypresses into one undo step
+      var it = S.sel.kind === "item" ? S.sel.ref : null;
+      var nudged = (it ? [it] : S.sel.refs).filter(r => !refLocked(r));
+      if (!nudged.length) return;
       var now = Date.now();
       if (!interactionLocals.nudgeT || now - interactionLocals.nudgeT > 800) pushHistory();
       interactionLocals.nudgeT = now;
-      var st = e.shiftKey ? 10 : 2,
-        it = S.sel.kind === "item" ? S.sel.ref : null;
-      if (it && it.locked) return;
+      releaseLockedRiders(nudged);
+      var st = e.shiftKey ? 10 : 2;
       if (isElevation() && it) {
         var dUe = e.key === "ArrowLeft" ? -st : e.key === "ArrowRight" ? st : 0,
           dVe = e.key === "ArrowUp" ? st : e.key === "ArrowDown" ? -st : 0;
@@ -686,9 +694,8 @@ function wirePlanListeners() {
       }
       var ndx = e.key === "ArrowLeft" ? -st : e.key === "ArrowRight" ? st : 0,
         ndz = e.key === "ArrowUp" ? -st : e.key === "ArrowDown" ? st : 0;
-      var nudged = it ? [it] : S.sel.refs;
-      var nSet = new Set(nudged);
-      nudged.forEach(function (r) { r.x += ndx; r.z += ndz; });
+      var nSet = new Set(S.items.filter(refLocked));
+      nudged.forEach(function (r) { r.x += ndx; r.z += ndz; nSet.add(r); });
       // whatever stands on a nudged piece is nudged with it
       nudged.forEach(function (r) { carryChildren(r, ndx, ndz, nSet); });
       // a nudge is small, so a stacked piece normally stays on its host; it only

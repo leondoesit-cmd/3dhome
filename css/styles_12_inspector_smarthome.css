@@ -845,3 +845,16 @@
 .stair-fit.warn { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 .stair-code-note { font-size: max(0.7em, var(--fs-floor, 0px)); }
 .stair-bound { flex-direction: column; align-items: stretch; }
+
+#right-inspector .item-layer-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-block: 6px;
+}
+#right-inspector .item-layer-row select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}

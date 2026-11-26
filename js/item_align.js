@@ -23,8 +23,9 @@
    render and the hardest to spot in plan. */
 import { S } from "./state.js";
 import { wallById, wallGeom, wallProject } from "./geometry.js";
-import { carryChildren } from "./stack.js";
+import { carryChildren, releaseLockedRiders } from "./stack.js";
 import { markManualRot, wallContactOffset } from "./item_orient.js";
+import { refLocked } from "./user_layers.js";
 
 /* The axis-aligned half-size of a piece's footprint, taking its rotation into
    account — the same measure the drag snap uses, so an aligned edge and a
@@ -74,12 +75,14 @@ export function alignItems(items, how) {
   var ref = items[0],
     moved = 0;
   items.slice(1).forEach(function (it) {
-    if (it.locked) return; // a locked piece is not moved by anything
+    if (refLocked(it)) return;
     var next = fn(it, ref);
     if (next.x != null && Math.abs(next.x - it.x) > 1e-6) {
+      releaseLockedRiders(it);
       it.x = next.x;
       moved++;
     } else if (next.z != null && Math.abs(next.z - it.z) > 1e-6) {
+      releaseLockedRiders(it);
       it.z = next.z;
       moved++;
     }
@@ -98,7 +101,7 @@ export function distributeItems(items, axis) {
   if (!items || items.length < 3) return 0;
   var key = axis === "z" ? "z" : "x";
   var rows = items
-    .filter(function (it) { return !it.locked; })
+    .filter(function (it) { return !refLocked(it); })
     .slice()
     .sort(function (a, b) { return a[key] - b[key]; });
   if (rows.length < 3) return 0;
@@ -109,6 +112,7 @@ export function distributeItems(items, axis) {
   for (var i = 1; i < rows.length - 1; i++) {
     var want = first + step * i;
     if (Math.abs(rows[i][key] - want) < 1e-6) continue;
+    releaseLockedRiders(rows[i]);
     rows[i][key] = want;
     moved++;
   }
@@ -121,7 +125,8 @@ export function matchRotation(items) {
   var rot = Number(items[0].rot) || 0,
     moved = 0;
   items.slice(1).forEach(function (it) {
-    if (it.locked || (Number(it.rot) || 0) === rot) return;
+    if (refLocked(it) || (Number(it.rot) || 0) === rot) return;
+    releaseLockedRiders(it);
     it.rot = rot;
     // stated by hand, so the automatic facing leaves these alone from now on
     markManualRot(it);
@@ -195,7 +200,8 @@ export function reseatHeldItems() {
     var off = wallContactOffset(it, w, g, hit, side) + (Number(it.hold.gap) || 0);
     if (!Number.isFinite(off)) return;
     var wantX = hit.x + nx * side * off, wantZ = hit.z + nz * side * off;
-    if (Math.hypot(wantX - it.x, wantZ - it.z) < 1e-6) return;
+    if (refLocked(it) || Math.hypot(wantX - it.x, wantZ - it.z) < 1e-6) return;
+    releaseLockedRiders(it);
     carryChildren(it, wantX - it.x, wantZ - it.z, new Set([it]));
     it.x = wantX;
     it.z = wantZ;

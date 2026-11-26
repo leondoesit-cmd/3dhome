@@ -278,10 +278,9 @@ test("select-tool idle hover lights focused layers only", () => {
 test("a refused drag is announced on the window, with the gate that failed", () => {
   const fn = sourceFunctionText(interaction, "blockedDrag");
   assert.match(fn, /new CustomEvent\("layers:blocked-drag"/);
-  /* `where` distinguishes the pane so one pill serves both; js/view3d.js
-     emits the same four fields with where: "3d". */
-  assert.match(fn, /detail: \{ sel: sel, layer: id, reason: reason, ulayer: ul, where: inputIs3D\(\)\?"3d":"2d" \}/);
-  // the three reasons, in the order canDrag tests them
+  /* `where` distinguishes the pane so one pill serves both. */
+  assert.match(fn, /where: inputIs3D\(\)\?"3d":"2d"/);
+  // The rank, layer and object checks still precede group lookup.
   assert.match(fn, /reason = "object"/);
   assert.match(fn, /layerRank\(id\) !== 0\) reason = "rank"/);
   assert.match(fn, /isLayerLocked\(id\)\) reason = "layer"/);

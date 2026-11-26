@@ -173,14 +173,14 @@ export function ribbonTabForPreset(presetId, currentTab) {
 
 /* The work set (js/layers.js S.workSet) brings its tab forward the same way:
    picking a wall tool shows Build, arming a sofa shows Interior, an MEP tool
-   shows MEP, a point shows Annotate. Called only when the work set CHANGES, so
-   choosing a tab by hand is never snapped back. It moves only between those
-   four work tabs: a tool run from Output or View & render leaves you there. */
+   shows MEP, a point shows Annotate. Tool-driven changes follow between the
+   four work tabs. Explicit layer choices can bring a work tab forward from
+   any tab. */
 var WORKSET_TABS = { structure: "Build", furniture: "Interior", mep: "MEP", annotations: "Annotate" };
-export function ribbonTabForWorkSet(workSet, currentTab) {
+export function ribbonTabForWorkSet(workSet, currentTab, explicit = false) {
   var target = Object.prototype.hasOwnProperty.call(WORKSET_TABS, workSet) ? WORKSET_TABS[workSet] : null;
   if (!target || target === currentTab) return null;
-  return Object.keys(WORKSET_TABS).some(function (k) { return WORKSET_TABS[k] === currentTab; }) ? target : null;
+  return explicit || Object.values(WORKSET_TABS).includes(currentTab) ? target : null;
 }
 
 /* Flat list, one row per tool, for search and tests. */

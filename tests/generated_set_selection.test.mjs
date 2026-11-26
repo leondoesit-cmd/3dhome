@@ -60,18 +60,21 @@ test("clicking and moving one generated unit leaves its set in place, explicit s
   env.applyResolvedItemTranslation = use("applyResolvedItemTranslation", drag, env);
   const hitTest = read("interaction/hit_test.js");
   Object.assign(env, { isLamp, nearRecs: () => S.items.map(ref => ({ ref })), tolCm: px => px / 3,
-    interactionLocals: { trackLongPress: noop, planPrecisionPoint: (_e, x, y) => ({ x, y }) },
+    interactionLocals: { releasedRiders: new Set(), trackLongPress: noop, planPrecisionPoint: (_e, x, y) => ({ x, y }) },
     isElevation: () => false, wireOrthoHoldKeys: noop, fin: Number.isFinite, plan: {},
     wx: x => x, wz: (_x, z) => z, inputBounds: () => ({}), sendPlanCursor: noop, updateWallProbe: noop,
-    commitPending: noop, groupSnapMemo: null });
+    commitPending: noop, armDragProxy: noop, groupSnapMemo: null });
   env.inItem = use("inItem", hitTest, env);
   env.hitItem = use("hitItem", hitTest, env);
   env.furniturePickAt = use("furniturePickAt", pointer, env);
   env.usedNodes = usedNodes;
   for (const name of ["halfExtents", "snapAxis", "alignItem"]) env[name] = use(name, hitTest, env);
   env.moveItemTo = use("moveItemTo", drag, env);
+  env.resolveFloorItemDrag = use("resolveFloorItemDrag", drag, env);
   env.groupWallMove = use("groupWallMove", drag, env);
-  use("wirePlanMove", read("interaction/plan_move.js"), env)();
+  const planMove = read("interaction/plan_move.js");
+  env.movePlanItemGroup = use("movePlanItemGroup", planMove, env);
+  use("wirePlanMove", planMove, env)();
   const pick = use("runSelectPass", pointer, env);
   Object.assign(env, { inputScale: () => 3, hitMarker: () => null, hitOpening: () => null });
   const contextPick = use("selectAtScreen", read("interaction/wall_edit.js"), env);

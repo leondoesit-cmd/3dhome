@@ -17,13 +17,14 @@
 //
 // Every mutation of a host goes through one of the four verbs here —
 // carryChildren (translate), rotateWith (turn), reseat (re-derive heights),
-// orphanChildren (host gone) — so there is no path that leaves a piece floating
-// where its host used to be.
+// orphanChildren (host gone). A locked rider is freed at its original pose
+// before any of these edits.
 import { S, fin } from "./state.js";
 import { itemVSpan } from "./furniture.js";
 import { itemCorners } from "./measure.js";
 import { restoreLayoutSets } from "./group_frame.js";
 import { tabletopPlacement } from "./placement_resolver.js";
+import { refLocked } from "./user_layers.js";
 
 /* A host has to be something you could actually put a thing ON: it needs a top
    that is off the floor and within reach. Below MIN_TOP a "host" is a rug or a
@@ -75,6 +76,16 @@ export function wouldCycle(it, host) {
   return false;
 }
 
+// A branch rooted at a locked (or just released) rider stays together.
+export function inLockedStack(it, released) {
+  const seen = new Set();
+  for (let p = it; p && !seen.has(p.id); p = hostOf(p)) {
+    if (released?.has(p) || refLocked(p)) return true;
+    seen.add(p.id);
+  }
+  return false;
+}
+
 // standard even-odd point-in-polygon against a piece's (rotated) footprint
 function inFootprint(x, z, it) {
   var cs = itemCorners(it),
@@ -99,7 +110,7 @@ function inFootprint(x, z, it) {
 
    Of the candidates, the HIGHEST top wins, so dropping onto an existing pile
    lands on the pile rather than tunnelling into the bottom of it. */
-export function findSupport(it, x, z) {
+export function findSupport(it, x, z, released) {
   if (!it || S.snapObj === false) return null;
   var best = null,
     bestTop = -Infinity;
@@ -109,6 +120,7 @@ export function findSupport(it, x, z) {
     // never stand a piece on something that (directly or not) stands on it
     if (wouldCycle(it, o)) continue;
     if (!inFootprint(x, z, o)) continue;
+    if (released && inLockedStack(o, released)) continue;
     var top = topOf(o);
     if (!fin(top) || top < MIN_TOP || top > MAX_TOP) continue;
     if (top > bestTop) {
@@ -138,6 +150,34 @@ export function detach(it) {
   delete it.elev;
 }
 
+function releaseInPlace(it) {
+  if (!fin(it.elev)) it.elev = itemVSpan(it).lo;
+  delete it.on;
+}
+
+/* A locked rider keeps its own stack. Only traverse through riders that
+   would otherwise follow the edited hosts. */
+export function releaseLockedRiders(hosts, gestureReleased) {
+  const released = [], seen = new Set();
+  if (!hosts) return released;
+  function visit(host) {
+    if (host?.id == null || seen.has(host.id)) return;
+    seen.add(host.id);
+    for (const rider of childrenOf(host)) {
+      if (seen.has(rider.id)) continue;
+      if (refLocked(rider)) {
+        releaseInPlace(rider);
+        released.push(rider);
+        gestureReleased?.add(rider);
+      } else visit(rider);
+    }
+  }
+  for (const host of hosts[Symbol.iterator] ? hosts : [hosts]) {
+    if (!refLocked(host)) visit(host);
+  }
+  return released;
+}
+
 /* Re-derive the mount height of everything standing on `it`, depth-first —
    raising a washing machine has to raise the dryer on it, and the shelf on the
    dryer. Called after any change to the host's own height or mount height:
@@ -149,6 +189,7 @@ export function reseat(it, seen) {
   seen.add(it.id);
   var top = topOf(it);
   childrenOf(it).forEach(function (c) {
+    if (refLocked(c)) return;
     if (fin(top)) c.elev = top;
     reseat(c, seen);
   });
@@ -163,7 +204,7 @@ export function carryChildren(it, dx, dz, moved, out) {
   out = out || [];
   if (!it || (!dx && !dz)) return out;
   childrenOf(it).forEach(function (c) {
-    if (moved && moved.has(c)) return;
+    if (refLocked(c) || (moved && moved.has(c))) return;
     c.x += dx;
     c.z += dz;
     out.push(c);
@@ -173,12 +214,13 @@ export function carryChildren(it, dx, dz, moved, out) {
   return out;
 }
 
-// every piece standing on `it`, at any depth, excluding those in `seen`
+// every rider that can follow `it`, excluding those in `seen`
 export function descendantsOf(it, seen, out) {
+  seen = seen || new Set([it]);
   out = out || [];
   childrenOf(it).forEach(function (c) {
-    if (seen && seen.has(c)) return;
-    if (seen) seen.add(c);
+    if (refLocked(c) || seen.has(c)) return;
+    seen.add(c);
     out.push(c);
     descendantsOf(c, seen, out);
   });
@@ -198,7 +240,7 @@ export function rotateWith(it, deg, moved, out) {
     oz = it.z;
   (function spin(host) {
     childrenOf(host).forEach(function (ch) {
-      if (moved && moved.has(ch)) return;
+      if (refLocked(ch) || (moved && moved.has(ch))) return;
       var rx = ch.x - ox,
         rz = ch.z - oz;
       ch.x = ox + rx * c - rz * s;
@@ -212,22 +254,19 @@ export function rotateWith(it, deg, moved, out) {
   return out;
 }
 
-/* The host is gone (deleted, or filtered out on load). Its children come down
-   to the floor rather than hanging in mid-air, and they keep their x/z — where
-   the user put them is still information. Returns the orphans. */
+/* The host is gone (deleted, or filtered out on load). Unlocked children
+   come down to the floor and locked children keep their height. */
 export function orphanChildren(hosts) {
   var live = new Set(S.items.map(function (o) { return o.id; }));
-  var out = [];
-  S.items.forEach(function (o) {
-    if (o.on == null) return;
-    if (!live.has(o.on) || (hosts && hosts.has(o.on))) {
-      detach(o);
-      out.push(o);
-    }
+  var out = S.items.filter(function (o) {
+    return o.on != null && (!live.has(o.on) || (hosts && hosts.has(o.on)));
   });
-  // what stood on an orphan comes down with it: a tray on a box on a deleted
-  // table kept the box's old top as its height and floated above the floor
-  out.forEach(function (o) { reseat(o); });
+  releaseLockedRiders(out);
+  out.forEach(function (o) {
+    if (refLocked(o)) releaseInPlace(o);
+    else detach(o);
+  });
+  out.forEach(function (o) { if (!refLocked(o)) reseat(o); });
   return out;
 }
 

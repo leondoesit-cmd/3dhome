@@ -3,6 +3,7 @@
    js/view3d.js. It shares the editor's state through live imports from
    ../view3d.js. */
 import { wallXrayOpacity } from "../build3d_prefs.js";
+import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
 import { FURN, buildItem as buildFurn, elevOffset, itemVSpan } from "../furniture.js";
 import { tJoinStep, wallBandOutline, wallGeom, wallPointAt, wallSolidAtNode, wallSolidTop, wallTangentAt } from "../geometry.js";
 import { fixtureLamp, fixtureOptics } from "../primitives.js";
@@ -18,7 +19,7 @@ import { mepXray } from "../view3d/walk_mode.js";
 import { addXrayEdges } from "../view3d/xray_edges.js";
 import { HALF_WALL_HEIGHT, normalizeWallKind, normalizeWallProfile, verticalSegments, wallProfileHeight } from "../wall_curves.js";
 import { wallFraming } from "../wall_framing.js";
-import { normalizeWall, wallLayerBands, wallThickness, wallTypeById } from "../wall_types.js";
+import { normalizeWall, wallLayerBands, wallPhase, wallThickness, wallTypeById } from "../wall_types.js";
 import {
   SHADOW_ONLY_LAYER, drawnShadows, itemsRoot, scene, spareLights, structureRoot,
 } from "../view3d.js";
@@ -102,13 +103,15 @@ function sampledPrismGeometry(w, s0, s1, offset0, offset1, bottom0, bottom1, top
   return geo;
 }
 
-function sampledLayerMaterial(w, band, fallbackColor, xray) {
+const DEMOLITION_COLOR = 0xc66b62, DEMOLITION_OPACITY = 0.55;
+
+function sampledLayerMaterial(w, band, fallbackColor, xray, demolish) {
   var isGeneric = w.wallTypeId === "generic" || band.material === "generic-masonry";
   var color = isGeneric ? fallbackColor : (band.color || fallbackColor);
   var isGlass = band.role === "glazing" || /glass/i.test(String(band.material || ""));
   var opts = { color: color, roughness: isGlass ? 0.12 : 0.9, metalness: 0, flatShading: true };
   if (isGlass) Object.assign(opts, { transmission: 0.72, side: THREE.DoubleSide });
-  if (w.phase === "demolition" || w.phase === "demolish") Object.assign(opts, { color: 0xc66b62, transparent: true, opacity: 0.55 });
+  if (demolish) Object.assign(opts, { color: DEMOLITION_COLOR, transparent: true, opacity: DEMOLITION_OPACITY });
   if (xray) Object.assign(opts, { transparent: true, opacity: wallXrayOpacity(), depthWrite: false, userData: { wallXray: true } });
   return limitPaintReflectance(new (isGlass ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)(opts));
 }
@@ -121,7 +124,7 @@ function openingAtSample(w, s) {
   return null;
 }
 
-function addSampledSolid(group, w, gm, vertical, col, xray) {
+function addSampledSolid(group, w, gm, vertical, col, xray, demolish) {
   var typedWall = Object.assign({}, w);
   if (vertical.wallTypeId && vertical.wallTypeId !== w.wallTypeId) {
     typedWall.wallTypeId = vertical.wallTypeId;
@@ -132,7 +135,7 @@ function addSampledSolid(group, w, gm, vertical, col, xray) {
   var breaks = sampledWallBreaks(w, gm);
   bands.forEach(function (band) {
     if (band.airGap && band.framing) return;
-    var mat = sampledLayerMaterial(typedWall, band, col, xray);
+    var mat = sampledLayerMaterial(typedWall, band, col, xray, demolish);
     for (var i = 0; i + 1 < breaks.length; i++) {
       var s0 = breaks[i], s1 = breaks[i + 1], mid = (s0 + s1) / 2;
       var profile0 = wallProfileHeight(w, s0, w.height);
@@ -334,7 +337,7 @@ function splitVerticalForJoins(w, segments) {
   return out.length ? out : segments;
 }
 
-function buildSampledWall(w, col) {
+function buildSampledWall(w, col, demolish) {
   normalizeWall(w, S);
   var gm = wallGeom(w), kind = normalizeWallKind(w);
   if (!gm || gm.L < 1 || kind === "roomDivider") return;
@@ -350,7 +353,7 @@ function buildSampledWall(w, col) {
   var segments = splitVerticalForJoins(renderWall, verticalSegments(renderWall, function (id) { return wallTypeById(S, id); }));
   var xray = mepXray("walls");
   segments.forEach(function (vertical) {
-    if (vertical.solid) addSampledSolid(group, renderWall, gm, vertical, col, xray);
+    if (vertical.solid) addSampledSolid(group, renderWall, gm, vertical, col, xray, demolish);
     else addSampledRailing(group, renderWall, gm, vertical, col, xray);
   });
   addWallFraming(group, renderWall, xray);
@@ -371,11 +374,28 @@ function buildWall(w, col, tex) {
 
 function buildWallGeometry(w, col, tex) {
   normalizeWall(w, S);
-  var kind = normalizeWallKind(w), gm = wallGeom(w);
+  var kind = normalizeWallKind(w), gm = wallGeom(w), phase = wallPhase(w);
   if (kind === "roomDivider") return;
-  if (gm.kind === "line" && kind === "normal" && normalizeWallProfile(w).length === 0 && !hasHeightMismatchedJoin(w))
-    return buildStraightWall(w, col, tex);
-  return buildSampledWall(w, col == null ? WALLC : col);
+  var demolish = phase === "demolition" && phaseWallDemolish(phase, effectivePhaseView(S.phaseView, S.walls));
+  if (gm.kind === "line" && kind === "normal" && normalizeWallProfile(w).length === 0 && !hasHeightMismatchedJoin(w)) {
+    var index = structureRoot.children.length;
+    buildStraightWall(w, col, demolish ? null : tex);
+    if (demolish) styleStraightDemolition(structureRoot.children[index]);
+    return;
+  }
+  return buildSampledWall(w, col == null ? WALLC : col, demolish);
+}
+
+function styleStraightDemolition(group) {
+  // The straight builder creates unshared band materials when called without a finish texture.
+  group?.children.forEach(function (mesh) {
+    if (!mesh.userData.wallLayer || mesh.userData.wallLayer.capOnly) return;
+    var mat = mesh.material;
+    mat.color.setHex(DEMOLITION_COLOR);
+    mat.transparent = true;
+    if (!mat.userData.wallXray) mat.opacity = DEMOLITION_OPACITY;
+    limitPaintReflectance(mat);
+  });
 }
 
 /* Where a piece SITS, as opposed to what it looks like. Split out of buildItem

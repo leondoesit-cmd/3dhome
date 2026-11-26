@@ -11,6 +11,7 @@ import { proPlanParts } from "./drawing_sheet/pro_plan.js";
 import {drawingSVG,drawingDXF,drawingBounds} from "./drawing_export.js";
 import { S } from "./state.js";
 import { contentBounds } from "./geometry.js";
+import { effectivePhaseView } from "./phase_view.js";
 import { wrapPlanSVG } from "./sheet_print.js";
 
 function esc(value) { return String(value == null ? "" : value).replace(/[&<>\"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
@@ -67,7 +68,8 @@ export function toConstructionSVG(opts) {
   const std = o.standard === undefined ? currentDraftingStandard()
     : typeof o.standard === "string" ? draftingStandard(o.standard) : o.standard;
   if (std) o.standard = std; else delete o.standard;
-  const snap = sheetSnapshot();
+  const phase = effectivePhaseView(o.phase, S.walls);
+  const snap = sheetSnapshot({ phase });
   const lang = getLang();
   if (snap.area && snap.area.m2 != null)
     snap.area.text = t("sheet_living_area", { floor: snap.floorName || t("floor_ground_name"), area: std ? formatArea(std, snap.area.m2, lang) : fmtAreaM2(snap.area.m2, { digits: 0 }) });
@@ -84,13 +86,13 @@ export function toConstructionSVG(opts) {
     if (next === k) break;
     k = next;
   }
-  if (!bounds) return wrapPlanSVG("", contentBounds(), o);
+  if (!bounds && phase === "all") return wrapPlanSVG("", contentBounds(), o);
   const fmt = std ? undefined : (cm) => fmtLen(cm, { domain: "plan", suffix: false });
   // to a standard: the working drawing, and the hatch kinds it drew for the legend
-  const parts = std ? proPlanParts(snap, { cmPerMm: k, bounds, t, standard: std, lang, furniture: !!o.furniture }) : null;
-  const inner = parts ? parts.svg : constructionSheetSVG(snap, { cmPerMm: k, bounds, fmt, t, lang });
+  const parts = std && bounds ? proPlanParts(snap, { cmPerMm: k, bounds, t, standard: std, lang, phase, furniture: !!o.furniture }) : null;
+  const inner = parts ? parts.svg : bounds ? constructionSheetSVG(snap, { cmPerMm: k, bounds, fmt, t, lang }) : "";
   const unit = std ? draftText("drafting_unit_" + std.units.replace("-", "_")) : t("guide_unit_" + displayUnit("plan"));
-  return wrapPlanSVG(inner, bounds, Object.assign({
+  const meta = Object.assign({
     name: (S.workspace && S.workspace.name ? S.workspace.name + " — " : "") + t("sheet_floor_plan"),
     sheet: std ? std.sheetNumber : "A-101",
     note: t("sheet_note", { unit }),
@@ -98,16 +100,22 @@ export function toConstructionSVG(opts) {
     rtl: !!(std.rtlTitle && lang === "he"),
     labels: sheetFrameLabels(),
     info: sheetInfo(snap),
-    kinds: parts.kinds,
+    kinds: parts?.kinds,
     northDeg: Number(S.northAngle) || 0,
-  } : {}, o));
+  } : {}, o);
+  if (phase !== "all") {
+    const suffix = " — " + draftText("sheet_phase_" + phase);
+    if (std) meta.info = { ...meta.info, title: (meta.info?.title || sheetInfo(snap).title) + suffix };
+    else meta.name += suffix;
+  }
+  return wrapPlanSVG(inner, bounds || contentBounds(), meta);
 }
 
 /* The title block's captions and legend words, in the UI language. */
 export function sheetFrameLabels() {
   const L = {};
   ["scale", "date", "sheet", "project", "address", "client", "designer", "title", "rev", "rev_desc", "approval"].forEach((k) => { L[k] = draftText("sheet_tb_" + k); });
-  ["concrete", "masonry", "partition", "insulation", "membrane", "finish", "door_tag", "window_tag", "opening", "level", "dim"].forEach((k) => { L["legend_" + k] = draftText("legend_" + k); });
+  ["concrete", "masonry", "partition", "insulation", "membrane", "finish", "wall_existing", "wall_demolition", "wall_new", "door_tag", "window_tag", "opening", "level", "dim"].forEach((k) => { L["legend_" + k] = draftText("legend_" + k); });
   L.legend = draftText("sheet_legend");
   return L;
 }

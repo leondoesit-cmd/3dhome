@@ -2,7 +2,10 @@
 // (Ctrl+K), the phone/fold tool search and the More sheet's "Find a tool".
 import test from "node:test";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import { matchTools, proTools, PRO_CATALOG, groupOnRibbon, ribbonTabForPreset, ribbonTabForWorkSet } from "../js/pro_catalog.js";
+import { moduleSource } from "./helpers/module_source.mjs";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
 
 const names = (q, eds) => matchTools(q, eds).map((t) => t.editor + ":" + t.label);
 
@@ -123,21 +126,59 @@ test("a layer preset selects its planner tab, only from Build / Interior / MEP",
   assert.match(read("pro_ribbon.js"), /window\.addEventListener\("layers:preset", function \(e\) \{[\s\S]*?ribbonTabForPreset\(e\.detail && e\.detail\.id, cur && cur\[0\]\)/);
 });
 
-test("the work set that follows the tool selects its planner tab, only among the work tabs", async () => {
-  assert.equal(ribbonTabForWorkSet("furniture", "Build"), "Interior", "Furniture work set leaves Build for Interior");
+test("automatic work-set changes stay among work tabs and explicit changes can leave any tab", () => {
+  assert.equal(ribbonTabForWorkSet("furniture", "Build"), "Interior");
   assert.equal(ribbonTabForWorkSet("structure", "Interior"), "Build");
   assert.equal(ribbonTabForWorkSet("mep", "Build"), "MEP");
   assert.equal(ribbonTabForWorkSet("annotations", "Interior"), "Annotate");
   assert.equal(ribbonTabForWorkSet("structure", "Annotate"), "Build");
   assert.equal(ribbonTabForWorkSet("furniture", "Interior"), null, "already there");
-  for (const tab of ["Output", "Analyze", "Constrain", "View & render", "Site & scan", undefined])
+  for (const tab of ["Output", "Analyze", "Constrain", "View & render", "Site & scan", undefined]) {
     assert.equal(ribbonTabForWorkSet("structure", tab), null, "never pulled out of " + tab);
+    assert.equal(ribbonTabForWorkSet("structure", tab, true), "Build");
+  }
   assert.equal(ribbonTabForWorkSet("all", "Build"), null, "All layers selects nothing");
+  assert.equal(ribbonTabForWorkSet("underlay", "Output", true), null);
+  assert.equal(ribbonTabForWorkSet("furniture", "Interior", true), null);
   assert.equal(ribbonTabForWorkSet("toString", "Build"), null);
   const planTabs = PRO_CATALOG.plan.tabs.map((t) => t[0]);
   for (const t of ["Build", "Interior", "MEP", "Annotate"]) assert.ok(planTabs.includes(t), t);
-  const { readFileSync } = await import("node:fs");
-  const src = readFileSync(new URL("../js/pro_ribbon.js", import.meta.url), "utf8");
-  assert.match(src, /window\.addEventListener\("layers:changed", followWorkSet\)/);
-  assert.match(src, /S\.workSet === seenWorkSet && !\(e && e\.detail && e\.detail\.resync\)\)\) return;[\s\S]*?ribbonTabForWorkSet\(S\.workSet, cur && cur\[0\]\)/);
+});
+
+test("an explicit click on the current work set moves the ribbon without saving or flashing", () => {
+  const ui = moduleSource("js/ui_layers.js"), ribbon = moduleSource("js/pro_ribbon.js");
+  assert.match(ribbon, /window\.addEventListener\("layers:changed", followWorkSet\)/);
+
+  const S = { workSet: "furniture" };
+  const tabs = PRO_CATALOG.plan.tabs;
+  let current = tabs.findIndex(([tab]) => tab === "View & render");
+  assert.notEqual(current, -1);
+  const effects = [];
+  const window = new EventTarget();
+  const ctx = {
+    S, tabs, window, CustomEvent, ribbonTabForWorkSet, seenWorkSet: S.workSet,
+    ribbon: { querySelector: () => ({ dataset: { proTab: current } }) },
+    renderGroups: i => { current = i; },
+    setWorkLayer: id => { S.workSet = id; effects.push("set"); },
+    saveLayers: () => effects.push("save"),
+    dropHiddenSelection() {}, render2D() {},
+    flash: () => effects.push("flash"),
+    t: key => key, labelOf: id => id,
+  };
+  runInNewContext(["commit", "setWorkSet"].map(name => sourceFunctionText(ui, name)).join("\n"), ctx);
+  runInNewContext(sourceFunctionText(ribbon, "followWorkSet"), ctx);
+  window.addEventListener("layers:changed", ctx.followWorkSet);
+
+  ctx.setWorkSet("furniture", false);
+  assert.equal(tabs[current][0], "View & render");
+  ctx.setWorkSet("furniture", true);
+  assert.equal(tabs[current][0], "Interior");
+  assert.deepEqual(effects, []);
+
+  current = tabs.findIndex(([tab]) => tab === "View & render");
+  ctx.setWorkSet("annotations", false);
+  assert.equal(tabs[current][0], "View & render");
+  ctx.setWorkSet("mep", true);
+  assert.equal(tabs[current][0], "MEP");
+  assert.deepEqual(effects, ["set", "save", "set", "save", "flash"]);
 });

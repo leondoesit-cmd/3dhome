@@ -147,7 +147,9 @@ test("orbitTo and the viewport swap still draw for every other caller", () => {
 
 function drawingHarness() {
   const state = { model: 1, lang: "en", writes: 0, fits: 0, picks: 0, reasons: 0, sources: 0 };
-  const controls = { standard: { value: "auto" }, paper: { value: "auto" }, scale: { value: "auto" } };
+  const phaseField = { hidden: true };
+  const controls = { standard: { value: "auto" }, paper: { value: "auto" }, scale: { value: "auto" },
+    phase: { value: "all", closest: () => phaseField } };
   function makePane() {
     const page = {};
     let html = "";
@@ -170,6 +172,7 @@ function drawingHarness() {
     control: (name) => ctx.V.pane.querySelector(`[data-sheet="${name}"]`),
     draftingStandard: (id) => (id === "il" || id === "us" ? { id } : null),
     resolve: (id) => ({ id: id === "auto" ? "il" : id }),
+    drawingPhaseChoice: () => ({ phase: "all", visible: false }),
     sheetFor: (o) => `<svg>${o.standard.id}|${o.paper}|${o.scale}|${o.furniture}|${state.model}|${state.lang}</svg>`,
     sheetPageMm: () => ({ w: 420, h: 297 }),
     markPicked: () => state.picks++, explainLayout: () => state.reasons++, fillSources: () => state.sources++,

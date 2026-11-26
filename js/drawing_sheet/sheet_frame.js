@@ -14,7 +14,7 @@
    ISO 5457 grid references: zones about 50 mm, numbers along the top and
    bottom, letters down the sides. ISO 7200 fields. Unverified against the
    standards' own text, like the rest of js/drafting_standards.js. */
-import { hatchFor } from "./hatches.js";
+import { DEMOLITION_DASH_MM, HATCH_KINDS, hatchFor } from "./hatches.js";
 import { PENS, PEN_INK, PEN_FACE, textWidthMm } from "./pens.js";
 
 const f2 = (n) => Math.round(n * 100) / 100;
@@ -60,6 +60,10 @@ function borderSVG(P) {
 /* A legend swatch drawn in paper mm (the plan's hatch patterns are in model
    units and would come out k times too coarse here). */
 function swatch(kind, std, x, y, w, h) {
+  if (kind.startsWith("wall_")) {
+    const dash = kind === "wall_demolition" ? ` stroke-dasharray="${DEMOLITION_DASH_MM.join(" ")}"` : "";
+    return `<rect x="${f2(x)}" y="${f2(y)}" width="${w}" height="${h}" fill="none" stroke-width="${PENS.cutInner}"${dash}/>`;
+  }
   const fill = hatchFor(kind, std), out = [];
   const box = `<rect x="${f2(x)}" y="${f2(y)}" width="${w}" height="${h}" fill="${fill === "solid" ? PEN_INK : fill === "grey" ? "#c8c8c8" : "#fff"}" stroke-width="${PENS.medium}"/>`;
   const diag = (flip) => {
@@ -84,7 +88,7 @@ function swatch(kind, std, x, y, w, h) {
 /* Legend rows: the wall kinds drawn, then the symbols the sheet uses. */
 export function legendRows(kinds, std, L) {
   const rows = [];
-  ["concrete", "masonry", "partition", "insulation", "membrane", "finish"].forEach((k) => {
+  ["wall_existing", "wall_demolition", "wall_new", ...HATCH_KINDS].forEach((k) => {
     if (kinds && kinds.has(k)) rows.push({ kind: k, label: L["legend_" + k] || k });
   });
   if (std.openings === "tags") rows.push({ sym: "door-tag", label: L.legend_door_tag }, { sym: "window-tag", label: L.legend_window_tag });
@@ -94,11 +98,16 @@ export function legendRows(kinds, std, L) {
   return rows;
 }
 
-function legendSVG(x, y, w, h, P) {
+function legendSVG(x, y, w, h, P, rowH = 5.2) {
   // a Hebrew sheet reads from the right: columns, swatches and words mirrored
   const rtl = !!P.rtl;
   const rows = legendRows(P.kinds, P.std, P.L), out = [txt(rtl ? x + w : x, y + 3.2, P.L.legend || "LEGEND", 2.5, { bold: true, rtl })];
-  const rowH = 5.2, perCol = Math.max(1, Math.floor((h - 6) / rowH)), colW = Math.max(40, Math.min(62, w / Math.ceil(rows.length / perCol)));
+  // rows that would need more columns than fit: tighten the rows (down to the
+  // 3.6 mm swatch plus a hair) rather than silently dropping a legend entry
+  const fitCols = Math.max(1, Math.floor((w + 0.5) / 40));
+  if (Math.ceil(rows.length / Math.max(1, Math.floor((h - 6) / rowH))) > fitCols)
+    rowH = Math.max(3.8, (h - 6) / Math.ceil(rows.length / fitCols));
+  const perCol = Math.max(1, Math.floor((h - 6) / rowH)), colW = Math.max(40, Math.min(62, w / Math.ceil(rows.length / perCol)));
   rows.forEach((r, i) => {
     const col = Math.floor(i / perCol), cy = y + 6 + (i % perCol) * rowH;
     if ((col + 1) * colW > w + 0.5) return;
@@ -253,10 +262,14 @@ export function sheetFrameSVG(P) {
     }
     const north = 14, barW = Math.min(90, Math.max(46, free * 0.35));
     const legendW = free - barW - north - 6;
-    if (legendW > 30) out.push(legendSVG(m + 2, by + 2, legendW, bh - 4, P));
-    const bx = m + Math.max(legendW, 0) + 4;
-    out.push(scaleBarSVG(bx, by + bh / 2, P.denom, P).svg);
-    out.push(northSVG(m + free - north / 2 - 2, by + bh / 2, 5.5, P.northDeg));
+    // Compact paper has room for the renovation legend above the scale and north arrow.
+    const stacked = P.kinds?.has("wall_demolition") && legendW < 80;
+    if (stacked) out.push(legendSVG(m + 2, by + 2, free - 4, bh - 16, P, 4.4));
+    else if (legendW > 30) out.push(legendSVG(m + 2, by + 2, legendW, bh - 4, P));
+    const bx = m + (stacked ? 0 : Math.max(legendW, 0)) + 4;
+    const cy = by + (stacked ? bh - 8 : bh / 2);
+    out.push(scaleBarSVG(bx, cy, P.denom, P).svg);
+    out.push(northSVG(m + free - north / 2 - 2, cy, 5.5, P.northDeg));
   }
   return `<g class="sheet-frame" font-family="${PEN_FACE}" fill="${PEN_INK}" stroke="${PEN_INK}">${out.join("").replace(/<text /g, '<text stroke="none" ')}</g>`;
 }

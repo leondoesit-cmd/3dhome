@@ -24,7 +24,8 @@ const solidAnalyses = new WeakMap();
 function withoutImages(key, value) {
   return typeof value === 'string' && value.startsWith('data:') ? undefined : value;
 }
-function projectSolidIndex(state) {
+function projectSolidIndex(state, wallPool) {
+  if (wallPool) return solidIndex(state, wallPool);
   if (!Array.isArray(state.nodes)) return solidIndex(state);
   const signature=JSON.stringify([state.nodes,state.walls,state.wallTypes || []], withoutImages);
   const saved=solidAnalyses.get(state);
@@ -35,10 +36,10 @@ function projectSolidIndex(state) {
 }
 
 // Sorted x bounds plus prefix maxima let a room skip distant wall solids.
-function solidIndex(state) {
+function solidIndex(state, walls = state.walls) {
   const catalog = JSON.parse(JSON.stringify({wallTypes:state.wallTypes || [],walls:[]}, withoutImages));
   const invalid = [], solids = [];
-  for (const original of state.walls) {
+  for (const original of walls) {
     const wall = JSON.parse(JSON.stringify(original, withoutImages));
     const geom = wallCurveGeom(wall,state.nodes);
     if (!geom) { invalid.push(String(original.id)); continue; }
@@ -60,8 +61,8 @@ function solidIndex(state) {
   return {invalid,solids,maxima};
 }
 
-function clearArea(state, room, getIndex) {
-  const measurement = roomMeasurements(state, room);
+function clearArea(state, room, getIndex, wallPool) {
+  const measurement = roomMeasurements(state, room, wallPool);
   const bounds = measurement?.interiorBounds;
   if (!bounds) return {area:null, reason:'geometry'};
   if ((state.slabOpenings || []).some((opening) => voidHitsRoom(opening, bounds))) return {area:null, reason:'voids'};
@@ -82,14 +83,14 @@ function clearArea(state, room, getIndex) {
   return {area:measurement.interior.width*measurement.interior.depth/10000,reason:null,bounds};
 }
 
-export function roomClearArea(state, room) {
-  return clearArea(state, room, () => projectSolidIndex(state));
+export function roomClearArea(state, room, wallPool) {
+  return clearArea(state, room, () => projectSolidIndex(state, wallPool), wallPool);
 }
 
-export function roomAreaPass(state) {
+export function roomAreaPass(state, wallPool) {
   let index;
-  const getIndex=()=>index ||= projectSolidIndex(state);
-  return room => clearArea(state, room, getIndex);
+  const getIndex=()=>index ||= projectSolidIndex(state, wallPool);
+  return room => clearArea(state, room, getIndex, wallPool);
 }
 
 export function floorClearAreas(state, rooms) {

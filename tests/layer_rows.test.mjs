@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleSource } from "./helpers/module_source.mjs";
+import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
 
 // Model the DOM operations used by the panel. Removing/reinserting a focused
 // subtree drops focus, just as insertBefore does in browsers without moveBefore.
@@ -72,9 +72,9 @@ test("custom layer rows retain focus, order and current-object handlers through 
     t: key => lang + "-" + key, userLayerById: id => layers.find(L => L.id === id),
     userLayers: () => layers, userLayerCounts: () => new Map([["a", 3]]),
     layerTagKind: (work, set, vis) => vis, userChanged() {} });
-  const src = readFileSync(new URL("../js/ui_layers.js", import.meta.url), "utf8");
+  const src = moduleSource("js/ui_layers.js");
   for (const name of ["renderUserRows", "setLayerText", "userRowButton", "makeUserRow", "updateUserRow"])
-    vm.runInContext(sourceFunctionText(src, name), ctx);
+    vm.runInContext(withSetters(sourceFunctionText(src, name)), ctx);
   ctx.renderUserRows();
   const head = box.firstElementChild, row = ctx.rows["ul:b"].row;
   const eye = row.querySelector(".lchip-eye"), lock = row.querySelector(".lchip-lock");

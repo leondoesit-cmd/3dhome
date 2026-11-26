@@ -387,11 +387,14 @@ var CEILING_TYPES = {
        something outside it has moved. Dropping it forces one full model paint,
        which is exactly the repair. */
 var proxyNodes = null;
-/* Lift the current drag onto the HUD. Called once, immediately after S.action
-   is set on pointerdown, for the three gestures the proxy understands. */
-function armDragProxy() {
+var itemProxyArmed = false;
+/* Lift the drag onto the HUD. For pieces, wait until the first movement
+   commits history so a click never releases a rider. */
+function armDragProxy(itemMoving = false) {
   proxyNodes = null;
   if (S.action === "item" && S.sel) {
+    if (!itemMoving || itemProxyArmed) return;
+    itemProxyArmed = true;
     /* Everything standing on the selection, at any depth: carryChildren moves
        exactly this set on every frame of the drag. */
     var base = S.sel.refs || (S.sel.ref ? [S.sel.ref] : []);
@@ -417,11 +420,16 @@ function armDragProxy() {
 // Put the model image back and stop auditing. A no-op when no proxy is up, so
 // it is safe to call unconditionally at every way a gesture can end.
 function dropDragProxy() {
+  var itemMoved = itemProxyArmed;
   proxyNodes = null;
+  itemProxyArmed = false;
+  interactionLocals.releasedRiders.clear();
   clearDragProxy();
+  return itemMoved;
 }
 
 const interactionLocals = {
+  releasedRiders: new Set(),
   nudgeT: undefined, modelerKeyboardOwnsInput: undefined, pointers: undefined,
   touchHostPlacement: undefined, eraseSeen: undefined, erasePushed: undefined,
   planPrecisionPoint: undefined, placeOpeningAt: undefined, tryTwoTap: undefined,

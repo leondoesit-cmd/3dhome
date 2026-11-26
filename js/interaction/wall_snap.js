@@ -1,11 +1,12 @@
 /* The planner's wall snapping, joins and connection picking, split out of
    js/interaction.js. It shares the editor's state through live imports from
    ../interaction.js. */
-import { armAngles, openingAtWallPosition, usedNodes, wallById, wallGeom, wallPointAt, wallProject } from "../geometry.js";
+import { armAngles, hiddenSets, openingAtWallPosition, usedNodes, wallById, wallGeom, wallPointAt, wallProject } from "../geometry.js";
 import { nearRecs, tolCm } from "../interaction/hit_test.js";
 import { angDelta } from "../interaction/room_tools.js";
 import { inputScale } from "../planner_input.js";
 import { S, SNAP_GRID, clamp, fin } from "../state.js";
+import { itemUserVis } from "../user_layers.js";
 import { applyDrawDirLock, drawFaceBack, extendToHit } from "../wall_draw.js";
 import {
   FOLD_TOL, INC_TOL, PICK_SLOP, SNAP_BONUS, SNAP_GATE, WALL_TOL,
@@ -83,6 +84,41 @@ function overrideKind() {
   return S.snapOnly || null;
 }
 
+/* A renovation view (js/phase_view.js) hides walls: snapPoint drops them at
+   the source, so no snap kind (corner, midpoint, intersection, perpendicular,
+   face) can aim at, or split, a wall the user cannot see. A corner stays while
+   any visible wall still uses it. The common case (view "all") pays nothing. */
+function phaseShownRecs(nearWalls, wideWalls, nearNodes, snapHidden) {
+  var out = { nearWalls: nearWalls, wideWalls: wideWalls, nearNodes: nearNodes };
+  if (!S.phaseView || S.phaseView === "all") return out;
+  var hid = snapHidden().walls;
+  if (!Object.keys(hid).length) return out;
+  var shownWall = function (rec) { return !hid[rec.ref ? rec.ref.id : rec.id]; };
+  out.nearWalls = nearWalls.filter(shownWall);
+  out.wideWalls = wideWalls.filter(shownWall);
+  out.nearNodes = nearNodes.filter(function (rec) {
+    return S.walls.some(function (w) { return (w.a === rec.id || w.b === rec.id) && !hid[w.id]; });
+  });
+  return out;
+}
+
+/* Offer the four rotated footprint corners and centre. Edge midpoints would
+   crowd the plan with snap targets for large pieces. */
+function offerItemCornerSnaps(nearItems, hiddenItems, offer) {
+  nearItems.forEach(function (rec) {
+    var it = rec.ref;
+    if (!it || it.locked || hiddenItems[it.id] || itemUserVis(it) !== "show") return;
+    var a = ((it.rot || 0) * Math.PI) / 180,
+      ca = Math.cos(a), sa = Math.sin(a),
+      hw = (it.w || 0) / 2, hd = (it.d || 0) / 2;
+    offer("itemCorner", it.x, it.z, {});
+    [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (q) {
+      var lx = q[0] * hw, lz = q[1] * hd;
+      offer("itemCorner", it.x + lx * ca - lz * sa, it.z + lx * sa + lz * ca, {});
+    });
+  });
+}
+
 /* Exported for tests/snap_broad_phase.test.mjs, which pins the claim the whole
    broad phase rests on: widen every query to the entire model and the winner
    must not move. Nothing in the app imports it — the resolver is used by this
@@ -147,6 +183,12 @@ export function snapPoint(px, pz, fromIdx) {
     nearItems = nearRecs(px, pz, thr, "item"),
     nearMarks = nearRecs(px, pz, thr, "marker"),
     nearOpens = nearRecs(px, pz, thr, "opening");
+  var hidden;
+  function snapHidden() {
+    return hidden || (hidden = hiddenSets());
+  }
+  var shown = phaseShownRecs(nearWalls, wideWalls, nearNodes, snapHidden);
+  nearWalls = shown.nearWalls; wideWalls = shown.wideWalls; nearNodes = shown.nearNodes;
 
   // 1. existing corners
   nearNodes.forEach(function (rec) {
@@ -203,11 +245,18 @@ export function snapPoint(px, pz, fromIdx) {
      86. The cursor is still measured against the jamb itself: that is the line
      being aimed at, and at any real zoom the offset centreline is further away
      than the snap tolerance. */
+  function snapWallHidden(id) {
+    return snapHidden().walls[id];
+  }
+  function openingSnapHost(o) {
+    if (snapWallHidden(o.wall)) return null;
+    var w = wallById(o.wall);
+    return w && !origins.includes(w.a) && !origins.includes(w.b) ? w : null;
+  }
   var faceBack = drawFaceBack();
   nearOpens.forEach(function (rec) {
-    var o = rec.ref;
-    var w = wallById(o.wall);
-    if (!w || origins.indexOf(w.a) !== -1 || origins.indexOf(w.b) !== -1) return;
+    var o = rec.ref, w = openingSnapHost(o);
+    if (!w) return;
     var g = wallGeom(w), half = Math.max(0, o.width || 0) / 2;
     [[o.s - half, -1], [o.s + half, 1]].forEach(function (jamb) {
       var s = jamb[0];
@@ -220,23 +269,8 @@ export function snapPoint(px, pz, fromIdx) {
     });
   });
 
-  /* 4. furniture footprints. The wall tool ignored items entirely, so drawing
-     a partition flush to an existing cabinet run was done by eye even though
-     dragging the cabinet itself has snapped to walls for ages. The four
-     rotated corners and the centre are offered; edge midpoints are not, or a
-     large sofa carpets the plan in snap targets. */
-  nearItems.forEach(function (rec) {
-    var it = rec.ref;
-    if (!it || it.locked) return;
-    var a = ((it.rot || 0) * Math.PI) / 180,
-      ca = Math.cos(a), sa = Math.sin(a),
-      hw = (it.w || 0) / 2, hd = (it.d || 0) / 2;
-    offer("itemCorner", it.x, it.z, {});
-    [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (q) {
-      var lx = q[0] * hw, lz = q[1] * hd;
-      offer("itemCorner", it.x + lx * ca - lz * sa, it.z + lx * sa + lz * ca, {});
-    });
-  });
+  // 4. furniture footprints
+  if (nearItems.length) offerItemCornerSnaps(nearItems, snapHidden().items, offer);
 
   // 5. real or nearby virtual intersections. A real crossing carries every
   // wall it lies on so committing the point splits and welds all of them.
@@ -286,7 +320,7 @@ export function snapPoint(px, pz, fromIdx) {
   nearWalls.forEach(function (rec) {
     var w = rec.ref;
     // a wall we are drawing FROM is not a valid landing target
-    if (origins.indexOf(w.a) !== -1 || origins.indexOf(w.b) !== -1) return;
+    if (origins.indexOf(w.a) !== -1 || origins.indexOf(w.b) !== -1 || snapWallHidden(w.id)) return;
     var g = wallGeom(w);
     if (!fin(g.L) || g.L <= 0) return;
     var projected = wallProject(w, px, pz), s = projected && projected.s;
@@ -518,8 +552,8 @@ export function snapPoint(px, pz, fromIdx) {
       }
       var faceBack = drawFaceBack();
       (S.openings || []).forEach(function (o) {
-        var w = wallById(o.wall);
-        if (!w || origins.indexOf(w.a) !== -1 || origins.indexOf(w.b) !== -1) return;
+        var w = openingSnapHost(o);
+        if (!w) return;
         var g = wallGeom(w), half = Math.max(0, o.width || 0) / 2;
         [[o.s - half, -1], [o.s + half, 1]].forEach(function (jamb) {
           var s = jamb[0];

@@ -4,9 +4,9 @@
 
    Scope, deliberately: a user layer holds PIECES (S.items), never walls or
    services. A piece carries the id of at most one user layer in `ulayer`; it
-   still belongs to the Furniture work-set layer, so every rule there applies
+   still belongs to the Interior work-set layer, so every rule there applies
    first and a user layer can only take more away (hide, fade, lock), never
-   give back what the Furniture layer withholds.
+   give back what the Interior layer withholds.
 
    The list lives on the project (S.workspace.userLayers), not on a floor, so
    the same groups exist on every storey; a piece's `ulayer` travels with the
@@ -14,15 +14,14 @@
    layer that no longer exists simply belongs to none.
 
      vis "show"  — as usual;
-         "ghost" — drawn faint, not pickable (the Furniture layer's own rule);
+         "ghost" — drawn faint, not pickable (the Interior layer's own rule);
          "hide"  — not drawn, not pickable, not snapped to.
      locked      — selectable, never dragged or deleted.
 
-   IMPORT RULE: state.js only. geometry.js (hiddenSets), layers.js (canDrag),
-   plan2d.js and view3d.js all read it. */
+   geometry.js (hiddenSets), layers.js (canDrag), plan2d.js and view3d.js all
+   read this policy, so its imports stay limited to state and item categories. */
 import { S } from "./state.js";
-
-var VIS = { show: 1, ghost: 1, hide: 1 };
+import { ITEM_CATEGORIES, categoryKey, itemCategoryLocked, itemCategoryVis } from "./item_categories.js";
 
 export function userLayers() {
   var ws = S.workspace;
@@ -45,22 +44,29 @@ export function userLayerOf(it) {
   return it && it.ulayer ? userLayerById(it.ulayer) : null;
 }
 export function itemUserVis(it) {
-  var L = userLayerOf(it);
-  return L && VIS[L.vis] === 1 ? L.vis : "show";
+  if (!it) return "show";
+  const userVis = userLayerOf(it)?.vis, categoryVis = itemCategoryVis(it);
+  if (userVis === "hide" || categoryVis === "hide") return "hide";
+  if (userVis === "ghost" || categoryVis === "ghost") return "ghost";
+  return "show";
 }
-export function itemUserLocked(it) {
+export function itemOwnUserLocked(it) {
   var L = userLayerOf(it);
   return !!(L && L.locked);
 }
-// A piece that may not be picked because its user layer is faded or hidden.
+
+export function itemUserLocked(it) {
+  return !!it && (itemOwnUserLocked(it) || itemCategoryLocked(it));
+}
+
+// A piece that may not be picked because its user layer or category is faded or hidden.
 export function itemUserUnpickable(it) {
   return itemUserVis(it) !== "show";
 }
-/* The object half of every "is this pinned?" test: its own pin, or the
-   padlock of the user layer it is on. js/layers.js and js/interaction.js both
-   ask this instead of reading `.locked` directly. */
+/* Selection refs also include walls, openings, markers and nodes. Category
+   locks only apply to placed items, including items without a catalog type. */
 export function refLocked(r) {
-  return !!(r && (r.locked || itemUserLocked(r)));
+  return !!(r && (r.locked || itemOwnUserLocked(r) || (itemCategoryLocked(r) && S.items?.includes(r))));
 }
 
 export function itemsOnUserLayer(id) {
@@ -107,7 +113,18 @@ export function renameUserLayer(id, name) {
   return true;
 }
 
-// Remove the layer; its pieces on this floor go back to belonging to none.
+// History shares inactive scenes by identity. Copy only the branches we edit.
+function withoutUserLayer(items, id) {
+  if (!Array.isArray(items) || !items.some(it => it?.ulayer === id)) return items;
+  return items.map(it => {
+    if (it?.ulayer !== id) return it;
+    const copy = { ...it };
+    assignUserLayer([copy], null);
+    return copy;
+  });
+}
+
+// Remove the layer from the live storey and every stored storey.
 export function removeUserLayer(id) {
   var ls = list(),
     i = ls.findIndex(function (l) {
@@ -115,10 +132,33 @@ export function removeUserLayer(id) {
     });
   if (i < 0) return false;
   ls.splice(i, 1);
-  (S.items || []).forEach(function (it) {
-    if (it && it.ulayer === id) delete it.ulayer;
-  });
+  assignUserLayer((S.items || []).filter(it => it?.ulayer === id), null);
+  const ws = S.workspace;
+  for (const floor of ws.floors || []) {
+    const scene = floor?.scene;
+    if (!scene || floor.id === ws.activeFloor) continue;
+    const items = withoutUserLayer(scene.items, id);
+    const instances = withoutUserLayer(scene.spatial?.instances, id);
+    if (items !== scene.items || instances !== scene.spatial?.instances) {
+      floor.scene = { ...scene };
+      if (items !== scene.items) floor.scene.items = items;
+      if (instances !== scene.spatial?.instances) floor.scene.spatial = { ...scene.spatial, instances };
+    }
+  }
   return true;
+}
+
+// Pass the known layers to treat unresolved ids from older saves as unassigned.
+export function layerChoiceOf(items, layers) {
+  const known = layers && new Set(layers.map(layer => layer.id));
+  let id;
+  for (const item of items || []) {
+    if (!item) continue;
+    const current = item.ulayer && (!known || known.has(item.ulayer)) ? item.ulayer : null;
+    if (id !== undefined && current !== id) return { kind: "mixed", id: null };
+    id = current;
+  }
+  return id ? { kind: "one", id } : { kind: "none", id: null };
 }
 
 // Put pieces on a layer (null takes them off every layer).
@@ -133,26 +173,29 @@ export function assignUserLayer(items, id) {
   return n;
 }
 
-/* Add the pieces a hidden user layer takes out of the views to a hiddenSets()
+/* Add pieces on hidden user layers or categories to a hiddenSets()
    item table (js/geometry.js), so the plan, the 3D build, picking and snapping
    all drop them through the path they already share for hidden rooms. */
 export function hideUserLayerItems(into) {
   var off = null;
   userLayers().forEach(function (l) {
-    if (l && l.vis === "hide") (off = off || {})[l.id] = 1;
+    if (l && l.vis === "hide") (off = off || new Set()).add(l.id);
   });
-  if (!off) return into;
+  const sub = S.layers?.furniture?.sub;
+  const hasHiddenCategory = sub && ITEM_CATEGORIES.some(id => sub[id]?.vis === "hide");
+  if (!off && !hasHiddenCategory) return into;
   (S.items || []).forEach(function (it) {
-    if (it && it.ulayer && off[it.ulayer]) into[it.id] = 1;
+    if (it && ((it.ulayer && off?.has(it.ulayer)) || (hasHiddenCategory && itemCategoryVis(it) === "hide"))) into[it.id] = 1;
   });
   return into;
 }
 
 // What a cache keyed on visibility has to include (plan2d's room layer).
 export function userLayerKey() {
-  return userLayers()
+  const userKey = userLayers()
     .map(function (l) {
       return l.id + ":" + l.vis;
     })
     .join(",");
+  return userKey + "|" + categoryKey();
 }

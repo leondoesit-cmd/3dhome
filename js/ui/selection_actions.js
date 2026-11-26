@@ -17,15 +17,16 @@ import { saveLayers } from "../layers.js";
 import { fitView, render2D } from "../plan2d.js";
 import { cutStairVoidAbove } from "../stair_floors.js";
 import { stairText } from "../stair_strings.js";
-import { findSupport, rotateWith } from "../stack.js";
+import { findSupport, releaseLockedRiders, rotateWith } from "../stack.js";
 import { S, touchItem3D, uid } from "../state.js";
 import { renderPanel as refreshMEPPanel } from "../ui_mep.js";
 import { addParam, runRoomConAction } from "../ui_params.js";
 import { fillProps } from "../ui_props.js";
+import { openLayerChooser } from "../ui_props/item_layer.js";
 import { refreshTree, updateCost, withoutRoomPrompts } from "../ui_tree.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { UI_COMMAND_HISTORY, applyRoomFloor, flash, openModal, select, setLockStruct, turnItem } from "../ui.js";
-import { itemUserUnpickable } from "../user_layers.js";
+import { itemUserUnpickable, refLocked } from "../user_layers.js";
 import { uiLocals } from "./ui_locals.js";
 
 export const RUN_SELECTION_ACTIONS = new Set([
@@ -33,7 +34,7 @@ export const RUN_SELECTION_ACTIONS = new Set([
   "pvAdd", "rcArea", "rcMinDim", "rcRect", "alLeft", "alRight", "alCenterX", "alTop", "alBottom",
   "alCenterZ", "alDistX", "alDistZ", "alSameRot", "groupItems", "ungroupItems", "selectLayoutSet", "autoGenerate",
   "autoArrange", "addroom", "addcorr", "makeSeamless", "matchFloor", "rotL", "rotR", "rotSel90",
-  "faceAuto", "roomRotL", "roomRotR", "lockItem", "lockRoom", "lockRoomItems", "itemOnWall",
+  "faceAuto", "roomRotL", "roomRotR", "lockItem", "lockRoom", "lockRoomItems", "itemOnWall", "assignToLayer",
 ]);
 
 function selectableLayoutMembers() {
@@ -355,13 +356,13 @@ async function runSelectionAction(act, ev) {
         });
       }
     }
-  } else if (act === "rotL" && S.sel && S.sel.kind === "item") {
+  } else if (act === "rotL" && S.sel && S.sel.kind === "item" && !refLocked(S.sel.ref)) {
     pushHistory();
     turnItem(S.sel.ref, (((S.sel.ref.rot - rotStep()) % 360) + 360) % 360);
     S.dirty3D = true;
     fillProps();
     render2D();
-  } else if (act === "rotR" && S.sel && S.sel.kind === "item") {
+  } else if (act === "rotR" && S.sel && S.sel.kind === "item" && !refLocked(S.sel.ref)) {
     pushHistory();
     turnItem(S.sel.ref, (((S.sel.ref.rot + rotStep()) % 360) + 360) % 360);
     S.dirty3D = true;
@@ -377,7 +378,7 @@ async function runSelectionAction(act, ev) {
        would move them, and moving is what the drag is for. */
     var rotPicks = !S.sel ? [] : S.sel.kind === "item" ? [S.sel.ref]
       : S.sel.kind === "items" ? S.sel.refs.slice() : [];
-    rotPicks = rotPicks.filter(function (it) { return it && !it.locked; });
+    rotPicks = rotPicks.filter(function (it) { return it && !refLocked(it); });
     if (!rotPicks.length) return;
     pushHistory();
     rotPicks.forEach(function (it) {
@@ -386,16 +387,16 @@ async function runSelectionAction(act, ev) {
     S.dirty3D = true;
     fillProps();
     render2D();
-  } else if (act === "faceAuto" && S.sel && S.sel.kind === "item") {
-    /* Back to the automatic angle: forget that this piece was turned by hand
-       and re-read its surroundings where it stands. */
+  } else if (act === "faceAuto" && S.sel && S.sel.kind === "item" && !refLocked(S.sel.ref)) {
     var fit = S.sel.ref;
     pushHistory();
     var turned = refaceItem(fit, { host: findSupport(fit, fit.x, fit.z) });
-    if (turned)
+    if (turned) {
+      releaseLockedRiders(fit);
       rotateWith(fit, turned, new Set([fit])).forEach(function (c) {
         touchItem3D(c, "move");
       });
+    }
     touchItem3D(fit, "move");
     fillProps();
     render2D();
@@ -403,6 +404,7 @@ async function runSelectionAction(act, ev) {
   } else if (act === "roomRotL") rotateRoom(-rotStep());
   else if (act === "roomRotR") rotateRoom(rotStep());
   else if (act === "itemOnWall") itemOnWallAction();
+  else if (act === "assignToLayer") openLayerChooser();
   else if (act === "lockItem" && S.sel && S.sel.kind === "item") {
     pushHistory();
     S.sel.ref.locked = !S.sel.ref.locked;

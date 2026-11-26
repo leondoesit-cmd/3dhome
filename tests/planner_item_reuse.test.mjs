@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import * as THREE from '../vendor/three/three.core.js';
 import { sourceFunctionText } from './helpers/source_function.mjs';
 import { itemMeshSignature } from '../js/view3d/item_signature.js';
+import { itemUserVis } from '../js/user_layers.js';
 
 const source = moduleSource("js/view3d.js");
 test('item signatures retain canonical definition dependencies and nested geometry at full precision', () => {
@@ -158,7 +159,7 @@ test('moving and mounting a fixture retains mesh, material and bulb identities a
   const root = new THREE.Group(), cache = new Map(), ops = new Map();
   const counts = { meshes: 0, materials: 0, lights: 0, fullFits: 0, partialFits: 0 };
   const ctx = {
-    THREE, itemMeshSignature, FURN: { tableLamp: { lamp: true } }, catalogRev: 0, itemsRoot: root, itemCache: cache,
+    THREE, itemMeshSignature, itemUserVis, FURN: { tableLamp: { lamp: true } }, catalogRev: 0, itemsRoot: root, itemCache: cache,
     S: { items: [lamp, other], items3D: ops }, isPhysicsEnabled: () => false,
     buildAndCache(it) {
       cache.get(it.id)?.g.removeFromParent();

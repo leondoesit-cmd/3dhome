@@ -2,16 +2,18 @@
    js/interaction.js. It shares the editor's state through live imports from
    ../interaction.js. */
 import { wallById, wallGeom } from "../geometry.js";
+import { itemVSpan } from "../furniture.js";
 import { beginHistory, cancelPending, commitPending, pushHistory } from "../history.js";
 import { finalizeItemPlacement, moveItemTo } from "../interaction/layout_drag.js";
 import { blockedDrag } from "../interaction/wall_edit.js";
 import { markManualRot } from "../item_orient.js";
 import { canDrag } from "../layers.js";
-import { broadcastPlanOp, itemMovePlanOps } from "../plan_sync.js";
+import { broadcastPlanOp, itemMovePlanOp, itemMovePlanOps } from "../plan_sync.js";
 import { render2D } from "../plan2d.js";
-import { descendantsOf, detach as stackDetach, reseat as stackReseat } from "../stack.js";
+import { descendantsOf, detach as stackDetach, releaseLockedRiders, reseat as stackReseat } from "../stack.js";
 import { S, clamp, touchItem3D } from "../state.js";
 import { fillProps, select, syncStairVoids } from "../ui.js";
+import { refLocked } from "../user_layers.js";
 
 /* ---- 3D-view editing (js/view3d.js drives these) ----
    The 3D view owns the picking and the ray→floor math; everything that touches
@@ -34,6 +36,14 @@ export function select3DTarget(sel) {
   render2D();
   return true;
 }
+var itemDragged3D = false;
+const released3DRiders = new Set();
+
+export function broadcastItemDrag(roots, released) {
+  itemMovePlanOps(roots, S.items).forEach(broadcastPlanOp);
+  for (const rider of released) broadcastPlanOp(itemMovePlanOp(rider));
+}
+
 export function begin3DItemDrag(it) {
   if (!it) return false;
   /* One permission for both views. The 3D drag used to consult only the
@@ -50,23 +60,30 @@ export function begin3DItemDrag(it) {
   S.action = "item";
   S.itemSnapWall = null;
   S.orientHold = false;
+  itemDragged3D = false;
+  released3DRiders.clear();
   beginHistory();
   render2D();
   return true;
 }
 export function drag3DItemTo(it, nx, nz) {
-  if (!it) return;
-  commitPending();
-  moveItemTo(it, nx, nz);
+  moveItemTo(it, nx, nz, {
+    released: released3DRiders,
+    onMove: () => { itemDragged3D = true; },
+  });
   render2D();
 }
 // raise/lower the piece off its floor (Alt-drag in 3D). Detaches from a host,
 // because "hovering 40cm over the table" is a manual height, not a stack.
 export function drag3DItemElev(it, elev) {
-  if (!it) return;
+  if (!it || refLocked(it)) return;
+  const next = Math.max(0, Math.round(elev));
+  if (next === itemVSpan(it).lo) return;
   commitPending();
+  itemDragged3D = true;
+  releaseLockedRiders(it, released3DRiders);
   if (it.on != null) stackDetach(it);
-  it.elev = Math.max(0, Math.round(elev));
+  it.elev = next;
   touchItem3D(it, "move");
   stackReseat(it);
   descendantsOf(it, new Set([it]), []).forEach(function (c) {
@@ -111,11 +128,13 @@ export function end3DOpeningDrag() {
 
 export function end3DItemDrag() {
   cancelPending();
-  if (S.sel && S.sel.kind === "item") {
+  if (itemDragged3D && S.sel && S.sel.kind === "item") {
     finalizeItemPlacement(S.sel.ref, { releaseMarker: true, holdWallId: S.itemSnapWall });
     if (syncStairVoids(S.sel.ref)) render2D();
-    itemMovePlanOps([S.sel.ref], S.items).forEach(broadcastPlanOp);
+    broadcastItemDrag([S.sel.ref], released3DRiders);
   }
+  released3DRiders.clear();
+  itemDragged3D = false;
   S.itemSnapWall = null;
   S.orientHold = false;
   if (S.stackHost || S.alignX != null || S.alignZ != null) {
@@ -128,19 +147,22 @@ export function end3DItemDrag() {
 }
 
 export function rotateItems(deg) {
-  if (!S.sel || S.sel.kind !== "items") return;
+  if (!S.sel || S.sel.kind !== "items" || !deg) return;
+  var roots = S.sel.refs.filter(it => !refLocked(it));
+  if (!roots.length) return;
   pushHistory();
+  releaseLockedRiders(roots);
   var cx = 0, cz = 0;
-  S.sel.refs.forEach(function(it) { cx += it.x; cz += it.z; });
-  cx /= S.sel.refs.length; cz /= S.sel.refs.length;
+  roots.forEach(function(it) { cx += it.x; cz += it.z; });
+  cx /= roots.length; cz /= roots.length;
   var a = deg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
   /* Pieces standing on a rotated piece turn with it, about the SAME centre as
      the selection — a stack has to arrive where its host arrives, so it takes
      the group's transform, not one about its own host. */
-  var spun = new Set(S.sel.refs),
+  var spun = new Set(roots),
     riders = [];
-  S.sel.refs.forEach(function (it) { descendantsOf(it, spun, riders); });
-  S.sel.refs.concat(riders).forEach(function(it) {
+  roots.forEach(function (it) { descendantsOf(it, spun, riders); });
+  roots.concat(riders).forEach(function(it) {
       var dx = it.x - cx, dz = it.z - cz;
       it.x = cx + dx * ca - dz * sa;
       it.z = cz + dx * sa + dz * ca;

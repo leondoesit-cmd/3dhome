@@ -96,7 +96,7 @@ function openingsSVG(snap, ctx) {
 
 const segPoly = (l, X, Y) => ({ poly: [{ x: X(l.a.x), y: Y(l.a.z) }, { x: X(l.b.x), y: Y(l.b.z) }] });
 
-/* {svg, kinds, tags} — `kinds` the wall hatch kinds drawn, `tags` whether
+/* {svg, kinds, tags} — `kinds` the wall legend entries, `tags` whether
    opening tags were used (the legend shows what the sheet uses). */
 export function proPlanParts(snap, opts) {
   const o = opts || {};
@@ -116,6 +116,14 @@ export function proPlanParts(snap, opts) {
   const walls = snap.walls && snap.walls.length ? snap.walls
     : (snap.wallPolys || []).map((poly) => ({ outline: poly, exterior: true, bands: [{ poly, material: "generic-masonry", structural: true }] }));
   const wl = wallsSVG(walls, std, ctx);
+  if (wl.kinds.has("wall_demolition")) {
+    const phase = o.phase ?? "all";
+    if (phase === "all" || phase === "demolition") {
+      // only when a retained wall is drawn: a floor cleared entirely is all dashes
+      if (walls.some((w) => !w.demolish && w.phase !== "new")) wl.kinds.add("wall_existing");
+      if (walls.some((w) => w.phase === "new")) wl.kinds.add("wall_new");
+    } else wl.kinds.delete("wall_demolition");
+  }
   const holes = (snap.openings || []).map((op) => `<polygon points="${pts(op.poly)}" fill="black"/>`).join("");
   out.push(`<defs>${wl.defs}<mask id="pro-openings" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${D}"><rect x="0" y="0" width="${W}" height="${D}" fill="white"/>${holes}</mask></defs>`);
   // hit areas for picking a room (under everything, invisible on paper)

@@ -16,7 +16,7 @@
    are re-centred over the part of the pane left uncovered (--b3d-cx /
    --b3d-bottom set on the pane while docked). */
 import { S } from "./state.js";
-import { onLangChange } from "./i18n.js";
+import { onLangChange, t } from "./i18n.js";
 import { fitText } from "./fit_cabinet_strings.js";
 import { wallPlaneText } from "./wall_plane_strings.js";
 import { pushHistory } from "./history.js";
@@ -31,6 +31,7 @@ const SEL_BUTTONS = [
   ["flip", "ph-arrows-left-right", null, "flip", "flipTip"],
   ["onWall", "ph-frame-corners", ON_WALL_ACTION, "onWall", "onWallTip"], // the On wall slot
   ["dup", "ph-copy", "dupSel", "dup", "dup"],
+  ["layer", "ph-folder-simple", "assignToLayer", "ul_assign", "ul_assign"],
   ["del", "ph-trash", "deleteSel", "del", "del"],
 ];
 const selButtons = {};
@@ -63,6 +64,7 @@ export function initSelectionBar(strip, before, makeButton, label, onChange) {
     b.addEventListener("pointerdown", (e) => e.stopPropagation());
     b.dataset.text = text;
     b.dataset.tip = tip;
+    if (key === "layer") b.lastElementChild.hidden = true;
     selButtons[key] = b;
     strip.insertBefore(b, before);
   }
@@ -71,7 +73,10 @@ export function initSelectionBar(strip, before, makeButton, label, onChange) {
   selNote.hidden = true;
   strip.append(selNote);
   const relabel = () => {
-    for (const b of Object.values(selButtons)) label(b, fitText(b.dataset.text), fitText(b.dataset.tip));
+    for (const [key, b] of Object.entries(selButtons)) {
+      if (key === "layer") label(b, t(b.dataset.text));
+      else label(b, fitText(b.dataset.text), fitText(b.dataset.tip));
+    }
     selNote.textContent = fitText("dragNote");
   };
   relabel();
@@ -92,7 +97,8 @@ export function syncSelectionBar(bar) {
   for (const [key] of SEL_BUTTONS) {
     const b = selButtons[key];
     if (!b) continue;
-    const on = !!(bar && bar[key]);
+    // Duplicate is present on the full item strip. Compact uses the phone dock.
+    const on = !!bar?.[key === "layer" ? "dup" : key];
     if (b.hidden === on) b.hidden = !on;
   }
   const ow = selButtons.onWall;

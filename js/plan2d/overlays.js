@@ -15,6 +15,7 @@ import { beginPaint, pillLabel2D } from "../keep_paint.js";
 import { reachName } from "../wall_plane_strings.js";
 import { labelSpots } from "../clearance.js";
 import { isOnWall } from "../item_orient.js";
+import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
 import { isPresentation, planTheme } from "../plan_style.js";
 import { cursors, pruneCursors } from "../plan_sync.js";
 import { niceScaleCm, planRotRad, sx, sz, wx, wz } from "../plan_view.js";
@@ -31,7 +32,7 @@ import { drawTouchPrecisionLens } from "../touch_precision.js";
 import { inferDomainFromTool } from "../unit_settings.js";
 import { makeArcFromThreePoints, normalizeWallKind } from "../wall_curves.js";
 import { hatchSide, previewBandPoly, previewCentreline, previewLayerBands, previewMetrics, resolveWallDrawDefaults, touchDrawing } from "../wall_draw.js";
-import { normalizeWall, wallLayerBands } from "../wall_types.js";
+import { normalizeWall, wallLayerBands, wallPhase } from "../wall_types.js";
 import {
   ERASE_COL, MK_COL, afterRender, chromeOn, pc, plan, planViewReady,
 } from "../plan2d.js";
@@ -1207,9 +1208,9 @@ function drawWall(w, pass, ink) {
      leaves a wedge of daylight on the outside and a lump on the inside. */
   var col = markCol(isSel, isErase, "#7a7060"),
     kind = normalizeWallKind(w),
-    phase = w.phase || "new",
+    phase = wallPhase(w),
     th = w.thickness || 0,
-    demolish = phase === "demolition" || phase === "demolish";
+    demolish = phase === "demolition" && phaseWallDemolish(phase, effectivePhaseView(S.phaseView, S.walls));
   if (pass === "fill") {
     if (kind !== "roomDivider" && !(isPresentation() && !demolish) && !(th * S.SC < 3))
       fillWallBands(w, wallLayerBands(w, S), demolish, col);

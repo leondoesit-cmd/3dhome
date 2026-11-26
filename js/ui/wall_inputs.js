@@ -7,7 +7,7 @@ import { parseLen } from "../display_units.js";
 import { ceilingHeight } from "../elevation.js";
 import { FURN, clearVSpanCache } from "../furniture.js";
 import { roomByKey, setWallEnd, wallClearLength, wallDimSide, wallGeom } from "../geometry.js";
-import { cancelPending, commitPending, pushHistory } from "../history.js";
+import { beginHistory, cancelPending, commitPending, pushHistory } from "../history.js";
 import { t } from "../i18n.js";
 import { applyCabinetDimension, requestCabinetDimension } from "../parametric_cabinet.js";
 import { setStrength } from "../physics_facade.js";
@@ -22,6 +22,8 @@ import { renderWarnPanel } from "../ui_warn.js";
 import { afterWallDim, applyRoomFloor, bindLength, bindNum, editEnd, flash, openModal, parseFieldLength, pinDimSide, restack, syncWalkView, turnItem, writeFieldLength } from "../ui.js";
 import { normalizeWallKind, normalizeWallProfile, setWallKind } from "../wall_curves.js";
 import { settleKept } from "../item_keep_edit.js";
+import { releaseLockedRiders } from "../stack.js";
+import { refLocked } from "../user_layers.js";
 import { normalizeWall, setWallPhase, setWallType, wallLayers } from "../wall_types.js";
 
 // lifted out of initUI()
@@ -336,24 +338,6 @@ function wireWalkTogglesAndWallInputs() {
 
 // lifted out of initUI()
 function wireItemAndRoomInputs(runAction) {
-  /* Planner sizing is a parameter/configuration request, never a mesh scale.
-     Continuous valid edits rebuild immediately; family/module changes wait for
-     an explicit choice in this compact proposal dialog. */
-  function finishSmartDimension(it, dimension) {
-    clearVSpanCache();
-    if (dimension === "height") restack(it);
-    touchItem3D(it, "build");
-    fillProps();
-    refreshTree();
-    render2D();
-  }
-  function applySmartChoice(it, dimension, result, alternativeId, dlg) {
-    commitPending();
-    if (it.cab) applyCabinetDimension(S, it, result, alternativeId);
-    else applyItemDimension(S, it, result, alternativeId, FURN[it.type] || {});
-    if (dlg) dlg.close();
-    finishSmartDimension(it, dimension);
-  }
   function showSmartProposal(it, dimension, result, input) {
     var dlg = openModal(t("cfg_required"));
     var message = document.createElement("p");
@@ -406,7 +390,7 @@ function wireItemAndRoomInputs(runAction) {
       var result = it.cab
         ? requestCabinetDimension(it, dimension, value, ceilingHeight())
         : requestItemDimension(S, it, dimension, value, FURN[it.type] || {});
-      if (result.status === "applied") { applySmartChoice(it, dimension, result, null, null); settleKept(it); }
+      if (result.status === "applied") { if (applySmartChoice(it, dimension, result, null, null)) settleKept(it); }
       else if (live) return;
       else if (result.status === "proposal") showSmartProposal(it, dimension, result, this);
       else {
@@ -439,8 +423,9 @@ function wireItemAndRoomInputs(runAction) {
   }, "move");
   // style/finish variant of the selected piece
   document.getElementById("i_variant").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "item") return;
+    if (!S.sel || S.sel.kind !== "item" || refLocked(S.sel.ref)) return;
     pushHistory();
+    releaseLockedRiders(S.sel.ref);
     S.sel.ref.variant = this.value;
     var stairReshaped = applyStairVariant(S.sel.ref, this.value); // L / curved reshape a flight
     clearVSpanCache(); // a shape variant changes how high the piece reaches
@@ -634,6 +619,33 @@ function wireItemAndRoomInputs(runAction) {
     if (lbl) lbl.textContent = Math.round(val * 100) + "%";
     S.dirty3D = true;
   });
+}
+
+/* Planner sizing is a parameter/configuration request, never a mesh scale.
+   Continuous valid edits rebuild immediately; family/module changes wait for
+   an explicit choice in this compact proposal dialog. */
+function finishSmartDimension(it, dimension) {
+  clearVSpanCache();
+  if (dimension === "height") restack(it);
+  touchItem3D(it, "build");
+  fillProps();
+  refreshTree();
+  render2D();
+}
+function applySmartChoice(it, dimension, result, alternativeId, dlg) {
+  if (refLocked(it)) return;
+  if (dlg) beginHistory();
+  const applied = it.cab ? applyCabinetDimension(S, it, result, alternativeId)
+    : applyItemDimension(S, it, result, alternativeId, FURN[it.type] || {});
+  if (!applied) {
+    if (dlg) cancelPending();
+    return;
+  }
+  releaseLockedRiders(it);
+  commitPending();
+  if (dlg) dlg.close();
+  finishSmartDimension(it, dimension);
+  return true;
 }
 
 export { wireItemAndRoomInputs, wireWalkTogglesAndWallInputs };

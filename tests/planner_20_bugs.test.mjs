@@ -6,6 +6,7 @@ import {parse} from '../vendor/acorn/acorn.mjs';
 import {moduleSource as moduleText} from './helpers/module_source.mjs';
 import {S} from '../js/state.js';
 import {refLocked} from '../js/user_layers.js';
+import {releaseLockedRiders} from '../js/stack.js';
 import {prepareItemDuplicate,applyItemDuplicate} from '../js/commands/item_duplicate.js';
 import {toScheduleCSV} from '../js/exports_pro.js';
 import {roomClearArea} from '../js/room_area.js';
@@ -28,7 +29,7 @@ import {detectRooms} from '../js/geometry.js';
 const modules=new Map();
 function moduleSource(file){
   if(!modules.has(file)){
-    const source=file==='js/interaction.js'||file==='js/view3d.js'?moduleText(file):readFileSync(new URL('../'+file,import.meta.url),'utf8');
+    const source=['js/interaction.js','js/view3d.js','js/ui_layers.js'].includes(file)?moduleText(file):readFileSync(new URL('../'+file,import.meta.url),'utf8');
     modules.set(file,{source,ast:parse(source,{ecmaVersion:'latest',sourceType:'module'})});
   }
   return modules.get(file);
@@ -68,7 +69,7 @@ test('Bug 1: bulk delete preserves individually pinned and user-layer locked ite
   S.items=[layerLocked,pinned,free,unselected];
   const messages=[];
   const remove=loadFunction('js/interaction.js','applyRemove',{
-    S,refLocked,orphanChildren:()=>{},removeStairVoids:()=>false,leaveEditorsOf:()=>{},flash:message=>messages.push(message),t:(_key,params)=>params.n,
+    S,refLocked,releaseLockedRiders,orphanChildren:()=>{},removeStairVoids:()=>false,leaveEditorsOf:()=>{},flash:message=>messages.push(message),t:(_key,params)=>params.n,
   });
   assert.equal(remove({kind:'items',refs:[layerLocked,pinned,free]}),true);
   assert.deepEqual(ids(S.items),[1,2,4]);
@@ -212,6 +213,7 @@ test('Bug 12: dielectric node materials use zero metalness while metal retains t
   const sample={rgb:{mul:()=>({})},r:{},g:{},b:blue};
   class Material {constructor(){this.userData={};}}
   const surface=loadFunction('js/pbr_material.js','pbrSurfaceMaterial',{
+    photoSurfaces: new WeakMap(),
     pbrTextures:()=>({map:{},normalMap:{},ormMap:{}}),
     THREE:{MeshStandardNodeMaterial:Material,Vector2:class {},Color:class {}},
     TSL:{uv:()=>({mul:()=>({})}),uniform:v=>v,texture:()=>sample,normalMap:v=>v,float:n=>{assert.equal(n,0);return zero;}},

@@ -21,10 +21,8 @@
        work set follows the tool without this module touching setTool().
      - `mf-lang` via onLangChange — chip labels are rebuilt, not re-read.
 
-   IMPORT NOTE: this imports `flash`/`fillProps` from js/ui.js and is imported
-   only by js/main.js. js/ui.js does not import this module, so there is no
-   cycle — the padlock button syncs through the `layers:changed` event instead
-   of through a direct call. */
+   The Inspector uses the same user-layer edits via ui_layers/user_rows.js.
+   Those callbacks access the layer panel's state once the app is running. */
 import { S } from "./state.js";
 import {
   LAYER_IDS,
@@ -36,10 +34,14 @@ import {
   setWorkLayer,
   selectionAfterHide,
   layerTagKind,
+  soloVis,
+  soloApplies,
 } from "./layers.js";
 import { render2D, onAfterRender } from "./plan2d.js";
+import { onAfterRestore } from "./history.js";
 import { select } from "./ui_props.js";
 import { hiddenSets } from "./geometry.js";
+import { isRenovation, PHASE_VIEWS } from "./phase_view.js";
 import { markDirty } from "./persist.js";
 import { floorBelow, floorById, referenceShown, referenceTarget, toggleReferenceFloor, followReferenceFloor } from "./floors.js";
 import { setWallMode } from "./ui_wall_view.js";
@@ -56,10 +58,28 @@ import {
   assignUserLayer,
   itemUserUnpickable,
 } from "./user_layers.js";
-import { t, getLang, onLangChange } from "./i18n.js";
-import { flash, fillProps } from "./ui.js";
-import { pushHistory } from "./history.js";
-import { flabel } from "./furniture_meta.js";
+import { t, onLangChange } from "./i18n.js";
+import { flash } from "./ui.js";
+import {
+  actButton, fillUserPopover, renderUserRows,
+} from "./ui_layers/user_rows.js";
+import {
+  fillPill, hidePill, initPill, onToolOrPlaceChanged, syncToolStatus,
+} from "./ui_layers/unlock_pill.js";
+import { initHiddenNote } from "./ui_layers/hidden_note.js";
+import { mountCategoryRows } from "./ui_layers/category_rows.js";
+export { syncToolStatus };
+// for js/ui_layers/user_rows.js (live bindings: it sees every reassignment)
+export {
+  closePopover, commit, openPopover, pop, popFor, rows, selectRefs, userBox,
+  visibilityRow,
+};
+// for js/ui_layers/unlock_pill.js (live bindings: it sees every reassignment)
+export {
+  TOOL_INFO, labelOf, pill, pillDetail, pillFix, pillHint, pillMsg,
+  setWorkSet, set_pill, set_pillDetail, set_pillFix, set_pillHint,
+  set_pillMsg,
+};
 
 /* One Phosphor glyph per layer, so a chip is recognisable at a glance in the
    narrow phone strip where the name is the first thing to be truncated. */
@@ -117,41 +137,61 @@ function labelOf(id) {
    One funnel for every edit so nothing can be persisted without the two panes
    hearing about it. Order matters only in that saveLayers() must not be able
    to miss a change: it reads S, so it runs first and the notifications follow. */
-function commit() {
+function dropHiddenSelection(phaseOnly = false) {
+  const sel = S.sel;
+  if (!sel) return;
+  const wallSelection = ["wall", "walls", "opening", "node", "nodes"].includes(sel.kind);
+  const hiddenWalls = wallSelection && S.phaseView !== "all" ? hiddenSets().walls : undefined;
+  if (selectionAfterHide(sel, hiddenWalls) !== sel) return select(null);
+  if (phaseOnly || (sel.kind !== "item" && sel.kind !== "items")) return;
+  const hidden = hiddenSets().items;
+  const refs = sel.kind === "item" ? [sel.ref] : sel.refs;
+  const visible = refs.filter(it => !hidden[it.id]);
+  if (visible.length === refs.length) return;
+  select(visible.length > 1 ? { kind: "items", refs: visible } : visible.length ? { kind: "item", ref: visible[0] } : null);
+}
+
+function commit(explicit = false) {
   saveLayers();
-  /* A layer that just went hidden (preset, eye, visibility row) takes its
-     part of the selection with it; a faded one keeps it. select() is the
-     ordinary deselect, so the Inspector and the readout follow. */
-  if (S.sel && selectionAfterHide(S.sel) !== S.sel) select(null);
-  window.dispatchEvent(new CustomEvent("layers:changed"));
+  dropHiddenSelection();
+  window.dispatchEvent(new CustomEvent("layers:changed", explicit ? { detail: { explicit: true } } : undefined));
   render2D();
 }
 
 // applyAutoLock (js/layers.js): the opt-in lock follows the work set.
-function setWorkSet(id, announce) {
-  if (!id || S.workSet === id) return;
+function setWorkSet(id, explicit) {
+  if (!id) return;
+  if (S.workSet === id) {
+    if (explicit) window.dispatchEvent(new CustomEvent("layers:changed", { detail: { explicit: true } }));
+    return;
+  }
   setWorkLayer(id); // shows the layer if it was hidden; faded stays faded
-  commit();
-  if (announce) flash(t("lay_ws_now", { name: labelOf(id) }));
+  commit(explicit);
+  if (explicit) flash(t("lay_ws_now", { name: labelOf(id) }));
 }
 
-/* Solo: this layer shown, every other ghosted. Ghost rather than hide because
-   a ghosted layer still draws faintly, so soloing structure while furnishing
-   leaves the room outline visible to aim at instead of a blank sheet. A second
-   solo on a layer that is already the only one shown puts everything back —
-   otherwise the gesture is a one-way door out of a five-layer plan. */
 function soloed(id) {
-  return LAYER_IDS.every(function (o) {
-    var L = layerState(o);
-    return o === id ? L.vis === "show" : L.vis !== "show";
-  });
+  return soloApplies() && S.layerSolo.target === id;
 }
-function solo(id) {
-  var alone = soloed(id);
+function solo(id, focus = false) {
+  const current = Object.fromEntries(LAYER_IDS.map(layer => [layer, layerState(layer).vis]));
+  // a solo record the visibility no longer matches is dropped, not restored
+  const next = soloVis(current, id, soloApplies() ? S.layerSolo : null);
+  const workChanged = focus && S.workSet !== id;
+  if (focus) {
+    S.workSetPinned = true;
+    if (workChanged) setWorkLayer(id);
+  }
   LAYER_IDS.forEach(function (o) {
-    layerState(o).vis = alone ? "show" : o === id ? "show" : "ghost";
+    layerState(o).vis = next.vis[o];
   });
-  commit();
+  S.layerSolo = next.solo;
+  commit(focus);
+  if (workChanged) flash(t("lay_ws_now", { name: labelOf(id) }));
+}
+
+export function restoreSolo() {
+  if (soloApplies()) solo(S.layerSolo.target);
 }
 
 /* ---- the chip strip ---- */
@@ -186,6 +226,7 @@ function build() {
     presetBar.appendChild(b);
   });
   strip.appendChild(presetBar);
+  strip.appendChild(buildPhaseRow());
   LAYER_IDS.forEach(function (id) {
     var row = document.createElement("div");
     row.className = "lchip";
@@ -210,6 +251,7 @@ function build() {
     eye.addEventListener("click", function (e) {
       if (e.shiftKey) return solo(id);
       var L = layerState(id);
+      S.layerSolo = null;
       L.vis = L.vis === "show" ? "hide" : "show";
       commit();
     });
@@ -251,6 +293,7 @@ function build() {
     strip.appendChild(row);
     rows[id] = { row: row, name: name, count: count, tag: tag, eye: eye, lock: lock, more: more };
   });
+  rows.furniture.categories = mountCategoryRows(rows.furniture.row, VIS_ICON);
   strip.appendChild(buildRefRow());
   userBox = document.createElement("div");
   userBox.className = "lchip-user";
@@ -271,6 +314,12 @@ function relabel() {
     r.more.title = t("lay_more");
     r.more.setAttribute("aria-label", t("lay_more"));
   });
+  if (phaseRow) {
+    const label = t("lay_phase");
+    phaseRow.firstElementChild.textContent = label;
+    phaseRow.setAttribute("aria-label", label);
+    for (const [id, button] of phaseButtons) button.textContent = t("lay_phase_" + id);
+  }
   sync();
 }
 
@@ -305,12 +354,14 @@ function sync() {
   });
   syncStatus();
   syncPresets();
+  syncPhaseRow();
+  rows.furniture.categories.sync();
   syncCounts(false);
   syncRefRow();
   renderUserRows();
   syncLockBtn();
   syncStructureRim();
-  if (popFor) fillPopover();
+  if (popFor) fillPopover(pop.querySelector(".lp-adv")?.open);
 }
 
 function syncStatus() {
@@ -387,6 +438,10 @@ function openPopover(id, anchor) {
   popFor = id;
   fillPopover();
   pop.hidden = false;
+  positionLayerPopover(anchor);
+}
+
+function positionLayerPopover(anchor) {
   var r = anchor.getBoundingClientRect(),
     pr = pop.getBoundingClientRect();
   /* On desktop, the editor pane is the menu's visual owner. Clamping only to
@@ -467,7 +522,7 @@ function checkRow(key, get, set) {
   return lab;
 }
 
-function fillPopover() {
+function fillPopover(advancedOpen = false) {
   if (!pop || !popFor) return;
   var id = popFor;
   if (id.indexOf("ul:") === 0) {
@@ -498,7 +553,17 @@ function fillPopover() {
     solo(id);
   });
   pop.appendChild(only);
-  pop.appendChild(
+  const advanced = document.createElement("details");
+  advanced.className = "lp-adv";
+  advanced.open = advancedOpen;
+  const summary = document.createElement("summary");
+  summary.textContent = t("lay_adv");
+  advanced.appendChild(summary);
+  advanced.addEventListener("toggle", function () {
+    const anchor = rows[id]?.more;
+    if (!pop.hidden && advanced.isConnected && anchor) positionLayerPopover(anchor);
+  });
+  advanced.appendChild(
     overrideRow(
       "lay_pick",
       function () {
@@ -509,7 +574,7 @@ function fillPopover() {
       },
     ),
   );
-  pop.appendChild(
+  advanced.appendChild(
     overrideRow(
       "lay_snap",
       function () {
@@ -520,7 +585,7 @@ function fillPopover() {
       },
     ),
   );
-  pop.appendChild(
+  advanced.appendChild(
     checkRow(
       "lay_autolock",
       function () {
@@ -541,6 +606,7 @@ function fillPopover() {
       },
     ),
   );
+  pop.appendChild(advanced);
   // the one setting here that is not about this layer: set apart from the rest
   var sep = document.createElement("div");
   sep.className = "lp-sep";
@@ -580,6 +646,7 @@ function visibilityRow(layer, onChange, resolveLayer) {
     b.addEventListener("click", function () {
       var L = resolveLayer ? resolveLayer() : layer;
       if (!L) return;
+      S.layerSolo = null;
       L.vis = v;
       (onChange || commit)();
     });
@@ -634,6 +701,7 @@ function presetMatches(id) {
 function applyPreset(id) {
   var p = PRESETS[id];
   if (!p) return;
+  S.layerSolo = null;
   LAYER_IDS.forEach(function (l) {
     layerState(l).vis = p.vis[l];
   });
@@ -658,6 +726,42 @@ function syncPresets() {
   });
 }
 
+let phaseRow = null;
+const phaseButtons = new Map();
+
+function buildPhaseRow() {
+  phaseRow = document.createElement("div");
+  phaseRow.className = "lchip-phase";
+  phaseRow.setAttribute("role", "group");
+  phaseRow.hidden = true;
+  const label = document.createElement("span");
+  const segments = document.createElement("div");
+  segments.className = "lp-seg";
+  for (const id of PHASE_VIEWS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.addEventListener("click", function () {
+      if (S.phaseView === id) return;
+      S.phaseView = id;
+      commit();
+    });
+    phaseButtons.set(id, button);
+    segments.appendChild(button);
+  }
+  phaseRow.append(label, segments);
+  return phaseRow;
+}
+
+function syncPhaseRow() {
+  if (!phaseRow) return;
+  phaseRow.hidden = !isRenovation(S.walls);
+  if (phaseRow.hidden || phaseRow.dataset.view === S.phaseView) return;
+  phaseRow.dataset.view = S.phaseView;
+  for (const [id, button] of phaseButtons) {
+    button.setAttribute("aria-pressed", String(id === S.phaseView));
+  }
+}
+
 /* ---- what is on each layer ---- */
 
 function layerCount(id) {
@@ -678,6 +782,7 @@ function syncCounts(includeUserRows = true) {
     if (r.count.textContent !== txt) r.count.textContent = txt;
   });
   if (!includeUserRows) return; // renderUserRows updates them during a full sync
+  rows.furniture?.categories?.syncCounts();
   var counts = null; // one pass over the items for every row (userLayerCounts)
   userLayers().forEach(function (L) {
     var r = rows["ul:" + L.id];
@@ -781,249 +886,6 @@ function followReference() {
 /* ---- user layers (js/user_layers.js) ---- */
 var userBox = null;
 
-function selectedItems() {
-  var sel = S.sel;
-  if (!sel) return [];
-  if (sel.kind === "item" && sel.ref) return [sel.ref];
-  if (sel.kind === "items" && sel.refs) return sel.refs.slice();
-  return [];
-}
-
-// A user-layer edit: the pieces and the list are part of the document.
-function userChanged() {
-  markDirty();
-  commit();
-}
-
-function renderUserRows() {
-  if (!userBox) return;
-  var head = userBox.firstElementChild;
-  if (!head) {
-    head = document.createElement("div");
-    head.className = "lchip-user-head";
-    var title = document.createElement("span"), add = document.createElement("button");
-    add.type = "button";
-    add.className = "lchip-user-add";
-    add.innerHTML = '<i class="ph ph-plus" aria-hidden="true"></i><span></span>';
-    add.addEventListener("click", function (e) {
-      e.stopPropagation();
-      newUserLayer();
-    });
-    head.append(title, add);
-    userBox.appendChild(head);
-  }
-  setLayerText(head.firstElementChild, t("ul_title"));
-  setLayerText(head.lastElementChild.querySelector("span"), t("ul_new"));
-  var addTitle = t("ul_new_t");
-  if (head.lastElementChild.title !== addTitle) head.lastElementChild.title = addTitle;
-
-  var ls = userLayers(), live = new Set(ls.map(L => "ul:" + L.id));
-  for (const key of Object.keys(rows)) {
-    if (key.startsWith("ul:") && !live.has(key)) {
-      rows[key].row.remove();
-      delete rows[key];
-    }
-  }
-  var hint = userBox.querySelector(".lchip-user-empty");
-  if (!ls.length) {
-    if (!hint) {
-      hint = document.createElement("div");
-      hint.className = "lchip-user-empty";
-      userBox.appendChild(hint);
-    }
-    setLayerText(hint, t("ul_empty"));
-    return;
-  }
-  if (hint) hint.remove();
-  var counts = userLayerCounts(), previous = head;
-  for (const L of ls) {
-    const key = "ul:" + L.id, r = rows[key] || (rows[key] = makeUserRow(L.id));
-    updateUserRow(r, L, counts.get(L.id) || 0);
-    const before = previous.nextElementSibling;
-    if (r.row !== before) {
-      if (r.row.parentNode === userBox && userBox.moveBefore) userBox.moveBefore(r.row, before);
-      else {
-        const focused = r.row.contains(document.activeElement) && document.activeElement;
-        userBox.insertBefore(r.row, before);
-        if (focused) focused.focus({ preventScroll: true });
-      }
-    }
-    previous = r.row;
-  }
-}
-
-function setLayerText(el, value) {
-  if (el.textContent !== value) el.textContent = value;
-}
-
-function userRowButton(className, markup, click) {
-  var button = document.createElement("button");
-  button.type = "button";
-  button.className = className;
-  button.innerHTML = markup;
-  button.addEventListener("click", click);
-  return button;
-}
-
-function makeUserRow(id) {
-  var row = document.createElement("div");
-  row.className = "lchip lchip-x lchip-ul";
-  row.setAttribute("data-ulayer", id);
-  var name = userRowButton("lchip-name",
-    '<i class="ph ph-folder-simple" aria-hidden="true"></i><span class="lchip-t"></span>', function () {
-      var hid = hiddenSets();
-      selectRefs(itemsOnUserLayer(id).filter(it => !hid.items[it.id]), "item", "items");
-    });
-  var count = document.createElement("span"), tag = document.createElement("span");
-  count.className = "lchip-count";
-  tag.className = "lchip-tag";
-  var eye = userRowButton("lchip-eye", "<i></i>", function () {
-    var L = userLayerById(id);
-    if (!L) return;
-    L.vis = L.vis === "show" ? "hide" : "show";
-    userChanged();
-  });
-  var lock = userRowButton("lchip-lock", "<i></i>", function () {
-    var L = userLayerById(id);
-    if (!L) return;
-    L.locked = !L.locked;
-    userChanged();
-  });
-  var more = userRowButton("lchip-more", '<i class="ph ph-dots-three-vertical"></i>', function (e) {
-    e.stopPropagation();
-    openPopover("ul:" + id, more);
-  });
-  row.append(name, count, tag, eye, lock, more);
-  return { row, name, count, tag, eye, lock, more };
-}
-
-function updateUserRow(r, L, count) {
-  var lang = getLang(), translate = lang !== r.lang, renamed = r.layerName !== L.name;
-  var visibility = r.lang === undefined || r.vis !== L.vis, locked = r.locked !== !!L.locked;
-  setLayerText(r.count, String(count));
-  if (renamed) setLayerText(r.name.lastElementChild, L.name);
-  if (renamed || translate) r.name.title = t("ul_sel_t", { name: L.name });
-  if (visibility) {
-    r.row.classList.toggle("ghosted", L.vis === "ghost");
-    r.row.classList.toggle("hidden-layer", L.vis === "hide");
-    r.eye.firstElementChild.className = "ph " + (L.vis === "hide" ? "ph-eye-slash" : "ph-eye");
-    r.eye.setAttribute("aria-pressed", L.vis === "show" ? "true" : "false");
-  }
-  if (visibility || translate) {
-    var kind = layerTagKind(null, null, L.vis);
-    setLayerText(r.tag, t("lay_vis_" + kind));
-    r.tag.setAttribute("data-kind", kind);
-    r.eye.title = t("lay_vis_" + L.vis) + " · " + t(L.vis === "show" ? "lay_eye_hide" : "lay_eye_show");
-  }
-  if (locked) {
-    r.row.classList.toggle("locked", !!L.locked);
-    r.lock.firstElementChild.className = "ph " + (L.locked ? "ph-lock-simple" : "ph-lock-simple-open");
-  }
-  if (locked || translate) r.lock.title = t(L.locked ? "lay_unlock" : "lay_lock");
-  if (translate) r.more.title = t("lay_more");
-  if (renamed || translate || visibility) r.eye.setAttribute("aria-label", L.name + " · " + r.eye.title);
-  if (renamed || translate || locked) r.lock.setAttribute("aria-label", L.name + " · " + r.lock.title);
-  if (renamed || translate) r.more.setAttribute("aria-label", L.name + " · " + r.more.title);
-  r.lang = lang;
-  r.layerName = L.name;
-  r.vis = L.vis;
-  r.locked = !!L.locked;
-}
-
-function newUserLayer() {
-  var L = addUserLayer(nextUserLayerName(t("ul_base")));
-  var picked = selectedItems();
-  if (picked.length) {
-    pushHistory();
-    assignUserLayer(picked, L.id);
-  }
-  userChanged();
-  flash(picked.length ? t("ul_made_with", { name: L.name, n: picked.length }) : t("ul_made", { name: L.name }));
-  // straight into its menu, where the name field waits
-  var r = rows["ul:" + L.id];
-  if (r) openPopover("ul:" + L.id, r.more);
-}
-
-function actButton(key, vars, enabled, run) {
-  var b = document.createElement("button");
-  b.type = "button";
-  b.className = "lp-solo";
-  b.textContent = t(key, vars);
-  b.disabled = !enabled;
-  b.addEventListener("click", run);
-  return b;
-}
-
-function fillUserPopover(L) {
-  var id = L.id;
-  var h = document.createElement("label");
-  h.className = "lp-row lp-name";
-  var lab = document.createElement("span");
-  lab.className = "lp-lab";
-  lab.textContent = t("ul_name");
-  var input = document.createElement("input");
-  input.type = "text";
-  input.value = L.name;
-  input.maxLength = 40;
-  input.addEventListener("keydown", function (e) {
-    e.stopPropagation(); // the planner's shortcuts must not fire while typing
-    if (e.key === "Enter") input.blur();
-  });
-  input.addEventListener("change", function () {
-    if (renameUserLayer(id, input.value)) userChanged();
-  });
-  h.append(lab, input);
-  pop.appendChild(h);
-  pop.appendChild(visibilityRow(L, userChanged, () => userLayerById(id)));
-  var picked = selectedItems(),
-    offIt = picked.filter(function (it) {
-      return it.ulayer !== L.id;
-    });
-  pop.appendChild(
-    actButton("ul_add", { n: offIt.length }, offIt.length > 0, function () {
-      var current = userLayerById(id);
-      if (!current) return;
-      pushHistory();
-      var n = assignUserLayer(offIt, id);
-      userChanged();
-      flash(t("ul_added", { n: n, name: current.name }));
-    }),
-  );
-  var onIt = picked.filter(function (it) {
-    return it.ulayer === L.id;
-  });
-  pop.appendChild(
-    actButton("ul_take", { n: onIt.length }, onIt.length > 0, function () {
-      var current = userLayerById(id);
-      if (!current) return;
-      pushHistory();
-      var n = assignUserLayer(onIt, null);
-      userChanged();
-      flash(t("ul_taken", { n: n, name: current.name }));
-    }),
-  );
-  pop.appendChild(
-    actButton("ul_delete", null, true, function () {
-      var current = userLayerById(id);
-      if (!current) return;
-      closePopover();
-      pushHistory();
-      removeUserLayer(id);
-      userChanged();
-      flash(t("ul_deleted", { name: current.name }));
-    }),
-  );
-  var hint = document.createElement("div");
-  hint.className = "lp-hint";
-  hint.textContent = t("ul_h");
-  pop.appendChild(hint);
-  if (L.name.indexOf(t("ul_base") + " ") === 0)
-    setTimeout(function () {
-      if (!pop.hidden && popFor === "ul:" + L.id) input.select();
-    }, 0);
-}
-
-
 /* ---- the unlock pill ----
 
    js/interaction.js and js/view3d.js both dispatch `layers:blocked-drag` with
@@ -1037,6 +899,11 @@ var pill = null,
   pillDetail = null,
   ptX = 0,
   ptY = 0;
+function set_pill(value) { return pill = value; }
+function set_pillDetail(value) { return pillDetail = value; }
+function set_pillFix(value) { return pillFix = value; }
+function set_pillHint(value) { return pillHint = value; }
+function set_pillMsg(value) { return pillMsg = value; }
 
 /* One listener per PRESS, not per move: a pointerdown is the only thing that
    can precede a blocked drag, so this is enough to place the pill.
@@ -1070,197 +937,6 @@ var TOOL_INFO = {
   point: { icon: "ph-crosshair", key: "m_t_point" },
   erase: { icon: "ph-eraser", key: "m_t_erase" },
 };
-
-function getStatusWrap() {
-  return document.getElementById("plan-tool-status") || document.getElementById("top-tool-status");
-}
-
-export function syncToolStatus() {
-  var wrap = getStatusWrap();
-  if (!wrap) return;
-  var idleEl = wrap.querySelector(".tool-status-idle");
-  if (!idleEl) return;
-  var iconEl = idleEl.querySelector(".tool-icon");
-  var nameEl = idleEl.querySelector(".tool-name");
-
-  var tool = S.tool || "select";
-  var icon = "ph-cursor";
-  var name = "";
-
-  if (S.placeType) {
-    icon = "ph-armchair";
-    try {
-      name = flabel(S.placeType);
-    } catch (e) {
-      name = S.placeType;
-    }
-  } else {
-    var b = document.querySelector('#plan-toolbar [data-tool="' + tool + '"]');
-    if (b) {
-      var ic = b.querySelector("i");
-      if (ic) {
-        var m = ic.className.match(/ph-[a-z0-9-]+/);
-        if (m) icon = m[0];
-      }
-      var nm = b.querySelector(".tool-name");
-      if (nm && nm.textContent.trim()) name = nm.textContent.trim();
-    }
-    if (!name) {
-      var info = TOOL_INFO[tool];
-      if (info) {
-        icon = info.icon;
-        name = t(info.key);
-      } else {
-        name = tool.charAt(0).toUpperCase() + tool.slice(1);
-      }
-    }
-  }
-
-  if (iconEl) iconEl.className = "tool-icon ph " + icon;
-  if (nameEl) nameEl.textContent = name;
-}
-
-function ensurePill() {
-  if (pill) return pill;
-  pill = document.querySelector(".unlock-pill");
-  if (!pill) {
-    pill = document.createElement("div");
-    pill.className = "unlock-pill";
-    pill.setAttribute("role", "status");
-    pill.hidden = true;
-    pill.innerHTML =
-      '<i class="ph ph-lock-simple"></i><span class="up-msg"></span>' +
-      '<button type="button" class="up-fix"></button><span class="up-hint"></span>';
-    var wrap = getStatusWrap();
-    if (wrap) wrap.appendChild(pill);
-    else document.body.appendChild(pill);
-  }
-  pillMsg = pill.querySelector(".up-msg");
-  pillFix = pill.querySelector(".up-fix");
-  pillHint = pill.querySelector(".up-hint");
-  pillFix.addEventListener("click", function (e) {
-    e.stopPropagation();
-    applyFix();
-  });
-  return pill;
-}
-
-function placePill() {
-  /* Pill is integrated into the 2D view header (#plan-tool-status) */
-}
-
-function fillPill() {
-  var d = pillDetail;
-  if (!d) return;
-  var nm = d.layer ? labelOf(d.layer) : t("lay_unknown");
-  if (d.reason === "rank") {
-    pillMsg.textContent = t("lp_rank", { layer: nm, work: labelOf(S.workSet) });
-    pillFix.textContent = t("lp_fix_rank", { layer: nm });
-  } else if (d.reason === "layer") {
-    pillMsg.textContent = t("lp_layer", { layer: nm });
-    pillFix.textContent = t("lp_fix_layer", { layer: nm });
-  } else if (d.reason === "ulayer" && userLayerById(d.ulayer)) {
-    var un = userLayerById(d.ulayer).name;
-    pillMsg.textContent = t("lp_layer", { layer: un });
-    pillFix.textContent = t("lp_fix_layer", { layer: un });
-  } else {
-    pillMsg.textContent = t("lp_object");
-    pillFix.textContent = t("lp_fix_object");
-  }
-  pillHint.textContent = "";
-}
-
-/* The pill stands until it is answered, another tool is chosen, or the user presses somewhere else. */
-function showPill(detail) {
-  if (!detail || !detail.layer) return;
-  ensurePill();
-  pillDetail = detail;
-  fillPill();
-  pill.hidden = false;
-  var wrap = getStatusWrap();
-  if (wrap) wrap.classList.add("has-msg");
-}
-
-function hidePill() {
-  if (!pill) return;
-  pill.hidden = true;
-  pillDetail = null;
-  var wrap = getStatusWrap();
-  if (wrap) wrap.classList.remove("has-msg");
-  syncToolStatus();
-}
-
-function onToolOrPlaceChanged() {
-  if (pill && !pill.hidden) hidePill();
-  else syncToolStatus();
-}
-
-/* Unlock the individual object behind the refused drag. Object locks are part
-   of the document (they serialize and they undo), unlike layer state, so this
-   one branch takes a history snapshot. Rooms are the odd case for the same
-   reason as in js/layers.js: a room selection's `ref` is a key into
-   S.roomMeta, not an object with a flag on it. */
-function unlockSel(sel) {
-  if (!sel) return false;
-  pushHistory();
-  if (sel.kind === "room") {
-    var m = (S.roomMeta[sel.ref] = S.roomMeta[sel.ref] || {});
-    m.locked = false;
-  } else if (Array.isArray(sel.refs)) {
-    sel.refs.forEach(function (r) {
-      if (r) r.locked = false;
-    });
-  } else if (sel.ref) {
-    sel.ref.locked = false;
-  } else return false;
-  return true;
-}
-
-function applyFix() {
-  var d = pillDetail;
-  if (!d) return;
-  hidePill();
-  if (d.reason === "rank") {
-    /* Reaching for a layer by hand is the clearest statement of intent there
-       is, so it also pins the work set: otherwise the very next tool press
-       would move it straight back and the fix would look like it failed. */
-    S.workSetPinned = true;
-    setWorkSet(d.layer, true);
-  } else if (d.reason === "layer") {
-    var L = layerState(d.layer);
-    if (!L) return;
-    L.locked = false;
-    L.autoLock = false;
-    commit();
-    flash(t("lay_unlocked", { name: labelOf(d.layer) }));
-  } else if (d.reason === "ulayer" && userLayerById(d.ulayer)) {
-    var U = userLayerById(d.ulayer);
-    U.locked = false;
-    userChanged();
-    flash(t("lay_unlocked", { name: U.name }));
-  } else if (unlockSel(d.sel)) {
-    fillProps();
-    render2D();
-    flash(t("lp_unlocked_obj"));
-  }
-}
-
-function initPill() {
-  ensurePill();
-  var idleEl = document.getElementById("planToolIdle") || document.getElementById("topToolIdle");
-  if (idleEl) {
-    idleEl.addEventListener("click", function () {
-      var inp = document.getElementById("toolSearchInput");
-      if (inp) inp.focus();
-    });
-  }
-  window.addEventListener("layers:blocked-drag", function (e) {
-    showPill(e.detail);
-  });
-  window.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && pill && !pill.hidden) hidePill();
-  });
-}
 
 /* ---- tool → work set ---- */
 
@@ -1302,9 +978,7 @@ function onKey(e) {
   if (!id) return;
   e.preventDefault();
   e.stopPropagation();
-  S.workSetPinned = true;
-  setWorkSet(id, true);
-  solo(id);
+  solo(id, true);
 }
 
 export function initLayersUI() {
@@ -1313,9 +987,14 @@ export function initLayersUI() {
     syncCounts();
     followReference();
     syncRefRow();
+    syncPhaseRow();
+    if (S.phaseView !== "all") dropHiddenSelection(true);
   });
   initPill();
+  initHiddenNote();
   window.addEventListener("layers:changed", sync);
+  window.addEventListener("planner-navigation-restored", sync);
+  onAfterRestore(sync);
   /* One listener per event, not two. Both handlers want the same two events
      and both go straight to the DOM, so registering each separately doubled
      the work per tool change for no ordering guarantee either of them relied

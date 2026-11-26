@@ -12,6 +12,14 @@ body.pro-compact :is(#m-editor-strip, .ps-ed-strip, .ps-ed-icons, .ps-grid) { di
 body.pro-compact .ps-cmdbar { display: none !important; }
 body.pro-compact .ps-ask .ps-cmdbar { display: grid !important; }
 body.pro-compact #view-3d .planner-navigation { display: none !important; } /* its buttons ride in the toolbar */
+body.pro-compact :is(#view-2d, #view-3d) > .layer-hidden-note {
+  inset-block-end: 12px;
+  max-inline-size: min(20rem, calc(100% - 24px));
+  min-block-size: 36px;
+}
+body.pro-compact.dock-rail :is(#view-2d, #view-3d) > .layer-hidden-note {
+  inset-block-end: calc(var(--ps-dock-h, 56px) + 22px);
+}
 body.pro-compact:not(.dock-rail) .view-max-btn { display: none !important; } /* restoring a pane means Split */
 
 /* ---- the header ------------------------------------------------------------ */
@@ -278,21 +286,27 @@ body.pro-compact.ps-layers-open .ps-layers-chip .ps-layers-caret { transform: ro
 body.pro-compact:not(.ps-layers-open) #layer-chips { display: none !important; }
 /* open: the list under the chip, each layer a row with its name */
 body.pro-compact.ps-layers-open #view-2d #plan-tools {
-  top: 50px !important; inset-inline-start: 8px !important; inset-inline-end: auto !important; left: auto; right: auto;
+  --ps-layers-top: 50px;
+  inset-block: var(--ps-layers-top) auto !important; inset-inline-start: 8px !important; inset-inline-end: auto !important;
   width: min(300px, calc(100% - 16px)) !important; height: auto !important; max-height: calc(100% - 120px); transform: none !important;
 }
 body.pro-compact.ps-layers-open #view-2d #layer-chips {
   display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 2px; width: 100% !important; height: auto !important;
-  max-height: 100%; overflow: auto; padding: 6px !important; box-sizing: border-box; border-radius: 14px; background: var(--pro-surface) !important;
+  max-height: calc(100dvh - var(--mobile-topbar-block) - var(--ps-layers-top) - var(--kb) - var(--mobile-nav-block) - 8px);
+  flex-wrap: nowrap; overflow-x: hidden; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain;
+  padding: 6px !important; box-sizing: border-box; border-radius: 14px; background: var(--pro-surface) !important;
   box-shadow: var(--shadow-md), 0 0 0 1px var(--border-color) !important;
 }
+body.pro-compact.ps-layers-open #view-2d #layer-chips > * { flex: none; }
 body.pro-compact.ps-layers-open #view-2d #layer-chips::before { display: none !important; }
 body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip {
   display: flex !important; flex-direction: row !important; align-items: center; gap: 2px; width: 100% !important; height: 42px !important; min-height: 0 !important;
-  padding: 0 2px !important; border-radius: 10px; border: 0 !important;
+  box-sizing: border-box; padding: 0 2px !important; border-radius: 10px; border: 0 !important;
 }
 body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip.on { background: var(--accent-soft); }
 body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip > button { flex: none; width: 38px !important; height: 38px !important; min-height: 0 !important; font-size: 17px; }
+body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip > .lchip-expand { display: grid; width: 24px !important; font-size: 12px; }
+body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip-subs:not([hidden]) { display: grid; }
 body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip .lchip-name {
   flex: 1 1 auto !important; width: auto !important; max-width: none !important; justify-content: flex-start; gap: 8px; padding: 0 8px !important; font-size: 14px; font-weight: 600;
 }
@@ -478,6 +492,10 @@ body.pro-compact .walls-pop .walls-keys { display: none; }
 /* the lit row already says which layer is being edited; its name needs the room */
 body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip-tag[data-kind="edit"],
 body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip-tag[data-kind="show"] { display: none; }
+/* at phone width the crossed eye and the dimmed row already say hidden or faded */
+@media (max-width: 480px) {
+  body.pro-compact.ps-layers-open #view-2d #layer-chips .lchip-tag { display: none; }
+}
 
 /* the model editor's head also carries three mode icons: at phone widths
    they give back 9px, which is what "New model" was short of */

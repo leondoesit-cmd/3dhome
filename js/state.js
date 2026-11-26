@@ -166,6 +166,7 @@ export function defaultLayers() {
       autoLock: id === "furniture" || id === "mep",
     };
   });
+  t.furniture.sub = {};
   return t;
 }
 
@@ -326,6 +327,8 @@ export const S = {
      `workSetPinned` is the user pinning the work set by hand, which stops
      setTool() from moving it for them. */
   layers: defaultLayers(),
+  phaseView: "all",
+  layerSolo: null,
   workSet: "furniture",
   workSetPinned: false,
   // 3D edit mode: left-drag in the 3D view moves the piece under the cursor

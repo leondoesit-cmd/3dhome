@@ -11,6 +11,7 @@ import { hitItem, hitNode, hitOpening, hitRoom, hitWall } from "../interaction/h
 import { afterPlacementCommandBatch, beforePlacementCommandBatch, cleanupPlacementCommandBatch, commitItemPlacement, deleteRoom, normalizedRotation, ownedNodeAnchor, validatePlacementRelations, weldNodes } from "../interaction/layout_drag.js";
 import { setTool } from "../interaction/mep_tools.js";
 import { wallJoinTolerance } from "../interaction/wall_snap.js";
+import { itemCategory, itemCategoryLocked } from "../item_categories.js";
 import { applyAutoFace } from "../item_orient.js";
 import { aiCanMove, canDrag, isLayerLocked, layerOf, layerRank } from "../layers.js";
 import { deleteMarker, hitMarker } from "../markers.js";
@@ -23,7 +24,7 @@ import { render2D } from "../plan2d.js";
 import { inputIs3D, inputScale, wx, wz } from "../planner_input.js";
 import { captureProtectedStructure, generatedChangePermission, validateProtectedStructure } from "../redesign.js";
 import { hitSlabOpening, removeSlabOpening } from "../slab_openings.js";
-import { findSupport, orphanChildren } from "../stack.js";
+import { findSupport, orphanChildren, releaseLockedRiders } from "../stack.js";
 import { removeStairVoids } from "../stair_floors.js";
 import { S, clamp, fin, uid } from "../state.js";
 import { renderWarnPanel } from "../ui_warn.js";
@@ -625,6 +626,8 @@ export function selectAtScreen(ox, oy) {
     select({ kind: "opening", ref: ho });
   } else {
     var hi = hitItem(px, pz);
+    // right-clicking a piece of the current multi-selection acts on all of it
+    if (hi && S.sel && S.sel.kind === "items" && (S.sel.refs || []).includes(hi)) return S.sel;
     if (hi) {
       var toSelect = [hi];
       if (hi.groupId) {
@@ -684,7 +687,7 @@ function targetLocked(sel) {
     var meta = S.roomMeta && S.roomMeta[sel.ref];
     return !!(meta && meta.locked);
   }
-  // refLocked: its own pin, or the padlock of the user layer it is on
+  // refLocked checks the object's pin and its user layer and group padlocks.
   if (Array.isArray(sel.refs))
     return sel.refs.length > 0 && sel.refs.every(refLocked);
   return refLocked(sel.ref);
@@ -700,12 +703,14 @@ function targetLocked(sel) {
      "layer"  — the layer's own padlock is closed
      "object" — the thing itself is pinned
      "ulayer" — the user layer it is on is locked (`ulayer` is that layer's id)
+     "category" — its Interior group is locked (`category` is the group id)
    `layer` is the layer id, or null for a kind that belongs to no layer. */
 function blockedDrag(sel) {
   if (!sel || typeof window === "undefined" || !window.dispatchEvent) return;
   var id = layerOf(sel.kind),
     reason = "object",
-    ul = null;
+    ul = null,
+    category = null;
   if (!id || layerRank(id) !== 0) reason = "rank";
   else if (isLayerLocked(id)) reason = "layer";
   else {
@@ -714,12 +719,15 @@ function blockedDrag(sel) {
     if (L && L.locked) {
       reason = "ulayer";
       ul = L.id;
+    } else if (id === "furniture" && first && !first.locked && itemCategoryLocked(first)) {
+      reason = "category";
+      category = itemCategory(first);
     }
   }
   window.dispatchEvent(
     new CustomEvent("layers:blocked-drag", {
       // `where` lets one pill serve both panes; js/view3d.js emits "3d".
-      detail: { sel: sel, layer: id, reason: reason, ulayer: ul, where: inputIs3D()?"3d":"2d" },
+      detail: { sel: sel, layer: id, reason: reason, ulayer: ul, category: category, where: inputIs3D()?"3d":"2d" },
     }),
   );
 }
@@ -727,19 +735,21 @@ function blockedDrag(sel) {
 function applyRemove(sel) {
   if (!sel) return false;
   // an editor open on a piece being deleted (the cabinet designer) closes first
-  if (sel.kind === "item") leaveEditorsOf([sel.ref]);
-  else if (sel.kind === "items") leaveEditorsOf(sel.refs.filter(function (i) { return !refLocked(i); }));
   if (sel.kind === "item") {
+    if (refLocked(sel.ref)) return false;
+    leaveEditorsOf([sel.ref]);
+    releaseLockedRiders(sel.ref);
     S.items = S.items.filter(function (i) { return i !== sel.ref; });
     removeStairVoids([sel.ref]); // a deleted flight takes its stairwell with it
     orphanChildren(null);
   } else if (sel.kind === "items") {
-    var lockedSkipped = sel.refs.filter(function (i) { return refLocked(i); }).length;
-    S.items = S.items.filter(function (i) {
-      return sel.refs.indexOf(i) === -1 || refLocked(i);
-    });
+    var removed = sel.refs.filter(function (i) { return !refLocked(i); });
+    var lockedSkipped = sel.refs.length - removed.length;
+    leaveEditorsOf(removed);
+    releaseLockedRiders(removed);
+    S.items = S.items.filter(function (i) { return !removed.includes(i); });
     if (lockedSkipped) flash(t("f_someLockedSkipped", { n: lockedSkipped }));
-    removeStairVoids(sel.refs.filter(function (i) { return !refLocked(i); }));
+    removeStairVoids(removed);
     orphanChildren(null);
   } else if (sel.kind === "opening") {
     S.openings = S.openings.filter(function (o) { return o !== sel.ref; });

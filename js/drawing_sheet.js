@@ -15,6 +15,7 @@ import { symbolPrims, localToWorld } from "./plan_symbols.js";
 import { dimensionFormatter, formatLevel } from "./drafting_standards.js";
 import { openingLabelsSVG, standardRoomLabelsSVG } from "./drawing_sheet/annotations.js";
 import { proPlanParts } from "./drawing_sheet/pro_plan.js";
+import { DEMOLITION_DASH_MM, demolitionRing, wallOutlineRing } from "./drawing_sheet/hatches.js";
 
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -53,6 +54,18 @@ export function outlineSegments(wallPolys) {
   return segs;
 }
 
+function plainWallsSVG(snap, pts, mm) {
+  const polygon = (poly) => `<polygon points="${pts(poly)}"/>`;
+  if (!snap.walls?.some((wall) => wall.demolish)) return (snap.wallPolys || []).map(polygon).join("");
+  const dash = DEMOLITION_DASH_MM.map(mm).join(" ");
+  return snap.walls.map((wall) => {
+    const ring = wall.demolish ? demolitionRing(wall) : wallOutlineRing(wall);
+    if (wall.demolish) return ring ? `<polygon points="${pts(ring)}" fill="none" stroke-dasharray="${dash}"/>` : "";
+    const bands = (wall.bands || []).map((band) => band.poly).filter((poly) => poly?.length > 2);
+    return bands.length ? bands.map(polygon).join("") : ring ? polygon(ring) : "";
+  }).join("");
+}
+
 export function constructionSheetSVG(snap, opts) {
   const o = opts || {};
   const k = o.cmPerMm || 5; // model cm per paper mm (1:50 → 5)
@@ -74,7 +87,7 @@ export function constructionSheetSVG(snap, opts) {
   const holes = (snap.openings || []).map((op) => `<polygon points="${pts(op.poly)}" fill="black"/>`).join("");
   out.push(`<defs><mask id="sheet-openings" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${D}"><rect x="0" y="0" width="${W}" height="${D}" fill="white"/>${holes}</mask></defs>`);
   out.push(`<g id="walls" mask="url(#sheet-openings)" fill="${INK}" stroke="${INK}" stroke-width="${mm(0.25)}" stroke-linejoin="miter">` +
-    (snap.wallPolys || []).map((p) => `<polygon points="${pts(p)}"/>`).join("") + `</g>`);
+    plainWallsSVG(snap, pts, mm) + `</g>`);
 
   // ---- openings: window glazing (the two faces + the glass), door swings ----
   const light = `fill="none" stroke="${INK}" stroke-width="${mm(0.18)}"`;

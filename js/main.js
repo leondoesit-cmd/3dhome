@@ -810,6 +810,7 @@ function ctxItems() {
         });
       }
     }
+    items.push({ key: "ul_assign", icon: "ph ph-folder-simple", run: function () { if (window.__runAction) window.__runAction("assignToLayer"); } });
     items.push({ key: "ctx_delete", icon: "ph ph-trash", danger: true, run: deleteSel });
   } else if (kind === "opening") {
     items.push({ key: "ctx_editProps", icon: "ph ph-sliders", run: focusInspector });
