@@ -1,5 +1,5 @@
 import {analyzePrintLayers} from './print_layer_analysis.js';
-import {printGrid,rasterContours,maskDistance,erodeMask,dilateMask,maskLoops,rasterLines,depositionClearsContours,clipSupportPaths,brimPathsFromDeposition} from './print_raster.js';
+import {printGrid,rasterContours,maskDistance,erodeMask,dilateMask,maskLoops,rasterLines,contourEdges,depositionClearsContours,clipSupportPaths,brimPathsFromDeposition} from './print_raster.js';
 
 export const FFF_DEFAULTS=Object.freeze({layerHeightMm:.2,gridMm:.2,lineWidthMm:.4,filamentDiameterMm:1.75,wallCount:2,skinLayers:3,infillPercent:15,support:'off',supportAngle:45,supportGapMm:.2,supportXYGapMm:.4,supportPercent:15,adhesion:'none',adhesionWidthMm:3.5,raftLayers:2,wallSpeed:40,infillSpeed:40,travelSpeed:100});
 export function validateFffSettings(input={}) {
@@ -52,10 +52,10 @@ export async function toolpathsFromLayers(analysis,input={},options={}) {
   }
   const layers=[],diagnostics=[],raise=s.adhesion==='raft'?s.raftLayers*s.layerHeightMm+s.supportGapMm:0;
   let segments=0;
-  const add=(layer,points,kind,objectId,closed=false,width=s.lineWidthMm,contours=null)=>{
+  const add=(layer,points,kind,objectId,closed=false,width=s.lineWidthMm,edges=null)=>{
     if(points.length<2)return;
     if(closed)points=points.concat([points[0]]);
-    if(contours&&!depositionClearsContours(points,contours,width/2))throw new Error('Deposition intersects a sub-grid boundary; reduce grid spacing to resolve this feature');
+    if(edges&&!depositionClearsContours(points,null,width/2,edges))throw new Error('Deposition intersects a sub-grid boundary; reduce grid spacing to resolve this feature');
     segments+=points.length-1;if(segments>(options.maxSegments||500000))throw new Error('Slice exceeds path segment budget');
     layer.paths.push({kind,objectId,widthMm:width,heightMm:layer.heightMm,speedMmS:kind==='infill'||kind==='support'?s.infillSpeed:s.wallSpeed,points:points.map(p=>[p[0],p[1],layer.zMm])});
   };
@@ -70,17 +70,20 @@ export async function toolpathsFromLayers(analysis,input={},options={}) {
     await check();const source=analysis.layers[index],layer={number:layers.length+1,zMm:source.topZMm+raise,heightMm:source.topZMm-source.bottomZMm,sourceLayer:source.number,paths:[]};
     for(const object of objectMasks[index]) {
       const d=maskDistance(object.mask,g),id=object.occurrenceId;
+      const edges=contourEdges(object.contours);
       let count=0;
-      for(let wall=0;wall<s.wallCount;wall++)for(const loop of maskLoops(erodeMask(object.mask,g,(wall+.5)*s.lineWidthMm,d),g)){add(layer,loop,'wall',id,true,s.lineWidthMm,object.contours);count++;}
+      for(let wall=0;wall<s.wallCount;wall++)for(const loop of maskLoops(erodeMask(object.mask,g,(wall+.5)*s.lineWidthMm,d),g)){add(layer,loop,'wall',id,true,s.lineWidthMm,edges);count++;}
       if(object.mask.some(Boolean)&&!count)diagnostics.push({code:'unresolved-thin-region',sourceLayer:source.number,objectId:id});
       const interior=erodeMask(object.mask,g,(s.wallCount+.5)*s.lineWidthMm,d),skin=new Uint8Array(g.size),infill=new Uint8Array(g.size);
       for(let step=1;step<=s.skinLayers;step++)for(let i=0;i<g.size;i++)if(interior[i]&&(!masks[index-step]?.[i]||!masks[index+step]?.[i]))skin[i]=1;
       for(let i=0;i<g.size;i++)infill[i]=interior[i]&&!skin[i]?1:0;
-      for(const line of rasterLines(skin,g,s.lineWidthMm,index%2===1))add(layer,line,'skin',id,false,s.lineWidthMm,object.contours);
-      if(s.infillPercent)for(const line of rasterLines(infill,g,s.lineWidthMm*100/s.infillPercent,index%2===1))add(layer,line,'infill',id,false,s.lineWidthMm,object.contours);
+      for(const line of rasterLines(skin,g,s.lineWidthMm,index%2===1))add(layer,line,'skin',id,false,s.lineWidthMm,edges);
+      if(s.infillPercent)for(const line of rasterLines(infill,g,s.lineWidthMm*100/s.infillPercent,index%2===1))add(layer,line,'infill',id,false,s.lineWidthMm,edges);
     }
+    let supportEdges;
     if(s.support!=='off')for(const line of rasterLines(supports[index],g,s.lineWidthMm*100/s.supportPercent,index%2===1)) {
-      const clipped=clipSupportPaths(line,analysis.layers[index].objects,s.lineWidthMm/2+contourMarginMm);
+      supportEdges ??= source.objects.flatMap(object=>contourEdges(object.contours));
+      const clipped=clipSupportPaths(line,source.objects,s.lineWidthMm/2+contourMarginMm,supportEdges);
       if(clipped.removedLengthMm>1e-8)diagnostics.push({layer:layer.number,kind:'support-clipped',removedLengthMm:clipped.removedLengthMm,retainedPieces:clipped.paths.length,contourMarginMm,reason:'Exact material contour and bead clearance'});
       for(const safe of clipped.paths)add(layer,safe,'support','support');
     }

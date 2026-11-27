@@ -401,9 +401,14 @@ function warmFadePipelines() {
       });
     });
     if (!fresh.length) return;
-    if (warmRoot.parent !== scene) scene.add(warmRoot);
+    // compileAsync takes its lights from the target scene. Keep the warm
+    // materials alive off-scene so their pipelines remain available to fades.
     renderer.compileAsync(warmRoot, camera, scene).catch(function () {
-      /* a failed warm-up only means the first fade compiles on the spot */
+      for (const mesh of fresh) {
+        warmRoot.remove(mesh);
+        warmKeys.delete(warmKey(mesh.material));
+        mesh.material.dispose();
+      }
     });
   };
   if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1500 });

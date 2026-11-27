@@ -19,6 +19,19 @@ export const HIDDEN_QUIET_MS = 1500;
 export const VISIBLE_EDIT_IDLE_MS = 300;
 export const VISIBLE_PLAN_DRAG_REBUILD_MS = 120;
 
+let textureRefreshPending = null;
+export function queueTextureRefresh(refresh) {
+  textureRefreshPending = refresh;
+}
+
+export function takeTextureRefresh(itemGesture) {
+  if (!textureRefreshPending || itemGesture) return false;
+  const refresh = textureRefreshPending;
+  textureRefreshPending = null;
+  refresh();
+  return true;
+}
+
 // The maximise rule hides this entire subtree. Matching the actual ancestry
 // also handles Split moving the pane into the inspector, or a game reparenting
 // the canvas. Other ways of hiding the pane still use its rendered bounds.

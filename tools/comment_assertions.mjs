@@ -6,10 +6,8 @@
  * on prose alone, and go on passing after the code it claims to pin is deleted.
  * Two of those were written here in one afternoon before anyone noticed.
  *
- * This walks every tests/<name>.test.mjs, maps each `const x = readFile(new
- * URL("../js/y.js"))` (and slices taken from one) to its module, and re-tests
- * each literal regex against the module with its comments blanked
- * (tests/source.mjs). Anything that stops matching is listed.
+ * Both Node test directories are scanned. Literal patterns are checked against
+ * their source module or named function with comments blanked.
  *
  * Asserting that a comment still exists is a real, if weak, thing to want —
  * "this decision is written down where the next person will look". Say so on
@@ -21,6 +19,9 @@
  */
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { posix } from "node:path";
+import { parse } from "../vendor/acorn/acorn.mjs";
+import { sourceFunctionText } from "../tests/helpers/source_function.mjs";
 import { stripComments } from "../tests/source.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -69,95 +70,88 @@ async function stripped(rel) {
   return code.get(rel);
 }
 
-/* One regex literal starting at text[i] === "/", or null if it does not close
-   on this line (in which case it was a division sign, not a literal). */
-function readRegexLiteral(text, i) {
-  let j = i + 1, inClass = false, closed = false;
-  while (j < text.length) {
-    const ch = text[j];
-    if (ch === "\\") { j += 2; continue; }
-    if (ch === "[") inClass = true;
-    else if (ch === "]") inClass = false;
-    else if (ch === "/" && !inClass) { j++; closed = true; break; }
-    else if (ch === "\n") return null;
-    j++;
+// Resolve literal reads and extractions in the assertion's lexical scope.
+// Tests often call several different modules "src" in sibling callbacks.
+function assertionSource(expr, bindings, file) {
+  if (!expr) return null;
+  if (expr.type === "Identifier") return bindings.get(expr.name);
+  if (expr.type === "AwaitExpression") return assertionSource(expr.argument, bindings, file);
+  if (expr.type !== "CallExpression") return null;
+  const [first, second] = expr.arguments, name = expr.callee.name;
+  if (name === "sourceFunctionText" && typeof second?.value === "string") {
+    const parent = assertionSource(first, bindings, file);
+    return parent && { ...parent, fn: second.value };
   }
-  if (!closed) return null;
-  while (j < text.length && /[a-z]/.test(text[j])) j++;
-  return text.slice(i, j);
+  if (expr.callee.property?.name === "slice") return assertionSource(expr.callee.object, bindings, file);
+  if (name === "modelerSource") return { rel: MODULE + "js/modeler.js" };
+  if (name === "stylesSource") return { rel: STYLES };
+  if (name === "readI18nSource") return { rel: I18N };
+  if (name === "moduleSource" && typeof first?.value === "string") return { rel: MODULE + first.value };
+  if (["readFile", "readFileSync", "readSource"].includes(name) && first?.callee?.name === "URL") {
+    const path = first.arguments[0]?.value;
+    if (typeof path === "string") return { rel: posix.join(posix.dirname(file), path) };
+  }
+  if (/^(js|css|server|tools|uikit)\/[\w/.-]+\.(m?js|css)$/.test(first?.value))
+    return { rel: first.value };
+  return null;
 }
 
-const files = (await readdir(ROOT + "tests")).filter((f) => f.endsWith(".test.mjs"));
-let checked = 0, unparsed = 0;
-const hits = [];
-
-for (const file of files) {
-  const text = await readFile(ROOT + "tests/" + file, "utf8");
-  const owner = new Map();
-  for (const m of text.matchAll(
-    /(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?readFile\(\s*new URL\(\s*"\.\.\/([^"]+)"/g,
-  ))
-    owner.set(m[1], m[2]);
-  for (const m of text.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?readI18nSource\(/g))
-    owner.set(m[1], I18N);
-  for (const m of text.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?stylesSource\(/g))
-    owner.set(m[1], STYLES);
-  // a test's own path reader, `const x = read("js/y.js")` / `src("css/z.css")`:
-  // the literal names the file (moduleSource/modelerSource are mapped elsewhere)
-  for (const m of text.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?(\w+)\(\s*["']((?:js|css|server|tools)\/[\w\/.-]+\.(?:m?js|css))["']\s*\)/g))
-    if (!owner.has(m[1]) && m[2] !== "moduleSource" && m[2] !== "modelerSource") owner.set(m[1], m[3]);
-  for (const m of text.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?moduleSource\(\s*(["'])([^"']+)\2\s*\)/g))
-    owner.set(m[1], MODULE + m[3]);
-  for (const m of text.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?modelerSource\(\s*\)/g))
-    owner.set(m[1], MODULE + "js/modeler.js");
-  // a slice of a known source is still that source's text
-  for (const m of text.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*(\w+)\s*\.slice\(/g))
-    if (owner.has(m[2])) owner.set(m[1], owner.get(m[2]));
-  if (!owner.size) continue;
-
-  for (let at = text.indexOf("assert.match("); at !== -1; at = text.indexOf("assert.match(", at + 1)) {
-    const open = at + "assert.match(".length,
-      comma = text.indexOf(",", open);
-    if (comma === -1) break;
-    const name = text.slice(open, comma).trim();
-    const rel = owner.get(name);
-    if (!rel) continue;
-    let p = comma + 1;
-    while (p < text.length && /\s/.test(text[p])) p++;
-    const literal = text[p] === "/" ? readRegexLiteral(text, p) : null;
-    if (!literal) { unparsed++; continue; }
-    const cut = literal.lastIndexOf("/");
-    let re;
-    try {
-      re = new RegExp(literal.slice(1, cut), literal.slice(cut + 1).replace(/[gy]/g, ""));
-    } catch { unparsed++; continue; }
-    const body = await source(rel);
-    if (!body) continue;
-    // an assertion that says it means the prose is left alone
-    const lineStart = text.lastIndexOf("\n", at) + 1;
-    let lineEnd = text.indexOf("\n", at);
-    if (lineEnd === -1) lineEnd = text.length;
-    const around = text.slice(text.lastIndexOf("\n", lineStart - 2) + 1, lineEnd);
-    if (around.includes("prose-ok")) continue;
+export async function inspectTest(file, text) {
+  const assertions = [];
+  function visit(node, bindings) {
+    if (!node?.type) return;
+    if (node.type === "BlockStatement" || node.type.includes("Function")) {
+      bindings = new Map(bindings);
+      for (const param of node.params || []) bindings.delete(param.name);
+    }
+    if (node.type === "VariableDeclarator" && node.id.name)
+      bindings.set(node.id.name, assertionSource(node.init, bindings, file));
+    if (node.type === "CallExpression" && node.callee.object?.name === "assert" && node.callee.property?.name === "match") {
+      const target = assertionSource(node.arguments[0], bindings, file);
+      if (target) assertions.push({ target, pattern: node.arguments[1], line: node.loc.start.line });
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach(item => visit(item, bindings));
+      else if (child?.type) visit(child, bindings);
+    }
+  }
+  visit(parse(text, { ecmaVersion: "latest", sourceType: "module", locations: true }), new Map());
+  const lines = text.split("\n"), hits = [];
+  let checked = 0, unparsed = 0;
+  for (const { target: { rel, fn }, pattern, line } of assertions) {
+    if (!pattern?.regex) { unparsed++; continue; }
+    if ([lines[line - 2], lines[line - 1]].some(s => s?.includes("prose-ok"))) continue;
+    let body = await source(rel);
+    if (body == null) continue;
+    if (fn) body = sourceFunctionText(body, fn);
+    const re = new RegExp(pattern.regex.pattern, pattern.regex.flags.replace(/[gy]/g, ""));
     checked++;
-    if (re.test(body) && !re.test(await stripped(rel)))
-      hits.push({
-        where: file + ":" + text.slice(0, at).split("\n").length,
-        target: rel,
-        literal: literal.length > 96 ? literal.slice(0, 93) + "..." : literal,
-      });
+    if (re.test(body) && !re.test(fn ? stripComments(body) : await stripped(rel)))
+      hits.push(file + ":" + line + "  -> " + rel + (fn ? "#" + fn : "") + "\n    " + pattern.raw);
   }
+  return { hits, checked, unparsed };
 }
 
-console.log(
-  "checked " + checked + " source assertions" +
-  (unparsed ? " (" + unparsed + " not a plain regex literal)" : ""),
-);
-if (!hits.length) {
-  console.log("none of them are satisfied only by a comment");
-} else {
-  console.log(hits.length + " satisfied only by a comment — assert the code, or");
-  console.log("mark the line `prose-ok` if pinning the comment is the point:");
-  hits.forEach((h) => console.log("\n  " + h.where + "  -> " + h.target + "\n    " + h.literal));
-  process.exitCode = 1;
+export async function testFiles(root = ROOT) {
+  const folders = ["tests", "uikit/tests"];
+  const groups = await Promise.all(folders.map(async dir =>
+    (await readdir(posix.join(root, dir))).filter(f => f.endsWith(".test.mjs")).map(f => dir + "/" + f)));
+  return groups.flat();
+}
+
+if (import.meta.main) {
+  let checked = 0, unparsed = 0;
+  const hits = [];
+  for (const file of await testFiles()) {
+    const result = await inspectTest(file, await readFile(ROOT + file, "utf8"));
+    checked += result.checked;
+    unparsed += result.unparsed;
+    hits.push(...result.hits);
+  }
+  console.log("checked " + checked + " source assertions" + (unparsed ? " (" + unparsed + " not a plain regex literal)" : ""));
+  if (hits.length) {
+    console.log(hits.length + " satisfied only by a comment:");
+    hits.forEach(hit => console.log("\n  " + hit));
+    process.exitCode = 1;
+  } else console.log("none of them are satisfied only by a comment");
 }

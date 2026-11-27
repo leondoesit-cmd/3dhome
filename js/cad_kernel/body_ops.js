@@ -18,17 +18,20 @@ function solidPieces(oc, shape) {
   const pieces = [];
   try {
     while (explorer.More()) {
-      const solid = oc.TopoDS.Solid_1(explorer.Current());
+      const current = explorer.Current();
+      let solid;
+      try { solid = oc.TopoDS.Solid_1(current); } finally { current.delete(); }
       const props = new oc.GProp_GProps_1();
       try {
         oc.BRepGProp.VolumeProperties_1(solid, props, false, false, false);
         const centre = props.CentreOfMass();
         try { pieces.push({ shape: solid, volume: props.Mass(), centre: pointOf(centre) }); }
         finally { centre.delete(); }
-      } finally { props.delete(); }
+      } catch (error) { solid.delete(); throw error; } finally { props.delete(); }
       explorer.Next();
     }
-  } finally { explorer.delete(); }
+  } catch (error) { disposeAll(pieces.map(piece => piece.shape)); throw error; }
+  finally { explorer.delete(); }
   return pieces;
 }
 
@@ -72,19 +75,22 @@ export async function splitBrep(brep, options = {}) {
     const faceMaker = new oc.BRepBuilderAPI_MakeFace_9(plane, -reach, reach, -reach, reach); owned.push(faceMaker);
     const splitter = new oc.BRepAlgoAPI_Splitter_1(); owned.push(splitter);
     const args = new oc.TopTools_ListOfShape_1(), tools = new oc.TopTools_ListOfShape_1(); owned.push(args, tools);
-    args.Append_1(brep.shape); tools.Append_1(faceMaker.Face());
+    const toolFace = faceMaker.Face(); owned.push(toolFace);
+    args.Append_1(brep.shape); tools.Append_1(toolFace);
     splitter.SetArguments(args); splitter.SetTools(tools);
     const progress = new oc.Message_ProgressRange_1(); owned.push(progress);
     splitter.Build(progress);
     if (splitter.HasErrors?.()) throw new Error("OpenCascade split failed");
     const result = splitter.Shape();
     if (keep === "both") return { oc, shape: result, kind: "compound", operation: "split" };
+    owned.push(result);
     const pieces = solidPieces(oc, result);
     const wanted = pieces.filter((piece) => (keep === "positive" ? piece.centre[axis] > at : piece.centre[axis] < at));
     pieces.filter((piece) => !wanted.includes(piece)).forEach((piece) => piece.shape.delete?.());
     if (!wanted.length) throw new Error("The split left nothing on the side that was asked for");
     if (wanted.length === 1) return { oc, shape: wanted[0].shape, kind: "solid", operation: "split" };
     // a concave body can leave several lumps on one side; they are one result
+    wanted.forEach(piece => owned.push(piece.shape));
     const joined = await compoundBrep(wanted.map((piece) => ({ oc, shape: piece.shape })));
     joined.operation = "split";
     return joined;
@@ -284,7 +290,9 @@ async function parallelRibBrep(brep,params,line,thickness,oc) {
       const slab=await taper(await makeBrepExtrusion({axis,frame,from,to,points:loop}));extras.push(slab);
       const free=await booleanBrep("subtract",slab,brep);extras.push(free);
       const seeds=contacts.map(contact=>place({u:contact.q.u+growth.u*Math.min(contact.hit/2,1e-3),v:contact.q.v+growth.v*Math.min(contact.hit/2,1e-3)},contact.w));
-      const kept=solidPieces(oc,free.shape).filter(piece=>seeds.some(seed=>solidContainsPoint(oc,piece.shape,seed,1e-6)));
+      const pieces = solidPieces(oc, free.shape);
+      pieces.forEach(piece => extras.push({ oc, shape:piece.shape }));
+      const kept=pieces.filter(piece=>seeds.some(seed=>solidContainsPoint(oc,piece.shape,seed,1e-6)));
       if(!kept.length)throw new Error("The rib profile does not reach the body in the chosen in-plane direction");
       fused=brep;
       for(const piece of kept){
@@ -585,12 +593,13 @@ export async function draftBrep(brep, angleDegrees, options = {}) {
          the direction of pull (Reverse flips the pull, not the pivot). */
       const neutral = resolveBrepSubshape(brep, options.neutralFaceId, "face");
       if (!neutral) throw new Error("Draft neutral plane face is unavailable");
-      const neutralFace = oc.TopoDS.Face_1(neutral);
+      const neutralFace = oc.TopoDS.Face_1(neutral); owned.push(neutralFace);
       if (faces.some((face) => face.IsSame(neutralFace))) throw new Error("Draft neutral face cannot also be drafted");
       const adaptor = new oc.BRepAdaptor_Surface_2(neutralFace, true); owned.push(adaptor);
       if (adaptor.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Plane) throw new Error("Draft neutral plane must be a planar face");
       plane = adaptor.Plane(); owned.push(plane);
-      const axisDir = plane.Axis().Direction(); owned.push(axisDir);
+      const planeAxis = plane.Axis(); owned.push(planeAxis);
+      const axisDir = planeAxis.Direction(); owned.push(axisDir);
       const outward = neutralFace.Orientation_1() === oc.TopAbs_Orientation.TopAbs_REVERSED ? -sign : sign;
       pull = new oc.gp_Dir_4(axisDir.X() * outward, axisDir.Y() * outward, axisDir.Z() * outward); owned.push(pull);
     } else {
@@ -619,88 +628,10 @@ export async function draftBrep(brep, angleDegrees, options = {}) {
   } finally { disposeAll(owned); }
 }
 
-// Convert any BREP (including booleans and fillets) to serialisable triangle
-// data for Three.js.  Keeping plain arrays on the document means the exact
-// result survives save/load without retaining WASM handles.
-export async function shapeToMeshData(brep, options = {}) {
-  if (!brep?.shape) throw new Error("Meshing needs a BREP shape");
-  // The worker already meshed this unchanged exact body. A coarser requested
-  // display can use that result; finer manufacturing meshes still rebuild.
-  if(brep.workerMeshData && (Number(options.deflection)||.35)>=.24 && (Number(options.angle)||.22)>=.16)return structuredClone(brep.workerMeshData);
-  const oc = brep.oc || await loadCadKernel();
-  const deflection = Math.max(0.02, Number(options.deflection) || 0.35);
-  const mesher = new oc.BRepMesh_IncrementalMesh_2(
-    brep.shape,
-    deflection,
-    false,
-    Math.max(0.08, Number(options.angle) || 0.22),
-    true,
-  );
-  const explorer = new oc.TopExp_Explorer_2(
-    brep.shape,
-    oc.TopAbs_ShapeEnum.TopAbs_FACE,
-    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
-  );
-  const positions = [];
-  const faceRanges = [];
-  try {
-    while (explorer.More()) {
-      const face = oc.TopoDS.Face_1(explorer.Current());
-      const location = new oc.TopLoc_Location_1();
-      const purpose = oc.Poly_MeshPurpose?.Poly_MeshPurpose_NONE ?? 0;
-      const handle = oc.BRep_Tool.Triangulation(face, location, purpose);
-      if (handle && !handle.IsNull?.()) {
-        const triangulation = handle.get();
-        const transform = location.Transformation();
-        const reversed = face.Orientation_1() === oc.TopAbs_Orientation.TopAbs_REVERSED;
-        const triangleStart = positions.length / 9;
-        const nbNodes = triangulation.NbNodes();
-        const nodes = new Float64Array(nbNodes * 3);
-        for (let n = 1; n <= nbNodes; n++) {
-          const point = triangulation.Node(n);
-          point.Transform(transform);
-          const idx = (n - 1) * 3;
-          nodes[idx] = point.X();
-          nodes[idx + 1] = point.Y();
-          nodes[idx + 2] = point.Z();
-          point.delete?.();
-        }
-        const nbTriangles = triangulation.NbTriangles();
-        for (let i = 1; i <= nbTriangles; i++) {
-          const triangle = triangulation.Triangle(i);
-          const i1 = triangle.Value(1), i2 = triangle.Value(2), i3 = triangle.Value(3);
-          const ids = reversed ? [i1, i3, i2] : [i1, i2, i3];
-          for (const id of ids) {
-            const idx = (id - 1) * 3;
-            positions.push(nodes[idx], nodes[idx + 1], nodes[idx + 2]);
-          }
-          triangle.delete?.();
-        }
-        transform.delete?.();
-        handle.delete?.();
-        let topologyId = null;
-        if (brep.subshapes) {
-          for (const [persistentId, entry] of brep.subshapes) {
-            if (entry.kind === "face" && entry.shape.IsSame(face)) { topologyId = persistentId; break; }
-          }
-        }
-        faceRanges.push({ persistentId: topologyId, triangleStart, triangleCount: positions.length / 9 - triangleStart });
-      }
-      location.delete(); face.delete(); explorer.Next();
-    }
-  } finally {
-    explorer.delete(); mesher.delete();
-  }
-  if (!positions.length) throw new Error("OpenCascade returned an empty mesh");
-  /* `positions` stays a plain Array on purpose. Making it a Float32Array would
-     save the push boxing, but meshData rides into localStorage through
-     saveLib() -> JSON.stringify, and a typed array serialises as {"0":..,"1":..}
-     — a saved model would come back with no usable geometry. Several readers
-     also still gate on Array.isArray(meshData.positions). The batching win here
-     is the per-face node cache above (~6x fewer WASM boundary crossings);
-     converting the container is not worth corrupting the library for. */
+function meshDisplayAttributes(positions) {
   const normals = new Float32Array(positions.length);
   const colors = new Float32Array(positions.length);
+  colors.fill(1);
   for (let t = 0; t < positions.length / 9; t++) {
     const i0 = t * 9;
     const ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
@@ -716,10 +647,97 @@ export async function shapeToMeshData(brep, options = {}) {
     normals[i0] = nx; normals[i0 + 1] = ny; normals[i0 + 2] = nz;
     normals[i0 + 3] = nx; normals[i0 + 4] = ny; normals[i0 + 5] = nz;
     normals[i0 + 6] = nx; normals[i0 + 7] = ny; normals[i0 + 8] = nz;
-    colors[i0] = 1; colors[i0 + 1] = 1; colors[i0 + 2] = 1;
-    colors[i0 + 3] = 1; colors[i0 + 4] = 1; colors[i0 + 5] = 1;
-    colors[i0 + 6] = 1; colors[i0 + 7] = 1; colors[i0 + 8] = 1;
   }
+  return { normals, colors };
+}
+
+// Convert any BREP (including booleans and fillets) to serialisable triangle
+// data for Three.js.  Keeping plain arrays on the document means the exact
+// result survives save/load without retaining WASM handles.
+export async function shapeToMeshData(brep, options = {}) {
+  if (!brep?.shape) throw new Error("Meshing needs a BREP shape");
+  // The worker already meshed this unchanged exact body. A coarser requested
+  // display can use that result; finer manufacturing meshes still rebuild.
+  if(brep.workerMeshData && (Number(options.deflection)||.35)>=.24 && (Number(options.angle)||.22)>=.16) {
+    const mesh = { ...brep.workerMeshData };
+    if (options.manufacturing === true) { delete mesh.normals; delete mesh.colors; }
+    return structuredClone(mesh);
+  }
+  const oc = brep.oc || await loadCadKernel();
+  const facesByHash = new Map();
+  for (const [persistentId, entry] of brep.subshapes || []) {
+    if (entry.kind !== "face") continue;
+    const hash = entry.shape.HashCode(2147483647);
+    if (!facesByHash.has(hash)) facesByHash.set(hash, []);
+    facesByHash.get(hash).push({ persistentId, shape: entry.shape });
+  }
+  const manufacturing = options.manufacturing === true;
+  const deflection = Math.max(manufacturing ? 0.00001 : 0.02, Number(options.deflection) || 0.35);
+  const mesher = new oc.BRepMesh_IncrementalMesh_2(
+    brep.shape,
+    deflection,
+    false,
+    Math.max(manufacturing ? Math.PI / 1800 : 0.08, Number(options.angle) || 0.22),
+    true,
+  );
+  const explorer = new oc.TopExp_Explorer_2(
+    brep.shape,
+    oc.TopAbs_ShapeEnum.TopAbs_FACE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  );
+  const positions = [];
+  const faceRanges = [];
+  try {
+    for (; explorer.More(); explorer.Next()) {
+      const owned = [];
+      try {
+        const current = explorer.Current(); owned.push(current);
+        const face = oc.TopoDS.Face_1(current); owned.push(face);
+        const location = new oc.TopLoc_Location_1(); owned.push(location);
+        const purpose = oc.Poly_MeshPurpose?.Poly_MeshPurpose_NONE ?? 0;
+        const handle = oc.BRep_Tool.Triangulation(face, location, purpose); owned.push(handle);
+        if (!handle || handle.IsNull?.()) continue;
+        const triangulation = handle.get();
+        const transform = location.Transformation(); owned.push(transform);
+        const reversed = face.Orientation_1() === oc.TopAbs_Orientation.TopAbs_REVERSED;
+        const triangleStart = positions.length / 9;
+        const nbNodes = triangulation.NbNodes();
+        const nodes = new Float64Array(nbNodes * 3);
+        for (let n = 1; n <= nbNodes; n++) {
+          const point = triangulation.Node(n);
+          try {
+            point.Transform(transform);
+            const idx = (n - 1) * 3;
+            nodes[idx] = point.X(); nodes[idx + 1] = point.Y(); nodes[idx + 2] = point.Z();
+          } finally { point.delete(); }
+        }
+        const nbTriangles = triangulation.NbTriangles();
+        for (let i = 1; i <= nbTriangles; i++) {
+          const triangle = triangulation.Triangle(i);
+          try {
+            for (let corner = 1; corner <= 3; corner++) {
+              const slot = reversed && corner !== 1 ? 5 - corner : corner;
+              const idx = (triangle.Value(slot) - 1) * 3;
+              positions.push(nodes[idx], nodes[idx + 1], nodes[idx + 2]);
+            }
+          } finally { triangle.delete(); }
+        }
+        const topologyId = facesByHash.get(face.HashCode(2147483647))?.find(entry => entry.shape.IsSame(face))?.persistentId ?? null;
+        faceRanges.push({ persistentId: topologyId, triangleStart, triangleCount: positions.length / 9 - triangleStart });
+      } finally { disposeAll(owned.reverse()); }
+    }
+  } finally {
+    explorer.delete(); mesher.delete();
+  }
+  if (!positions.length) throw new Error("OpenCascade returned an empty mesh");
+  /* `positions` stays a plain Array on purpose. Making it a Float32Array would
+     save the push boxing, but meshData rides into localStorage through
+     saveLib() -> JSON.stringify, and a typed array serialises as {"0":..,"1":..}
+     — a saved model would come back with no usable geometry. Several readers
+     also still gate on Array.isArray(meshData.positions). The batching win here
+     is the per-face node cache above (~6x fewer WASM boundary crossings);
+     converting the container is not worth corrupting the library for. */
+
   const subshapeMap = Object.create(null);
   for (const range of faceRanges) {
     if (range.persistentId) {
@@ -729,6 +747,7 @@ export async function shapeToMeshData(brep, options = {}) {
       }
     }
   }
+  const { normals, colors } = manufacturing ? {} : meshDisplayAttributes(positions);
   return { positions, normals, colors, faceRanges, subshapeMap, exactBounds: shapeBounds(oc, brep.shape, false),
     ...(brep.sectionRibs ? {sectionRibs:structuredClone(brep.sectionRibs)} : {}),
     ...(brep.sectionRibIssue ? {sectionRibIssue:brep.sectionRibIssue} : {}) };

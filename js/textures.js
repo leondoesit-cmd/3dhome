@@ -184,7 +184,8 @@ export function generateProceduralTexture(type, param) {
 }
 
 // --- PROCEDURAL BUMP MAP (HEIGHTMAP) GENERATOR ---
-var bumpDataUrlCache = {};
+var bumpDataUrlCache = Object.create(null);
+var pendingBumpImages = new Map();
 
 export function generateProceduralBumpMap(type, param) {
   var canvas = document.createElement("canvas");
@@ -349,9 +350,22 @@ export function createBumpMapFromImage(imgUrl, callback) {
     return null;
   }
 
-  if (bumpDataUrlCache[imgUrl]) {
+  if (Object.hasOwn(bumpDataUrlCache, imgUrl)) {
     if (callback) callback(bumpDataUrlCache[imgUrl]);
     return bumpDataUrlCache[imgUrl];
+  }
+
+  if (pendingBumpImages.has(imgUrl)) {
+    if (callback) pendingBumpImages.get(imgUrl).push(callback);
+    return null;
+  }
+  var callbacks = callback ? [callback] : [];
+  pendingBumpImages.set(imgUrl, callbacks);
+  function finish(dataUrl) {
+    pendingBumpImages.delete(imgUrl);
+    bumpDataUrlCache[imgUrl] = dataUrl;
+    if (dataUrl) S.dirty3D = S.repaint3D = true;
+    callbacks.forEach(fn => fn(dataUrl));
   }
 
   var img = new Image();
@@ -402,15 +416,13 @@ export function createBumpMapFromImage(imgUrl, callback) {
 
       ctx.putImageData(outData, 0, 0);
       var dataUrl = canvas.toDataURL("image/png");
-      bumpDataUrlCache[imgUrl] = dataUrl;
-      if (callback) callback(dataUrl);
     } catch (e) {
-      if (callback) callback(null);
+      finish(null);
+      return;
     }
+    finish(dataUrl);
   };
-  img.onerror = function () {
-    if (callback) callback(null);
-  };
+  img.onerror = function () { finish(null); };
   img.src = imgUrl;
 
   return null;
@@ -434,6 +446,8 @@ export function getTexturePresetBumpUrl(presetOrUrl) {
         }
       }
 
+      if (/^(?:https?:|data:)/i.test(presetOrUrl)) return createBumpMapFromImage(presetOrUrl);
+
       // Check if standard floor type (wood, concrete, tiles, balcony, marble, etc.)
       var typeMap = {
         wood: "wood",
@@ -455,12 +469,6 @@ export function getTexturePresetBumpUrl(presetOrUrl) {
         var bUrl2 = generateProceduralBumpMap(mappedType);
         bumpDataUrlCache[presetOrUrl] = bUrl2;
         return bUrl2;
-      }
-
-      // Only attempt image loader if it's actually a valid URL
-      if (presetOrUrl.startsWith("http://") || presetOrUrl.startsWith("https://") || presetOrUrl.startsWith("data:")) {
-        createBumpMapFromImage(presetOrUrl);
-        return bumpDataUrlCache[presetOrUrl] || null;
       }
 
       return null;

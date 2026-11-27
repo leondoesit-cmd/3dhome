@@ -3,14 +3,14 @@
    It shares the editor's state through live imports from ../cad_kernel.js. */
 import { compoundBrep, disposeBrep, unifyBrepFaces } from "../cad_kernel/analysis.js";
 import { solidPieces } from "../cad_kernel/body_ops.js";
-import { edgeIsFinishTarget, edgeOnAnyFace, finishEdgeSelection, shapeHasSolid, shapeVolume } from "../cad_kernel/finish_shell.js";
+import { edgeIsFinishTarget, edgeOnAnyFace, finishEdgeBucket, finishEdgeSelection, shapeHasSolid, shapeVolume } from "../cad_kernel/finish_shell.js";
 import { draftPrismWalls, enlargeFaceForSplit, makeBrepPrimitive, profileWire, resolveBrepSubshape, solidContainsPoint } from "../cad_kernel/topology_primitives.js";
 import { cylinderAxis } from "../core/cylinder_axis.js";
 import { UP_TO_FACE_MISSED, extrusionAxisVector } from "../core/extrude_extent.js";
 import { repairFilletCornerPatches } from "../core/fillet_corner_repair.js";
 import { framePoint } from "../core/frame.js";
 import { holeToolPlacements } from "../core/hole_geometry.js";
-import { pathFrames, segmentProfilePoints } from "../core/profile_curves.js";
+import { pathFrames, segmentProfilePoints, sweepFrameAt } from "../core/profile_curves.js";
 import { assertRevolveProfileFrame, assertSketchAxisProfile, axisMeridian, revolveInterval, revolvePoint } from "../core/revolve_geometry.js";
 import { fitProfileCircle } from "../core/topology.js";
 import {
@@ -78,13 +78,16 @@ function trimExtrusionUntilFace(oc, shape, spec, mapPoint, depth) {
     splitter.Build(progress);
     if (splitter.HasErrors?.()) throw new Error(UP_TO_FACE_MISSED);
     const before = solidPieces(oc, shape);
-    const pieces = solidPieces(oc, splitter.Shape());
+    before.forEach(piece => owned.push(piece.shape));
+    const split = splitter.Shape(); owned.push(split);
+    const pieces = solidPieces(oc, split);
+    pieces.forEach(piece => owned.push(piece.shape));
     // Unchanged piece count means the face never parted the tool — including a
     // two-region compound that would otherwise survive as a silent through-all.
     if (pieces.length <= before.length) throw new Error(UP_TO_FACE_MISSED);
     const keep = keepSketchSidePieces(oc, pieces, spec, mapPoint, depth);
-    pieces.filter((piece) => !keep.includes(piece)).forEach((piece) => piece.shape.delete?.());
     if (!keep.length) throw new Error(UP_TO_FACE_MISSED);
+    if (keep.length === 1) owned.splice(owned.indexOf(keep[0].shape), 1);
     return joinSolidPieces(oc, keep);
   } finally { disposeAll(owned); }
 }
@@ -139,7 +142,10 @@ export async function makeBrepExtrusion(spec) {
           outward: Number(spec.draftAngle) < 0 ? !spec.draftOutward : !!spec.draftOutward,
         });
       }
-      if (spec.untilFace) built = trimExtrusionUntilFace(oc, built, spec, mapPoint, depth);
+      if (spec.untilFace) {
+        owned.push(built);
+        built = trimExtrusionUntilFace(oc, built, spec, mapPoint, depth);
+      }
       return built;
     };
     if (circle && !holeLoops.length && !islandLoops.length) {
@@ -296,9 +302,7 @@ export async function makeBrepSweep(spec) {
     if (stations === 1) maker.Add_1(profileWire(oc, owned, profileLoop, (q) => world(q), base.tangent), false, false);
     else for (let i = 0; i < stations; i++) {
       const t = i / (stations - 1);
-      // frames are sampled by arc length, so pick the one nearest this fraction
-      let frame = frames[0];
-      for (const candidate of frames) if (Math.abs(candidate.t - t) < Math.abs(frame.t - t)) frame = candidate;
+      const frame = sweepFrameAt(frames, t);
       const place = placeAt(frame, twist * t, 1 + (scale - 1) * t);
       maker.Add_1(profileWire(oc, owned, profileLoop, place, frame.tangent), false, false);
     }
@@ -319,21 +323,8 @@ export async function makeBrepSweep(spec) {
    not help — it rules between the same poles. So the case is detected and
    handed to the primitive, which is exact by construction. Only this case:
    anything else is still ThruSections' job. */
-function loftCircleSection(section) {
-  const segments = loopSegments(section);
-  if (segments) {
-    // A typed circle IS the answer, and it was the case that mattered most:
-    // an exactly drawn rim still got the interpolated wall. Its plane is the
-    // one the wire would be built on, which is the step between sections, so
-    // a null normal here means "square to the axis by construction".
-    const only = segments.length === 1 ? segments[0] : null;
-    if (!only || only.type !== "circle" || !(Number(only.radius) > 1e-9)) return null;
-    return { centre: world(only.center || {}), normal: null, radius: Number(only.radius) };
-  }
-  const points = loopPoints(section).map(world);
-  if (points.length < 12) return null;
+function loftPlaneNormal(points) {
   const n = points.length;
-  const centre = points.reduce((sum, q) => ({ x: sum.x + q.x / n, y: sum.y + q.y / n, z: sum.z + q.z / n }), { x: 0, y: 0, z: 0 });
   // Newell's normal is stable for a closed ring however it is wound
   let normal = { x: 0, y: 0, z: 0 };
   for (let i = 0; i < n; i++) {
@@ -342,7 +333,24 @@ function loftCircleSection(section) {
   }
   const size = Math.hypot(normal.x, normal.y, normal.z);
   if (!(size > 1e-9)) return null;
-  normal = { x: normal.x / size, y: normal.y / size, z: normal.z / size };
+  return { x: normal.x / size, y: normal.y / size, z: normal.z / size };
+}
+
+function loftCircleSection(section) {
+  const segments = loopSegments(section);
+  const points = loopPoints(section).map(world);
+  if (segments?.length === 1 && segments[0].type === "circle") {
+    const circle = segments[0], normal = circle.normal ? world(circle.normal) : loftPlaneNormal(points);
+    return Number(circle.radius) > 1e-9 ? { centre: world(circle.center || {}), normal, radius: Number(circle.radius) } : null;
+  }
+  // A sketch circle is stored as two exact semicircles. Other authored
+  // edges, especially straight chords, must take the wire path.
+  if (segments && !(segments.length === 2 && segments.every(s => s.type === "arc" && s.mid))) return null;
+  if (points.length < 12) return null;
+  const n = points.length;
+  const centre = points.reduce((sum, q) => ({ x: sum.x + q.x / n, y: sum.y + q.y / n, z: sum.z + q.z / n }), { x: 0, y: 0, z: 0 });
+  const normal = loftPlaneNormal(points);
+  if (!normal) return null;
   let radius = 0, perimeter = 0;
   const radii = points.map((q) => Math.hypot(q.x - centre.x, q.y - centre.y, q.z - centre.z));
   radius = radii.reduce((sum, r) => sum + r, 0) / n;
@@ -356,11 +364,20 @@ function loftCircleSection(section) {
   }
   // a hexagon inscribed in the same ring would pass every test above
   if (Math.abs(perimeter - 2 * Math.PI * radius) > 2 * Math.PI * radius * 0.06) return null;
+  if (segments) {
+    const [a, b] = segments, distance = (p, q) => Math.hypot(p.x-q.x, p.y-q.y, p.z-q.z);
+    const tolerance = radius * 1e-7;
+    if (distance(a.from, b.to) > tolerance || distance(a.to, b.from) > tolerance ||
+        Math.abs(distance(a.mid, b.mid) - 2*radius) > tolerance || Math.abs(distance(a.from, a.to) - 2*radius) > tolerance) return null;
+    for (const p of [a.from, a.to, a.mid, b.mid]) {
+      if (Math.abs(distance(p, centre) - radius) > tolerance ||
+          Math.abs((p.x-centre.x)*normal.x + (p.y-centre.y)*normal.y + (p.z-centre.z)*normal.z) > tolerance) return null;
+    }
+  }
   return { centre, normal, radius };
 }
 
-function loftConeSpec(spec) {
-  const sections = spec.sections || [];
+function loftConeSpec(spec, sections) {
   if (spec.solid === false || sections.length !== 2) return null;
   const lower = loftCircleSection(sections[0]), upper = loftCircleSection(sections[1]);
   if (!lower || !upper) return null;
@@ -369,7 +386,7 @@ function loftConeSpec(spec) {
   if (!(height > 1e-9)) return null;
   const axis = { x: step.x / height, y: step.y / height, z: step.z / height };
   // coaxial means BOTH rims are square to the line joining their centres
-  const square = (normal) => !normal || Math.abs(Math.abs(normal.x * axis.x + normal.y * axis.y + normal.z * axis.z) - 1) < 1e-6;
+  const square = (normal) => !normal || Math.abs(Math.abs((normal.x * axis.x + normal.y * axis.y + normal.z * axis.z) / Math.hypot(normal.x,normal.y,normal.z)) - 1) < 1e-6;
   if (!square(lower.normal) || !square(upper.normal)) return null;
   return { origin: lower.centre, axis, r1: lower.radius, r2: upper.radius, height };
 }
@@ -378,7 +395,7 @@ export async function makeBrepLoft(spec) {
   const oc = await loadCadKernel(), owned = [], sections = (spec.sections || []).map((section,index)=>spec.sectionSegments?.[index]?.length ? {points:loopPoints(section),segments:spec.sectionSegments[index]} : section);
   try {
     if (sections.length < 2) throw new Error("Loft requires at least two profiles");
-    const cone = loftConeSpec(spec);
+    const cone = loftConeSpec(spec, sections);
     if (cone) {
       const p = new oc.gp_Pnt_3(cone.origin.x, cone.origin.y, cone.origin.z);
       const dir = new oc.gp_Dir_4(cone.axis.x, cone.axis.y, cone.axis.z); owned.push(p, dir);
@@ -393,18 +410,21 @@ export async function makeBrepLoft(spec) {
     const maker = new oc.BRepOffsetAPI_ThruSections(spec.solid !== false, !!spec.ruled, Math.max(1e-7,Number(spec.tolerance)||1e-6)); owned.push(maker);
     for (const section of sections) {
       const points = loopPoints(section).map(world);
-      if (points.length === 1 && (section === sections[0] || section === sections[sections.length-1])) {
+      if (points.length === 1 && !loopSegments(section) && (section === sections[0] || section === sections[sections.length-1])) {
         const point=new oc.gp_Pnt_3(points[0].x,points[0].y,points[0].z);owned.push(point);
         const vertex=new oc.BRepBuilderAPI_MakeVertex(point);owned.push(vertex);
         const shape=vertex.Vertex();owned.push(shape);maker.AddVertex(shape);continue;
       }
       if (points.length < 2 && !loopSegments(section)) throw new Error("Loft section needs a closed profile");
-      // Sections stack along their own run, so the plane a conic sits on is the
-      // step to the next section (the last one borrows the step before it).
+      // Prefer the authored rim plane. Legacy circles without plane data
+      // retain their direction along the run between the section origins.
       const index = sections.indexOf(section), other = sections[index ? index - 1 : 1];
-      const near = loopPoints(other).map(world)[0] || points[0];
-      const away = points[0], step = index ? { x: away.x - near.x, y: away.y - near.y, z: away.z - near.z } : { x: near.x - away.x, y: near.y - away.y, z: near.z - away.z };
-      const normal = Math.hypot(step.x, step.y, step.z) > 1e-9 ? step : { x: 0, y: 1, z: 0 };
+      const anchor = s => loopPoints(s)[0] || loopSegments(s)?.[0]?.center || {};
+      const near = world(anchor(other)), away = world(anchor(section)), sign = index ? 1 : -1;
+      const step = { x: sign*(away.x-near.x), y: sign*(away.y-near.y), z: sign*(away.z-near.z) };
+      const segment = loopSegments(section)?.[0];
+      const rimNormal = segment?.type === "circle" && (segment.normal || loftPlaneNormal(points));
+      const normal = rimNormal || (Math.hypot(step.x,step.y,step.z) > 1e-9 ? step : { x:0, y:1, z:0 });
       maker.AddWire(profileWire(oc, owned, section, (q) => world(q), normal));
     }
     /* Only meaningful for a smoothed loft: a ruled one is planar between
@@ -530,30 +550,35 @@ export async function booleanBrep(operation, left, right) {
   const oc = left.oc || right.oc || await loadCadKernel();
   opaqueBreps.get(right)?.materialize();
   let shape = buildBoolean(oc, operation, left.shape, right.shape);
-  const vl = Math.abs(shapeVolume(oc, left.shape)), vr = Math.abs(shapeVolume(oc, right.shape)), vs = Math.abs(shapeVolume(oc, shape));
-  if (vl > 1e-9 && vr > 1e-9 && !booleanVolumePlausible(operation, vl, vr, vs)) {
-    throw new Error("OpenCascade " + operation + " lost material (" + vl.toFixed(3) + " and " + vr.toFixed(3) + " cm³ gave " + vs.toFixed(3) + " cm³); an input solid is likely invalid");
-  }
-  /* A union whose operands share a surface over part of their overlap can come
-     back with a vertex far looser than either operand (HOUSING's Boss-Stop ring
-     lies on Shell1's inner cylinder and gave 0.28 cm vertices, blocking export).
-     The same union built as left ∪ (right − left) only has to join shapes that
-     touch, and stays tight, so it is tried when the first result is loose. */
-  if (operation === "union") {
-    const looseness = shapeMaxTolerance(oc, shape), inputs = Math.max(shapeMaxTolerance(oc, left.shape), shapeMaxTolerance(oc, right.shape));
-    if (looseness > 1e-3 && looseness > 10 * inputs) {
-      try {
-        const outside = buildBoolean(oc, "subtract", right.shape, left.shape);
-        try {
-          const joined = buildBoolean(oc, "union", left.shape, outside);
-          const vj = Math.abs(shapeVolume(oc, joined));
-          if (booleanVolumePlausible("union", vl, vr, vj) && shapeIsValid(oc, joined) && shapeMaxTolerance(oc, joined) < looseness) { shape.delete?.(); shape = joined; }
-          else joined.delete?.();
-        } finally { outside.delete?.(); }
-      } catch (_) { /* keep the first result */ }
+  try {
+    const vl = Math.abs(shapeVolume(oc, left.shape)), vr = Math.abs(shapeVolume(oc, right.shape)), vs = Math.abs(shapeVolume(oc, shape));
+    if (vl > 1e-9 && vr > 1e-9 && !booleanVolumePlausible(operation, vl, vr, vs)) {
+      throw new Error("OpenCascade " + operation + " lost material (" + vl.toFixed(3) + " and " + vr.toFixed(3) + " cm³ gave " + vs.toFixed(3) + " cm³); an input solid is likely invalid");
     }
-  }
-  return { oc, shape, kind: "solid", operation };
+    /* A union whose operands share a surface over part of their overlap can come
+       back with a vertex far looser than either operand (HOUSING's Boss-Stop ring
+       lies on Shell1's inner cylinder and gave 0.28 cm vertices, blocking export).
+       The same union built as left ∪ (right − left) only has to join shapes that
+       touch, and stays tight, so it is tried when the first result is loose. */
+    if (operation === "union") {
+      const looseness = shapeMaxTolerance(oc, shape), inputs = Math.max(shapeMaxTolerance(oc, left.shape), shapeMaxTolerance(oc, right.shape));
+      if (looseness > 1e-3 && looseness > 10 * inputs) {
+        try {
+          const outside = buildBoolean(oc, "subtract", right.shape, left.shape);
+          try {
+            let joined = buildBoolean(oc, "union", left.shape, outside);
+            try {
+              const vj = Math.abs(shapeVolume(oc, joined));
+              if (booleanVolumePlausible("union", vl, vr, vj) && shapeIsValid(oc, joined) && shapeMaxTolerance(oc, joined) < looseness) {
+                shape.delete(); shape = joined; joined = null;
+              }
+            } finally { joined?.delete(); }
+          } finally { outside.delete?.(); }
+        } catch (_) { /* keep the first result */ }
+      }
+    }
+    return { oc, shape, kind: "solid", operation };
+  } catch (error) { shape.delete(); throw error; }
 }
 
 /* A boolean on an invalid operand can "succeed" and silently drop most of a
@@ -682,28 +707,32 @@ export async function filletBrep(brep, radius, options = {}) {
   // OpenCascade always grows a selected edge into its geometrically tangent
   // contour. "feature" deliberately widens that source selection to every
   // edge; "tangent" leaves the kernel contour as the source of truth.
-  const finish = finishEdgeSelection(brep, options);
+  const owned = [], seenIndex = new Map();
   const overrides = filletRadiusOverrides(brep, options);
   const baseRadius = Math.max(1e-6, Number(radius) || 0);
   const seenEdges = [];
   const targetEdges = [];
   let added = 0;
   try {
+    const finish = finishEdgeSelection(brep, options, owned);
     /* OCCT fillets are already tangent to the support faces. Asking for C1
        again with a 1° tolerance is what made ordinary box edges report
        "Preview unavailable" while the selection note still said the edge
        was valid. Only curvature is an extra request. */
     if (options.continuity === "curvature") maker.SetContinuity(oc.GeomAbs_Shape.GeomAbs_C2, Math.PI / 180);
     while (explorer.More()) {
-      const edge = oc.TopoDS.Edge_1(explorer.Current());
-      if (seenEdges.some((candidate) => candidate.IsSame(edge))) {
+      const current = explorer.Current();
+      let edge;
+      try { edge = oc.TopoDS.Edge_1(current); } finally { current.delete(); }
+      const bucket = finishEdgeBucket(seenIndex, edge);
+      if (bucket.some((candidate) => candidate.IsSame(edge))) {
         edge.delete?.();
         explorer.Next();
         continue;
       }
-      seenEdges.push(edge);
+      bucket.push(edge); seenEdges.push(edge);
       const selectedById = edgeIsFinishTarget(brep, edge, finish);
-      if (selectedById && (!options.filter || options.filter(count, explorer.Current()))) {
+      if (selectedById && (!options.filter || options.filter(count, edge))) {
         targetEdges.push(edge);
         /* Add_3(R1, R2, E) is the variable-radius overload: R1 lands on the
            contour's first vertex, R2 on its last, and OCCT interpolates a linear
@@ -717,9 +746,13 @@ export async function filletBrep(brep, radius, options = {}) {
           const anchor = overrides.find(entry => entry.shape.IsSame(edge))?.startPoint;
           if (anchor) {
             if (![anchor.x,anchor.y,anchor.z].every(Number.isFinite)) throw new Error("Fillet start anchor is invalid");
-            const contour = maker.Contour(edge), first = maker.FirstVertex(contour), last = maker.LastVertex(contour);
-            const a = oc.BRep_Tool.Pnt(first), b = oc.BRep_Tool.Pnt(last);
+            const contour = maker.Contour(edge);
+            const endpoints = [];
             try {
+              const first = maker.FirstVertex(contour); endpoints.push(first);
+              const last = maker.LastVertex(contour); endpoints.push(last);
+              const a = oc.BRep_Tool.Pnt(first); endpoints.push(a);
+              const b = oc.BRep_Tool.Pnt(last); endpoints.push(b);
               const da = Math.hypot(a.X()-anchor.x,a.Y()-anchor.y,a.Z()-anchor.z);
               const db = Math.hypot(b.X()-anchor.x,b.Y()-anchor.y,b.Z()-anchor.z);
               if (Math.min(da,db)>1e-4 || Math.abs(da-db)<1e-7) throw new Error("Fillet start anchor no longer resolves to a contour endpoint; reselect the edge");
@@ -732,7 +765,7 @@ export async function filletBrep(brep, radius, options = {}) {
                 if(!edgeIndex)throw new Error("Fillet edge no longer belongs to its contour");
                 maker.SetRadius_2(end,start,contour,edgeIndex);
               }
-            } finally {a.delete();b.delete();first.delete();last.delete();}
+            } finally { disposeAll(endpoints); }
           }
         }
         else maker.Add_2(start, edge);
@@ -781,7 +814,7 @@ export async function filletBrep(brep, radius, options = {}) {
     if (repaired) { shape.delete(); shape = repaired; }
     return { oc, shape, kind: "solid", operation: "fillet" };
   } finally {
-    disposeAll(seenEdges);
+    disposeAll(seenEdges); disposeAll(owned);
     explorer.delete(); progress.delete(); maker.delete();
   }
 }

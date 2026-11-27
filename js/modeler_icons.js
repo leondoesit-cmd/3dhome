@@ -58,6 +58,8 @@ export const CAD_ICONS = {
   exportglb: () => p("M3 5 L10 2 L17 5 L10 8 Z", .2) + l("M3 5 V12 L10 15 L17 12 V5 M10 8 V15 M10 16 V19 M7 17 L10 19 L13 17"),
   equations: () => l("M3 4 H9 M6 2 V6 M3 10 H9 M3 14 H9 M13 9 H18 M13 13 H18") + p("M10 3 L12 7 L10 11 L12 15", .1),
   customprops: () => p("M4 3 H12 L16 7 V17 H4 Z", .15) + l("M12 3 V7 H16 M7 10 H13 M7 13 H13"),
+  // Help > Messages: a speech bubble of past lines, with a clock for "earlier"
+  messages: () => p("M2 3 H14 V11 H7 L4 14 V11 H2 Z", .15) + l("M5 6 H11 M5 8.5 H9") + p("M14.5 11 m-3.5 0 a3.5 3.5 0 1 0 7 0 a3.5 3.5 0 1 0 -7 0", .1) + l("M14.5 9.2 V11 H16"),
   smartmates: () => p("M3 4 H9 V10 H3 Z", .15) + p("M11 10 H17 V16 H11 Z", .15) + colorPath("M8 12 L12 8 M10 8 L12 8 L12 10", "none", "#2dd4bf", 1.4),
   sheetmetal: () => l("M2 14 H10 V6 H18 M2 16 H12 V8 H18") + p("M10 6 H12 V14 H10 Z", .25),
   branch: () => l("M4 2 V12 Q4 16 8 16 H17 M4 8 Q4 12 8 12 H17") + p("M15 10 L18 12 L15 14 Z", .25),

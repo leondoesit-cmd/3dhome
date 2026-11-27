@@ -4,7 +4,7 @@ import {installCadWorkerBootstrap} from '../js/cad_worker.js';
 import {readFileSync} from 'node:fs';
 
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
-function fixture(loader){const messages=[],scope={postMessage:value=>messages.push(value)};installCadWorkerBootstrap(scope,loader);return {messages,send:(id,request={kind:'regenerate'})=>scope.onmessage({data:{id,request}})};}
+function fixture(loader){const messages=[],scope={postMessage:value=>messages.push(value)};installCadWorkerBootstrap(scope,loader);return {messages,send:(id,request={kind:'regenerate'})=>scope.onmessage({data:{id,request}}),cancel:ids=>scope.onmessage({data:{cancel:ids}})};}
 
 test('the real worker entry acknowledges admission before delayed runtime import and serializes jobs',async()=>{
   const runtime=deferred(),loading=deferred(),first=deferred(),executing=deferred();let imports=0,creates=0;const started=[];
@@ -50,4 +50,21 @@ test('superseded queued viewport snapshots skip native work without cancelling a
  assert.deepEqual(started,['active','save','latest','other']);
  assert.equal(f.messages.find(m=>m.id===2&&m.error).error.name,'AbortError');
  assert.equal(f.messages.find(m=>m.id===1&&'result' in m).result,'active');
+});
+
+test('scoped cancel: the worker skips a cancelled queued job and aborts a running one through its signal',async()=>{
+  const gate=deferred(),seen=[];
+  const f=fixture(async()=>({createCadWorkerExecutor:()=>async(request,progress,control)=>{
+    seen.push(request.kind);
+    if(request.kind==='slow'){await gate.promise;if(control.signal.aborted)throw new DOMException('Regeneration cancelled','AbortError');return 'slow done';}
+    return request.kind+' done';
+  }}));
+  const scope=f;
+  const running=f.send(1,{kind:'slow'}),queued=f.send(2,{kind:'skipped'}),after=f.send(3,{kind:'kept'});
+  await new Promise(resolve=>setTimeout(resolve,0));
+  scope.cancel([1,2]);
+  gate.resolve();await Promise.all([running,queued,after]);
+  const settled=Object.fromEntries(f.messages.filter(m=>!m.progress).map(m=>[m.id,m.error?m.error.name:m.result]));
+  assert.deepEqual(settled,{1:'AbortError',2:'AbortError',3:'kept done'});
+  assert.deepEqual(seen,['slow','kept'],'the cancelled queued job never reaches the executor');
 });

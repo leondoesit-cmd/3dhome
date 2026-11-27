@@ -10,6 +10,8 @@
 // loadable (and testable) without the editor's 13k-line chrome.
 
 import { flattenTree, findTreeNode } from "./core/tree_model.js";
+import { issueTooltip } from "./core/tree_issue_marks.js";
+import { treeIssueText, withTreeIssueText } from "./tree_issue_strings.js";
 
 const NAV_KEYS = new Set(["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
@@ -73,14 +75,23 @@ function buildRow(node, depth, deps, handlers, state) {
   }
   row.appendChild(label);
   if (node.shared) row.appendChild(deps.el("span", "md-tree-badge", "shared"));
-  if (node.error) {
-    row.title = node.error;
-    const warning=deps.el("button", "ph ph-warning md-tree-warn");
-    warning.type="button"; warning.title=deps.t("issueStartHere")+": "+node.error;
+  // The mark is the row's own worst issue, or for a folder/section the worst
+  // issue inside it. Errors and warnings differ by icon and class, not colour alone.
+  const mark = node.worst || (node.error ? "error" : null);
+  if (mark) {
+    row.title = issueTooltip(node, withTreeIssueText(deps.t));
+    row.dataset.issue = mark;
+    const own = node.severity || (node.error ? "error" : null);
+    const message = (node.issues && node.issues[0] && node.issues[0].message) || node.error || "";
+    const warning=deps.el("button", "ph " + (mark === "error" ? "ph-warning-octagon" : "ph-warning") + " md-tree-warn md-tree-" + mark + (own ? "" : " md-tree-inside"));
+    warning.type="button";
+    warning.title=own ? deps.t("issueStartHere")+": "+message : treeIssueText("treeIssuesInside")+": "+node.issueCount;
     warning.setAttribute("aria-label",warning.title);
-    warning.addEventListener("click",(event)=>{event.stopPropagation(); if(handlers.onRepair)handlers.onRepair(node);else handlers.onEdit(node);});
+    warning.addEventListener("click",(event)=>{event.stopPropagation();
+      if(!own){handlers.onToggleCollapse(node);return;}            // a folder: open it to show the row
+      if(handlers.onRepair)handlers.onRepair(node);else handlers.onEdit(node);});
     row.appendChild(warning);
-  }
+  } else if (Number.isFinite(node.buildMs)) row.title = issueTooltip(node, withTreeIssueText(deps.t));
 
   const actions = deps.el("span", "md-history-actions");
   // The same eye means different things on different rows: on a feature or a
@@ -123,7 +134,9 @@ function rowClasses(node) {
   if (node.selected) classes.push("on");
   if (node.suppressed) classes.push("md-suppressed");
   if (node.rolled) classes.push("md-rolled");
-  if (node.error) classes.push("error");
+  // a warning-only row is not styled as an error
+  if (node.severity === "error" || (node.error && !node.severity)) classes.push("error");
+  else if (node.severity === "warning") classes.push("warning");
   if (node.state) classes.push("state-" + node.state);
   return classes.join(" ");
 }

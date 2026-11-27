@@ -200,7 +200,7 @@ function initScene(sc) {
   var total = 0;
   for (i = 0; i < NP; i++) {
     var t = prims[i].t;
-    total += t === "b" ? 15 : t === "c" ? 14 : t === "s" ? 4 : 18;
+    total += t === "b" ? 15 : t === "c" ? 14 : t === "s" ? 13 : 18;
   }
   P_DATA = new Float32Array(total);
   var o = 0;
@@ -224,11 +224,9 @@ function initScene(sc) {
       o += 14;
     } else if (p.t === "s") {
       P_TYPE[i] = 2;
-      P_DATA[o] = p.c[0];
-      P_DATA[o + 1] = p.c[1];
-      P_DATA[o + 2] = p.c[2];
-      P_DATA[o + 3] = p.r;
-      o += 4;
+      P_DATA.set(p.inv || [1, 0, 0, -p.c[0], 0, 1, 0, -p.c[1], 0, 0, 1, -p.c[2]], o);
+      P_DATA[o + 12] = p.r;
+      o += 13;
     } else {
       P_TYPE[i] = 3;
       var q = p.p;
@@ -350,6 +348,14 @@ var hT = 0,
   hV = 0,
   hMat = -1;
 
+function setHitNormal(wx, wy, wz, dx, dy, dz) {
+  const sign = wx * dx + wy * dy + wz * dz > 0 ? -1 : 1;
+  const scale = sign / Math.sqrt(wx * wx + wy * wy + wz * wz);
+  hNx = wx * scale;
+  hNy = wy * scale;
+  hNz = wz * scale;
+}
+
 function isectBox(ox, oy, oz, dx, dy, dz, pi) {
   var o = P_OFS[pi],
     D = P_DATA;
@@ -415,14 +421,7 @@ function isectBox(ox, oy, oz, dx, dy, dz, pi) {
   var wx = D[r] * sg,
     wy = D[r + 1] * sg,
     wz = D[r + 2] * sg;
-  if (wx * dx + wy * dy + wz * dz > 0) {
-    wx = -wx;
-    wy = -wy;
-    wz = -wz;
-  }
-  hNx = wx;
-  hNy = wy;
-  hNz = wz;
+  setHitNormal(wx, wy, wz, dx, dy, dz);
   var a1 = (ax + 1) % 3,
     a2 = (ax + 2) % 3; // fallback planar uv on the face (rarely textured)
   hU = (S_L[a1] + t * S_D[a1]) / 100;
@@ -500,14 +499,7 @@ function isectCyl(ox, oy, oz, dx, dy, dz, pi) {
   var wx = D[o] * nlx + D[o + 4] * nly + D[o + 8] * nlz;
   var wy = D[o + 1] * nlx + D[o + 5] * nly + D[o + 9] * nlz;
   var wz = D[o + 2] * nlx + D[o + 6] * nly + D[o + 10] * nlz;
-  if (wx * dx + wy * dy + wz * dz > 0) {
-    wx = -wx;
-    wy = -wy;
-    wz = -wz;
-  }
-  hNx = wx;
-  hNy = wy;
-  hNz = wz;
+  setHitNormal(wx, wy, wz, dx, dy, dz);
   hU = Math.atan2(nlz, nlx) * 0.15915494309 + 0.5;
   hV = (ly + best * ldy + hh) / (2 * hh || 1);
 }
@@ -515,34 +507,28 @@ function isectCyl(ox, oy, oz, dx, dy, dz, pi) {
 function isectSph(ox, oy, oz, dx, dy, dz, pi) {
   var o = P_OFS[pi],
     D = P_DATA;
-  var cx = D[o],
-    cy = D[o + 1],
-    cz = D[o + 2],
-    r = D[o + 3];
-  var mx = ox - cx,
-    my = oy - cy,
-    mz = oz - cz;
-  var b = mx * dx + my * dy + mz * dz,
+  var mx = D[o] * ox + D[o + 1] * oy + D[o + 2] * oz + D[o + 3];
+  var my = D[o + 4] * ox + D[o + 5] * oy + D[o + 6] * oz + D[o + 7];
+  var mz = D[o + 8] * ox + D[o + 9] * oy + D[o + 10] * oz + D[o + 11];
+  var vx = D[o] * dx + D[o + 1] * dy + D[o + 2] * dz;
+  var vy = D[o + 4] * dx + D[o + 5] * dy + D[o + 6] * dz;
+  var vz = D[o + 8] * dx + D[o + 9] * dy + D[o + 10] * dz;
+  var r = D[o + 12], a = vx * vx + vy * vy + vz * vz;
+  if (!(a > 0 && r > 0)) return;
+  var b = mx * vx + my * vy + mz * vz,
     c = mx * mx + my * my + mz * mz - r * r;
-  var disc = b * b - c;
+  var disc = b * b - a * c;
   if (disc < 0) return;
   var sq = Math.sqrt(disc),
-    t = -b - sq;
-  if (t <= EPS) t = -b + sq;
+    t = (-b - sq) / a;
+  if (t <= EPS) t = (-b + sq) / a;
   if (t <= EPS || t >= hT) return;
   hT = t;
   hMat = P_MAT[pi];
-  var nx = (ox + dx * t - cx) / r,
-    ny = (oy + dy * t - cy) / r,
-    nz = (oz + dz * t - cz) / r;
-  if (nx * dx + ny * dy + nz * dz > 0) {
-    nx = -nx;
-    ny = -ny;
-    nz = -nz;
-  }
-  hNx = nx;
-  hNy = ny;
-  hNz = nz;
+  var nx = (mx + vx * t) / r, ny = (my + vy * t) / r, nz = (mz + vz * t) / r;
+  setHitNormal(D[o] * nx + D[o + 4] * ny + D[o + 8] * nz,
+    D[o + 1] * nx + D[o + 5] * ny + D[o + 9] * nz,
+    D[o + 2] * nx + D[o + 6] * ny + D[o + 10] * nz, dx, dy, dz);
   hU = Math.atan2(nz, nx) * 0.15915494309 + 0.5;
   hV = ny * 0.5 + 0.5;
 }

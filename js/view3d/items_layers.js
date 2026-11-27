@@ -10,14 +10,14 @@ import { refreshRuntimePlacements } from "../core/runtime.js";
 import { createWallBuildKeys } from "../core/wall_build_key.js";
 import { FURN } from "../furniture.js";
 import { contentBounds, detectRooms, hiddenSets, roomByKey, roomFloor, roomHidden, roomName, wallById, wallGeom, wallPointAt, wallTangentAt } from "../geometry.js";
-import { bindWindowOccluders, exteriorWindow, followDoorShadow, trackDaylightDoor, WINDOW_ANGLE, WINDOW_PENUMBRA } from "./backdrop.js";
+import { bindWindowOccluders, exteriorWindow, followDoorShadow, trackDaylightDoor, windowCasterIndex, WINDOW_ANGLE, WINDOW_PENUMBRA } from "./backdrop.js";
 import { isLayerGhosted, isLayerVisible, layerRank } from "../layers.js";
 import { buildMEP3D } from "../mep.js";
 import { mergeMEPMeshes } from "../mep/merge3d.js";
 import { builtMepCut, mepCutHeight } from "../mep/wall_clip.js";
 import { legacyFloorKey, legacyTextureUrl, materialById, pbrEntryFor, textureMisses } from "../pbr_material.js";
 import { clearPhysics, isPhysicsEnabled } from "../physics_facade.js";
-import { box, floorTexture, groundTexture, polyMesh, worldUVs } from "../primitives.js";
+import { box, floorTexture, groundTexture, loadCustomBitmap, polyMesh, worldUVs } from "../primitives.js";
 import { roofMeshTriangles } from "../roof.js";
 import { holesForRoom, openingCorners, slabOpenings } from "../slab_openings.js";
 import { FLOOR, S, TILE, WALLC, clamp } from "../state.js";
@@ -412,6 +412,9 @@ function reusableWallKey(w, color, texture, keyForWall) {
 // The ground, site dressing and sun camera depend on the bounds at the last
 // structural build. A move wholly inside them leaves all three in place.
 var builtContentBounds;
+let missingStructureTexture = false;
+export function structureTexturePending() { return missingStructureTexture; }
+
 export function finishItemDrop3D() {
   if (S.dirty3D) return;
   var item = S.sel?.kind === "item" && S.sel.ref;
@@ -433,9 +436,9 @@ export function finishItemDrop3D() {
 }
 export function rebuild3D(relight) {
   if (!ready3D) return;
+  const texturesBeforeStructure = textureMisses();
   const plannerRelight = relight && !extTick && !gameRendererLock && !relightHooks.length;
   refreshRuntimePlacements(S);
-  // Normalize every arm before forming dependency keys (builders normalize too).
   ensureWallTypes(S);
   if (!gameRendererLock) renderer.shadowMap.enabled = plannerShadowsEnabled || !!S.invisibleRoof;
   // geometry is changing — the shadow map and the frame both need a redraw
@@ -566,7 +569,7 @@ export function rebuild3D(relight) {
       if (customTex) {
         if (!S.customTexCache) S.customTexCache = {};
         if (!S.customTexCache[customTex]) {
-          var tx = new THREE.TextureLoader().load(customTex, function() { fitBounceLights(); S.repaint3D = true; });
+          var tx = loadCustomBitmap(new THREE.TextureLoader(), customTex, function() { fitBounceLights(); S.repaint3D = true; });
           tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
           tx.colorSpace = THREE.SRGBColorSpace;
           S.customTexCache[customTex] = tx;
@@ -581,7 +584,7 @@ export function rebuild3D(relight) {
             if (!S.customBumpCache[bumpUrl]) {
               var bloader = new THREE.TextureLoader();
               bloader.setCrossOrigin("anonymous");
-              var btx = bloader.load(bumpUrl, function() { S.repaint3D = true; });
+              var btx = loadCustomBitmap(bloader, bumpUrl, function() { S.repaint3D = true; });
               btx.wrapS = btx.wrapT = THREE.RepeatWrapping;
               S.customBumpCache[bumpUrl] = btx;
             }
@@ -600,7 +603,7 @@ export function rebuild3D(relight) {
             if (!S.customBumpCache[bUrl2]) {
               var bloader2 = new THREE.TextureLoader();
               bloader2.setCrossOrigin("anonymous");
-              var btx2 = bloader2.load(bUrl2, function() { S.repaint3D = true; });
+              var btx2 = loadCustomBitmap(bloader2, bUrl2, function() { S.repaint3D = true; });
               btx2.wrapS = btx2.wrapT = THREE.RepeatWrapping;
               S.customBumpCache[bUrl2] = btx2;
             }
@@ -927,13 +930,14 @@ export function rebuild3D(relight) {
     if (d.userData.opening) trackDaylightDoor(d.userData.opening, d);
   });
   // Only exterior, unpaired openings have an independent view of the sky.
+  var windowCasters = windowCasterIndex(THREE, [structureRoot, shadowRoot]);
   windowLights.forEach(releaseLight); // same lights back, same shaders (see takeLight)
   set_windowLights([]);
   S.openings.forEach(function (o) {
     if (hid.walls[o.wall]) return;
     var aperture = exteriorWindow(o, wallById(o.wall), rooms);
     if (!aperture || roomHidden(aperture.room.key)) return;
-    bindWindowOccluders(aperture, THREE, [structureRoot, shadowRoot]);
+    bindWindowOccluders(aperture, THREE, windowCasters);
     var { x, y, z, nx, nz, baseI, reach } = aperture;
     var pl = takeLight("SpotLight", 0xffffff, baseI * (S.windowSkyK || 0), reach, 2, WINDOW_ANGLE, WINDOW_PENUMBRA);
     windowLights.push(pl);
@@ -951,6 +955,7 @@ export function rebuild3D(relight) {
     dyn.add(pl);
   });
   dyn.add(itemsRoot);
+  missingStructureTexture = textureMisses() !== texturesBeforeStructure;
   syncItems(hid);
   if (!plannerRelight) fitPracticalLights();
   buildBounceLights(rooms, !!plannerRelight);
@@ -969,8 +974,7 @@ export function rebuild3D(relight) {
     initPhysicsForScene();
   }
   applySite(); // reposition the aerial overlay for the new content bounds
-  // a cut house has no ceiling to look down through, but its rooms are still
-  // roofed against the sun: the ceilings and roof go shadow-only
+  // The ceilings and roof still cast shadows in a cut house.
   if (isFinite(cutH()))
     structureRoot.children.filter(function (o) {
       return o.userData && (o.userData.role === "ceiling" || o.userData.role === "roof");

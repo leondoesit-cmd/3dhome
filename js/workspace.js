@@ -1,6 +1,7 @@
 import { S } from "./state.js";
 import { openModal, flash, serialize, sceneObject, applyData, select, refreshTree, fillProps, setPlanStyle } from "./ui.js";
-import { render2D, fitView } from "./plan2d.js";
+import { render2D, render2DNow, fitView } from "./plan2d.js";
+import { waitForPlanPictures } from "./plan2d/items.js";
 import { pushHistory, beginHistory, commitPending, cancelPending } from "./history.js";
 import { markSaved } from "./persist.js";
 import { listProjects, saveProject, deleteProject, restoreVersion } from "./project_store.js";
@@ -61,6 +62,15 @@ function section(title) {
 }
 function row(...children) { const el = document.createElement("div"); el.className = "ws-row"; children.forEach((c) => el.appendChild(c)); return el; }
 function refreshScene() { S.dirty3D = true; render2D(); refreshTree(); fillProps(); }
+
+async function printPlan() {
+  const printed = await waitForPlanPictures(() => {
+    render2DNow();
+    window.print();
+    return true;
+  });
+  if (!printed) flash(t("f_exportFail"), "error");
+}
 
 export async function openWorkspace(tab) {
   ensureFloors();
@@ -326,7 +336,7 @@ export async function openWorkspace(tab) {
       /* The 3D handoff belongs on the same shelf as the 2D ones. Loaded on
          click because it pulls in three's glTF exporter (js/blender_export.js). */
       button(t("handoff_glb"), async () => (await import("./ui_blender.js")).openBlenderExport()),
-      button(t("handoff_print"), () => window.print())
+      button(t("handoff_print"), printPlan)
     )); content.append(box);
   }
 

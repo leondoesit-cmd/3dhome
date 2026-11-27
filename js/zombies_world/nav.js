@@ -16,10 +16,10 @@ var NAV_SPACING = 40,
   WINDOW_COST = 6,       // climbing is slower than walking ~2.4m round a wall
   DOOR_COST = 3;         // ~1.1m straight through the frame
 
-var nav = { col: null, grid: null, dist: null, navCol: null, cell: -1, flowT: 0 };
+var nav = { col: null, grid: null, next: null, dist: null, navCol: null, cell: -1 };
 
 export function resetNav() {
-  nav.col = nav.grid = nav.dist = nav.navCol = null;
+  nav.col = nav.grid = nav.next = nav.dist = nav.navCol = null;
   nav.cell = -1;
 }
 
@@ -60,10 +60,11 @@ export function stepNav(dt) {
   if (nav.col !== Z.col) {
     var b = interiorBounds();
     nav.col = Z.col;
-    nav.grid = null;
-    if (!b) return;
-    var g = navGrid(b, NAV_SPACING, NAV_MARGIN);
-    if (g.nx * g.nz > NAV_MAX_CELLS) return;
+    var g = b && navGrid(b, NAV_SPACING, NAV_MARGIN);
+    if (!g || g.nx * g.nz > NAV_MAX_CELLS) {
+      nav.grid = nav.next = nav.dist = null;
+      return;
+    }
     nav.navCol = { segs: Z.col.segs, rects: Z.col.rects, doorSegs: [] };
     Col2D.buildSpatialIndex(nav.navCol, 180);
     nav.next = g;
@@ -80,11 +81,9 @@ export function stepNav(dt) {
     }
   }
   if (!nav.grid) return;
-  nav.flowT -= dt;
   var c = Math.round((Z.p.x - nav.grid.ox) / nav.grid.sp) + "," + Math.round((Z.p.z - nav.grid.oz) / nav.grid.sp);
-  if (c !== nav.cell || nav.flowT <= 0) {
+  if (c !== nav.cell) {
     nav.cell = c;
-    nav.flowT = 0.5; // doors/barricades never change the grid, only the player moves
     nav.dist = navFlow(nav.grid, Z.p.x, Z.p.z, nav.dist);
   }
 }

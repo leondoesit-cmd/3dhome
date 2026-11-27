@@ -341,7 +341,7 @@ import {
   clearMobileSelection, collectingEndFace, commandSelectionPrefer,
   currentCornerInput, dismissProfileOffer, featureSelectionReady,
   finishActiveCommand, leavingQuickForm, openCommandSearch, openQuickForm,
-  returnToFeatureParameters, runChromeCommand, selectionFilterAvailable,
+  returnToFeatureParameters, runChromeCommand, runPickedCommand, selectionFilterAvailable,
   setMobileAddSelection, setSelectionFilter, syncContextActions,
 } from "./modeler/command_manager.js";
 import {
@@ -1294,7 +1294,7 @@ window.__modelerRunCommand = function (id) {
   if (!root || !E.open) return false;
   // Asked for a specific command: the start-here screen would only be in the way.
   closeWelcome();
-  runCommand(id);
+  runPickedCommand(id);
   return true;
 };
 

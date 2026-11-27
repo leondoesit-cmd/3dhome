@@ -73,13 +73,15 @@ export function isPublicAddress(address) {
     );
   }
 
-  if (isIP(address) !== 6) return false;
-  const a = address.toLowerCase().split("%")[0];
-  if (a === "::" || a === "::1") return false;
-  if (a.startsWith("fc") || a.startsWith("fd")) return false; // unique-local
-  if (/^fe[89ab]/.test(a)) return false; // link-local
-  if (a.startsWith("ff")) return false; // multicast
-  return true;
+  const bits = addressBits(address);
+  if (bits?.family !== 6 || bits.value <= 1n) return false;
+  return !uniqueLocal(bits) &&
+    (bits.value >> 118n) !== 0x3fan && // fe80::/10 (link-local)
+    (bits.value >> 120n) !== 0xffn;   // ff00::/8 (multicast)
+}
+
+function uniqueLocal(bits) {
+  return bits?.family === 6 && (bits.value >> 121n) === 0x7en; // fc00::/7
 }
 
 function parseHttpUrl(raw) {
@@ -363,8 +365,10 @@ export function isLanAddress(address) {
   if (v4) {
     const [a, b] = v4;
     if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return true;
-  } else if (isIP(address) === 6 && /^(fc|fd)/.test(address)) return true;
-  const candidates = [addressBits(address)];
+  }
+  const bits = addressBits(address);
+  if (uniqueLocal(bits)) return true;
+  const candidates = [bits];
   if (embedded) candidates.push(addressBits(embedded));
   return lanExtraCidrs().some((cidr) => candidates.some((candidate) => candidate &&
     candidate.family === cidr.family && (candidate.value >> cidr.shift) === cidr.prefix));

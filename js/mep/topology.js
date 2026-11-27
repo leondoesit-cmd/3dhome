@@ -1,7 +1,7 @@
 /* MEP topology migration, change events, nodes and runs, split out of
    js/mep.js. It shares the editor's state through live imports from ../mep.js.
    */
-import { wallGeom } from "../geometry.js";
+import { wallGeom, wallPointAt } from "../geometry.js";
 import { effectiveRunLayers, policyLayerFor, routingPolicy, runTouchesPoint, runsTouch, wallRouteBlocked } from "../mep/routing.js";
 import { S, fin, uid } from "../state.js";
 import {
@@ -227,11 +227,31 @@ export function deleteMEP(sel) {
   var m = ensureMEP();
   if (!sel) return;
   if (sel.kind === "mepNode") {
-    m.nodes = m.nodes.filter(function (n) { return n !== sel.ref; });
+    if (!m.nodes.includes(sel.ref)) return;
+    var deletedId = String(sel.ref.id);
+    var matches = id => id != null && String(id) === deletedId;
+    var droppedCircuits = new Set(m.circuits.filter(c => matches(c.panelId)).map(c => String(c.id)));
+    var droppedBranches = new Set(m.branches.filter(b => matches(b.sourceId)).map(b => String(b.id)));
+    m.nodes = m.nodes.filter(n => n !== sel.ref);
+    m.circuits = m.circuits.filter(c => !matches(c.panelId));
+    m.branches = m.branches.filter(b => !matches(b.sourceId));
+    for (var group of m.circuits.concat(m.branches)) {
+      if (group.deviceIds) group.deviceIds = group.deviceIds.filter(id => !matches(id));
+    }
+    for (var entry of m.nodes.concat(m.runs)) {
+      if (matches(entry.sourceId)) entry.sourceId = null;
+      if (matches(entry.switchId)) entry.switchId = null;
+      if (droppedCircuits.has(String(entry.circuitId))) entry.circuitId = null;
+      if (entry.branchIds) entry.branchIds = entry.branchIds.filter(id => !droppedBranches.has(String(id)));
+      if (droppedBranches.has(String(entry.branchId))) entry.branchId = entry.branchIds?.[0] ?? null;
+    }
+    (S.items || []).forEach(function (item) {
+      if (matches(item.mepNodeId)) item.mepNodeId = null;
+    });
     // orphan any run endpoints that referenced it (keep the run geometry)
     m.runs.forEach(function (r) {
-      if (r.a === sel.ref.id) r.a = null;
-      if (r.b === sel.ref.id) r.b = null;
+      if (matches(r.a)) r.a = null;
+      if (matches(r.b)) r.b = null;
     });
   } else if (sel.kind === "mepRun") {
     m.runs = m.runs.filter(function (r) { return r !== sel.ref; });
@@ -267,8 +287,9 @@ function nodePosNow(n) {
   if (n.layer === "wall" && n.wall != null && fin(n.s)) {
     var w = (S.walls || []).find(function (ww) { return ww.id === n.wall; });
     if (w) {
-      var g = wallGeom(w);
-      return { x: g.a.x + g.ux * n.s, z: g.a.z + g.uz * n.s };
+      var p = wallPointAt(w, n.s);
+      p = p || wallGeom(w).a;
+      return { x: p.x, z: p.z };
     }
   }
   return { x: fin(n.x) ? n.x : 0, z: fin(n.z) ? n.z : 0 };
@@ -296,6 +317,12 @@ export function runCrossesOpening(run) {
       var w = walls.find(function (ww) { return ww.id === o.wall; });
       if (!w) continue;
       var g = wallGeom(w), pad = Math.max(2, (run.dia || 2) / 2);
+      if (g.curve) {
+        var lo = Math.max(0, o.s - o.width / 2 - pad);
+        var hi = Math.min(g.L, o.s + o.width / 2 + pad);
+        if (hi > lo && segmentHitsArcBand(A, B, g.curve, lo, hi, (w.thickness || 10) / 2 + pad)) return true;
+        continue;
+      }
       var ax = (A.x - g.a.x) * g.ux + (A.z - g.a.z) * g.uz;
       var ay = -(A.x - g.a.x) * g.uz + (A.z - g.a.z) * g.ux;
       var bx = (B.x - g.a.x) * g.ux + (B.z - g.a.z) * g.uz;
@@ -306,6 +333,29 @@ export function runCrossesOpening(run) {
     }
   }
   return false;
+}
+// Clip the run to the two radial ends of the door, then check its range
+// of distances to the arc centre against the thickness of the wall.
+function segmentHitsArcBand(A, B, arc, lo, hi, halfWidth) {
+  if (hi - lo > Math.PI * arc.radius) {
+    var mid = (lo + hi) / 2;
+    return segmentHitsArcBand(A, B, arc, lo, mid, halfWidth) || segmentHitsArcBand(A, B, arc, mid, hi, halfWidth);
+  }
+  var dx = B.x - A.x, dz = B.z - A.z, x = A.x - arc.center.x, z = A.z - arc.center.z;
+  var t0 = 0, t1 = 1, sign = Math.sign(arc.sweep);
+  for (var edge = 0; edge < 2; edge++) {
+    var angle = arc.startAngle + sign * (edge ? hi : lo) / arc.radius;
+    var side = edge ? -sign : sign;
+    var nx = -Math.sin(angle) * side, nz = Math.cos(angle) * side;
+    var at = x * nx + z * nz, slope = dx * nx + dz * nz;
+    if (Math.abs(slope) < 1e-10) { if (at < -1e-9) return false; }
+    else if (slope > 0) t0 = Math.max(t0, -at / slope);
+    else t1 = Math.min(t1, -at / slope);
+  }
+  if (t0 > t1) return false;
+  var closest = Math.max(t0, Math.min(t1, -(x * dx + z * dz) / (dx * dx + dz * dz || 1)));
+  var radiusAt = t => Math.hypot(x + t * dx, z + t * dz);
+  return radiusAt(closest) <= arc.radius + halfWidth && Math.max(radiusAt(t0), radiusAt(t1)) >= arc.radius - halfWidth;
 }
 function segmentHitsRect(ax, ay, bx, by, x0, y0, x1, y1) {
   var t0 = 0, t1 = 1, dx = bx - ax, dy = by - ay;

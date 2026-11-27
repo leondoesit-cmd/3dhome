@@ -352,17 +352,15 @@ function runCluster(cluster, resolvedFrame, settings) {
   const width = cluster.mates.reduce((sum, mate) => sum + mate.width, 0);
   const variables = components.length * 6;
 
-  const writePose = (vector) => {
-    components.forEach((component, index) => {
-      const base = bases[index], offset = index * 6;
-      const turn = rotationVectorMatrix({ x: vector[offset+3], y: vector[offset+4], z: vector[offset+5] });
-      const t = component.transform;
-      t.x = base.x + vector[offset]; t.y = base.y + vector[offset+1]; t.z = base.z + vector[offset+2];
-      /* The pose the probe asked for, kept whole. This is the step that used
-         to round-trip through Euler angles and lose its accuracy at the poles
-         (see the note at the head of cad_mate_model.js). */
-      setRotation(t, mul(turn, base.rotation));
-    });
+  const writeComponentPose = (vector, index) => {
+    const base = bases[index], offset = index * 6;
+    const turn = rotationVectorMatrix({ x: vector[offset+3], y: vector[offset+4], z: vector[offset+5] });
+    const t = components[index].transform;
+    t.x = base.x + vector[offset]; t.y = base.y + vector[offset+1]; t.z = base.z + vector[offset+2];
+    setRotation(t, mul(turn, base.rotation));
+  };
+  const writePose = vector => {
+    for (let i = 0; i < components.length; i++) writeComponentPose(vector, i);
   };
 
   const rowsOf = (entry) => entry.legacy ? legacyRows(entry) : mateResidualVector(entry.mate,
@@ -405,10 +403,10 @@ function runCluster(cluster, resolvedFrame, settings) {
         const column = component * 6 + axis, old = vector[column];
         const h = Math.max(1e-5, Math.abs(old) * 1e-6);
         vector[column] = old + h;
-        writePose(vector);
+        writeComponentPose(vector, component);
         const plus = touching[component].map((row) => rowsOf(row.entry));
         vector[column] = old - h;
-        writePose(vector);
+        writeComponentPose(vector, component);
         const minus = touching[component].map((row) => rowsOf(row.entry));
         vector[column] = old;
         touching[component].forEach((row, i) => {
@@ -419,8 +417,8 @@ function runCluster(cluster, resolvedFrame, settings) {
           }
         });
       }
+      writeComponentPose(vector, component);
     }
-    writePose(vector);
     return J;
   };
 
@@ -432,21 +430,22 @@ function runCluster(cluster, resolvedFrame, settings) {
   // Summing hundreds of individually sub-tolerance saved-pose roundoff rows
   // can otherwise exhaust a valid closed loop and falsely drop a mate.
   const withinTolerance = rows => rows.every(value => Math.abs(value) < settings.tolerance);
-  let converged = withinTolerance(residual), stalled = false;
+  let converged = withinTolerance(residual), stalled = false, J;
   for (; iterations < settings.maxIterations && variables && width && !converged && !stalled; iterations++) {
-    const J = sparseJacobian(vector, residual);
+    J ??= sparseJacobian(vector, residual);
     const step = gaussNewtonStep(J, residual, damping);
     const previous = vector.slice();
     for (let i = 0; i < variables; i++) vector[i] += step[i];
     const next = evaluate(vector), nextError = normOf(next);
     if (nextError > error) {
       for (let i = 0; i < variables; i++) vector[i] = previous[i];
-      evaluate(vector);
+      writePose(vector);
       damping *= 10;
       /* Steps this small have stopped buying anything. */
       if (damping > 1e12) stalled = true;
       continue;
     }
+    J = null;
     const gain = error - nextError;
     residual = next; error = nextError; damping = Math.max(1e-12, damping * 0.35);
     rebaseline(components, bases, vector);
@@ -463,7 +462,7 @@ function runCluster(cluster, resolvedFrame, settings) {
   if (!width || !variables) converged = true;
   const outcome = converged ? "converged" : stalled ? "stalled" : "exhausted";
 
-  const jacobian = variables && width ? sparseJacobian(vector, residual) : [];
+  const jacobian = variables && width ? (J ?? sparseJacobian(vector, residual)) : [];
   /* Rounded once, at the end, and the readable triple re-derived from the
      rounded quaternion rather than rounded beside it: quantising the two
      independently is how a mirror stops mirroring. */

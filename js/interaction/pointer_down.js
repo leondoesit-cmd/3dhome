@@ -8,7 +8,7 @@ import { elevItemGrab, elevOpeningGrab, elevPick, elevWallAt, elevationHit } fro
 import { hiddenSets, itemsInRoom, roomByKey, wallById, wallGeom, wallProject } from "../geometry.js";
 import { armHistoryGesture, beginHistory, captureHistorySession, prepareHistoryGesture, pushHistory } from "../history.js";
 import { t } from "../i18n.js";
-import { hitItem, hitNode, hitOpening, hitRoom, hitWall, planPickSurface, tolCm } from "../interaction/hit_test.js";
+import { openingDragStation, hitItem, hitNode, hitOpening, hitRoom, hitWall, planPickSurface, tolCm } from "../interaction/hit_test.js";
 import { beginMEPDrag, commitPaintWall, commitRectFromTo, commitRoute, finishDraw, handleBreakClick, handleJoinClick, handleOffsetClick, handleReverseClick, setTool, wallPoint } from "../interaction/mep_tools.js";
 import { arcWallPoint, commitRoomStamp, commitSlabFromTo, disarmRoomStamp, pickRoomEdge, roomEdgeLimit, updateRoomGhost } from "../interaction/room_tools.js";
 import { agentCommandEnvironment, blockedDrag, endConPick, finishConPick, pickErase, wallHalfAt } from "../interaction/wall_edit.js";
@@ -595,7 +595,7 @@ function pointerDown(e) {
         beginHistory();
         var w2 = wallById(ho.wall),
           gm2 = wallGeom(w2);
-        S.dragOff.s = (px - gm2.a.x) * gm2.ux + (pz - gm2.a.z) * gm2.uz - ho.s;
+        S.dragOff.s = openingDragStation(w2, px, pz, gm2) - ho.s;
         render2D();
         return true;
       }

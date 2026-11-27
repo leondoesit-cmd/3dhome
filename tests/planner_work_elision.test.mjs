@@ -10,6 +10,7 @@ import { draftingStandard } from "../js/drafting_standards.js";
 import { proPlanParts } from "../js/drawing_sheet/pro_plan.js";
 import { labelsSVG } from "../js/drawing_sheet/labels.js";
 import { moveSurveyWalker, navigationFloorTransition } from "../js/navigation_geometry.js";
+import { headingDelta } from "../js/net.js";
 import { layoutCab, makeSpec, SEC } from "../js/cabinet.js";
 import { exportSpatialProject } from "../js/core/spatial_project.js";
 
@@ -34,8 +35,9 @@ test("hidden inspector defers selection work until its canvas appears", () => {
     ResizeObserver:class {constructor(fn){resized=fn;} observe(el){observed.push(el);}},
     window:{addEventListener(){}}, onLangChange(){}, t:key=>key, onPointerDown(){},onPointerMove(){},onPointerUp(){},
     threeHere:()=>(calls.push("three"),true),ensureRenderer:()=>calls.push("renderer"),
-    fitSelection:reset=>calls.push(reset),paint(){},requestAnimationFrame:fn=>{calls.push("render");frames.push(fn); }
-  }, "let host,canvas,stateEl,resetBtn,roofBtn,resizeObserver,visible,syncPending,resetPending,selectionKey,overlayDirty,renderQueued,SUPPORTED={item:true};","syncInspectorPreview");
+    fitSelection:reset=>calls.push(reset),paint(){},itemTransformHeld:()=>false,
+    requestAnimationFrame:fn=>{calls.push("render");frames.push(fn); }
+  }, "let host,canvas,stateEl,resetBtn,roofBtn,resizeObserver,visible,syncPending,resetPending,selectionKey,overlayDirty,renderQueued,paintSince,heldPaint,sceneRevision=0,SUPPORTED={item:true};","syncInspectorPreview");
   api.syncInspectorPreview();
   S.sel.ref.id++;
   api.syncInspectorPreview();
@@ -232,7 +234,7 @@ test("remote avatars sleep at the always-running gait fixed point and wake on po
   const p = {cur:{x:0,z:0,yaw:0},lastMove:0,phase:1,body:{userData:{}},
     group:{position:{set(x,y,z){Object.assign(this,{x,y,z});}},rotation:{}}};
   for (const name of limbNames) p.body.userData[name] = {rotation:{x:0}};
-  const deps = {players:{p},net:{on:(name,fn)=>handlers[name]=fn},window:{addEventListener(){}},
+  const deps = {players:{p},net:{headingDelta,on:(name,fn)=>handlers[name]=fn},window:{addEventListener(){}},
     document:{hidden:false},ensurePlayer:()=>p,requestRender(){},requestAnimationFrame:fn=>frames.push(fn)};
   const {initPlayers} = harness("players.js",["tick","wake","animateGait","initPlayers"],deps,"let rafOn=false;","initPlayers");
   initPlayers();

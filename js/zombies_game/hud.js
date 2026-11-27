@@ -780,31 +780,35 @@ function hurtPlayer(dmg, src) {
     P.x = _movePoint2D.x;
     P.z = _movePoint2D.z;
   }
-  if (P.hp <= 0) {
-    P.hp = 0;
-    P.dead = true;
-    P.deadT = 0;
-    Z.interactPrompt = "";
-    Z.stats.best = Math.max(Z.stats.best, Z.wave.n);
-    sndStinger();
-    if (Z.hud) {
-      Z.hud.deadH.textContent = t("z_dead");
-      Z.hud.deadP.textContent = t("z_dead_stats", {
-        w: Z.wave.n,
-        k: Z.stats.kills,
-        h: Z.stats.heads,
-        s: Z.score || 0,
-      });
-      Z.hud.again.textContent = t("z_again");
-      Z.hud.deadExit.textContent = t("z_exit");
-      Z.hud.dead.classList.add("on");
-      if (Z.hud.interact) {
-        Z.hud.interact.textContent = "";
-        Z.hud.interact.classList.remove("on");
-      }
+  if (P.hp <= 0) playerDeath();
+  else hudDirty();
+}
+
+export function playerDeath() {
+  var P = Z.p;
+  P.hp = 0;
+  P.dead = true;
+  P.deadT = 0;
+  Z.interactPrompt = "";
+  Z.stats.best = Math.max(Z.stats.best, Z.wave.n);
+  sndStinger();
+  if (Z.hud) {
+    Z.hud.deadH.textContent = t("z_dead");
+    Z.hud.deadP.textContent = t("z_dead_stats", {
+      w: Z.wave.n,
+      k: Z.stats.kills,
+      h: Z.stats.heads,
+      s: Z.score || 0,
+    });
+    Z.hud.again.textContent = t("z_again");
+    Z.hud.deadExit.textContent = t("z_exit");
+    Z.hud.dead.classList.add("on");
+    if (Z.hud.interact) {
+      Z.hud.interact.textContent = "";
+      Z.hud.interact.classList.remove("on");
     }
-    unlockPointer();
   }
+  unlockPointer();
   hudDirty();
 }
 

@@ -592,7 +592,7 @@ export function broadcastPlanOp(op) {
    gesture has ENDED: mid-drag the finer-grained nodeMove op already carries
    the live corner, and re-sending the whole structure sixty times a second to
    describe one wall sliding would be indefensible. */
-var lastStructure = "", lastRedesign = "";
+var lastStructure = [], lastRedesign = "";
 var baselineStale = false;
 /* The plan as it stands is what peers already have: taken when the socket
    opens, and on the first connected paint if that came first. */
@@ -610,24 +610,34 @@ export function redesignPlanOp() {
   return { type: "redesignSet", documentKey: w.documentKey, baselines: w.baselines || [], redesign: w.redesign || {} };
 }
 
+const objectField = Symbol("structured field");
+const openingFields = Object.keys(OPENING_FIELDS);
+const roomFields = Object.keys(ROOM_META_FIELDS);
+
 function structureSignature() {
-  var out = (S.nodes || []).length + ":" + (S.walls || []).length + ":";
-  (S.nodes || []).forEach(function (n) {
-    out += n ? Math.round(n.x) + "," + Math.round(n.z) + ";" : "-;";
+  // Scalar values, including full texture URLs, can be compared directly.
+  // Snapshot nested fields so an in-place edit to a layer is observable.
+  var nodes = S.nodes || [], walls = S.walls || [], openings = S.openings || [];
+  var roomKeys = Object.keys(S.roomMeta || {}).sort();
+  var out = [nodes.length, walls.length, openings.length, roomKeys.length];
+  function field(value) {
+    if (value && typeof value === "object") out.push(objectField, JSON.stringify(value));
+    else out.push(value);
+  }
+  nodes.forEach(n => out.push(n?.x, n?.z, n?.vid));
+  walls.forEach(w => {
+    out.push(w.id, w.a, w.b);
+    WALL_FIELDS.forEach(k => field(w[k]));
   });
-  (S.walls || []).forEach(function (w) {
-    out += w.id + ">" + w.a + "-" + w.b + ";";
+  openings.forEach(o => {
+    out.push(o.id, o.wall);
+    openingFields.forEach(k => field(o[k]));
   });
-  (S.openings || []).forEach(function (o) {
-    out += o.id + "@" + o.wall + ":" + Math.round(o.s) + "," + Math.round(o.width) + ";";
+  roomKeys.forEach(key => {
+    out.push(key);
+    roomFields.forEach(k => field(S.roomMeta[key]?.[k]));
   });
-  // Track semantic edits without serializing floor/wall texture data on every
-  // pointer render. The full sanitized metadata travels only when we send.
-  out += JSON.stringify(Object.keys(S.roomMeta || {}).sort().map(function (key) {
-    var meta = S.roomMeta[key] || {};
-    return [key, meta.name, meta.roomType, meta.preset, meta.hid, meta.floor, meta.wall, !!meta.floorTex, meta.floorScale, meta.floorBump, meta.layoutPreferences, meta.shape, meta.relationships];
-  }));
-  out += JSON.stringify([S.workspace && S.workspace.guidance || null, S.workspace && S.workspace.documentKey,S.workspace?.survey,S.workspace?.navigationProfile,S.surveyFeatures]);
+  out.push(JSON.stringify([S.workspace && S.workspace.guidance || null, S.workspace && S.workspace.documentKey,S.workspace?.survey,S.workspace?.navigationProfile,S.surveyFeatures]));
   return out;
 }
 
@@ -667,7 +677,7 @@ export function syncStructureIfChanged() {
   const redesignNow = redesignSignature();
   const redesignChanged = redesignNow !== lastRedesign;
   var now = structureSignature();
-  const structureChanged = now !== lastStructure;
+  const structureChanged = now.length !== lastStructure.length || now.some((value, i) => !Object.is(value, lastStructure[i]));
   if (structureChanged) { lastStructure = now; broadcastPlanOp(structurePlanOp()); }
   // Adopt a new document identity before sending its archive and permissions.
   if (redesignChanged) { lastRedesign = redesignNow; broadcastPlanOp(redesignPlanOp()); }

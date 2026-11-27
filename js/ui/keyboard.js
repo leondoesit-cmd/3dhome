@@ -2,7 +2,7 @@
    verbs and the shortcuts sheet, lifted out of initUI, split out of
    js/ui/init_ui.js. It shares the editor's state through live imports from
    ../ui.js and ./ui_locals.js. */
-import { pushHistory } from "../history.js";
+import { beginHistory, cancelPending, commitPending } from "../history.js";
 import { t } from "../i18n.js";
 import { applyNodePairRelation, togglePinSelected } from "../interaction.js";
 import { render2D } from "../plan2d.js";
@@ -152,6 +152,7 @@ function wireKeyboardShortcuts() {
   // Editor-wide accelerators. Canvas/selection keys (tools, nudge, rotate) stay
   // in interaction.js; these are the app-level ones that mirror menu items.
   document.addEventListener("keydown", function (e) {
+    if (activeEditor() === "model") return;
     var ae = document.activeElement;
     if (ae && /INPUT|SELECT|TEXTAREA/.test(ae.tagName)) return;
     if (isWalk()) return; // walk/drive modes own the keyboard
@@ -260,11 +261,12 @@ function wireKeyboardShortcuts() {
       var type = verb === "equal" ? "equalLength" : verb;
       if (["parallel", "perpendicular", "collinear", "equalLength"].indexOf(type) === -1)
         return flash(t("wc_needCorner"), "error");
-      pushHistory();
+      beginHistory();
       // the palette's convention: first selected is driven, second is the held
       // reference — the keyboard must not quietly reverse it
       var made = addWallRelation(type, sel.refs[0].id, sel.refs[1].id);
-      if (!made) return flash(t("wc_failed"), "error");
+      if (!made) { cancelPending(); return flash(t("wc_failed"), "error"); }
+      commitPending();
       solveWallCons();
       S.dirty3D = true;
       fillProps(); render2D(); refreshTree(); renderWarnPanel(true);

@@ -41,7 +41,7 @@ import {
   initRadar, removeNavMarker, spawnFuseBox, spawnPerkStations, startWave,
 } from "./zombies_game/world_spawns.js";
 import {
-  audioClose, buildHud, flashScreen, hitMarker, hudDirty, hurtPlayer,
+  audioClose, buildHud, flashScreen, hitMarker, hudDirty, hurtPlayer, playerDeath,
   loadBloodImgs, newPlayer, say,
 } from "./zombies_game/hud.js";
 import {
@@ -842,6 +842,7 @@ hooks.say = say;
 hooks.hitMarker = hitMarker;
 hooks.flashScreen = flashScreen;
 hooks.hurtPlayer = hurtPlayer;
+hooks.playerDeath = playerDeath;
 hooks.onKill = function (zd, gib) {
   hitMarker("kill");
   if (Z.director) Z.director.lastKill = Z.t;

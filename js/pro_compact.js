@@ -885,6 +885,8 @@ if (typeof window !== "undefined") {
     watchOverlay();
   };
   if (document.body) startWatch(); else document.addEventListener("DOMContentLoaded", startWatch);
-  // the length of the segment being drawn is in the title while it is drawn
-  document.addEventListener("pointermove", function () { if (document.body.classList.contains("pro-compact")) refreshTitles(); }, { capture: true, passive: true });
+  // Drawing changes the segment length. A drag can also change selection dimensions.
+  document.addEventListener("pointermove", function () {
+    if (S.drawing || (S.sel && S.action)) refreshTitles();
+  }, { capture: true, passive: true });
 }

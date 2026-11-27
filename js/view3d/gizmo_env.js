@@ -25,6 +25,8 @@ import {
   sun, svBox, theta, walk,
 } from "../view3d.js";
 
+let gizmoCameraMatrix, gizmoHeading;
+
 function buildViewGizmo() {
   var host = document.getElementById("view-3d");
   if (!host || gizmoEl) return;
@@ -100,6 +102,9 @@ function buildViewGizmo() {
     g.setAttribute("class", "gz-nub");
     var c = document.createElementNS(NS, "circle");
     c.setAttribute("r", a.pos ? 6.5 : 5);
+    c.setAttribute("fill", a.pos ? a.col : "#fff");
+    c.setAttribute("stroke", a.col);
+    c.setAttribute("stroke-width", a.pos ? 0 : 1.4);
     a.circle = c; g.appendChild(c);
     if (a.label) {
       var tx = document.createElementNS(NS, "text");
@@ -117,13 +122,20 @@ function buildViewGizmo() {
   set_gzTmpV(new THREE.Vector3());
   set_gzTmpM(new THREE.Matrix4());
   set_gizmoAxes(AXIS_DEFS);
+  gizmoCameraMatrix = null;
   updateViewGizmo();
 }
 function updateViewGizmo() {
   if (!gizmoEl || !camera) return;
-  gizmoEl.style.display = walk ? "none" : "block"; // hide in walk mode
+  var display = walk ? "none" : "block";
+  if (gizmoEl.style.display !== display) gizmoEl.style.display = display;
   if (walk) return;
   camera.updateMatrixWorld();
+  var heading = ((Math.PI / 2 - theta) * 180 / Math.PI) + (S.northAngle || 0);
+  if (gizmoCameraMatrix && gizmoCameraMatrix.equals(camera.matrixWorld) && heading === gizmoHeading) return;
+  if (!gizmoCameraMatrix) gizmoCameraMatrix = new THREE.Matrix4();
+  gizmoCameraMatrix.copy(camera.matrixWorld);
+  gizmoHeading = heading;
   gzTmpM.copy(camera.matrixWorld).invert();
   gizmoAxes.forEach(function (a) {
     var v = gzTmpV.set(a.dir[0], a.dir[1], a.dir[2]).transformDirection(gzTmpM);
@@ -133,16 +145,12 @@ function updateViewGizmo() {
     a.circle.setAttribute("cx", a._x);
     a.circle.setAttribute("cy", a._y);
     a.circle.setAttribute("r", a.pos ? Math.max(4.2, 6.5 + a._depth * 1.8) : Math.max(3.5, 5 + a._depth * 1.2));
-    a.circle.setAttribute("fill", a.pos ? a.col : "#fff");
-    a.circle.setAttribute("stroke", a.col);
-    a.circle.setAttribute("stroke-width", a.pos ? 0 : 1.4);
     a.circle.setAttribute("opacity", (0.5 + 0.5 * (a._depth * 0.5 + 0.5)).toFixed(2));
     if (a.text) { a.text.setAttribute("x", a._x); a.text.setAttribute("y", a._y); }
     if (a.line) { a.line.setAttribute("x2", a._x); a.line.setAttribute("y2", a._y); }
   });
   if (gzCompass) {
-    var deg = ((Math.PI / 2 - theta) * 180 / Math.PI) + (S.northAngle || 0);
-    gzCompass.setAttribute("transform", "rotate(" + deg.toFixed(2) + " 42 42)");
+    gzCompass.setAttribute("transform", "rotate(" + heading.toFixed(2) + " 42 42)");
   }
   // painter's order: append nearer nubs last so they sit on top
   gizmoAxes.slice().sort(function (p, q) { return p._depth - q._depth; })

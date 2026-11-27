@@ -13,6 +13,7 @@ import { addPhysicsBody, clearPhysics } from "../physics_facade.js";
 import { resolvePhysicsRole } from "../physics/math.js";
 import { SKY_ONLY, UNMASKED, lightMaskRoom, pointFlux, roomNumberAt, selectShadowCasters, roomIrradiance, spotFlux } from "../room_bounce.js";
 import { S, WALL_H, clamp } from "../state.js";
+import { itemTransformHeld } from "../picture_idle.js";
 import { plannerCubePCF } from "./renderer_setup.js";
 import { THREE, TSL } from "../three_lazy.js";
 import { applyEnv } from "../view3d/gizmo_env.js";
@@ -24,7 +25,7 @@ import {
   gameRendererLock, hemi, itemsRoot, mepRoot, needsRender,
   plannerShadowsEnabled, prewarmPass, prewarmRun, renderer, roomBounce, scene,
   set_bounceRooms, set_needsRender, set_prewarmDue, set_prewarmRun,
-  set_settle, set_starsWarm, settle, stars, starsWarm, structureRoot, sun,
+  set_settle, set_starsWarm, settle, stars, starsWarm, structureRoot, sun, syncSelectionOutline,
   usePost, windowLights,
 } from "../view3d.js";
 
@@ -321,42 +322,170 @@ function scenePassDepth() {
   }
   return -1;
 }
+const warmedOutlines = new WeakMap();
+let lastPrewarmKey;
+
+function plannerPassDepth(pass) {
+  // Three starts an outer renderer.render at depth zero. The post chain
+  // draws its scene from inside that render, at the observed nested depth.
+  return pass ? scenePassDepth() : 0;
+}
+
+function plannerLightSetKey(r) {
+  if (!r.lighting.enabled) return;
+  const { lightsNode, lightsArray } = r._renderLists.get(scene, camera);
+  // Three restores the previous node binding after a render. Rebind the
+  // main render list while reading the same key its draw uses.
+  const previous = lightsNode.getLights();
+  try {
+    lightsNode.setLights(lightsArray);
+    return lightsNode.getCacheKey(true);
+  } finally {
+    lightsNode.setLights(previous);
+  }
+}
+
+function plannerPrewarmKey(pass, depth) {
+  const r = renderer, output = r.getOutputRenderTarget(), target = pass?.renderTarget ?? output;
+  // r185's node key includes lighting, shadow settings, output multiview and
+  // the context node. The render context also keys on MRT, depth and attachments.
+  return [depth, pass?._mrt?.id, r.lighting.enabled, plannerLightSetKey(r), r.shadowMap.enabled, r.shadowMap.type,
+    r.contextNode.id, r.contextNode.version, output?.multiview, r.toneMapping, r.outputColorSpace,
+    r.getOutputBufferType(), r.samples, r.depth, r.stencil, r.reversedDepthBuffer,
+    target?.textures.length, target?.texture.format, target?.texture.type, target?.samples,
+    target?.depthBuffer, target?.stencilBuffer].join(",");
+}
+
+function trackPrewarmState() {
+  if (!renderer.backend.isWebGPUBackend || gameRendererLock) return;
+  const pass = usePost ? prewarmPass : null;
+  const key = plannerPrewarmKey(pass, plannerPassDepth(pass));
+  if (key === lastPrewarmKey) return;
+  lastPrewarmKey = key;
+  schedulePrewarm();
+}
+
+function syncOutlineForFrame() {
+  const outline = syncSelectionOutline();
+  if (!outline?.visible || !renderer.backend.isWebGPUBackend) return;
+  const pass = usePost ? prewarmPass : null;
+  if (warmedOutlines.get(outline)?.get(pass) === plannerPrewarmKey(pass, plannerPassDepth(pass))) return;
+  // Let the scene draw while the outline is cold. Drawing it here would
+  // synchronously compile the same key the idle build is preparing.
+  if (itemTransformHeld() || (prewarmRun?.busy && prewarmRun.mesh === outline)) outline.visible = false;
+}
+
 function startPrewarm() {
   set_prewarmDue(0);
-  if (!prewarmPass || !prewarmPass.renderTarget || !renderer || !renderer.initialized || !sun || !itemsRoot || !usePost) return;
-  if (gameRendererLock || !plannerShadowsEnabled || !renderer.shadowMap.enabled || !renderer.compileAsync) return;
-  var depth = scenePassDepth();
-  if (depth < 1) return; // no frame drawn through the scene pass yet
-  if (!stars || stars.visible || starsWarm) return;
+  if (!renderer?.initialized || !renderer.backend.isWebGPUBackend || !itemsRoot || gameRendererLock || !renderer.compileAsync) return;
+  const pass = usePost ? prewarmPass : null;
+  const depth = plannerPassDepth(pass);
+  if (depth < 0) return; // no frame drawn through the scene pass yet
+  const key = plannerPrewarmKey(pass, depth);
+  const outline = syncSelectionOutline();
+  const passes = warmedOutlines.get(outline) || new Map();
+  const warmOutline = passes.get(pass) !== key;
+  const warmStars = stars && !stars.visible && (starsWarm?.pass !== pass || starsWarm?.key !== key);
+  if (!warmOutline && !warmStars) return;
   var run = set_prewarmRun({ busy: true, stop: false });
   (async function () {
     try {
-      var starBuild;
-      stars.visible = true;
-      try { starBuild = compileForScenePass(stars, depth); } finally { stars.visible = false; }
-      await starBuild;
-      set_starsWarm(true);
-    } catch (e) {
-      // a failed warm-up only means the handoff builds on the spot
+      if (warmOutline) {
+        run.mesh = outline;
+        await compileHiddenVariant(outline, pass, depth, run);
+        if (!run.stop) {
+          passes.set(pass, key);
+          warmedOutlines.set(outline, passes);
+        }
+      }
+      if (itemTransformHeld()) run.stop = true;
+      if (warmStars && !run.stop) {
+        run.mesh = stars;
+        await compileHiddenVariant(stars, pass, depth, run);
+        if (!run.stop) set_starsWarm({ pass, key });
+      }
+    } catch {
+      // A failed outline can still draw through the ordinary path between gestures.
     }
     run.complete = !run.stop;
     run.busy = false;
   })();
 }
-/* compile one mesh's shaders as the scene pass will ask for them */
-function compileForScenePass(mesh, depth) {
-  var rt = renderer.getRenderTarget(), mrt = renderer.getMRT();
-  var ctxs = renderer._renderContexts, get = ctxs.get, p;
-  renderer.setRenderTarget(prewarmPass.renderTarget);
-  renderer.setMRT(prewarmPass._mrt);
-  ctxs.get = function (target, m, d) { return get.call(this, target, m, d === undefined ? depth : d); };
+function compileHiddenVariant(mesh, pass, depth, run) {
+  const visible = mesh.visible, culled = mesh.frustumCulled;
+  mesh.visible = true;
+  mesh.frustumCulled = false;
   try {
-    p = renderer.compileAsync(mesh, camera, scene); // takes its context before its first await
+    return compileForScenePass(mesh, pass, depth, run);
+  } finally {
+    mesh.visible = visible;
+    mesh.frustumCulled = culled;
+  }
+}
+/* Capture the same MRT and nesting as the frame. Three only needs these
+   renderer settings while it queues the draw and during builder prebuild. */
+function compileForScenePass(mesh, pass, depth, run) {
+  const r = renderer, ctxs = r._renderContexts, get = ctxs.get;
+  const target = pass?.renderTarget ?? null, mrt = pass?._mrt ?? null;
+  const nodes = r._nodes, makeBuilder = nodes._createNodeBuilder, asyncBuild = nodes.getForRenderAsync;
+  const queue = r._createObjectPipeline;
+  function withAttachments(work) {
+    const rt = r.getRenderTarget(), previous = r.getMRT();
+    const face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+    r.setRenderTarget(target);
+    r.setMRT(mrt);
+    try { return work(); } finally { r.setRenderTarget(rt, face, mip); r.setMRT(previous); }
+  }
+  function checkGesture() {
+    if (run.stop || itemTransformHeld()) {
+      run.stop = true;
+      throw new Error("Planner warm-up interrupted");
+    }
+  }
+  nodes.getForRenderAsync = async function (object) {
+    if (object.object !== mesh) return asyncBuild.call(this, object);
+    checkGesture();
+    const state = await asyncBuild.call(this, object);
+    checkGesture();
+    return state;
+  };
+  nodes._createNodeBuilder = function (object) {
+    if (object.object !== mesh) return makeBuilder.apply(this, arguments);
+    // Keep this on three's fallback builder too. Its buildAsync yields
+    // between shader stages and again before generating the final code.
+    checkGesture();
+    const builder = makeBuilder.apply(this, arguments);
+    const prebuild = builder.prebuild;
+    builder.prebuild = () => withAttachments(() => prebuild.call(builder));
+    for (const method of ["setBuildStage", "setShaderStage"]) {
+      const setStage = builder[method];
+      builder[method] = function (stage) {
+        checkGesture();
+        return setStage.call(this, stage);
+      };
+    }
+    return builder;
+  };
+  ctxs.get = function (rt, m, d) { return get.call(this, rt, m, d ?? depth); };
+  r._createObjectPipeline = function (object) {
+    if (object === mesh) return queue.apply(this, arguments);
+  };
+  let build;
+  try {
+    // compileAsync does not advance info.calls. Drop the scene's last hash
+    // so a changed renderer setting is visible even before the next draw.
+    nodes.callHashCache.delete([scene, r.lighting.getNode(scene)]);
+    build = withAttachments(() => r.compileAsync(mesh, camera, scene));
+  } catch (error) {
+    build = Promise.reject(error);
   } finally {
     ctxs.get = get;
+    r._createObjectPipeline = queue;
   }
-  var done = function () { renderer.setRenderTarget(rt); renderer.setMRT(mrt); };
-  return Promise.resolve(p).then(done, done);
+  return build.finally(() => {
+    nodes._createNodeBuilder = makeBuilder;
+    nodes.getForRenderAsync = asyncBuild;
+  });
 }
 function finishPrewarm() {
   var run = prewarmRun;
@@ -367,11 +496,11 @@ function finishPrewarm() {
   set_needsRender(true);
   return true;
 }
-/* The scene pass target is in use until the compile finishes. */
+/* A pending driver compile can finish while the main view keeps drawing. */
 function prewarmHolds() {
   var run = prewarmRun;
   if (!run) return false;
-  if (needsRender || settle > 0) run.stop = true;
+  if (needsRender || settle > 0 || itemTransformHeld()) run.stop = true;
   return !finishPrewarm();
 }
 
@@ -417,8 +546,8 @@ export function initPhysicsForScene() {
 
 export {
   buildBounceLights, finishPrewarm, fitBounceLights, fitPracticalLights, refitStoreyLights,
-  prewarmHolds, roomContaining, roomReach, schedulePrewarm, startPrewarm,
-  tagItemPhysicsRole,
+  prewarmHolds, roomContaining, roomReach, schedulePrewarm, startPrewarm, syncOutlineForFrame,
+  tagItemPhysicsRole, trackPrewarmState,
 };
 
 // Identity, visibility and shadow ownership survive a dimmer, switch, CCT

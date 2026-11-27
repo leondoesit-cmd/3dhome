@@ -405,6 +405,13 @@
    and says so rather than vanishing */
 #modeler .md-tree-row.error { border-color: var(--danger); }
 #modeler .md-tree-row.error .nm { color: var(--danger); }
+/* Issue marks (js/core/tree_issue_marks.js): an error and a warning differ by
+   icon (octagon / triangle) as well as colour; a folder's mark for issues
+   inside it is the same icon, hollowed, so it never reads as its own fault. */
+#modeler .md-tree-row.warning { border-color: var(--warn); }
+#modeler button.md-tree-warn.md-tree-error { color: var(--danger); }
+#modeler button.md-tree-warn.md-tree-warning { color: var(--warn); }
+#modeler button.md-tree-warn.md-tree-inside { opacity: .72; }
 
 /* ---- named dimensions & equations ----
    A dimension row is name + value, and the value field takes an expression as
@@ -520,7 +527,7 @@
   gap: 10px;
   margin-block: 10px;
   padding: 10px;
-  border: 1px solid color-mix(in srgb, var(--accent, #2167d5) 32%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--accent, #2167d5) 32%, var(--border-color));
   border-radius: 8px;
   background: color-mix(in srgb, var(--accent, #2167d5) 7%, transparent);
 }

@@ -8,7 +8,7 @@ import {sourceFunctionText} from './helpers/source_function.mjs';
 
 function fixture(){
   const document={parts:[{id:'body',density:7.85,color:'#aaa'}],sketches:[{id:'profile',plane:'top',points:[{id:'p',x:1,y:2}],entities:[],constraints:[]}],references:[{id:'plane:top',type:'plane',normal:{x:0,y:1,z:0}}],parameters:{depth:{value:2}}};
-  const features=[{id:'solid',type:'extrude',params:{sketchId:'profile',depth:2},references:{sketches:['profile'],references:['plane:top']},inputs:[]}];
+  const features=[{id:'solid',type:'extrude',params:{sketchId:'profile',depth:'$depth'},references:{sketches:['profile'],references:['plane:top']},inputs:[]}];
   const compiled={ok:true,document,features};
   const body={verifiedSerializedExact:true,workerMeshData:{positions:new Float32Array([0,0,0,1,0,0,0,1,0])},topology:[{persistentId:'solid:face:1',kind:'face'}]};
   return {document,compiled,run:{ok:true,issues:[],results:new Map([['solid',body]]),topologyBindings:[]}};

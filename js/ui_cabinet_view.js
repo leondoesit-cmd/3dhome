@@ -1732,6 +1732,12 @@ export function queueRuntimePreview() {
   });
 }
 
+if (typeof window !== "undefined") {
+  window.addEventListener("customTextureLoaded", function () {
+    if (E.open && E.pv && E.it) queueRuntimePreview();
+  });
+}
+
 export function renderPreview() {
   if (E.pv) E.pv.render();
 }

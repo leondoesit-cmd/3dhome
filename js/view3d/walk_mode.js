@@ -8,6 +8,8 @@ import { isLayerGhosted, isLayerVisible } from "../layers.js";
 import { walkStairs, moveSurveyWalker, navigationFloorTransition, navigationPosition } from "../navigation_geometry.js";
 import { cameraRetraction, navigationProfile } from "../navigation_profile.js";
 import { materialById } from "../pbr_material.js";
+import { itemTransformHeld } from "../picture_idle.js";
+import { cancelPlannerGesture } from "../planner_input.js";
 import { box, cyl, floorTexture, polyMesh, sph } from "../primitives.js";
 import { siteLayout } from "../site_dressing.js";
 import { hitSlabOpening } from "../slab_openings.js";
@@ -148,12 +150,16 @@ function walkLook() {
     camera.lookAt(eyeX + dx * lookDist, eyeY + dy * lookDist, eyeZ + dz * lookDist);
   }
 }
+let walkProfileDistance;
 // sceneMoved: the render loop's word that something in the scene may have
 // moved since the last frame (anything but false counts as moved)
 function moveWalk(dt, sceneMoved) {
   if(document.documentElement.dataset.plannerViewport==='plan'||document.activeElement?.matches('input,textarea,select,[contenteditable="true"]')){for(const key of Object.keys(keys))keys[key]=false;return;}
   const profile=navigationProfile(S);
-  set_tpDist(profile.cameraDistance);
+  if (profile.cameraDistance !== walkProfileDistance) {
+    walkProfileDistance = profile.cameraDistance;
+    set_tpDist(walkProfileDistance);
+  }
   var spd = profile.speed * Math.min(.05,Math.max(0,dt||0)),
     fx = Math.sin(yaw),
     fz = Math.cos(yaw),
@@ -263,7 +269,9 @@ export function toggleWalkView() {
 }
 export function toggleWalk(on) {
   if (!ready3D) return false;
-  set_walk(on == null ? !walk : !!on);
+  const next = on == null ? !walk : !!on;
+  if (next !== walk && itemTransformHeld()) cancelPlannerGesture();
+  set_walk(next);
   // walking needs full-height walls; leaving walk puts the dollhouse cut back
   if (S.cutaway && S.cutaway.on) S.dirty3D = true;
   set_keys({}); // drop any keys held from before (prevents "stuck" movement)
@@ -285,7 +293,8 @@ export function toggleWalk(on) {
     if(support.clear)walkPos.y=support.y;
     set_yaw(Math.PI);
     set_pitch(0);
-    set_tpDist(navigationProfile(S).cameraDistance);
+    walkProfileDistance = navigationProfile(S).cameraDistance;
+    set_tpDist(walkProfileDistance);
     walkLook();
   } else {
     if (avatar) avatar.visible = false;

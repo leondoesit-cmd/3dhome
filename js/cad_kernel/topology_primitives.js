@@ -85,7 +85,9 @@ export function extractBrepTopology(brep, options = {}) {
 // BREP roundtrips preserve traversal order; every kind/count/ordinal is checked
 // before binding native handles. Older payloads use geometric extraction.
 export function hydrateSerializedBrepTopology(brep,expected,options={}){
-  if(!Array.isArray(expected) || expected.some(item=>!['face','edge'].includes(item.kind) || !Number.isInteger(item.transportOrdinal)))return extractBrepTopology(brep,{...options,expectedTopology:expected});
+  if(!Array.isArray(expected) || expected.some(item=>!['face','edge'].includes(item.kind) || !Number.isInteger(item.transportOrdinal))){
+    return {...extractBrepTopology(brep,{...options,expectedTopology:expected}), upgraded:true};
+  }
   const oc=brep.oc,collected=[],groups=new Map();
   try{
     for(const [kind,type,cast] of [['face',oc.TopAbs_ShapeEnum.TopAbs_FACE,shape=>oc.TopoDS.Face_1(shape)],['edge',oc.TopAbs_ShapeEnum.TopAbs_EDGE,shape=>oc.TopoDS.Edge_1(shape)]]){
@@ -105,6 +107,7 @@ export function hydrateSerializedBrepTopology(brep,expected,options={}){
       names.add(item.persistentId);ordinals.add(ordinal);return false;
     }))throw new Error('Serialized BREP topology does not match its transport map');
     const topology = structuredClone(expected), subshapes = new Map();
+    let upgraded = false;
     for (const item of topology) {
       const shape = groups.get(item.kind)[item.transportOrdinal], d = item.descriptor;
       if (item.kind === "edge" && d?.curve === "ellipse") {
@@ -115,6 +118,7 @@ export function hydrateSerializedBrepTopology(brep,expected,options={}){
           const ellipse = edgeDescriptor(oc, shape).ellipse;
           if (!ellipse) throw new Error("Cached ellipse does not match its native edge");
           d.ellipse = ellipse;
+          upgraded = true;
         }
       }
       subshapes.set(item.persistentId, {kind: item.kind, shape, descriptor: structuredClone(d)});
@@ -122,7 +126,7 @@ export function hydrateSerializedBrepTopology(brep,expected,options={}){
     clearBrepTopology(brep);
     brep.topology=topology;
     brep.subshapes=subshapes;
-    return {topology:brep.topology,subshapes:brep.subshapes};
+    return {topology:brep.topology,subshapes:brep.subshapes,upgraded};
   }catch(error){collected.forEach(shape=>shape.delete());throw error;}
 }
 

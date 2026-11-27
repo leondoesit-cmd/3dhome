@@ -29,6 +29,7 @@ import { dedupeFinishRefs, finishEdgeKey, finishEdgeLabel, sameFinishEdge, topol
 import { registerQuickForm } from "../modeler_quick_form.js";
 import { createShellFaceThicknessEditor, createShellOpeningFaceBrowser } from "../modeler_shell_thickness_form.js";
 import { t, tf } from "../modeler_strings.js";
+import { finishRefusal } from "../finish_refusal_text.js";
 import { thinExtrudeChainKey } from "../modeler_thin_extrude_profiles.js";
 import { collectingEndFace, commandSelectionPrefer, openQuickForm, syncContextActions } from "../modeler/command_manager.js";
 import { patternPlacements, pushUndo } from "../modeler/document_history.js";
@@ -658,7 +659,7 @@ async function exactFinishPreviewBody(preview,type,onProgress) {
      and OK stayed disabled. */
   if(!isCanonicalAuthoring() || !["fillet","chamfer","shell","dome","draft"].includes(type))return exactBrepForPart(preview);
   var operation=preview.exactOperations[preview.exactOperations.length-1];
-  if(cadWorkerAvailable())return finishInCadWorker(E.def,cutTargetFeatureId(preview,E.def),type,operation,{onProgress});
+  if(cadWorkerAvailable())return finishInCadWorker(E.def,cutTargetFeatureId(preview,E.def),type,operation,{onProgress,coalesceKey:'finish:'+preview.id});
   var display=await exactDisplayBody(preview);
   try{
     var registry=createTopologyRegistry(display.brep.topology || []);
@@ -680,6 +681,7 @@ async function exactFinishPreviewBody(preview,type,onProgress) {
 }
 
 function queueExactFeaturePreview(preview,type,liveBadge) {
+  // Scoped: drops the superseded finish job and keeps the worker and its cache.
   cancelCadWorkerWork('finish');
   var token=(E._featurePreviewToken || 0)+1;E._featurePreviewToken=token;
   var sourceDocument=E.def,sourceHistorySignature=finishPreviewHistorySignature();
@@ -723,7 +725,9 @@ function queueExactFeaturePreview(preview,type,liveBadge) {
       console.warn("exact feature preview failed:",preview.exactError);
       if(liveBadge){
         var message=preview.exactError;
-        var caption=/no resolved edges/i.test(message)?t("previewNoResolvedEdges"):/fillet failed/i.test(message)?t("previewFilletConflict"):/chamfer failed/i.test(message)?t("previewChamferConflict"):type==="shell"?"Shell could not be built · check thickness and opening faces":t("previewUnavailable");
+        // A size the kernel refused names the size that fits (K1 TooLarge / NoRoom).
+        var refusal=finishRefusal(error,type,modelLengthUnit());
+        var caption=refusal?refusal.caption:/no resolved edges/i.test(message)?t("previewNoResolvedEdges"):/fillet failed/i.test(message)?t("previewFilletConflict"):/chamfer failed/i.test(message)?t("previewChamferConflict"):type==="shell"?"Shell could not be built · check thickness and opening faces":t("previewUnavailable");
         liveBadge.classList.remove("approx");liveBadge.setAttribute("data-preview-state","error");
         liveBadge.innerHTML='<i class="ph ph-warning"></i> '+caption;
         if(type==='shell' || (type==='fillet' && (activeFilletParams()?.fullRound || /valid closed solid/.test(message))))liveBadge.appendChild(document.createTextNode(' · '+message));

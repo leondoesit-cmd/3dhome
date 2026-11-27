@@ -382,6 +382,11 @@ export function curvedWallOutline(wall, thickness, nodes, segments) {
   return left.concat(right.reverse());
 }
 
+// Three nearly collinear draft points can describe an arbitrarily long major arc.
+export function arcPaintSteps(length, spacing = 20, minimum = 12) {
+  return Math.min(256, Math.max(minimum, Math.ceil(length / spacing)));
+}
+
 /** Construct the unique circular arc from start, through, end. */
 export function makeArcFromThreePoints(aValue, throughValue, bValue) {
   const a = point(aValue);

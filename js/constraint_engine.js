@@ -40,9 +40,9 @@ const COINCIDENT = 0.4; // cm — corners this close are the same point
 
 // smallest signed difference between two angles, wrapped to [-π,π]
 function angDelta(a, b) {
-  var d = a - b;
-  while (d > Math.PI) d -= 2 * Math.PI;
-  while (d < -Math.PI) d += 2 * Math.PI;
+  var d = (a - b) % (2 * Math.PI);
+  if (d > Math.PI) d -= 2 * Math.PI;
+  if (d < -Math.PI) d += 2 * Math.PI;
   return d;
 }
 
@@ -795,7 +795,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
         // whichever end is anchored (or its midpoint when both ends are free)
         if (!fin(w.lockAng) || !sum) continue;
         var g2 = wallGeom(w),
-          off = angDelta((w.lockAng * Math.PI) / 180, g2.ang),
+          off = angDelta(((w.lockAng % 360) * Math.PI) / 180, g2.ang),
           dA = off * RELAX_RATE;
         /* The bearing error counts towards convergence too, as the sideways
            travel it puts on the far end. Measuring only the length error let
@@ -914,7 +914,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
     parts.forEach(function (w) {
       if (residual(w) < LOCK_TOL_L) {
         var g = wallGeom(w);
-        var angMatch = !fin(w.lockAng) || Math.abs(angDelta((w.lockAng * Math.PI) / 180, g.ang)) < LOCK_TOL_A;
+        var angMatch = !fin(w.lockAng) || Math.abs(angDelta(((w.lockAng % 360) * Math.PI) / 180, g.ang)) < LOCK_TOL_A;
         if (angMatch) {
           captureLock(w);
           if (okIds.indexOf(w.id) === -1) okIds.push(w.id);

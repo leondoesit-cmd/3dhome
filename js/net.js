@@ -466,6 +466,14 @@ export function sendChat(text) {
   return sendData({ k: "chat", text });
 }
 // pose broadcast throttled to ~12 Hz — walk:look fires per-frame while moving
+export function headingDelta(from, to) {
+  const turn = 2 * Math.PI;
+  let delta = ((to % turn) - (from % turn)) % turn;
+  if (delta > Math.PI) delta -= turn;
+  if (delta < -Math.PI) delta += turn;
+  return delta;
+}
+
 let lastPoseAt = 0,
   lastPoseJSON = "";
 export function sendPose(pose) {
@@ -585,20 +593,35 @@ export function peerName(code) {
 // on). Track playback is handled by ui_chat.js via the 'voice-track' event.
 const RTC_CFG = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 let micStream = null;
+let micRequest = null;
 const rtc = {}; // code -> RTCPeerConnection
 
 export function voiceOn() {
   return !!micStream;
 }
-export async function startVoice() {
-  if (micStream) return true;
+export function startVoice() {
+  if (micStream) return Promise.resolve(true);
+  if (micRequest) return micRequest.result;
+  const request = {};
+  micRequest = request;
+  request.result = acquireMic(request);
+  return request.result;
+}
+async function acquireMic(request) {
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true },
     });
+    if (micRequest !== request) {
+      stream.getTracks().forEach((track) => track.stop());
+      return false;
+    }
+    micStream = stream;
   } catch (e) {
-    emit("voice-error", e);
+    if (micRequest === request) emit("voice-error", e);
     return false;
+  } finally {
+    if (micRequest === request) micRequest = null;
   }
   emit("voice-state");
   // (re)offer to everyone in the room with the mic attached
@@ -670,5 +693,6 @@ function closeVoicePeer(code) {
   }
 }
 function closeAllVoice() {
+  micRequest = null;
   Object.keys(rtc).forEach(closeVoicePeer);
 }

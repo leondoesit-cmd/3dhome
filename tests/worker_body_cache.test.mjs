@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isWorkerCacheBody} from '../js/core/worker_body_cache.js';
+import {isWorkerCacheBody, persistsWorkerCacheBody, workerCacheRecord} from '../js/core/worker_body_cache.js';
 import {createCadWorkerExecutor} from '../js/core/cad_worker_runtime.js';
 
 test('body cache excludes operations with extrusion and boundary-update side effects',()=>{
- for(const type of ['shell','draft','union','fillet','chamfer'])assert.equal(isWorkerCacheBody(type),true);
- for(const type of ['extrude','holeTool','loft','sweep','rib','sketch','subtract'])assert.equal(isWorkerCacheBody(type),false);
+ for(const type of ['shell','draft','union','fillet','chamfer']){assert.equal(isWorkerCacheBody(type),true);assert.equal(persistsWorkerCacheBody(type),true);}
+ // Cheap primitives and non-union booleans are reused only as live native bodies:
+ // a serialized round trip would change OCCT's surface sharing for downstream fillets.
+ for(const type of ['box','cylinder','sphere','subtract','intersect','boolean','extrude','revolve']){assert.equal(isWorkerCacheBody(type),true);assert.equal(persistsWorkerCacheBody(type),false);}
+ for(const type of ['holeTool','loft','sweep','rib','sketch','linearPattern','thread'])assert.equal(isWorkerCacheBody(type),false);
 });
 
 test('a recreated worker restores an exact persisted prefix and rejects a driving edit',async()=>{
@@ -57,7 +60,8 @@ test('exact Draft cache preserves the result and invalidates the driving angle',
  assert.ok(Math.abs(second.results[0][1].massProperties.volume-volume)<1e-7);
  document.features[1].params.angle=5;progress.length=0;
  const changed=await execute(request,event=>progress.push(event));
- assert.equal(changed.ok,true);assert.ok(!progress.some(event=>event.stage==='cache'));
+ // The unchanged box under it is reused; the Draft itself is computed again.
+ assert.equal(changed.ok,true);assert.deepEqual(progress.filter(event=>event.stage==='cache').map(event=>event.name),['box']);
  assert.ok(Math.abs(changed.results[0][1].massProperties.volume-volume)>.01);
 });
 
@@ -83,4 +87,20 @@ for(const type of ['fillet','chamfer'])test(`persisted ${type} cache preserves n
  const resized=await createCadWorkerExecutor({bodyStore})(request,e=>progress.push(e));assert.equal(resized.ok,true);
  assert.ok(!progress.some(e=>e.stage==='cache'),'an upstream stock edit invalidates every downstream finish');
  assert.ok(Math.abs(resized.results[0][1].massProperties.volume-retargeted.results[0][1].massProperties.volume)>1);
+});
+
+test('an extrusion is kept only with its resolved parameters and never when its sketch got a boundary update',()=>{
+ const document={sketches:[{id:'s'},{id:'other'}]};
+ const feature={id:'boss',type:'extrude',params:{sketchId:'s'}};
+ const stored={sketchId:'s',depth:3,profile:[[0,0],[1,0],[1,1]]};
+ const run={resolvedExtrusions:new Map([['boss',stored]]),boundaryUpdates:new Map()};
+ const record=workerCacheRecord(feature,run,document);
+ assert.deepEqual(record,{resolvedExtrusion:stored});
+ stored.depth=99;assert.equal(record.resolvedExtrusion.depth,3,'the record is a copy, not the live object of the run');
+ assert.equal(workerCacheRecord(feature,{...run,boundaryUpdates:new Map([['s',{}]])},document),null,'a builder boundary update is not replayed');
+ assert.deepEqual(workerCacheRecord(feature,{...run,boundaryUpdates:new Map([['other',{}]])},document),{resolvedExtrusion:{...stored,depth:99}},'an update of another sketch does not matter');
+ assert.equal(workerCacheRecord({id:'x',type:'extrude',inputs:['s'],params:{}},{resolvedExtrusions:new Map([['x',{}]]),boundaryUpdates:new Map([['s',{}]])},document),null,'the sketch can come from the inputs');
+ assert.equal(workerCacheRecord(feature,{resolvedExtrusions:new Map(),boundaryUpdates:new Map()},document),null,'no resolved parameters, no restore');
+ assert.deepEqual(workerCacheRecord({id:'r',type:'revolve',params:{}},run,document),{});
+ assert.equal(workerCacheRecord({id:'p',type:'linearPattern'},run,document),null);
 });

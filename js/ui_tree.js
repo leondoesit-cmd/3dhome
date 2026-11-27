@@ -466,6 +466,7 @@ export function refreshTree() {
     lk.title = t("tr_lockRoom");
     lk.onclick = function (ev) {
       ev.stopPropagation();
+      pushHistory();
       var m = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
       m.locked = !m.locked;
       refreshTree();
@@ -489,7 +490,8 @@ export function refreshTree() {
       function commit(save) {
         if (done) return;
         done = true;
-        if (save) {
+        if (save && inp.value.trim() !== roomName(r.key)) {
+          pushHistory();
           var m = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
           m.name = inp.value.trim();
         }

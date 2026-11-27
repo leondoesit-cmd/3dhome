@@ -581,6 +581,42 @@ export async function plannerRebuild(opts) {
     itemMeshes: H.countMeshes(H.findRoot(scene, "furniture")), runs };
 }
 
+/* Undo and redo of ordinary item moves on the current scene (plan view):
+   the snapshot pushed per edit, the synchronous undo/redo, and the time until
+   the next painted frame. Measurement for the Craft plan's S7. */
+export async function plannerUndo(opts) {
+  const H = window.__H, S = H.st.S, hist = await import("/js/history.js");
+  // Settle the scene's first 3D build first, so it is not measured as undo.
+  window.__setViewMode("3d");
+  const v = await H.view3dReady(); await H.settle3D(v);
+  window.__setViewMode("plan");
+  await H.sleep(opts.settleMs);
+  const counters = [];
+  const snap = () => { const c = window.__ppSnap ? window.__ppSnap() : {}; const ms = (k) => (c[k] ? +c[k].ms.toFixed(1) : 0);
+    return { rebuild3D: ms("rebuild3D"), syncItems: ms("syncItems"), buildMEP3D: ms("buildMEP3D") }; };
+  const push = [], undo = [], redo = [], undoFrame = [], redoFrame = [];
+  const movable = S.items.filter((item) => Number.isFinite(item.x) && Number.isFinite(item.z));
+  for (let i = 0; i < opts.edits; i++) {
+    const item = movable[i % movable.length];
+    item.x += 5;
+    let t = performance.now(); hist.pushHistory("perf move"); push.push(performance.now() - t);
+    await H.frame();
+  }
+  for (let i = 0; i < opts.edits; i++) {
+    window.__ppReset?.();
+    let t = performance.now(); hist.undo(); undo.push(performance.now() - t);
+    t = performance.now(); await H.frame(); undoFrame.push(performance.now() - t + undo[undo.length - 1]);
+    counters.push(snap());
+  }
+  for (let i = 0; i < opts.edits; i++) {
+    let t = performance.now(); hist.redo(); redo.push(performance.now() - t);
+    t = performance.now(); await H.frame(); redoFrame.push(performance.now() - t + redo[redo.length - 1]);
+  }
+  return { items: S.items.length, walls: S.walls.length, pushMs: H.stats(push), undoMs: H.stats(undo), redoMs: H.stats(redo),
+    undoToFrameMs: H.stats(undoFrame), redoToFrameMs: H.stats(redoFrame),
+    undoCounters: { rebuild3D: H.stats(counters.map(c => c.rebuild3D)), syncItems: H.stats(counters.map(c => c.syncItems)) } };
+}
+
 /* --salt: a per-page salt in every WGSL/GLSL program that changes the compiled
    code, so neither Chrome's blob cache nor the GPU driver's shader cache (which
    survives fresh profiles) answers: a cold first compile on every run. */

@@ -38,9 +38,13 @@ function appendItemPreview(svg, spec, extraClass) {
 export function clearAgentPreview() {
   if (active && active.parentNode) active.parentNode.removeChild(active);
   active = null;
+  lastSet = null;
   if (shown3D) { shown3D = null; requestRender(); }
 }
 onAfterRender(function () { refreshAgentPreview(); });
+if (typeof document !== "undefined") document.fonts?.addEventListener("loadingdone", () => {
+  if (active) sizeTags(active);
+});
 
 function appendPreview(svg, spec) {
   if (!spec) return;
@@ -88,10 +92,13 @@ function appendTag(svg, tag) {
   svg.appendChild(g);
 }
 function sizeTags(svg) {
-  svg.querySelectorAll(".agent-tag").forEach(function (g) {
+  var tags = Array.from(svg.querySelectorAll(".agent-tag"), function (g) {
     var text = g.querySelector("text"), rect = g.querySelector("rect"), w = 0;
     try { w = text.getComputedTextLength(); } catch (_) { w = 0; }
     if (!(w > 0)) w = text.textContent.length * 6.4;
+    return { rect, w };
+  });
+  tags.forEach(function ({ rect, w }) {
     rect.setAttribute("x", String(-w / 2 - 9));
     rect.setAttribute("width", String(w + 18));
   });
@@ -99,17 +106,27 @@ function sizeTags(svg) {
 
 /* Every lettered candidate at once, so they can be compared side by side: the
    focused one solid, the others dimmed, each with its tags. The plan repaints
-   on pan and zoom, so the last set is redrawn after every render. */
+   on pan and zoom, so redraw when the projection changes. */
 var lastSet = null;
+function previewView(plan) {
+  return [S.OX, S.OY, S.SC, S.CW, S.CH, S.planRot, plan.clientWidth, plan.clientHeight].join(",");
+}
 export function renderAgentCandidates(list, focus) {
-  clearAgentPreview();
-  lastSet = { list: list, focus: focus };
+  const set = { list: list, focus: focus };
+  lastSet = set;
   // The same set is drawn in the 3D view (paint3D below), which works with or
   // without the plan pane on screen.
   shown3D = list && list.length ? lastSet : null;
   requestRender();
+  paintAgentCandidates(list, focus);
+  return { dispose: clearAgentPreview, isCurrent: () => lastSet === set };
+}
+function paintAgentCandidates(list, focus) {
+  if (active && active.parentNode) active.parentNode.removeChild(active);
+  active = null;
   var host = document.getElementById("view-2d"), plan = document.getElementById("plan");
-  if (!host || !plan || !list || !list.length) return { dispose: clearAgentPreview };
+  if (!host || !plan || !list || !list.length) return;
+  lastSet.view = previewView(plan);
   var svg = svgEl("svg", {
     class: "agent-canvas-preview", viewBox: "0 0 " + Math.max(1, plan.clientWidth) + " " + Math.max(1, plan.clientHeight),
     "aria-hidden": "true",
@@ -122,15 +139,15 @@ export function renderAgentCandidates(list, focus) {
     (entry.tags || []).forEach(function (tag) { appendTag(g, tag); });
     if (g.childNodes.length) svg.appendChild(g);
   });
-  if (!svg.childNodes.length) return { dispose: clearAgentPreview };
+  if (!svg.childNodes.length) return;
   host.appendChild(svg); active = svg;
   sizeTags(svg);
-  return { dispose: clearAgentPreview };
 }
 export function refreshAgentPreview() {
   if (!active || !lastSet) return;
-  var set = lastSet;
-  renderAgentCandidates(set.list, set.focus);
+  var set = lastSet, plan = document.getElementById("plan");
+  if (plan && set.view === previewView(plan)) return;
+  paintAgentCandidates(set.list, set.focus);
 }
 
 /* ---- 3D ----------------------------------------------------------------

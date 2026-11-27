@@ -21,6 +21,7 @@ import { insertAssemblyComponent } from "../modeler/tree_assembly.js";
 import { ensureSketch } from "../sketch_solver.js";
 import { stopSpeaking } from "../speech.js";
 import { sketchPromptOwner } from "./sketch_prompt.js";
+import { openWelcomeSample, renderWelcomeSamples } from "./welcome_samples.js";
 import {
   E, WELCOME_STARTS, openParametricFeature, refreshAll, requestDocumentType,
   root,
@@ -66,6 +67,11 @@ function renderWelcomeCards() {
       if (card.command) runCommand(card.command);
     });
   });
+  // Ready-made sample parts, between the starts and the guided projects.
+  renderWelcomeSamples(root.querySelector(".md-welcome-scroll"), start, function (id) {
+    closeWelcome();
+    openWelcomeSample(id);
+  });
   if (guides) guides.querySelectorAll("[data-welcome-guide]").forEach(function (tile) {
     tile.addEventListener("click", function () {
       var track = tile.getAttribute("data-welcome-guide");
@@ -89,7 +95,11 @@ function layoutWelcomeCompact() {
        the document: the next open in a wider window then rendered a start grid
        and nothing else, and the one after that threw on a grid that was no
        longer there, taking the editor down with it. Hand them back first; the
-       wrapper then only takes what this function made. */
+       wrapper then only takes what this function made. The samples section goes
+    back first, right after the start grid, so the heading lookup below finds
+    the guides heading rather than the samples one. */
+    var borrowedSamples = extra.querySelector("#mdWelcomeSamplesSection");
+    if (borrowedSamples) start.insertAdjacentElement("afterend", borrowedSamples);
     var borrowedHeading = extra.querySelector(".md-welcome-group");
     if (borrowedHeading) scroll.appendChild(borrowedHeading);
     var borrowedGuides = extra.querySelector("#mdWelcomeGuides");
@@ -133,9 +143,10 @@ function layoutWelcomeCompact() {
     '<span class="md-welcome-meta"><b>' + t("welcomeContinue") + "</b><small>" + t("welcomeContinueDesc") + "</small></span>";
   continueTile.addEventListener("click", closeWelcome);
   wrap.appendChild(continueTile);
-  var groups = scroll.querySelectorAll(".md-welcome-group");
-  var guideHead = groups.length > 1 ? groups[1] : null;
-  if (guideHead) wrap.appendChild(guideHead);
+  var samples = scroll.querySelector("#mdWelcomeSamplesSection");
+  if (samples) wrap.appendChild(samples);
+  var guideHead = guides.previousElementSibling;
+  if (guideHead && guideHead.classList.contains("md-welcome-group")) wrap.appendChild(guideHead);
   wrap.appendChild(guides);
   details.appendChild(wrap);
   scroll.appendChild(details);

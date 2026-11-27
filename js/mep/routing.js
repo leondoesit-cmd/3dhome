@@ -198,51 +198,19 @@ function runsTouch(A, B, tol) {
   return eb.some(function (p) { return runTouchesPoint(A, p, tol); });
 }
 
-// Connection rules: build a per-system touch graph (devices + runs) with
-// union-find, then a non-hub device / run is "unsupplied" if its component
-// contains no hub (panel/manifold/stack/rack). A device touching no run at all
-// is a harder "orphan". Returns issue maps keyed by entity id + a device count.
-export function computeMEPStatus() {
+// Classify each device using the same hub-reachability graph used for flow.
+export function computeMEPStatus(graph = mepConnectivity()) {
   var m = ensureMEP();
-  var parent = {};
-  function find(a) { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; }
-  function union(a, b) { parent[find(a)] = find(b); }
-  var bySys = {};
-  function bucket(sys) { return bySys[sys] || (bySys[sys] = { nodes: [], runs: [] }); }
-  m.nodes.forEach(function (n) { parent["n" + n.id] = "n" + n.id; bucket(n.sys).nodes.push(n); });
-  m.runs.forEach(function (r) { parent["r" + r.id] = "r" + r.id; bucket(r.sys).runs.push(r); });
-  var touched = {};
-  // Same-system pairs only. A five-system plan used to compare every device
-  // with every run, including the ones that can never connect.
-  Object.keys(bySys).forEach(function (sys) {
-    var g = bySys[sys];
-    g.nodes.forEach(function (n) {
-      var p = nodePos(n);
-      g.runs.forEach(function (r) {
-        if (!nodeTouchesRun(n, r, p)) return;
-        touched[n.id] = true;
-        union("n" + n.id, "r" + r.id);
-      });
-    });
-    for (var i = 0; i < g.runs.length; i++)
-      for (var j = i + 1; j < g.runs.length; j++)
-        if (runsTouch(g.runs[i], g.runs[j], MEP_TOUCH))
-          union("r" + g.runs[i].id, "r" + g.runs[j].id);
-  });
-  var hubComp = {};
-  m.nodes.forEach(function (n) {
-    var def = nodeKindDef(n.sys, n.k);
-    if (def && def.hub) hubComp[find("n" + n.id)] = true;
-  });
+  var { adj, dist } = graph;
   var node = {}, run = {}, deviceIssues = 0;
   m.nodes.forEach(function (n) {
     var def = nodeKindDef(n.sys, n.k) || {};
     if (def.hub) return;
-    if (!touched[n.id]) { node[n.id] = "orphan"; deviceIssues++; }
-    else if (!hubComp[find("n" + n.id)]) { node[n.id] = "unsupplied"; deviceIssues++; }
+    if (!adj["n" + n.id].length) { node[n.id] = "orphan"; deviceIssues++; }
+    else if (dist["n" + n.id] === undefined) { node[n.id] = "unsupplied"; deviceIssues++; }
   });
   m.runs.forEach(function (r) {
-    if (!hubComp[find("r" + r.id)]) run[r.id] = "unsupplied";
+    if (dist["r" + r.id] === undefined) run[r.id] = "unsupplied";
   });
   validateMEPModel(m, []).issues.forEach(function(issue) {
     if (issue.code === "BROKEN_CIRCUIT_PATH" && !node[issue.entityId]) { node[issue.entityId] = "unsupplied"; deviceIssues++; }
@@ -315,9 +283,9 @@ function segmentCutsRoom(a, b, room) {
   return false;
 }
 // A gas pipe may end at an appliance. It may not cut across a bedroom.
-export function gasThroughBedroom(r) {
+export function gasThroughBedroom(r, beds) {
   if (!r || r.sys !== "gas" || !r.pts || r.pts.length < 2) return false;
-  var beds = detectRooms().filter(roomIsBedroom);
+  beds = beds || detectRooms().filter(roomIsBedroom);
   if (!beds.length) return false;
   for (var i = 1; i < r.pts.length; i++) {
     for (var b = 0; b < beds.length; b++) {
@@ -336,11 +304,8 @@ export function gravityUphill(r) {
   return d0 + 1 < d1;
 }
 
-// Flow model: which runs are alive (they trace to a source) and which way the
-// medium moves. `dir` +1 means pts[0]→pts[last]. Supply and vent leave the
-// source. Gravity and return air run back toward it. Signal has no single way.
-// Returns { runId: { alive, dir, flow, uphill } }.
-export function computeMEPFlow() {
+// Same-system touch graph and hop distances from every hub, shared by status and flow.
+export function mepConnectivity() {
   var m = ensureMEP();
   var adj = {}, pos = {}, isHub = {}, bySys = {};
   function bucket(sys) { return bySys[sys] || (bySys[sys] = { nodes: [], runs: [] }); }
@@ -373,10 +338,18 @@ export function computeMEPFlow() {
   // BFS hop-distance from all hubs
   var dist = {}, q = [];
   Object.keys(isHub).forEach(function (k) { dist[k] = 0; q.push(k); });
-  while (q.length) {
-    var k = q.shift();
+  for (var head = 0; head < q.length; head++) {
+    var k = q[head];
     adj[k].forEach(function (nb) { if (dist[nb] === undefined) { dist[nb] = dist[k] + 1; q.push(nb); } });
   }
+  return { adj, pos, dist };
+}
+
+// Supply leaves the hub. Gravity and return flow back toward it.
+export function computeMEPFlow(graph = mepConnectivity()) {
+  var m = ensureMEP();
+  var { adj, pos, dist } = graph;
+  var beds;
   var flow = {};
   m.runs.forEach(function (r) {
     var kr = "r" + r.id, alive = dist[kr] !== undefined, dir = 1;
@@ -398,9 +371,10 @@ export function computeMEPFlow() {
       var mode = runFlowKind(r.sys, r.k);
       if (mode === "gravity" || mode === "return") dir = -dir;
     }
+    if (r.sys === "gas" && !beds) beds = detectRooms().filter(roomIsBedroom);
     flow[r.id] = {
       alive: alive, dir: dir, flow: runFlowKind(r.sys, r.k),
-      uphill: gravityUphill(r), bedroom: gasThroughBedroom(r),
+      uphill: gravityUphill(r), bedroom: gasThroughBedroom(r, beds),
     };
   });
   return flow;

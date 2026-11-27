@@ -2,7 +2,7 @@ import { layerRank } from './layers.js';
 import { anchorPos, conSatisfied } from './wall_constraints.js';
 import { wallPointAt } from './geometry.js';
 import { pushHistory } from './history.js';
-import { makeArcFromThreePoints, pointAtWall } from './wall_curves.js';
+import { makeArcFromThreePoints, pointAtWall, arcPaintSteps } from './wall_curves.js';
 import { offsetGhost, resolveWallDrawDefaults } from './wall_draw.js';
 import { ghostLabels, ghostSpecs } from './build3d_ghost.js';
 import { hideBuildGhost, syncBuildGhost } from './view3d/build_ghost.js';
@@ -22,6 +22,7 @@ import { getMainCamera, has3D, plannerPointer3D, plannerPlanePoint3D, requestRen
 import { previewSurveyVertex, surveyVertexPlane, snapSurveyVertex } from './survey_vertex.js';
 import { st } from './survey_strings.js';
 import { dispatchPlannerInput, cancelPlannerGesture, setPlannerInputView } from './planner_input.js';
+import { itemTransformHeld } from './picture_idle.js';
 import { touchClaims3D, isTouchTap } from './planner_touch.js';
 import { onAfterRender, render2D } from './plan2d.js';
 import { movePlanToolsTo } from './plan_tools_dock.js';
@@ -189,7 +190,11 @@ export function initPlanner3D() {
   pane=document.getElementById('view-3d'); canvas=document.getElementById('v3d');
   if(!pane||!canvas)return;
   S.edit3D=true;
-  window.addEventListener('keydown',e=>{if(e.key==='Escape')cancelVertex();},true);
+  window.addEventListener('keydown',e=>{
+    if(e.key!=='Escape')return;
+    cancelVertex();
+    if(itemTransformHeld()){cancelPlannerGesture();dragId=null;dragGrab=null;}
+  },true);
   window.addEventListener('blueprint:render',()=>{S.dirty3D=true;requestRender();});
   window.addEventListener('layers:changed',()=>{S.dirty3D=true;requestRender();});
   window.addEventListener('planner-door-toggle',e=>{const o=e.detail.opening;if(o&&S.workspace?.role!=='viewer'){pushHistory();o.open=e.detail.open;S.dirty3D=true;requestRender();}});
@@ -339,7 +344,7 @@ export function paintPlanner3D() {
   if(start&&end&&S.drawing){if(wire){path([start,end]);path([{...start,y:wallH},{...end,y:wallH}]);path([end,{...end,y:wallH}]);}label({x:(start.x+end.x)/2,z:(start.z+end.z)/2},fmtLen(Math.hypot(end.x-start.x,end.z-start.z)));}
   if(wire&&S.rectDraft&&end)path([S.rectDraft,{x:end.x,z:S.rectDraft.z},end,{x:S.rectDraft.x,z:end.z}],undefined,true);
   if(wire&&S.roomGhost){const r=S.roomGhost.rect;path([{x:r.x0,z:r.z0},{x:r.x1,z:r.z0},{x:r.x1,z:r.z1},{x:r.x0,z:r.z1}],S.roomGhost.blocked?'#ed705a':'#26b99a',true);}
-  if(wire&&S.arcDraft&&end){const a=S.nodes[S.arcDraft.startNode]||S.arcDraft.startPoint,arc=a&&S.arcDraft.through?makeArcFromThreePoints(a,S.arcDraft.through,end):null;if(arc){const n=Math.max(12,Math.ceil(arc.L/20));path(Array.from({length:n+1},(_,i)=>pointAtWall(arc,arc.L*i/n)));}else if(a)path([a,end]);}
+  if(wire&&S.arcDraft&&end){const a=S.nodes[S.arcDraft.startNode]||S.arcDraft.startPoint,arc=a&&S.arcDraft.through?makeArcFromThreePoints(a,S.arcDraft.through,end):null;if(arc){const n=arcPaintSteps(arc.L);path(Array.from({length:n+1},(_,i)=>pointAtWall(arc,arc.L*i/n)));}else if(a)path([a,end]);}
   if(S.offsetDraft){const w=S.walls.find(w=>w.id===S.offsetDraft.hostId),g=w&&offsetGhost(w,S.offsetDraft.dist,S.offsetDraft.side||1);if(g){if(wire)path([g.a,g.b],'#faac38');label(g.b,fmtLen(g.dist));}}
   // the outline stands where the click would put the piece, turned the way it would face
   if(wire&&S.placeType&&end&&FURN[S.placeType]){const at=deps.cursor||end,pose=placementPose(S.placeType,at.x,at.z);if(pose)path(footprint({...FURN[S.placeType],...pose}),'#26b99a',true);}

@@ -94,7 +94,7 @@ function presentationUsed() {
 
 /* `ahead`: only the next zoom step's pictures (the presentation plan asks
    for the current ones itself while it is shown). */
-let lastPass = null;
+let lastPass = null, lastItems = null;
 export function prewarmPlanSprites(ahead) {
   const budget = deviceBudget();
   if (!budget.prewarmSprites) return 0;
@@ -105,9 +105,10 @@ export function prewarmPlanSprites(ahead) {
   // the view only orders the pass (in view first): a few cm of pan is no reason to repeat it
   const sig = fingerprint([S.items, SC, dpr, !!ahead, budget.prebakeNextBucket, spriteGeneration(),
     view ? [Math.round(view.x0 / 50), Math.round(view.z0 / 50), Math.round(view.x1 / 50), Math.round(view.z1 / 50)] : null]);
-  if (sig === lastPass) return 0;
+  if (sig === lastPass && S.items === lastItems) return 0;
   const list = prewarmOrder(S.items, view);
   retainSpriteRequests(S.items);
+  lastItems = S.items;
   lastPass = list.pending ? null : sig;
   if (!ahead) list.forEach(function (e) { itemSprite(e.it, SC, dpr, { boost: e.boost }); });
   if (budget.prebakeNextBucket) {

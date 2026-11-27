@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { candidatesFromPage, htmlToText, pageTitle } from "../js/prodsize.js";
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
@@ -10,6 +12,36 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { createRateLimiter, requestPinned, safeHttpGet, withAbort } from "../server/security.mjs";
 import { rawRequest, startRelay } from "./helpers/relay_process.mjs";
+
+test("product parser preserves visible text, metadata and structured dimensions", () => {
+  const html = '<meta content="Desk &amp; chair" property="og:title"><p>Width: 120 cm</p>' +
+    '<script type="application/ld+json">{"@type":"Product","width":"120 cm","height":"72 cm"}</script>' +
+    '<style>.hidden { width: 999px }</style><!-- Depth: 999 cm --><div>Depth: 60 cm</div>';
+  assert.equal(pageTitle(html), "Desk & chair");
+  assert.equal(htmlToText(html), "Width: 120 cm · Depth: 60 cm ·");
+  const results = candidatesFromPage({ html, url: "https://example.test" });
+  assert.ok(results.some(r => r.how === "jsonld" && r.w === 120 && r.h === 72));
+  assert.ok(results.some(r => r.how === "labeled" && r.w === 120 && r.d === 60));
+});
+
+test("product parser finishes malformed and whitespace-heavy 2 MiB fixtures within its CPU budget", () => {
+  // A separate process makes the deadline enforceable even on synchronous code.
+  const parser = new URL("../js/prodsize.js", import.meta.url).href;
+  const script = `
+    import assert from "node:assert/strict";
+    import { htmlToText, pageTitle, labeledDims, parseJsonLd } from ${JSON.stringify(parser)};
+    const size = 2 * 1024 * 1024;
+    const unfinished = '<meta '.repeat(Math.floor(size / 6));
+    assert.equal(pageTitle(unfinished), "");
+    assert.equal(htmlToText(unfinished).length, unfinished.length - 1);
+    assert.equal(htmlToText('<!--'.repeat(size / 4)), "");
+    assert.deepEqual(parseJsonLd(unfinished), []);
+    assert.deepEqual(labeledDims("Width" + " ".repeat(size - 10) + "60 cm"), { w: 60 });
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { timeout: 5000, encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test("HTTP buckets burst, refill, report retry time, fail closed and sweep", () => {
   let at = 0;

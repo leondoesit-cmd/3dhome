@@ -246,6 +246,7 @@ function drawChain(chain, bb, alongX, far, hot, badges) {
   /* Emphasis: with nothing hovered or selected, the shell's own numbers are
      full strength and the rest stand back at 60%; a hovered or selected wall
      takes the full strength for its numbers and everything else drops to 60%. */
+  var baseAlpha = pc.globalAlpha;
   var ext = planChains.exterior || {};
   var innerEnd = -Infinity, outerEnd = -Infinity;
   chain.segs.forEach(function (s) {
@@ -258,17 +259,17 @@ function drawChain(chain, bb, alongX, far, hot, badges) {
     var alpha = full ? 1 : CHAIN_DIM_ALPHA, room = (hi - lo - w - 2) / 2, put;
     if (w + 2 <= hi - lo || (isLit && mid - w / 2 > outerEnd)) {
       put = chainLabelPlace(alongX ? [mid, line + o * 7] : [line + o * 7, mid], w, alongX, room, badges);
-      pc.globalAlpha = put.faint ? Math.min(alpha, STAMP_FAINT) : alpha;
+      pc.globalAlpha = baseAlpha * (put.faint ? Math.min(alpha, STAMP_FAINT) : alpha);
       chainText(put.at[0], put.at[1], txt, alongX, isLit);
       outerEnd = mid + put.shift + w / 2;
     } else if (s.kind === "wall" && mid - w / 2 > innerEnd + 2) {
       put = chainLabelPlace(alongX ? [mid, line - o * 8] : [line - o * 8, mid], w, alongX, 0, badges);
-      pc.globalAlpha = put.faint ? Math.min(alpha, STAMP_FAINT) : alpha;
+      pc.globalAlpha = baseAlpha * (put.faint ? Math.min(alpha, STAMP_FAINT) : alpha);
       chainText(put.at[0], put.at[1], txt, alongX, isLit);
       innerEnd = mid + w / 2;
     }
   });
-  pc.globalAlpha = 1;
+  pc.globalAlpha = baseAlpha;
 }
 
 function drawDimChains(bb) {

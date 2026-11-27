@@ -197,7 +197,6 @@ function damageSurface(zd, dmg, point, dir, part, melee) {
       b.g * (1 - skinK * 0.52),
       b.b * (1 - skinK * 0.46)
     );
-    m.needsUpdate = true;
   });
 
   var relY = point.y - zd.y;
@@ -215,6 +214,11 @@ function damageSurface(zd, dmg, point, dir, part, melee) {
     // Same rule for textiles: soil the garment's own colour, don't overwrite
     // it with a grey that made every damaged shirt the same shade.
     if (!layer.mat.userData.tint0) {
+      layer.mat = layer.mat.clone();
+      layer.ownedMaterial = true;
+      for (const mesh of r.clothes.meshes) {
+        if (mesh.userData.clothLayer === layerName) mesh.material = layer.mat;
+      }
       layer.mat.userData.tint0 = layer.mat.color.clone();
       layer.mat.userData.rough0 = layer.mat.roughness;
     }
@@ -225,7 +229,6 @@ function damageSurface(zd, dmg, point, dir, part, melee) {
       lb.b * (1 - layer.damage * 0.24)
     );
     layer.mat.roughness = layer.mat.userData.rough0 - layer.damage * 0.18;
-    layer.mat.needsUpdate = true;
   }
 
   var anchor = hitAnchor(zd, point, part);

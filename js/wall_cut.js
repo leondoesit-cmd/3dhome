@@ -60,7 +60,7 @@ export function clipTrianglesBelowY(pos, nrm, uv, yMax) {
     for (var k = 0; k < 3; k++) {
       var a = vs[k], b = vs[(k + 1) % 3], ia = inside[k], ib = inside[(k + 1) % 3];
       if (ia) poly.push(a);
-      if (ia !== ib) poly.push(lerp(a, b, (yMax - a.p[1]) / (b.p[1] - a.p[1])));
+      if (ia !== ib) poly.push(lerp(a, b, Math.max(0, Math.min(1, (yMax - a.p[1]) / (b.p[1] - a.p[1])))));
     }
     for (var f = 1; f + 1 < poly.length; f++) { emit(poly[0]); emit(poly[f]); emit(poly[f + 1]); }
   }

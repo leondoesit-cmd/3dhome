@@ -5,9 +5,12 @@ import test from "node:test";
 import { moduleSource } from "./helpers/module_source.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { retainShaderCaches, forgetLightKeys } from "../js/gpu.js";
+import { compilePictureModels } from "../js/offscreen_gl.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const three = (await readFile(join(root, "vendor/three/three.webgpu.js"), "utf8")).replace(/\r\n/g, "\n");
@@ -49,6 +52,85 @@ test("a released shader state is still a cache hit", () => {
   r._nodes.release("day");
   assert.equal(r._nodes.get("day"), s);
   assert.equal(s.usedTimes, 1);
+});
+
+test("picture precompile visits the whole batch with a fresh light key and restores draw culling", async () => {
+  const first = { isMesh: true, frustumCulled: true };
+  const next = { isMesh: true, frustumCulled: false };
+  const holder = { traverse(visit) { visit(first); visit(next); } };
+  const cachedKeys = new Map([["previous rig", 1]]);
+  const g = { cam: {}, scene: {}, r: {
+    _nodes: { callHashCache: cachedKeys },
+    async compileAsync(group, camera, scene) {
+      assert.deepEqual([group, camera, scene], [holder, g.cam, g.scene]);
+      assert.deepEqual([first.frustumCulled, next.frustumCulled], [false, false]);
+      assert.equal(this._nodes.callHashCache.size, 0);
+      await Promise.resolve();
+      assert.deepEqual([first.frustumCulled, next.frustumCulled], [true, false]);
+    },
+  } };
+  await compilePictureModels(g, holder);
+});
+
+test("an in-flight picture compile rechecks the slot before the next node build", async () => {
+  const objects = [{ material: {} }, { material: {} }];
+  const built = [];
+  const g = { r: {
+    _nodes: {
+      callHashCache: new Map(),
+      async getForRenderAsync({ object }) { built.push(object); },
+    },
+    async compileAsync() {
+      for (const object of objects) await this._nodes.getForRenderAsync({ object });
+    },
+  } };
+  let finish, checkCount = 0;
+  const parked = new Promise(resolve => { finish = resolve; });
+  const model = { traverse(visit) { objects.forEach(visit); } };
+  const compile = compilePictureModels(g, model, async () => ++checkCount === 1 || parked);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(built, [objects[0]]);
+  assert.equal(checkCount, 2);
+  finish(false);
+  await assert.rejects(compile, /superseded/);
+  await compilePictureModels(g, model);
+  assert.deepEqual(built, [objects[0], ...objects]);
+});
+
+test("offscreen device loss preserves three's transition and disposes the renderer once", async () => {
+  const source = await readFile(join(root, "js/offscreen_gl.js"), "utf8");
+  for (const duringInit of [false, true]) {
+    const calls = [];
+    let finishInit;
+    const renderer = {
+      initialized: false,
+      onDeviceLost(info) { this.lost = info; calls.push("lost"); },
+      _animation: { stop() { calls.push("stop"); } },
+      dispose() { calls.push("dispose"); },
+    };
+    const initialized = new Promise(resolve => { finishInit = resolve; });
+    const getGL = runInNewContext(
+      "let GL = null, glDead = false, glPending = false;\n" +
+      sourceFunctionText(source, "offscreenGL") + "\noffscreenGL;",
+      {
+        SIZE: 192, document: { createElement: () => ({}) }, createRenderer: () => renderer,
+        threeLoaded: () => true, ready: () => initialized,
+        buildGL: r => ({ r }), window: new EventTarget(), CustomEvent,
+      },
+    );
+    assert.equal(getGL(), null);
+    const info = { reason: "destroyed" };
+    if (duringInit) renderer.onDeviceLost(info);
+    renderer.initialized = true;
+    finishInit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(getGL()?.r, duringInit ? undefined : renderer);
+    renderer.onDeviceLost(info);
+    renderer.onDeviceLost(info);
+    assert.equal(renderer.lost, info);
+    assert.equal(getGL(), null);
+    assert.deepEqual(calls, ["lost", "stop", "dispose"]);
+  }
 });
 
 test("only the least recently released beyond the cap are freed", () => {

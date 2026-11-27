@@ -19,7 +19,7 @@ import { buildTouchPrecisionSettings } from "../touch_precision_ui.js";
 import { createHistoryPanel } from "../ui_history.js";
 import * as ribbon from "../uikit_host/ribbon.js";
 import { getDomainUnit } from "../unit_settings.js";
-import { cancelActiveCommand, closeCommandSearch, commandCatalog, finishActiveCommand, openCommandSearch, renderCommandResults, setAssemblyMoveMode, setSelectionFilter, showViewSelector } from "./command_manager.js";
+import { cancelActiveCommand, closeCommandSearch, commandCatalog, finishActiveCommand, openCommandSearch, renderCommandResults, runPickedCommand, setAssemblyMoveMode, setSelectionFilter, showViewSelector } from "./command_manager.js";
 import { focusTreeDiagnostics, refreshParts } from "./component_mates.js";
 import { wireSketch } from "./dimension_entry.js";
 import { closeEvalCard } from "./document_outputs.js";
@@ -31,7 +31,6 @@ import { bindDocumentTextField, btn, el, toolKeyRows } from "./editor_dom.js";
 import { updatePreview } from "./library_panel.js";
 import { topologyEntriesForPart } from "./library_store.js";
 import { syncNotesAndMarkups, syncNotesToolbar, syncPaintToolbar, syncViewsToolbarNotes } from "./notes_markups.js";
-import { runCommand } from "./part_commands.js";
 import { applyConstraint, cancelDimensionEditor } from "./sketch_dimension_editor.js";
 import { bindPolygonSideControl, sizeSketch, syncHint, syncStatus, watchSketchSize } from "./sketch_entities.js";
 import { closeTour, installTourDragging, showMe, startTour } from "./sketch_guide.js";
@@ -69,7 +68,7 @@ function wireRibbonToolsAndPanes() {
     b.addEventListener("click", function () { applyConstraint(b.getAttribute("data-relation")); refreshAll(); });
   });
   root.querySelectorAll("[data-command]").forEach(function (b) {
-    b.addEventListener("click", function () { runCommand(b.getAttribute("data-command")); });
+    b.addEventListener("click", function () { runPickedCommand(b.getAttribute("data-command")); });
   });
   root.querySelectorAll("[data-view]").forEach(function (b) {
     b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });

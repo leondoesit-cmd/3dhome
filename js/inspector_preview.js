@@ -2,12 +2,14 @@ import { t, onLangChange } from "./i18n.js";
 // Quarter-screen, selection-fitted 3D preview for the Properties inspector.
 // It deliberately shares the live planner scene (so nearby walls, floors and
 // furniture remain visible) but owns a small renderer and an orbit-only camera.
-import { THREE, threeLoaded } from "./three_lazy.js";
+import { THREE, TSL, threeLoaded } from "./three_lazy.js";
 import { S } from "./state.js";
-import { createRenderer, forgetLightKeys, ready, render as renderGPU } from "./gpu.js";
-import { getDynGroup, getMainScene, getSelectionBox3D, getSelectionObjects3D, init3D, registerPlannerLights, stopShadowSetPrewarm, shadowRevision } from "./view3d.js";
+import { createRenderer, forgetLightKeys, ready, render as renderGPU, retainShaderCaches } from "./gpu.js";
+import { getDynGroup, getMainScene, getSelectionBox3D, getSelectionObjects3D, init3D, registerPlannerLights, roomBounce, stopShadowSetPrewarm, shadowRevision } from "./view3d.js";
 import { wallById, wallGeom, wallTangentAt } from "./geometry.js";
 import { createInspectorLights } from "./inspector_lights.js";
+import { itemTransformHeld, pictureIdleStep, setInspectorPictureCompile } from "./picture_idle.js";
+import { createLightLoop } from "./light_loop.js";
 
 var seenShadowRev = -1, // shadowRevision() the stand-in maps were last invalidated at
   shadowRepaintT = 0;
@@ -17,12 +19,15 @@ var host = null,
   resetBtn = null,
   roofBtn = null,
   renderer = null,
+  previewWidth = 0,
+  previewHeight = 0,
   plannerLights = false, // registerPlannerLights has run on this renderer
   // stand-ins for the lights that can cast: their shadow nodes are this renderer's alone (js/inspector_lights.js)
   ownLights = createInspectorLights(),
   camera = null,
   overlayScene = null,
   overlayRoot = null,
+  releaseOverlay = null,
   overlayDirty = true,
   resizeObserver = null,
   initialized = false,
@@ -30,6 +35,8 @@ var host = null,
   syncPending = false,
   resetPending = false,
   renderQueued = false,
+  paintSince = null,
+  heldPaint = false,
   selectionKey = "",
   // three is late-bound, so these two cannot be built at module scope any more.
   // ensureThreeHere() fills them in before anything reads them.
@@ -41,8 +48,10 @@ var host = null,
   pointerId = null,
   pointerX = 0,
   pointerY = 0,
-  shadersWarm = false, // this renderer's first shaders were built asynchronously (see paint)
-  shadersWarming = null;
+  shadersWarming = false,
+  sceneRevision = 0,
+  mainVariants = new WeakMap(),
+  overlayVariants = new WeakMap();
 
 var SUPPORTED = {
   item: true,
@@ -114,9 +123,10 @@ function ensureElements() {
     resizeObserver.observe(canvas);
   }
   window.addEventListener("scene3d:rebuilt", function () {
+    sceneRevision++;
     ownLights.invalidate();
-    if (!visible) return;
     overlayDirty = true;
+    if (!visible) return;
     fitSelection(false);
     scheduleRender();
   });
@@ -144,10 +154,18 @@ function canvasResized() {
 function ensureRenderer() {
   if (renderer || !canvas) return;
   try {
+    // Use the planner's same masked light equations, with a uniform loop for
+    // punctual lights that have no map in this renderer. In the default
+    // preview even a light assigned a map by the main view has no map here.
+    const { lighting } = createLightLoop(THREE, TSL, {
+      ...roomBounce?.loopMasks,
+      shadows: () => !!renderer?.shadowMap.enabled,
+    });
     renderer = createRenderer({
       canvas: canvas,
       antialias: true,
       alpha: false,
+      lighting,
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.shadowMap.enabled = false;
@@ -156,6 +174,7 @@ function ensureRenderer() {
     renderer.toneMappingExposure = 1.08;
     camera = new THREE.PerspectiveCamera(42, 1, 0.5, 50000);
     overlayScene = new THREE.Scene();
+    lighting.getNode(overlayScene).loopOn = false;
     overlayRoot = new THREE.Group();
     overlayRoot.name = "Inspector selection overlay";
     overlayScene.add(new THREE.HemisphereLight(0xffffff, 0x857966, Math.PI * 0.92));
@@ -164,6 +183,16 @@ function ensureRenderer() {
     overlayScene.add(overlaySun);
     overlayScene.add(overlayRoot);
     ready(renderer).then(function () {
+      retainShaderCaches(renderer, 1024);
+      releaseOverlay = trackOverlayRenderObjects(renderer._objects, overlayScene);
+      // Node building continues after compileAsync restores the render tree.
+      // Keep the main view's GPU-owned PMREM out of both preview cache keys
+      // and its builders, without changing the shared scene across an await.
+      const nodes = renderer._nodes;
+      const environment = nodes.getEnvironmentNode;
+      nodes.getEnvironmentNode = function (scene) {
+        return scene === getMainScene() ? null : environment.call(this, scene);
+      };
       initialized = true;
       fitSelection(false);
       scheduleRender();
@@ -247,15 +276,26 @@ function updateCamera(width, height) {
 
 function scheduleRender() {
   if (renderQueued || !canvasDisplayed()) return;
+  paintSince ??= performance.now();
   renderQueued = true;
-  requestAnimationFrame(function () {
+  const frame = () => requestAnimationFrame(function () {
     renderQueued = false;
-    paint();
+    if (canvasDisplayed()) paint();
+    else paintSince = null;
   });
+  if (itemTransformHeld()) heldPaint = true;
+  const wait = heldPaint ? pictureIdleStep(false, paintSince).waitMs : 0;
+  if (wait) setTimeout(frame, wait);
+  else frame();
 }
 
 function paint() {
   if (!visible || !initialized || !renderer || !camera || !host || host.hidden) return;
+  if (itemTransformHeld()) heldPaint = true;
+  if (heldPaint && pictureIdleStep(false, paintSince).waitMs) { scheduleRender(); return; }
+  heldPaint = false;
+  // Warm-up completion always replays the latest paint request.
+  if (shadersWarming) return;
   var scene = getMainScene();
   if (!scene) return;
   if (!fitSelection(false)) return;
@@ -265,27 +305,23 @@ function paint() {
   if (width <= 2 || height <= 2) return;
   // the selection's own copy follows a rebuild even while the draw waits below
   if (overlayDirty) rebuildSelectionOverlay();
-  // the main view's idle prewarm has another hour's lights casting: end it
-  // and draw once the hour's own are back (a frame or two)
+  // Give the interactive preview priority over main-view background builds.
   if (stopShadowSetPrewarm()) { scheduleRender(); return; }
-  // the first build (below) is still reading the stand-in lights; it paints when done
-  if (shadersWarming) return;
-  renderer.shadowMap.enabled = !!S.invisibleRoof;
+  const shadows = !!S.invisibleRoof;
+  if (renderer.shadowMap.enabled !== shadows) mainVariants = new WeakMap();
+  renderer.shadowMap.enabled = shadows;
   // the planner's light classes (room bounce, and the masks that stop the
   // sky and every light without a drawn shadow map at walls and ceilings);
   // stock nodes here showed light through every wall
   if (!plannerLights) plannerLights = registerPlannerLights(renderer);
-  renderer.setSize(width, height, false);
+  if (width !== previewWidth || height !== previewHeight) {
+    renderer.setSize(width, height, false);
+    previewWidth = width;
+    previewHeight = height;
+  }
   updateCamera(width, height);
-  scene.updateMatrixWorld(true);
-
-  // When the selected piece sits against a wall, a perfectly fitted camera can
-  // still be looking at the back of that wall. Open only the sight-lines that
-  // cross geometry before they enter the selection's bounds. The objects are
-  // restored immediately after this renderer has built its draw list, so the
-  // main 3D view never changes and the rest of the local context remains.
-  var occluders = previewOccluders();
-  occluders.forEach(function (object) { object.visible = false; });
+  syncOverlayMatrices();
+  let occluders = [], drawn = false;
   // never the main view's lights that can cast: three shares their shadow nodes
   // between renderers (see js/inspector_lights.js); a new set of them
   // re-keys the lights, which three would otherwise look up by draw count
@@ -296,81 +332,177 @@ function paint() {
     seenShadowRev = rev;
     ownLights.invalidate();
   }
-  if (ownLights.swapIn(scene, camera)) forgetLightKeys(renderer);
-
-  // The main PMREM environment texture belongs to the main renderer's GPU.
-  // Direct lights and the full visible scene still provide the local context;
-  // temporarily omitting that renderer-owned texture keeps this second canvas
-  // portable across WebGPU and WebGL2 backends.
-  var environment = scene.environment;
-  scene.environment = null;
-  /* This renderer has a GPU device of its own, so its first paint built every
-     shader it draws in one task (~0.5 s with warm caches, 2+ s cold: the first
-     selection of a session froze the page). The first time, they are built
-     asynchronously from exactly this state (occluders out, no environment, the
-     overlay with its studio lights); compileAsync takes all of that before its
-     first await, so the state is put back at once and paints resume after. */
-  if (!shadersWarm) {
-    if (!shadersWarming && renderer.compileAsync) {
-      var builds;
-      try {
-        builds = [renderer.compileAsync(scene, camera), renderer.compileAsync(overlayScene, camera)];
-      } finally {
-        scene.environment = environment;
-        occluders.forEach(function (object) { object.visible = true; });
-        ownLights.swapOut();
-      }
-      shadersWarming = Promise.all(builds).catch(function () {}).then(function () {
-        shadersWarm = true;
-        shadersWarming = null;
-        scheduleRender();
-      });
-      return;
-    }
+  if (ownLights.swapIn(scene, camera)) {
+    mainVariants = new WeakMap();
+    forgetLightKeys(renderer);
   }
   try {
+    const main = pendingVariants(scene, mainVariants);
+    const overlay = !shadows && pendingVariants(overlayScene, overlayVariants);
+    if (main.length || overlay?.length) {
+      const { waitMs } = pictureIdleStep(false, paintSince);
+      if (waitMs) {
+        heldPaint = true;
+        scheduleRender();
+      } else if (main.length) {
+        warmPreview(scene, main, mainVariants);
+      } else {
+        warmPreview(overlayScene, overlay, overlayVariants);
+      }
+      return;
+    }
+    // Compile even the occluders in the frame. Orbiting can expose them
+    // again, and visibility here only affects the pixels, never the keys.
+    // Variants that exhausted their async retries use this ordinary draw.
+    // The held-gesture check above also covers that first synchronous draw.
+    occluders = previewOccluders();
+    occluders.forEach(function (object) { object.visible = false; });
     renderGPU(renderer, scene, camera);
-    // The selection overlay has studio lights; omit it when reviewing roof shadows.
-    if (!S.invisibleRoof) renderSelectionOverlay();
+    drawn = true;
+    if (!shadows) renderSelectionOverlay();
+    paintSince = null;
   } finally {
-    scene.environment = environment;
     occluders.forEach(function (object) { object.visible = true; });
-    ownLights.swapOut(renderer.shadowMap.enabled);
+    ownLights.swapOut(drawn && shadows);
   }
+}
+
+function pendingVariants(scene, known) {
+  camera.coordinateSystem = renderer.coordinateSystem;
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+  scene.updateMatrixWorld();
+  const matrix = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(matrix, camera.coordinateSystem, camera.reversedDepth);
+  const entries = [];
+  scene.traverseVisible(object => {
+    if (!object.material || !object.geometry || !camera.layers.test(object.layers)) return;
+    if (object.frustumCulled && !frustum.intersectsObject(object)) return;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    const key = [object.geometry.id, object.receiveShadow, object.matrixWorld.determinant() < 0,
+      ...materials.map(m => m.id + ":" + m.version)].join(",");
+    const previous = known.get(object);
+    if (previous?.key !== key || previous.failures === 1) entries.push([object, key]);
+  });
+  return entries;
+}
+
+function warmPreview(scene, entries, known) {
+  const revision = sceneRevision, since = paintSince;
+  const keys = new Map(entries);
+  const nodes = renderer._nodes, getForRender = nodes.getForRenderAsync;
+  const context = renderer._renderContexts, getContext = context.get;
+  const queuePipeline = renderer._createObjectPipeline;
+  const obsolete = new Error("Preview compile superseded");
+  let building;
+  const readyToBuild = async () => {
+    while (canvasDisplayed() && revision === sceneRevision) {
+      const { waitMs } = pictureIdleStep(false, since);
+      if (!waitMs) return;
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
+    throw obsolete;
+  };
+  nodes.getForRenderAsync = async function (object) {
+    // Check again after an asynchronous node build, before three uploads its
+    // resources or requests a pipeline for it.
+    await readyToBuild();
+    if (building !== object.object && keys.has(building)) {
+      known.set(building, { key: keys.get(building), failures: 0 });
+    }
+    building = object.object;
+    const state = await getForRender.call(this, object);
+    await readyToBuild();
+    return state;
+  };
+  context.get = function (target, mrt, depth) {
+    return getContext.call(this, target, mrt, depth ?? 0);
+  };
+  renderer._createObjectPipeline = function (object) {
+    // Background meshes are generated by three and never in scene.children.
+    if (keys.has(object) || !object.parent) return queuePipeline.apply(this, arguments);
+  };
+  forgetLightKeys(renderer);
+  shadersWarming = true;
+  setInspectorPictureCompile(true);
+  let build;
+  try {
+    build = renderer.compileAsync(scene, camera);
+  } catch (error) {
+    build = Promise.reject(error);
+  } finally {
+    context.get = getContext;
+    renderer._createObjectPipeline = queuePipeline;
+  }
+  build.then(() => {
+    for (const [object, key] of entries) known.set(object, { key, failures: 0 });
+  }, error => {
+    if (error === obsolete || revision !== sceneRevision) return;
+    notePreviewCompileFailure(known, keys, building);
+    console.error("Inspector 3D preview compile failed:", error);
+  }).finally(() => {
+    nodes.getForRenderAsync = getForRender;
+    shadersWarming = false;
+    setInspectorPictureCompile(false);
+    scheduleRender();
+  });
+}
+
+function notePreviewCompileFailure(known, keys, building) {
+  // Compile aborts the queue on the first failure. Keep the rest eligible.
+  // If no object was reached, the failure was in compile setup for this batch.
+  for (const [object, key] of keys.has(building) ? [[building, keys.get(building)]] : keys) {
+    const previous = known.get(object);
+    const failures = previous?.key === key ? previous.failures + 1 : 1;
+    known.set(object, { key, failures });
+  }
+}
+
+function trackOverlayRenderObjects(objects, overlayScene) {
+  const live = new Set(), create = objects.createRenderObject;
+  objects.createRenderObject = function (nodes, geometries, renderer, object, material, scene) {
+    const renderObject = create.apply(this, arguments);
+    if (scene === overlayScene) {
+      live.add(renderObject);
+      const dispose = renderObject.onDispose;
+      renderObject.onDispose = () => {
+        live.delete(renderObject);
+        dispose();
+      };
+    }
+    return renderObject;
+  };
+  // Three attaches listeners to the shared geometry and material. Release
+  // only the overlay's draw records, keeping the source resources intact.
+  return () => { for (const renderObject of live) renderObject.dispose(); };
 }
 
 function rebuildSelectionOverlay() {
   if (!overlayRoot) return;
-  overlayRoot.traverse(function (object) {
-    if (!object.material) return;
-    (Array.isArray(object.material) ? object.material : [object.material]).forEach(function (material) {
-      material.dispose();
-    });
-  });
+  releaseOverlay?.();
   overlayRoot.clear();
   getSelectionObjects3D().forEach(function (source) {
     source.updateWorldMatrix(true, true);
     var clone = source.clone(true);
-    clone.matrix.copy(source.matrixWorld);
+    clone.previewSource = source;
     clone.matrixAutoUpdate = false;
     clone.visible = true;
     clone.traverse(function (object) {
       object.visible = true;
       object.castShadow = false;
       object.receiveShadow = false;
-      if (object.material) {
-        var materials = Array.isArray(object.material) ? object.material : [object.material];
-        materials = materials.map(function (material) {
-          var copy = material.clone();
-          copy.needsUpdate = true;
-          return copy;
-        });
-        object.material = Array.isArray(object.material) ? materials : materials[0];
-      }
     });
     overlayRoot.add(clone);
   });
   overlayDirty = false;
+}
+
+function syncOverlayMatrices() {
+  for (const clone of overlayRoot.children) {
+    clone.previewSource.updateWorldMatrix(true, false);
+    clone.matrix.copy(clone.previewSource.matrixWorld);
+    clone.matrixWorldNeedsUpdate = true;
+  }
 }
 
 function renderSelectionOverlay() {
@@ -408,6 +540,25 @@ function belongsToSelection(object) {
 function previewOccluders() {
   var dyn = getDynGroup();
   if (!dyn || !camera || selectionBox.isEmpty()) return [];
+  dyn.updateWorldMatrix(true, true);
+  // Every sight line lies inside the box enclosing the camera and selection.
+  // Keep custom raycasts (including their child traversal) intact.
+  var corridor = selectionBox.clone().expandByPoint(camera.position),
+    bounds = new THREE.Sphere(), candidates = [], custom = [];
+  function collect(node) {
+    if (node.raycast === THREE.Mesh.prototype.raycast && !node.morphTargetInfluences) {
+      if (node.visible && !belongsToSelection(node)) {
+        if (!node.geometry.boundingSphere) node.geometry.computeBoundingSphere();
+        bounds.copy(node.geometry.boundingSphere).applyMatrix4(node.matrixWorld);
+        if (corridor.intersectsSphere(bounds)) candidates.push(node);
+      }
+    } else if (node.raycast !== THREE.Object3D.prototype.raycast) {
+      custom.push(node);
+      return;
+    }
+    node.children.forEach(collect);
+  }
+  collect(dyn);
   var min = selectionBox.min,
     max = selectionBox.max,
     samples = [center.clone()],
@@ -428,7 +579,9 @@ function previewOccluders() {
     if (!raycaster.ray.intersectBox(selectionBox, entry)) return;
     var entryDistance = camera.position.distanceTo(entry);
     raycaster.far = Math.max(0, entryDistance - 0.5);
-    raycaster.intersectObject(dyn, true).forEach(function (hit) {
+    var hits = raycaster.intersectObjects(candidates, false);
+    if (custom.length) raycaster.intersectObjects(custom, true, hits);
+    hits.forEach(function (hit) {
       var object = hit.object;
       if (!object || !object.isMesh || !object.visible || belongsToSelection(object)) return;
       if (S.invisibleRoof && object.userData.role === "ceilingHidden") return;
@@ -511,6 +664,8 @@ export function syncInspectorPreview() {
   visible = nextVisible;
   host.hidden = !nextVisible;
   if (!nextVisible) {
+    if (selectionKey) sceneRevision++;
+    selectionKey = "";
     syncPending = false;
     pointerId = null;
     host.classList.remove("dragging");
@@ -520,7 +675,10 @@ export function syncInspectorPreview() {
   // the threeHere() check nothing runs without three, and everything before it does.
   var nextKey = keyForSelection(), changed = nextKey !== selectionKey;
   selectionKey = nextKey;
-  if (changed) overlayDirty = true;
+  if (changed) {
+    overlayDirty = true;
+    sceneRevision++;
+  }
   if (changed && stateEl) stateEl.classList.remove("ready");
   resetPending ||= changed;
   syncPending = !canvasDisplayed();

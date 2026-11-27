@@ -192,9 +192,15 @@ export function gaussNewtonStep(J, r, damping) {
     // zeros into every normal-equation entry.
     const row=J[i], nonzero=[];
     for(let column=0;column<n;column++)if(row[column]!==0)nonzero.push(column);
-    for (const j of nonzero) {
+    for (let index = 0; index < nonzero.length; index++) {
+      const j = nonzero[index];
       b[j] -= row[j] * r[i];
-      for (const k of nonzero) A[j][k] += row[j] * row[k];
+      A[j][j] += row[j] * row[j];
+      for (let partner = 0; partner < index; partner++) {
+        const k = nonzero[partner];
+        A[j][k] += row[j] * row[k];
+        A[k][j] = A[j][k];
+      }
     }
   }
   for (let i = 0; i < n; i++) A[i][i] += damping;

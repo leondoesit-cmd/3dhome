@@ -183,9 +183,9 @@ function alignRebuildExtrudeExtent(feature, params, topologyResolutions, previou
    rebuild for everything after it. That is what "Extrude / Boss 2 has a missing
    topology reference" was, on a model where nothing was actually wrong. */
 function resolveProfileParams(params, sketches) {
-  if (!params?.profileEntityIds?.length || (params.points || []).length >= 3) return params;
+  if (!params?.profileEntityIds?.length) return params;
   const list = Array.isArray(sketches) ? sketches : [];
-  const sketch = (params.sketchId && list.find((item) => item.id === params.sketchId)) || list[0] || null;
+  const sketch = params.sketchId ? list.find((item) => item.id === params.sketchId) : list[0];
   const points = sketch ? resolveProfilePoints(sketch, params.profileEntityIds) : null;
   return points && points.length >= 3 ? { ...params, points } : params;
 }

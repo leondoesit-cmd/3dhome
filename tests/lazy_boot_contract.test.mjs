@@ -81,3 +81,28 @@ test("the dev server compresses off the request thread, once per file", () => {
   assert.match(relay, /const pendingStatic = new Map\(\)/);
   assert.doesNotMatch(relay, /brotliCompressSync|gzipSync/);
 });
+
+test("the exact CAD kernel and its worker client are not on the boot graph", async () => {
+  // Walk main.js's static imports. A debug switch (window.__mfTrace) once pulled
+  // the worker client, and with it the kernel and feature tree, into boot.
+  const seen = new Set(), stack = ["js/main.js"];
+  const pattern = /^\s*(?:import|export)\s+(?:[^'";]*?\sfrom\s+)?["'](\.[^"']+)["']/gm;
+  while (stack.length) {
+    const file = stack.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    let source;
+    try { source = await read(file); } catch { continue; }
+    for (const match of source.matchAll(pattern)) {
+      const parts = file.split("/").slice(0, -1);
+      for (const step of match[1].split("/")) {
+        if (step === "..") parts.pop(); else if (step !== ".") parts.push(step);
+      }
+      stack.push(parts.join("/"));
+    }
+  }
+  assert.ok(seen.has("js/core/trace_console.js"), "the walk reaches the trace switch main.js installs");
+  for (const heavy of ["js/cad_kernel.js", "js/core/cad_worker_client.js", "js/cad_feature_tree.js"]) {
+    assert.equal(seen.has(heavy), false, heavy + " must load lazily, not at boot");
+  }
+});

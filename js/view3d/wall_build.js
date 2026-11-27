@@ -188,10 +188,18 @@ function addWallFraming(parent, w, xray) {
   var bands = wallLayerBands(w, S), byLayer = {};
   bands.forEach(function (band) { byLayer[band.id] = band; });
   var root = new THREE.Group(); root.userData.wallFraming = w.id; parent.add(root);
+  // Take-off points are in plan space. Straight wall groups have their own origin and heading.
+  parent.updateMatrix();
+  root.applyMatrix4(parent.matrix.clone().invert());
+  var materials = new Map();
   framing.members.forEach(function (member) {
     var band = byLayer[member.layerId] || { center: 0 }, color = framingColor(member.material),
-      material = new THREE.MeshStandardMaterial({ color: color, roughness: .72, metalness: /steel|metal|galv/i.test(String(member.material || "")) ? .45 : 0,
+      material = materials.get(color);
+    if (!material) {
+      material = new THREE.MeshStandardMaterial({ color: color, roughness: .72, metalness: color === 0x9aa6ad ? .45 : 0,
         transparent: !!xray, opacity: xray ? .42 : 1, depthWrite: !xray });
+      materials.set(color, material);
+    }
     if (member.point && Number.isFinite(member.s) && !Number.isFinite(member.start)) {
       var stud = new THREE.Mesh(new THREE.BoxGeometry(member.width, member.length, member.depth), material);
       var tx = member.tangent.x, tz = member.tangent.z, nx = -tz, nz = tx;
@@ -213,10 +221,9 @@ function addWallFraming(parent, w, xray) {
   });
 }
 
-function addRailSegment(group, a, b, y, height, depth, color, xray) {
+function addRailSegment(group, a, b, y, height, depth, mat, xray) {
   var dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
   if (length < 0.01) return;
-  var mat = new THREE.MeshStandardMaterial({ color: color, roughness: 0.58, metalness: 0.12, transparent: xray, opacity: xray ? wallXrayOpacity() : 1, depthWrite: !xray, userData: { wallXray: !!xray } });
   var mesh = new THREE.Mesh(new THREE.BoxGeometry(length + 0.5, height, depth), mat);
   mesh.position.set((a.x + b.x) / 2, y, (a.z + b.z) / 2);
   mesh.rotation.y = -Math.atan2(dz, dx);
@@ -232,14 +239,14 @@ function addSampledRailing(group, w, gm, vertical, col, xray) {
   var depth = Math.max(3, Math.min(wallThickness(w, S), Number(w.railing && w.railing.depth) || 6));
   var steps = Math.max(1, Math.ceil(gm.L / Math.min(spacing, 45)));
   var pts = [];
+  var mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.58, metalness: 0.12, transparent: xray, opacity: xray ? wallXrayOpacity() : 1, depthWrite: !xray, userData: { wallXray: !!xray } });
   for (var i = 0; i <= steps; i++) pts.push(wallPointAt(w, gm.L * i / steps));
   [top - railT / 2, bottom + (top - bottom) * 0.48].forEach(function (y) {
-    for (var j = 0; j + 1 < pts.length; j++) addRailSegment(group, pts[j], pts[j + 1], y, railT, depth, col, xray);
+    for (var j = 0; j + 1 < pts.length; j++) addRailSegment(group, pts[j], pts[j + 1], y, railT, depth, mat, xray);
   });
   var posts = Math.max(1, Math.ceil(gm.L / spacing));
   for (var p = 0; p <= posts; p++) {
     var point = wallPointAt(w, gm.L * p / posts);
-    var mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.58, metalness: 0.12, transparent: xray, opacity: xray ? wallXrayOpacity() : 1, depthWrite: !xray, userData: { wallXray: !!xray } });
     var post = new THREE.Mesh(new THREE.BoxGeometry(railT, top - bottom, depth), mat);
     post.position.set(point.x, (bottom + top) / 2, point.z);
     post.castShadow = !xray;

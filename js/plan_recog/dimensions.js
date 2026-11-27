@@ -68,6 +68,37 @@ function intersectParam(o, u, L, seg, tol) {
   return t;
 }
 
+// Parallel segments can point either way. A bin is wider than the angular
+// tolerance (asin(0.03)), so the two neighbouring bins cover boundary cases.
+const ANGLE_BINS = 32;
+function angleBin(x, y) {
+  return (Math.floor(Math.atan2(y, x) * ANGLE_BINS / Math.PI) + ANGLE_BINS) % ANGLE_BINS;
+}
+
+function dimensionSegments(segments) {
+  const byAngle = Array.from({ length: ANGLE_BINS }, () => []);
+  const byLength = [];
+  for (const [index, s] of segments.entries()) {
+    const sx = s.b.x - s.a.x, sy = s.b.y - s.a.y, L = Math.hypot(sx, sy);
+    if (!Number.isFinite(L)) continue;
+    const rec = { s, sx, sy, L, index };
+    byAngle[angleBin(sx, sy)].push(rec);
+    byLength.push(rec);
+  }
+  byLength.sort((a, b) => a.L - b.L);
+  return { byAngle, byLength };
+}
+
+function firstSegmentAtLeast(byLength, min) {
+  let lo = 0, hi = byLength.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (byLength[mid].L < min) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
  * Measure every length label against the dimension line it sits on.
  * Returns [{ text, spanUnits, candidates, lines, bounds }] — the raw
@@ -77,31 +108,40 @@ function intersectParam(o, u, L, seg, tol) {
  */
 export function measureDimensionLabels(texts, segments) {
   const out = [];
+  let index;
   for (const t of texts) {
     const candidates = parseLength(t.str);
-    if (!candidates.length) continue;
+    if (!candidates.length || !Number.isFinite(t.angle)) continue;
+    index ??= dimensionSegments(segments);
     const c = textCenter(t);
     const d = { x: Math.cos(t.angle), y: Math.sin(t.angle) }, nrm = { x: -d.y, y: d.x };
     // the dimension line: parallel to the text, within ~1.6 text heights.
     // CAD often breaks it around the label, so collect the parallel pieces
     // and join those at one offset across the gap the text leaves.
     const near = [];
-    for (const s of segments) {
-      const sx = s.b.x - s.a.x, sy = s.b.y - s.a.y, L = Math.hypot(sx, sy);
-      if (L < t.size * 0.5) continue;
-      if (Math.abs((sx / L) * d.y - (sy / L) * d.x) > 0.03) continue;
-      const off = (s.a.x - c.x) * nrm.x + (s.a.y - c.y) * nrm.y;
-      if (Math.abs(off) > 1.6 * t.size) continue;
-      const ta = (s.a.x - c.x) * d.x + (s.a.y - c.y) * d.y, tb = (s.b.x - c.x) * d.x + (s.b.y - c.y) * d.y;
-      near.push({ s, off, t0: Math.min(ta, tb), t1: Math.max(ta, tb) });
+    const bin = angleBin(d.x, d.y);
+    for (let delta = -1; delta <= 1; delta++) {
+      const bucket = index.byAngle[(bin + delta + ANGLE_BINS) % ANGLE_BINS];
+      for (const { s, sx, sy, L, index: order } of bucket) {
+        if (L < t.size * 0.5) continue;
+        if (Math.abs((sx / L) * d.y - (sy / L) * d.x) > 0.03) continue;
+        const off = (s.a.x - c.x) * nrm.x + (s.a.y - c.y) * nrm.y;
+        if (Math.abs(off) > 1.6 * t.size) continue;
+        const ta = (s.a.x - c.x) * d.x + (s.a.y - c.y) * d.y, tb = (s.b.x - c.x) * d.x + (s.b.y - c.y) * d.y;
+        near.push({ s, off, order, t0: Math.min(ta, tb), t1: Math.max(ta, tb) });
+      }
     }
-    near.sort((p, q) => Math.abs(p.off) - Math.abs(q.off));
+    near.sort((p, q) => Math.abs(p.off) - Math.abs(q.off) || p.order - q.order);
+    const alongLine = near.slice().sort((p, q) => p.t0 - q.t0);
+    const triedOffsets = new Set();
     let line = null;
     for (const seed of near) {
-      const pieces = near.filter((q) => Math.abs(q.off - seed.off) <= 0.5).sort((p, q) => p.t0 - q.t0);
+      if (triedOffsets.has(seed.off)) continue;
+      triedOffsets.add(seed.off);
       // merge pieces; a gap may only be bridged where the label sits in it
       let run = null;
-      for (const q of pieces) {
+      for (const q of alongLine) {
+        if (!(Math.abs(q.off - seed.off) <= 0.5)) continue;
         const bridge = run && q.t0 - run.t1 <= t.width + 2 * t.size && run.t1 <= t.width / 2 + t.size && q.t0 >= -t.width / 2 - t.size;
         if (run && (q.t0 <= run.t1 + 0.5 || bridge)) {
           run.t1 = Math.max(run.t1, q.t1);
@@ -121,16 +161,16 @@ export function measureDimensionLabels(texts, segments) {
     const o = { x: c.x + nrm.x * line.off + d.x * line.t0, y: c.y + nrm.y * line.off + d.y * line.t0 };
     const along = -line.t0; // the label centre, measured from o
     const tol = Math.max(0.6, t.size * 0.08);
-    const marks = [{ p: 0, s: null }, { p: L, s: null }];
+    const marks = [{ p: 0, s: null, order: -2 }, { p: L, s: null, order: -1 }];
     const own = new Set(line.segs);
-    for (const s of segments) {
+    for (let i = firstSegmentAtLeast(index.byLength, t.size * 0.4); i < index.byLength.length; i++) {
+      const { s, L: len, index: order } = index.byLength[i];
+      if (len > t.size * 12) break; // ticks and extension lines are short
       if (own.has(s)) continue;
-      const len = Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y);
-      if (len < t.size * 0.4 || len > t.size * 12) continue; // ticks and extension lines are short
       const p = intersectParam(o, d, L, s, tol);
-      if (p != null) marks.push({ p: Math.max(0, Math.min(L, p)), s });
+      if (p != null) marks.push({ p: Math.max(0, Math.min(L, p)), s, order });
     }
-    marks.sort((p, q) => p.p - q.p);
+    marks.sort((p, q) => p.p - q.p || p.order - q.order);
     let lo = marks[0], hi = marks[marks.length - 1];
     for (const m of marks) {
       if (m.p < along - t.width * 0.3) lo = m;
@@ -183,8 +223,12 @@ export function dimensionScale(texts, segments, plausible = () => true) {
   clusters.sort((p, q) => q.score - p.score);
   const summarize = (cl) => {
     const ks = cl.agree.map((q) => q.k).sort((a, b) => a - b);
-    const units = cl.agree.map((q) => q.unit);
-    const unit = units.slice().sort((a, b) => units.filter((u) => u === b).length - units.filter((u) => u === a).length)[0];
+    const counts = new Map();
+    for (const q of cl.agree) counts.set(q.unit, (counts.get(q.unit) || 0) + 1);
+    let unit, most = 0;
+    for (const [name, count] of counts) {
+      if (count > most) { unit = name; most = count; }
+    }
     return {
       cmPerUnit: ks[Math.floor(ks.length / 2)],
       support: cl.labels.size,

@@ -51,18 +51,23 @@ function opaque(c) {
    covers a neighbour's line. `pool` holds the walls a wall may merge its ink
    with (the ones on screen). */
 function drawPlanWalls(walls, pool) {
-  var inks = wallInkAll(walls, { pool: pool });
+  let pass;
+  const keys = new Map();
+  function inkFor(w, bands) {
+    if (!pass) pass = wallInkPass({ pool });
+    return pass(w, keys, bands);
+  }
   walls.forEach(function (w) { drawWall(w, "fill"); });
-  walls.forEach(function (w) { drawWall(w, "ink", inks.get(w)); });
+  walls.forEach(function (w) { drawWall(w, "ink", inkFor); });
 }
 
 /* Ink only the walls drawWall actually strokes, after its normalization,
    retaining the HUD's fill/ink order and the full default neighbour pool. */
 function drawHUDWalls(walls, hidden) {
   let pass;
-  function inkFor(w) {
+  function inkFor(w, bands) {
     if (!pass) pass = wallInkPass();
-    return pass(w);
+    return pass(w, undefined, bands);
   }
   for (const w of walls) {
     if (S.walls.indexOf(w) !== -1 && !hidden[w.id]) drawWall(w, undefined, inkFor);
@@ -73,7 +78,7 @@ function drawHUDWalls(walls, hidden) {
    the ink rule keeps — or, for a selected / erase-hovered wall, its whole
    closed outline in `markColour` (selection chrome keeps the full shape). */
 function inkWall(w, ink, bands, demolish, markColour) {
-  if (typeof ink === "function") ink = ink(w);
+  if (typeof ink === "function") ink = ink(w, bands);
   ink = ink || wallInkAll([w]).get(w);
   if (!ink) return;
   pc.save();

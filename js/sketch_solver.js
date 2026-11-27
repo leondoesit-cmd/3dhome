@@ -34,6 +34,7 @@ import { convertedPins } from "./sketch_intersection.js";
 import { removeHistoryNode } from "./core/parametric_document.js";
 import { featureDependencies, sketchDependencies } from "./core/dependency_graph.js";
 import { gaussNewtonStep, normOf, rankOf as matrixRank } from "./core/least_squares.js";
+import { pinnedRank, pinnedRankPlan } from "./core/rank_presolve.js";
 import { abs, add, atan2, atLeast, cos, div, gradientRows, hypot, mul, neg, scale, sin, sub, valueOf, variable, wrapTurn } from "./core/dual.js";
 
 const EPS = 1e-6;
@@ -557,22 +558,26 @@ function variables(sketch) {
    per variable. Replaces a forward-difference Jacobian: that cost a residual
    evaluation per variable and was off by ~1e-5, which is enough to count two
    copies of one equation as independent. */
-function jacobian(sketch, vars) {
+function sketchGradientTerms(sketch, vars, tags) {
   const index = new Map();
   vars.forEach((v, column) => {
     let slot = index.get(v.obj);
     if (!slot) index.set(v.obj, (slot = {}));
     slot[v.k] = column;
   });
-  return gradientRows(residualTerms(sketch, null, index), vars.length);
+  return residualTerms(sketch, tags, index);
+}
+
+function jacobian(sketch, vars) {
+  return gradientRows(sketchGradientTerms(sketch, vars), vars.length);
 }
 
 /* The Jacobian with each row's owner, for diagnostics and tests. */
 export function sketchJacobian(sketch) {
   const vars = variables(sketch), tags = [];
-  const values = residuals(sketch, tags);
+  const terms = sketchGradientTerms(sketch, vars, tags);
   return {
-    J: jacobian(sketch, vars), residuals: values, owners: tags,
+    J: gradientRows(terms, vars.length), residuals: terms.map(valueOf), owners: tags,
     variables: vars.map((v) => ({ id: v.obj.id, key: v.k })),
   };
 }
@@ -614,8 +619,8 @@ function jacobianBlocks(J) {
   return [...groups.values()].filter((group) => group.rows.length);
 }
 
-function blockStep(J, residual, damping) {
-  const blocks = jacobianBlocks(J), n = J[0]?.length || 0;
+function blockStep(J, residual, damping, blocks = jacobianBlocks(J)) {
+  const n = J[0]?.length || 0;
   if (blocks.length === 1 && blocks[0].columns.length === n) return gaussNewtonStep(J, residual, damping);
   const delta = Array(n).fill(0);
   for (const { columns, rows } of blocks) {
@@ -696,17 +701,20 @@ export function solveSketch(sketch, options = {}) {
   const maxIterations = options.maxIterations || 60;
   // Keep a global reference path for comparison and numerical investigations.
   const stepOf = options.cluster === false ? gaussNewtonStep : blockStep;
-  const rankOfRows = options.cluster === false ? rankOf : blockRank;
+  const rankOfRows = options.cluster === false ? rankOf : (rows, tol) => pinnedRank(rows, tol, blockRank);
   const descend = () => {
     let damping = options.damping || 1e-4, steps = 0;
-    let r = residuals(sketch), error = normOf(r);
+    let r = residuals(sketch), error = normOf(r), J, blocks;
     for (; steps < maxIterations && vars.length && r.length; steps++) {
       if (error < tolerance) break;
-      const J = jacobian(sketch, vars);
-      const delta = stepOf(J, r, damping), before = vars.map((v) => v.obj[v.k]);
+      if (!J) {
+        J = jacobian(sketch, vars);
+        if (stepOf === blockStep) blocks = jacobianBlocks(J);
+      }
+      const delta = stepOf(J, r, damping, blocks), before = vars.map((v) => v.obj[v.k]);
       vars.forEach((v, i) => { v.obj[v.k] = (Number(v.obj[v.k]) || 0) + delta[i]; });
       const next = residuals(sketch), nextError = normOf(next);
-      if (nextError <= error) { r = next; error = nextError; damping = Math.max(1e-9, damping * 0.35); }
+      if (nextError <= error) { J = null; r = next; error = nextError; damping = Math.max(1e-9, damping * 0.35); }
       else { vars.forEach((v, i) => { v.obj[v.k] = before[i]; }); damping *= 10; }
     }
     return { error, steps };
@@ -778,12 +786,12 @@ export function solveSketch(sketch, options = {}) {
     error = polishError;
   }
 
-  const tags = [], final = residuals(sketch, tags);
+  const tags = [], terms = sketchGradientTerms(sketch, vars, tags), final = terms.map(valueOf);
   const rankTolerance = options.rankTolerance ?? 1e-9;
   // steering rows restate an equation already counted; they do not count again
   const countedRows = [];
   final.forEach((_, i) => { if (!(tags[i] && tags[i].auxiliary)) countedRows.push(i); });
-  const allRows = jacobian(sketch, vars);
+  const allRows = gradientRows(terms, vars.length);
   const J = countedRows.map((i) => allRows[i]);
   const rank = rankOfRows(J, rankTolerance);
   const conflicts = [];
@@ -831,9 +839,14 @@ export function solveSketch(sketch, options = {}) {
       if (!byConstraint.has(c)) byConstraint.set(c, []);
       byConstraint.get(c).push(row);
     });
+    // One nonzero index for every "without this relation" rank (the cluster path).
+    const plan = options.cluster === false ? null : pinnedRankPlan(J);
     for (const [c, rows] of byConstraint) {
       const drop = new Set(rows);
-      if (rankOfRows(J.filter((_, row) => !drop.has(row)), rankTolerance) !== rank) continue;
+      const without = plan
+        ? plan.rank(rankTolerance, blockRank, J.map((_, row) => row).filter(row => !drop.has(row)))
+        : rankOfRows(J.filter((_, row) => !drop.has(row)), rankTolerance);
+      if (without !== rank) continue;
       repeated.push(c.id);
       if (c.value != null && !c.driven) repeatedDimension = true;
     }

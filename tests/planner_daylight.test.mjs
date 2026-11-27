@@ -12,6 +12,33 @@ import {
 const rect = (z0, z1) => ({ pts: [{ x: 0, z: z0 }, { x: 400, z: z0 }, { x: 400, z: z1 }, { x: 0, z: z1 }] });
 const opening = { type: "window", width: 120, height: 130, sill: 80, s: 160 };
 
+test("nearby windows share caster scans while retaining distinct views of the sun", async () => {
+  // Isolate this simulated door clock from the independent door animation test.
+  const { windowCasterIndex, bindWindowOccluders, syncDoorDaylight } =
+    await import("../js/view3d/backdrop.js?shared-casters");
+  const building = new THREE.Group();
+  const blocker = new THREE.Mesh(new THREE.BoxGeometry(90, 80, 4), new THREE.MeshStandardMaterial());
+  blocker.castShadow = true;
+  blocker.position.set(0, 103, -25);
+  building.add(blocker);
+  let scans = 0;
+  building.traverse = function (visit) { scans++; THREE.Group.prototype.traverse.call(this, visit); };
+  const index = windowCasterIndex(THREE, [building]);
+  const shaded = { x: 0, y: 100, z: 10, nx: 0, nz: 1, w: 40, h: 30, depth: 12 };
+  const exposed = { ...shaded, x: 150 };
+  for (const aperture of [shaded, exposed]) bindWindowOccluders(aperture, THREE, index);
+  const sun = new THREE.Vector3(0, 0.3, -1).normalize();
+  assert.equal(admittedSunFlux(shaded, sun, 4), 0);
+  assert.ok(admittedSunFlux(exposed, sun, 4) > 0);
+  assert.equal(scans, 1);
+  blocker.position.x = 150;
+  syncDoorDaylight(true, 1000, [], 1, () => {});
+  assert.equal(admittedSunFlux(exposed, sun, 4), 0);
+  assert.ok(admittedSunFlux(shaded, sun, 4) > 0);
+  assert.equal(scans, 2);
+  syncDoorDaylight(false, 1001, [], 1, () => {});
+});
+
 test("only exterior glazing emits sky flux, proportional to its clear area in cm²", () => {
   const savedNodes = S.nodes;
   try {

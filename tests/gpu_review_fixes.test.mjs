@@ -9,19 +9,30 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripComments } from "./source.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { storeCounted } from "../js/plan_sprite_batch.js";
 
 const read = (p) => stripComments(readFileSync(new URL("../" + p, import.meta.url), "utf8"));
 
-test("a provisional sprite baked across a texture load is re-queued, not cached", () => {
+test("a provisional sprite baked across a texture load is invalidated when it reaches the cache", async () => {
   const src = read("js/plan_sprites.js");
-  assert.match(src, /export function invalidateTexturedSprites\(\) \{\s*texGen\+\+;/);
-  const pump = src.match(/async function pump\(\)[\s\S]*?\n}\n/);
-  assert.ok(pump, "pump exists");
-  // pieces bake in batches (bakeBatch): the generation is read before the
-  // batch, and each piece of it that came back provisional across a load is
-  // put back in the queue instead of the cache
-  assert.match(pump[0], /const gen = texGen;\s*const sps = await bakeBatch\(/);
-  assert.match(pump[0], /if \(sp && sp\.prov && gen !== texGen\) \{[\s\S]*?if \(!queue\.slots\.has\(slot\)\) queue\.request\(slot, req\);[\s\S]*?\} else if \(sp\) \{\s*store\(/);
+  const cache = new Map();
+  let announcements = 0;
+  const store = Function("cache", "storeCounted", "announceSoon", `
+    let pixels = 0, generation = 0;
+    const pixelBudget = () => 100, releaseSprite = () => {}, picturePinned = () => false;
+    return ${sourceFunctionText(src, "store")};
+  `)(cache, storeCounted, () => { announcements++; });
+  store("old", { px: 25, prov: true, loading: Promise.resolve() });
+  await Promise.resolve();
+  assert.equal(cache.has("old"), false);
+  assert.equal(announcements, 1);
+  const final = { px: 25 };
+  store("replaced", { px: 25, prov: true, loading: Promise.resolve() });
+  store("replaced", final);
+  await Promise.resolve();
+  assert.equal(cache.get("replaced"), final);
+  assert.equal(announcements, 1);
 });
 
 test("RC body disposal leaves textures shared with planner materials alone", () => {

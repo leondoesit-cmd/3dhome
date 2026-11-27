@@ -932,6 +932,7 @@ export function createFrameResolver(sink) {
      children do not move while the parent is solved, so compose once per solve. */
   const composed = new WeakMap();
   const savedParts = new WeakMap();
+  const meshTopologies = new WeakMap();
   const partTopology = (part) => {
     if (part?.def?.exactTopologyCache) {
       const previous = savedParts.get(part);
@@ -950,7 +951,20 @@ export function createFrameResolver(sink) {
     // Saved library parts keep exact faces on each body's meshData. The
     // inspector reads these IDs; the solver must read the same source,
     // including when that part sits inside a rigid subassembly.
-    return (part?.def?.parts || []).flatMap((body) => body?.meshData?.topology || []);
+    const bodies = part?.def?.parts;
+    if (!bodies?.length) return [];
+    const cached = meshTopologies.get(part);
+    if (cached) {
+      let i = 0;
+      const unchanged = bodies.every(body => !body?.meshData?.topology || body.meshData.topology.every(entry => {
+        const index = i++;
+        return entry === cached.entries[index] && entry?.persistentId === cached.ids[index];
+      }));
+      if (unchanged && i === cached.entries.length) return cached.entries;
+    }
+    const entries = bodies.flatMap(body => body?.meshData?.topology || []);
+    meshTopologies.set(part, {entries, ids: entries.map(entry => entry?.persistentId)});
+    return entries;
   };
   const entriesOf = (component) => {
     if (!isSubassembly(component)) return partTopology(component);

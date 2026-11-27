@@ -63,9 +63,10 @@ test('assembled cache prefixes equal full canonical serialization of every reach
   const unused={id:'unused',points:[{id:2,x:99,y:99}]};
   const document={sketches:[unused,stock],references:[{id:'support',offset:2}],referenceGeometry:[{id:'guide',ownerFeatureId:'boss',points:[{x:1,y:2,z:3}]}],
     localFrame:{origin:{x:0,y:0,z:0}},attachments:{support:'support'},parameters:{depth:{value:3}},variables:{wall:.1},features:[
-      {id:'boss',type:'extrude',params:{sketchId:'stock',profileEntityIds:[1],depth:3}},
+      {id:'boss',type:'extrude',params:{sketchId:'stock',profileEntityIds:[1],depth:'$depth'}},
       {id:'shell',type:'shell',inputs:['boss'],params:{thickness:.1}},
     ]};
+  // The extrude reads $depth, so the parameter (and its override) is in both keys.
   const options={parameterOverrides:{depth:4}};
   const keys=cadWorkerGeometryKeys(document,document.features,options);
   for(const [index,feature] of document.features.entries()) {
@@ -122,4 +123,49 @@ test('helical cutter revision expires its worker prefix while retaining the orig
  const keys=cadWorkerGeometryKeys({},features);assert.equal(keys.get('hook').includes('contained-helical-sweep-cut-1'),false);
  assert.ok(keys.get('cutter').includes('contained-helical-sweep-cut-1'));assert.ok(keys.get('cut').includes('contained-helical-sweep-cut-1'));
  const ordinary=cadWorkerGeometryKeys({},[{id:'cutter',type:'sweep',params:{operation:'subtract'}}]);assert.equal(ordinary.get('cutter').includes('contained-helical-sweep-cut-1'),false);
+});
+
+test('a parameter read only by a late feature leaves earlier keys alone; a sketch-driven one stays in every key',()=>{
+  const document={sketches:[{id:'s',constraints:[{id:'c1',name:'width',parameter:'plateW'},{id:'c2',name:'gap',expr:'pitch*2'}]}],
+    parameters:{plateW:{value:40},pitch:{value:5},holeR:{value:3},boreR:{value:1,expression:'holeR/3'},d:{value:2},'odd name':{value:1}},
+    features:[
+      {id:'plate',type:'box',params:{w:4,h:3,d:2},inputs:[]},
+      {id:'hole',type:'cylinder',params:{r:'$boreR',h:20,axis:'z'},inputs:[]},
+      {id:'cut',type:'subtract',params:{},inputs:['plate','hole']},
+    ]};
+  const keys=d=>cadWorkerGeometryKeys(d,d.features);
+  const before=keys(document);
+  const used=id=>Object.keys(JSON.parse(before.get(id)).parameters).sort();
+  // plate's own fields (w, h, d) are object keys, not reads: parameter "d" is not pulled in.
+  assert.deepEqual(used('plate'),['odd name','pitch','plateW'],'sketch-driven and non-identifier parameters are global');
+  assert.deepEqual(used('hole'),['boreR','holeR','odd name','pitch','plateW'],'$boreR and, through its expression, holeR');
+  const edit=(mutate)=>{const copy=structuredClone(document);mutate(copy);return keys(copy);};
+  const late=edit(d=>d.parameters.holeR.value=4);
+  assert.equal(late.get('plate'),before.get('plate'),'editing a late-only parameter keeps the earlier key');
+  assert.notEqual(late.get('hole'),before.get('hole'),'the reader of boreR (= holeR/3) misses');
+  assert.notEqual(late.get('cut'),before.get('cut'),'and so does everything after it');
+  for(const mutate of [d=>d.parameters.plateW.value=41,d=>d.parameters.pitch.value=6,d=>d.parameters['odd name'].value=2]){
+    assert.notEqual(edit(mutate).get('plate'),before.get('plate'),'global parameters still expire every key');
+  }
+  assert.equal(edit(d=>d.parameters.d.value=9).get('cut'),before.get('cut'),'an unread parameter expires nothing');
+});
+
+test('parameter overrides are scoped like the parameters they override',()=>{
+  const document={parameters:{a:{value:1},b:{value:2}},features:[
+    {id:'first',type:'box',params:{w:'$a',h:1,d:1},inputs:[]},
+    {id:'second',type:'box',params:{w:'$b',h:1,d:1},inputs:[]},
+  ]};
+  const key=(overrides,id)=>cadWorkerGeometryKeys(document,document.features,{parameterOverrides:overrides}).get(id);
+  assert.equal(key({b:5},'first'),key({b:6},'first'),'an override of a later parameter keeps the first key');
+  assert.notEqual(key({b:5},'second'),key({b:6},'second'));
+  assert.notEqual(key({a:5},'first'),key({a:6},'first'));
+});
+
+test('a parameter named in a reference or a hebrew-named parameter is still tracked',()=>{
+  const document={references:[{id:'plane',offset:'$רוחב'}],parameters:{'רוחב':{value:3}},features:[
+    {id:'boss',type:'box',params:{w:1,h:1,d:1,plane:'plane'},inputs:[]},
+  ]};
+  const before=cadWorkerGeometryKeys(document,document.features).get('boss');
+  const copy=structuredClone(document);copy.parameters['רוחב'].value=4;
+  assert.notEqual(cadWorkerGeometryKeys(copy,copy.features).get('boss'),before);
 });

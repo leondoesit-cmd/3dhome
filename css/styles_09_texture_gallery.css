@@ -305,7 +305,7 @@
 }
 .tex-hover-preview::after {
   content: attr(data-name);
-  position: absolute; bottom: 0; inset-x: 0;
+  position: absolute; bottom: 0; inset-inline: 0;
   padding: 8px 12px; background: rgba(0,0,0,0.75); backdrop-filter: blur(8px);
   color: #fff; font-size: 12px; font-weight: 600; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

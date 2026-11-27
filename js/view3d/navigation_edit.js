@@ -2,6 +2,8 @@
    out of js/view3d.js. It shares the editor's state through live imports from
    ../view3d.js. */
 import { layerOf, layerRank } from "../layers.js";
+import { itemTransformHeld } from "../picture_idle.js";
+import { cancelPlannerGesture, inputIs3D } from "../planner_input.js";
 import { S, clamp, fin } from "../state.js";
 import { THREE } from "../three_lazy.js";
 import { itemUserUnpickable } from "../user_layers.js";
@@ -66,7 +68,10 @@ export function toggleEdit3D(on) {
       import("../interaction.js").then(function (m) {
         set_editMod(m);
       });
-  } else set_editDrag(null);
+  } else {
+    if (itemTransformHeld() && (editDrag || inputIs3D())) cancelPlannerGesture();
+    set_editDrag(null);
+  }
   updateSeeThrough(); // hide/restore the near-side walls for the new mode
   if (renderer) renderer.domElement.style.cursor = S.edit3D ? "move" : "";
   return S.edit3D;

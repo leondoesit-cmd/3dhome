@@ -1,0 +1,61 @@
+{
+  "about": "Golden kernel ladder timings (tools/kernel_ladder.mjs --bless). Machine-dependent; compare runs on one machine.",
+  "blessedAt": "2026-11-27T08:16:27.289Z",
+  "cases": {
+    "oracle/01-box": {
+      "ok": true,
+      "ms": 7,
+      "message": ""
+    },
+    "oracle/02-cylinder": {
+      "ok": true,
+      "ms": 15,
+      "message": ""
+    },
+    "oracle/03-box-through-hole": {
+      "ok": true,
+      "ms": 40,
+      "message": ""
+    },
+    "oracle/04-union-overlap": {
+      "ok": true,
+      "ms": 57,
+      "message": ""
+    },
+    "oracle/05-intersect-overlap": {
+      "ok": true,
+      "ms": 38,
+      "message": ""
+    },
+    "oracle/06-corner-notch": {
+      "ok": true,
+      "ms": 36,
+      "message": ""
+    },
+    "oracle/07-stacked-boxes": {
+      "ok": true,
+      "ms": 31,
+      "message": ""
+    },
+    "oracle/08-tube": {
+      "ok": true,
+      "ms": 36,
+      "message": ""
+    },
+    "bench/plate-bosses": {
+      "ok": true,
+      "ms": 585,
+      "message": ""
+    },
+    "bench/stacked-cuts": {
+      "ok": true,
+      "ms": 164,
+      "message": ""
+    },
+    "bench/sketched-plate": {
+      "ok": true,
+      "ms": 711,
+      "message": ""
+    }
+  }
+}

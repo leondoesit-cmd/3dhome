@@ -51,7 +51,7 @@ import {
   safeLanRequest,
   safeStaticFile,
 } from "./security.mjs";
-import { listModelBackups, readModelBackup, readModelBackupAttachments, validBackupKey, writeModelBackup } from "./model_backup.mjs";
+import { listModelBackups, readModelBackupSnapshot, validBackupKey, writeModelBackup } from "./model_backup.mjs";
 import { createBlueprintVision } from './blueprint_vision.mjs';
 
 const PORT = parseInt(process.argv[2], 10) || parseInt(process.env.PORT, 10) || 8765;
@@ -513,7 +513,7 @@ const AGENT_MAX_TOKENS = Math.max(256, Math.min(16384, Number(process.env.HOME3D
 const AGENT_TOOL_NAMES = new Set([
   "get_app_context", "get_project_summary", "query_objects", "search_app_tools",
   "get_history_summary", "get_object_history", "compare_history_nodes", "search_catalog",
-  "list_model_commands", "preview_model_command", "preview_item_snap",
+  "list_model_commands", "preview_model_command", "preview_item_snap", "get_performance_trace",
 ]);
 const agentRate = new Map();
 
@@ -678,9 +678,9 @@ async function modelBackup(req, u, res) {
     const key = u.searchParams.get("key");
     if (key == null) return json(res, 200, { models: await listModelBackups(MODEL_BACKUP_DIR) });
     if (!validBackupKey(key)) return json(res, 400, { error: "invalid model key" });
-    const model = await readModelBackup(MODEL_BACKUP_DIR, key);
-    if (!model) return json(res, 404, { error: "no backup for that key" });
-    return json(res, 200, { model, attachments: await readModelBackupAttachments(MODEL_BACKUP_DIR, key) });
+    const snapshot = await readModelBackupSnapshot(MODEL_BACKUP_DIR, key);
+    if (!snapshot) return json(res, 404, { error: "no backup for that key" });
+    return json(res, 200, snapshot);
   }
   if (req.method !== "POST") return json(res, 405, { error: "GET or POST only" });
   let payload;
@@ -1075,7 +1075,7 @@ function acceptSocket(req, sock, head) {
   }, Math.min(WS_PING_INTERVAL_MS, WS_IDLE_TIMEOUT_MS, 1000));
   heartbeat.unref();
 
-  const drop = () => {
+  const drop = (refreshRoster = true) => {
     if (!clients.has(client)) return;
     clients.delete(client);
     clearTimeout(helloTimer);
@@ -1095,7 +1095,7 @@ function acceptSocket(req, sock, head) {
         code: client.code,
         name: client.name,
       });
-    broadcastRosters();
+    if (client.code && refreshRoster) broadcastRosters();
     try {
       sock.destroy();
     } catch (_) {}
@@ -1137,7 +1137,7 @@ function acceptSocket(req, sock, head) {
           // one connection per code: drop a stale ghost of the same identity
           clients.forEach((c) => {
             if (c !== client && c.code === client.code) {
-              c.drop();
+              c.drop(false); // hello broadcasts after all replaced connections are gone
             }
           });
           clients.forEach((c) => {
@@ -1206,7 +1206,7 @@ function acceptSocket(req, sock, head) {
   client.drop = drop;
   sock.on("data", parse);
   sock.on("end", drop); // Upgraded sockets may otherwise keep a half-closed slot.
-  sock.on("close", drop);
+  sock.on("close", () => drop());
   sock.on("error", drop);
   if (head.length) parse(head);
 }

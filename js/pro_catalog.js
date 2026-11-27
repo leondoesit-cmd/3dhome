@@ -122,6 +122,9 @@ const MODEL = [
     ["Use", [T("Configurations", "ph-sliders", "mcmd:config"), T("Save to library", "ph-floppy-disk", "mclick:#mdSave"), T("Model library", "ph-books", "mclick:#mdLib"), T("Branch", "ph-git-branch", "mcmd:branch"), T("Print setup", "ph-printer", "mcmd:printsetup"), T("Layer analysis", "ph-stack-simple", "mcmd:layeranalysis"), T("FFF slice preview", "ph-list", "mcmd:fffslice"), T("Export GLB", "ph-export", "mcmd:exportglb")]],
     ["Exchange", [T("Project bundle", "ph-package", "mcmd:bundle"), T("Open bundle", "ph-folder-open", "mcmd:bundlein"), T("Import STEP", "ph-download-simple", "mcmd:stepin"), T("Export STEP", "ph-file-arrow-up", "mcmd:stepout"), T("Export IGES", "ph-file-code", "mcmd:igesout"), T("Export STL", "ph-triangle-dashed", "mcmd:stlout"), T("Export 3MF", "ph-file-zip", "mcmd:3mfout"), T("Export AMF", "ph-files", "mcmd:amfout")]],
   ]],
+  ["Help", [
+    ["Help", [T("Messages", "ph-chat-centered-text", "mcmd:messages", "", ["Message log", "Notifications", "Errors"])]],
+  ]],
 ];
 
 const CAB = [
@@ -276,6 +279,7 @@ Object.assign(PRO_HE, {
   "Finish preview": "תצוגת גימור", "Use": "שימוש", "Save to library": "שמור לספרייה", "Model library": "ספריית מודלים", "Branch": "ענף", "Export GLB": "ייצוא GLB",
   "Run": "שורת ארונות", "Kitchen run": "שורת מטבח", "Draw cabinet": "צייר ארון", "Worktop": "משטח עבודה", "Part labels": "תוויות חלקים", "Send to shop": "שלח לנגרייה",
   "Import DXF": "ייבוא DXF",
+  "Help": "עזרה", "Messages": "הודעות",
 });
 
 /* The label in the UI language; English when a string has no Hebrew yet. */

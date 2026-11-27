@@ -27,7 +27,7 @@ import { fixtureLamp, fixtureOptics } from "../primitives.js";
 import { driveFixture, installFixture } from "./lighting.js";
 import { wallPathRecords } from "../light_loop.js";
 import { roomSurfaceFinishes } from "../room_bounce.js";
-import { exteriorWindow, bindWindowOccluders, trackDaylightDoor, WINDOW_ANGLE, WINDOW_PENUMBRA } from "./backdrop.js";
+import { exteriorWindow, bindWindowOccluders, trackDaylightDoor, windowCasterIndex, WINDOW_ANGLE, WINDOW_PENUMBRA } from "./backdrop.js";
 import { cutH, frameSpec } from "../view3d/site_cutaway.js";
 import { refitStoreyLights } from "../view3d/lighting.js";
 import { isMepOnlyRebuild, keepActiveBand } from "../view3d/stack_band.js";
@@ -138,12 +138,13 @@ function liveRooms() {
 // active storey. Their diffuse field uses their own finishes and room map.
 function storeyWindows(rooms, group) {
   const windows = [];
+  const casters = windowCasterIndex(THREE, [group]);
   for (const o of S.openings || []) {
     const w = S.walls.find(wall => String(wall.id) === String(o.wall));
     if (o.type === "door") trackDaylightDoor(o, null);
     const a = exteriorWindow(o, w, rooms, frameSpec(o));
     if (!a) continue;
-    bindWindowOccluders(a, THREE, [group], group);
+    bindWindowOccluders(a, THREE, casters, group);
     const light = takeLight("SpotLight", 0xffffff, 0, a.reach, 2, WINDOW_ANGLE, WINDOW_PENUMBRA);
     light.position.set(a.x, a.y, a.z);
     light.target.position.set(a.x + a.nx * 200, a.y - 70, a.z + a.nz * 200);
@@ -210,15 +211,21 @@ export function stackedLightStoreys() {
   return list.sort(function (a, b) { return a.dy - b.dy; });
 }
 
-/* Only the geometry made here is disposed: materials are the shared ones above
-   or the catalogue's, which the live storey may be using too. */
+/* Each furniture build owns its parts. The storey shells share cached
+   materials across floors and only own their geometry. */
 function disposeStorey(g) {
   if (!g) return;
   releaseItemLights(g);
   if (g.parent) g.parent.remove(g);
+  const resources = new Set();
   g.traverse(function (o) {
-    if (o.isMesh && (o.userData.ownGeometry || o.userData.itemMerged) && o.geometry) o.geometry.dispose();
+    if (o.userData.item) o.traverse(function (part) {
+      if (part.geometry) resources.add(part.geometry);
+      if (part.material) for (const m of [].concat(part.material)) resources.add(m);
+    });
+    if (o.geometry && (o.userData.ownGeometry || o.userData.itemMerged)) resources.add(o.geometry);
   });
+  for (const resource of resources) resource.dispose();
 }
 
 var fsActive = null; // the live storey's band and slab (rebuilt every sync but an MEP-only one)

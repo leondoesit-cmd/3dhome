@@ -15,6 +15,9 @@ import {
 
 export function removeZed(zd) {
   Z.grp.remove(zd.root);
+  for (const layer of Object.values(zd.rig?.clothes?.layers || {})) {
+    if (layer.ownedMaterial) layer.mat.dispose();
+  }
   zd.root.traverse(function (o) {
     if (o.isMesh && ownsGeo(o.geometry)) o.geometry.dispose();
   });
@@ -171,9 +174,8 @@ export function stepAcidClouds(dt) {
         cloud.x + rr(-cloud.r * 0.5, cloud.r * 0.5),
         cloud.y + rr(-10, 25),
         cloud.z + rr(-cloud.r * 0.5, cloud.r * 0.5),
-        { x: rr(-20, 20), y: rr(15, 38), z: rr(-20, 20) },
-        0.05,
-        rr(18, 36)
+        rr(-20, 20), rr(15, 38), rr(-20, 20),
+        rr(18, 36), 0.4, 0.05
       );
     }
 
@@ -182,6 +184,7 @@ export function stepAcidClouds(dt) {
       var dPlayer = Math.hypot(Z.p.x - cloud.x, Z.p.z - cloud.z);
       if (dPlayer < cloud.r && Math.abs(Z.p.y - cloud.y) < 120) {
         Z.p.hp = Math.max(0, Z.p.hp - 8 * dt);
+        if (Z.p.hp === 0) hooks.playerDeath();
         Z.p.hurtT = Math.max(Z.p.hurtT || 0, 0.35);
         if (Z.hud && Z.hud.vig) {
           Z.hud.vig.style.setProperty("--z-green", "0.65");

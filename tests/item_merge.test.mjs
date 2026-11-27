@@ -97,6 +97,20 @@ test("materials compare by value, maps by identity", () => {
   assert.ok(!sameMaterial(a, b));
 });
 
+test("fixture emitters retain independent materials after merging the housing", () => {
+  const g = new THREE.Group();
+  const bulbs = [1, 2].map((s) => {
+    const mat = std();
+    mat.userData.glow = true;
+    return part(g, mat, s, 0, 0, { scale: [s, s, s] });
+  });
+  part(g, std(), 0, 0, 0);
+  part(g, std(), 1, 0, 0);
+  assert.equal(mergeItemMeshes(g, THREE), 1);
+  bulbs[1].material.emissiveIntensity = 0.25;
+  assert.deepEqual(g.children.filter(o => o.material.userData.glow).map(o => o.material.emissiveIntensity), [1, 0.25]);
+});
+
 test("the 3D view merges a piece only outside the physics sandbox, and rebuilds it when that changes", async () => {
   const { moduleSource } = await import("./helpers/module_source.mjs");
   const { sourceFunctionText } = await import("./helpers/source_function.mjs");

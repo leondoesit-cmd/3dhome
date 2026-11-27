@@ -273,7 +273,7 @@ function lineOf(segment, tolerance) {
   if (!(length > 0)) return null;
   du /= length; dv /= length;
   if (du < -1e-12 || (Math.abs(du) <= 1e-12 && dv < 0)) { du = -du; dv = -dv; }
-  const angle = Math.atan2(dv, du);                       // canonical, in [0, π)
+  const angle = Math.atan2(dv, du);
   const offset = du * segment.a.v - dv * segment.a.u;
   return {
     dir: { u: du, v: dv },
@@ -286,6 +286,15 @@ function findGroup(groups, line) {
   for (let da = -1; da <= 1; da++) {
     for (let db = -1; db <= 1; db++) {
       const found = groups.get((line.angleIndex + da) + ":" + (line.offsetIndex + db));
+      if (found) return found;
+    }
+  }
+  // At the vertical seam both the direction and signed normal reverse.
+  const halfTurn = Math.round(Math.PI / ANGLE_STEP);
+  if (Math.abs(line.angleIndex) >= Math.floor(halfTurn / 2) - 1) {
+    const opposite = line.angleIndex - Math.sign(line.angleIndex) * halfTurn;
+    for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) {
+      const found = groups.get((opposite + da) + ":" + (-line.offsetIndex + db));
       if (found) return found;
     }
   }
@@ -796,6 +805,10 @@ export function cropProjection(projection, circle) {
   const radius = Number(circle.radius) || 0;
   if (!(radius > 0)) return projection;
   const bounds={u0:circle.u-radius,u1:circle.u+radius,v0:circle.v-radius,v1:circle.v+radius};
+  const clipBoundary = projection.surfaces?.length ? Array.from({length:129}, (_,i) => ({
+    u:circle.u+radius*Math.cos(i*Math.PI/64), v:circle.v+radius*Math.sin(i*Math.PI/64),
+  })) : [];
+  const inradius = radius * Math.cos(Math.PI / 128);
   const clip = (segments) => {
     const out = [];
     for (const segment of segments || []) {
@@ -814,7 +827,7 @@ export function cropProjection(projection, circle) {
     cropSourceCuts: projection.cropSourceCuts || projection.cuts,
     circles: (projection.circles || []).filter((entry) =>
       Math.hypot(entry.u - circle.u, entry.v - circle.v) <= radius + entry.radius),
-    surfaces: (projection.surfaces || []).map(surface=>({...surface,points:clipSurfaceToCircle(surface.points,circle)})).filter(surface=>surface.points.length>=3),
+    surfaces: (projection.surfaces || []).map(surface=>({...surface,points:clipSurfaceToCircle(surface.points,circle,clipBoundary,inradius)})).filter(surface=>surface.points.length>=3),
     bounds,
     // Native parent bounds describe the uncut stock, not this Detail bubble.
     exactBounds:bounds,
@@ -848,12 +861,12 @@ export function circleCropArcs(round, boundaries = []) {
   return arcs;
 }
 
-function clipSurfaceToCircle(points,circle) {
+function clipSurfaceToCircle(points,circle,boundary,inradius) {
+  if (points.every(p => Math.hypot(p.u-circle.u,p.v-circle.v) < inradius)) return points.slice();
   // Convex 128-sided clipping boundary shares the exact detail centre/radius.
   let result=points;
   for(let i=0;i<128 && result.length;i++) {
-    const a={u:circle.u+circle.radius*Math.cos(i*Math.PI/64),v:circle.v+circle.radius*Math.sin(i*Math.PI/64)};
-    const b={u:circle.u+circle.radius*Math.cos((i+1)*Math.PI/64),v:circle.v+circle.radius*Math.sin((i+1)*Math.PI/64)};
+    const a=boundary[i], b=boundary[i+1];
     const side=p=>(b.u-a.u)*(p.v-a.v)-(b.v-a.v)*(p.u-a.u);
     const next=[];
     for(let j=0;j<result.length;j++) {

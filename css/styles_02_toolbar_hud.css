@@ -655,7 +655,7 @@
   font-size: max(11px, var(--fs-floor, 0px));
 }
 .furn-cat:hover {
-  background: var(--btn-hover);
+  background: var(--btn-bg-hover);
 }
 .furn-cat.active {
   background: var(--accent);

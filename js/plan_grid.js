@@ -145,6 +145,7 @@ export function paintGrid(ctx, o) {
   var X = function (x) { return ox + x * sc; }, Z = function (z) { return oy + z * sc; };
   var span = Math.max(x1 - x0, z1 - z0);
   var minor = st.minor && span / st.minor <= 400 ? st.minor : null;
+  var majorMark = st.major * Math.max(1, Math.ceil(Math.max(span / 240, 14 / sc) / st.major));
   ctx.save();
   if (style === "soft" || style === "blueprint") {
     if (minor && st.minorFade > 0) {
@@ -159,13 +160,11 @@ export function paintGrid(ctx, o) {
     if (span / even > 240) even = Math.ceil(span / 240 / 100) * 100;
     strokeLines(ctx, even, null, x0, x1, z0, z1, ext, X, Z, pal.major);
   } else if (style === "dots") {
-    // a dot per minor crossing only while they are 14px apart: a painted
-    // rectangle each, and the plan repaints on every pan frame
-    var step = minor && minor * sc >= 14 ? minor : st.major;
-    dots(ctx, step, st.major, x0, x1, z0, z1, X, Z, pal, step === minor ? st.minorFade : 1);
+    if (minor && minor * sc >= 14) dots(ctx, minor, st.major, x0, x1, z0, z1, X, Z, pal.minor, st.minorFade, 1);
+    dots(ctx, majorMark, null, x0, x1, z0, z1, X, Z, pal.major, 1, 1.5);
   } else if (style === "crosses") {
-    if (minor && minor * sc >= 18) dots(ctx, minor, st.major, x0, x1, z0, z1, X, Z, { minor: pal.minor, major: "transparent" }, st.minorFade);
-    crosses(ctx, st.major, x0, x1, z0, z1, X, Z, pal.major);
+    if (minor && minor * sc >= 18) dots(ctx, minor, st.major, x0, x1, z0, z1, X, Z, pal.minor, st.minorFade, 1);
+    crosses(ctx, majorMark, x0, x1, z0, z1, X, Z, pal.major);
   }
   ctx.restore();
 }
@@ -187,16 +186,17 @@ function strokeLines(ctx, step, skip, x0, x1, z0, z1, ext, X, Z, color) {
   ctx.stroke();
 }
 
-function dots(ctx, step, major, x0, x1, z0, z1, X, Z, pal, fade) {
+function dots(ctx, step, skip, x0, x1, z0, z1, X, Z, color, fade, r) {
+  ctx.beginPath();
   for (var gx = Math.floor(x0 / step) * step; gx <= x1; gx += step) {
-    var mx = on(gx, major), px = Math.round(X(gx));
+    var mx = skip && on(gx, skip), px = Math.round(X(gx));
     for (var gz = Math.floor(z0 / step) * step; gz <= z1; gz += step) {
-      var big = mx && on(gz, major), r = big ? 1.5 : 1;
-      ctx.globalAlpha = big ? 1 : fade;
-      ctx.fillStyle = big ? pal.major : pal.minor;
-      ctx.fillRect(px - r, Math.round(Z(gz)) - r, r * 2, r * 2);
+      if (!mx || !on(gz, skip)) ctx.rect(px - r, Math.round(Z(gz)) - r, r * 2, r * 2);
     }
   }
+  ctx.globalAlpha = fade;
+  ctx.fillStyle = color;
+  ctx.fill();
   ctx.globalAlpha = 1;
 }
 

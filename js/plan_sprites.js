@@ -25,16 +25,18 @@
    screen down is +z — exactly the frame drawItem() draws in after rotating,
    with the piece's front (+z) toward the bottom edge. */
 import { THREE } from "./three_lazy.js";
-import { offscreenGL, offscreenDead, offscreenIdle, useRig, shrinkAll, useSmallTextures, setSpritesUrgent } from "./offscreen_gl.js";
-import { FURN, buildItem, itemVSpan } from "./furniture.js";
-import { rememberVSpan, seedVSpan, spanOfBox, vSpanKeyOf } from "./furniture_api.js";
+import { offscreenGL, offscreenDead, offscreenIdle, useRig, shrinkAll, useSmallTextures, setSpritesUrgent, compilePictureModels } from "./offscreen_gl.js";
+import { FURN, itemVSpan } from "./furniture.js";
+import { buildItemPicture, rememberVSpan, seedVSpan, spanOfBox, vSpanKeyOf } from "./furniture_api.js";
 import { deviceBudget, noteBakeMs, adaptBatch } from "./device_budget.js";
-import { PictureQueue, pickBatch, storeCounted, quietStep } from "./plan_sprite_batch.js";
+import { PictureQueue, pickBatch, storeCounted, trimCounted } from "./plan_sprite_batch.js";
+import { itemTransformHeld, offscreenPictureIdleStep as pictureIdleStep } from "./picture_idle.js";
 import { clearGroup } from "./primitives.js";
 import { pictureMaterialLoads } from "./pbr_material.js";
 import { S } from "./state.js";
 import { isPresentation } from "./plan_style.js";
-import { spriteKey, spriteBucket, SPRITE_BUCKETS, SPRITE_VERSION } from "./plan_sprite_key.js";
+import { rotatePx, sx, sz } from "./plan_view.js";
+import { spriteKey, spriteBucket, spriteMode, SPRITE_BUCKETS, SPRITE_VERSION } from "./plan_sprite_key.js";
 
 // cache size from the shared device budget (js/device_budget.js): ~64-190 MB
 // of RGBA at most, usually far less
@@ -74,7 +76,7 @@ function keyFor(it, bucket) {
   return spriteKey(it, bucket, 0, FURN[it.type], definition, spriteDefaults) + "|" + defSig(it.type);
 }
 const cache = new Map(); // key -> sprite (Map order = LRU order)
-const lastById = new Map(); // item id -> its most recent sprite, any key
+const lastByItem = new WeakMap(); // live item -> cached key or weak provisional image
 const queue = new PictureQueue();
 const failed = new Set(); // keys whose model would not render: never retried
 let pixels = 0,
@@ -82,10 +84,7 @@ let pixels = 0,
   batchSize = 0,
   sliceLongMs = 0,
   scheduled = false,
-  baking = false,
-  // bumped by every texture load (invalidateTexturedSprites): a provisional
-  // bake that was in flight across one missed that invalidation
-  texGen = 0;
+  baking = false;
 
 function now() {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -104,8 +103,38 @@ function remember(key, sp) {
   if (cache.has(key)) cache.delete(key);
   cache.set(key, sp);
 }
+function cachedPicture(key) {
+  const sp = cache.get(key);
+  if (!sp?.bitmapFailures?.some(bitmap => !bitmap.failed)) return sp;
+  cache.delete(key);
+  pixels -= sp.px;
+  releaseSprite(key, sp);
+}
 function store(key, sp) {
-  pixels = storeCounted(cache, key, sp, pixels, pixelBudget());
+  pixels = storeCounted(cache, key, sp, pixels, pixelBudget(), releaseSprite, picturePinned);
+  if (sp.prov) sp.loading.then(() => {
+    if (cache.get(key) !== sp) return;
+    cache.delete(key);
+    pixels -= sp.px;
+    generation++;
+    announceSoon();
+  });
+}
+function releaseSprite(key, sp) {
+  if (toPersist.get(key) === sp) toPersist.delete(key);
+  sp.img?.close?.();
+}
+function standIn(it, key, sp) {
+  lastByItem.set(it, sp.prov && typeof WeakRef === "function" ? new WeakRef(sp) : key);
+}
+
+function fallbackPicture(it) {
+  for (let i = SPRITE_BUCKETS.length - 1; i >= 0; i--) {
+    const other = cachedPicture(keyFor(it, SPRITE_BUCKETS[i]));
+    if (other) return other;
+  }
+  const last = lastByItem.get(it);
+  return (typeof last === "string" ? cachedPicture(last) : last?.deref()) || null;
 }
 
 /* The picture for `it` at the current zoom, or the best stand-in, or null.
@@ -114,33 +143,36 @@ function store(key, sp) {
    size still covers the right footprint. `opts.noQueue` asks without
    queueing a bake (mid-gesture). */
 export function itemSprite(it, SC, dpr, opts) {
-  if (!it || offscreenDead() || typeof document === "undefined") return null;
+  if (!it || typeof document === "undefined") return null;
   const maxPx = Math.max(it.w || 0, it.d || 0) * SC * (dpr || 1);
   const bucket = spriteBucket(maxPx);
   const key = keyFor(it, bucket);
-  if (quietWake && urgentWork()) quietWake();
-  const hit = cache.get(key);
+  const hit = cachedPicture(key);
   if (hit) {
     remember(key, hit);
-    if (it.id != null) lastById.set(it.id, hit);
+    standIn(it, key, hit);
     queue.cancel(String(it.id ?? key));
+    if (!offscreenDead() && !opts?.noQueue) hit.bitmapFailures?.forEach(bitmap => bitmap.retry());
     return hit;
   }
   // the same piece at another zoom: better than a stretched stand-in
-  let near = null;
-  for (let i = SPRITE_BUCKETS.length - 1; i >= 0; i--) {
-    const other = cache.get(keyFor(it, SPRITE_BUCKETS[i]));
-    if (other) { near = other; break; }
-  }
+  const fallback = fallbackPicture(it);
+  if (offscreenDead()) return fallback;
   if (persisted.has(key)) fromDisk(key);
-  else if (!(opts && opts.noQueue) && !failed.has(key)) enqueue(it, bucket, key, maxPx + ((opts && opts.boost) || 0));
-  return near || (it.id != null ? lastById.get(it.id) : null) || null;
+  else if (!opts?.noQueue && !failed.has(key)) {
+    enqueue(it, bucket, key, maxPx + (opts?.boost || 0), false, !!opts?.visible && !fallback && onScreen(it));
+  }
+  return fallback;
 }
 
-function enqueue(it, bucket, key, pri, ahead) {
+let catalogGeneration = 0;
+const exportDemand = new Map();
+const picturePinned = key => exportDemand.has(key);
+
+function enqueue(it, bucket, key, pri, ahead, visible = false) {
   const id = (it.id != null ? it.id : key) + (ahead ? "|ahead" : "");
   const cur = queue.get(key)?.members.get(id);
-  if (cur && cur.pri >= pri) return;
+  if (cur && requestCurrent(cur) && cur.owner === it && (cur.visible || !visible) && cur.pri >= pri) return;
   let clone;
   try {
     clone = JSON.parse(JSON.stringify(it));
@@ -150,8 +182,18 @@ function enqueue(it, bucket, key, pri, ahead) {
   clone.x = 0;
   clone.z = 0;
   clone.rot = 0;
-  queue.request(id, { key, it: clone, bucket, pri, ahead: !!ahead });
+  queue.request(id, { key, it: clone, owner: it, bucket, pri, ahead: !!ahead,
+    visible: visible || !!(cur?.visible && requestCurrent(cur) && cur.owner === it),
+    items: S.items, catalog: catalogGeneration });
+  if (visible || exportDemand.has(key)) quietWake?.();
   schedule();
+}
+
+function requestCurrent(req) {
+  // Replacing the document replaces its item array (including undo and floor
+  // switches). IDs can be reused and the catalogue can change independently.
+  return req.items === S.items && req.catalog === catalogGeneration &&
+    keyFor(req.owner, req.bucket) === req.key;
 }
 
 /* The next zoom step's picture, made ahead of time on devices with room for
@@ -166,7 +208,7 @@ export function prebakeSprite(it, bucket) {
 }
 // anything queued that a viewer is waiting for (not only pictures ahead)
 function waitedFor() {
-  for (const req of queue.values()) if (!req.ahead) return true;
+  for (const req of queue.values()) if (!req.ahead && requestCurrent(req)) return true;
   return false;
 }
 let bakingCurrent = false;
@@ -177,10 +219,10 @@ export function currentPicturesPending() {
 // A replacement apartment can arrive while the boot scene is still queued.
 export function retainSpriteRequests(items) {
   if (!queue.size) return;
-  const ids = new Set((items || []).map(it => it?.id));
+  const live = new Set(items || []);
   for (const group of queue.values()) {
     for (const [slot, req] of group.members) {
-      if (!ids.has(req.it.id)) queue.cancel(slot);
+      if (!requestCurrent(req) || !live.has(req.owner)) queue.cancel(slot);
     }
   }
 }
@@ -192,48 +234,59 @@ function idleTick() {
   return new Promise(function (resolve) { idle(resolve); });
 }
 
-/* Pictures someone is looking at (the presentation plan on screen) bake at
-   once and go before the library tiles' warm-up; pictures made ahead of
-   time (js/plan_sprite_prewarm.js, while the technical plan is shown) wait
-   for a quiet moment — no input for a while, a real idle period — and stop
-   for the next pointer press. */
+function onScreen(it) {
+  const p = rotatePx(sx(it.x), sz(it.z));
+  const r = Math.hypot(it.w, it.d) * S.SC / 2;
+  return p.x + r >= 0 && p.y + r >= 0 && p.x - r <= S.CW && p.y - r <= S.CH;
+}
+
+function demandRank(req) {
+  if (exportDemand.has(req.key)) return 2;
+  if (!isPresentation() || document.visibilityState === "hidden" ||
+      !document.getElementById("plan")?.getClientRects().length) return 0;
+  for (const member of req.members.values()) {
+    if (member.visible && requestCurrent(member) && onScreen(member.owner) && !fallbackPicture(member.owner)) return 1;
+  }
+  return 0;
+}
+
 function urgentWork() {
-  return isPresentation() && (typeof document === "undefined" || document.visibilityState !== "hidden");
+  for (const req of queue.values()) if (requestCurrent(req) && demandRank(req)) return true;
+  return false;
 }
-let lastInput = -Infinity;
-if (typeof window !== "undefined") {
-  const touch = function () { lastInput = now(); };
-  ["pointerdown", "wheel", "keydown", "touchstart"].forEach(function (ev) {
-    window.addEventListener(ev, touch, { capture: true, passive: true });
-  });
-  window.addEventListener("pointermove", function (e) { if (e.buttons) touch(); }, { capture: true, passive: true });
-}
-// set while pump() waits for a quiet moment: a paint of the presentation
-// plan wakes it at once instead of leaving it parked until the page is idle
+
 let quietWake = null;
-function quietSlot() {
+function quietSlot(urgent, since, valid) {
   return new Promise(function (resolve) {
-    let done = false;
-    const finish = function () {
-      if (done) return;
-      done = true;
+    let timer, idlePending = false;
+    const finish = function (step) {
+      clearTimeout(timer);
       quietWake = null;
-      resolve();
+      resolve(step);
     };
-    quietWake = finish;
     const ask = function () {
-      if (done) return;
-      // urgent: the user switched to the presentation plan meanwhile
-      const step = quietStep({ urgent: urgentWork(), now: now(), lastInput: lastInput });
-      if (step.go) return void finish();
-      if (step.waitMs) return void setTimeout(ask, step.waitMs);
+      if (quietWake !== ask) return;
+      clearTimeout(timer);
+      if (!valid()) return void finish(null);
+      const step = pictureIdleStep(urgent(), since);
+      if (step.go) return void finish(step);
+      if (step.waitMs) {
+        timer = setTimeout(ask, step.waitMs);
+        return;
+      }
+      if (idlePending) return;
+      idlePending = true;
       const resume = function () {
-        if (quietStep({ urgent: urgentWork(), now: now(), lastInput }).waitMs) ask();
-        else finish();
+        if (quietWake !== ask) return;
+        idlePending = false;
+        if (!valid()) return void finish(null);
+        const ready = pictureIdleStep(urgent(), since);
+        if (ready.waitMs) ask();
+        else finish(ready);
       };
-      if (typeof requestIdleCallback !== "function") return void setTimeout(resume, 50);
-      requestIdleCallback(resume, { timeout: 80 });
+      idle(resume);
     };
+    quietWake = ask;
     ask();
   });
 }
@@ -242,6 +295,10 @@ let readingIndex = false;
 function schedule() {
   if (readingIndex || scheduled || baking || !queue.size) return;
   scheduled = true;
+  if (itemTransformHeld()) {
+    idle(pump);
+    return;
+  }
   // Start backend/PMREM initialization on the first cold miss. thumbsReady
   // resumes this queue after initialization; disk hits never enter here.
   if (offscreenGL()) idle(pump);
@@ -267,24 +324,19 @@ function announceSoon() {
 
 async function pump() {
   scheduled = false;
-  if (!offscreenGL()) {
-    // still coming up: "thumbsReady" re-runs us. Dead: drop the queue, the
-    // plan keeps its glyphs.
-    if (offscreenDead()) queue.clear();
-    return;
-  }
   baking = true;
   let made = 0,
-    noted = now();
+    noted = now(),
+    since = noted;
+  const hasWork = () => queue.size > 0 && !offscreenDead();
   try {
-    while (queue.size && !offscreenDead()) {
-      const urgent = urgentWork() && waitedFor();
-      if (!urgent) {
-        // parked: the library tiles' warm-up may use the renderer meanwhile
-        setSpritesUrgent(false);
-        await quietSlot();
-        if (!queue.size || offscreenDead()) break;
-      }
+    while (hasWork()) {
+      setSpritesUrgent(false);
+      const slot = await quietSlot(urgentWork, since, hasWork);
+      if (!slot) break;
+      retainSpriteRequests(S.items);
+      if (!queue.size || !offscreenGL()) break; // thumbsReady resumes after backend initialization
+      const urgent = urgentWork();
       // the plan's pictures go before the library tiles' warm-up, even those
       // made ahead of time: a closed panel's tiles are what nobody is about to
       // look at, and the warm-up's readback stalls on the GPU work of a bake
@@ -293,27 +345,38 @@ async function pump() {
       // the best few requests (highest priority first), one bake per picture
       const top = Math.max(1, deviceBudget().bakesPerSlice);
       batchSize = Math.min(batchSize || top, top);
-      const batch = pickBatch(queue, batchSize, function (key) { return cache.has(key); });
+      const batch = pickBatch(queue, slot.bounded ? 1 : batchSize, key => cache.has(key), req => {
+        const demand = demandRank(req);
+        return urgent && !demand ? -Infinity : demand * 1e8 + req.pri;
+      });
       if (!batch.length) continue;
       sliceLongMs = 0;
       bakingCurrent = batch.some(b => !b.req.ahead);
-      const gen = texGen;
-      const sps = await bakeBatch(batch.map(function (b) { return b.req; }));
+      const reqs = batch.map(b => b.req);
+      const batchCurrent = () => !offscreenDead() &&
+        reqs.every(req => requestCurrent(req) && S.items.includes(req.owner));
+      const demanded = req => demandRank(req) || (queue.has(req.key) && demandRank(queue.get(req.key)));
+      const batchUrgent = () => reqs.every(demanded);
+      const canContinue = () => batchCurrent() &&
+        (!(urgentWork() || reqs.some(demanded)) || batchUrgent());
+      const sps = await bakeBatch(reqs, batchUrgent, since, canContinue);
       bakingCurrent = false;
+      if (!sps || !canContinue()) {
+        for (const sp of sps || []) sp?.img?.close?.();
+        for (const req of reqs) requeue(req);
+        continue;
+      }
+      since = now();
       // a long task this slice caused halves the next batch, a clean one grows it back
       batchSize = adaptBatch(batchSize, { longTaskMs: sliceLongMs }, top);
       batch.forEach(function (b, i) {
         const sp = sps[i], best = b.req;
         const show = function () {
-          for (const req of best.members.values()) if (req.it.id != null) lastById.set(req.it.id, sp);
+          for (const req of best.members.values()) {
+            if (requestCurrent(req) && S.items.includes(req.owner)) standIn(req.owner, best.key, sp);
+          }
         };
-        if (sp && sp.prov && gen !== texGen) {
-          // a texture landed while this one was baking: its invalidation ran
-          // before the picture existed, so caching it would keep the fallback
-          // look for good. Show it as the stand-in and bake it again.
-          show();
-          for (const [slot, req] of best.members) if (!queue.slots.has(slot)) queue.request(slot, req);
-        } else if (sp) {
+        if (sp) {
           store(best.key, sp);
           show();
           if (persistable(best.it, sp)) persist(best.key, sp);
@@ -325,7 +388,7 @@ async function pump() {
         made = 0;
         noted = now();
       }
-      if (urgentWork()) await idleTick(); // background batches already yield in quietSlot
+      if (urgent) await yieldTask(); // background batches yield in quietSlot
     }
   } finally {
     bakingCurrent = false;
@@ -336,6 +399,12 @@ async function pump() {
   if (offscreenDead()) queue.clear();
   else schedule();
   flushPersist();
+}
+
+function requeue(group) {
+  for (const [slot, req] of group.members) {
+    if (!queue.slots.has(slot) && requestCurrent(req) && S.items.includes(req.owner)) queue.request(slot, req);
+  }
 }
 
 /* Frame the piece: its bounding box united with its nominal footprint (a
@@ -405,15 +474,6 @@ function setUp(g, box, rect, L, W, H) {
   g.r.setViewport(0, 0, W, H);
 }
 
-/* Plain custom texture caches have no per-build load promise. Keep their
-   conservative invalidation until the images arrive. */
-function texturesPending() {
-  return [S.customTexCache, S.customBumpCache].some(function (c) {
-    if (!c) return false;
-    for (const k in c) if (c[k] && !c[k].image) return true;
-    return false;
-  });
-}
 const LOAD_WAIT_MS = 3000;
 function wait(ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms); });
@@ -434,24 +494,28 @@ function wait(ms) {
 function yieldTask() {
   return new Promise(function (resolve) { setTimeout(resolve, 0); });
 }
-async function prepare(it, bucket) {
+async function prepare(it, bucket, resume) {
   const model = new THREE.Group(), px = texPx(bucket);
   const p = { it: it, bucket: bucket, model: model, px: px, proxies: [], syncMs: 0 };
   try {
     let t = now();
-    const build = () => buildItem(model, it);
-    let loading = pictureMaterialLoads(build);
+    const build = () => { p.it = buildItemPicture(model, it) || it; };
+    const failures = new Set();
+    let loading = pictureMaterialLoads(build, failures);
     // A library material it uses still loading means the build fell back to
     // the material's old preset: wait for the bitmaps (briefly) and build
     // again, rather than bake a picture that is stale as soon as they land.
     for (let i = 0; loading && i < 2; i++) {
       p.syncMs += now() - t;
       await Promise.race([loading, wait(LOAD_WAIT_MS)]);
+      if (!await resume()) return release(p);
       t = now();
       clearGroup(model);
-      loading = pictureMaterialLoads(build);
+      failures.clear();
+      loading = pictureMaterialLoads(build, failures);
     }
-    p.prov = !!loading || texturesPending();
+    p.loading = loading;
+    p.bitmapFailures = failures.size ? [...failures] : null;
     if (!model.children.length) return release(p);
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
@@ -459,9 +523,9 @@ async function prepare(it, bucket) {
     // this build is the one baseVSpan() would make, so hand it over
     rememberVSpan(it, box);
     p.vk = vSpanKeyOf(it);
-    p.vs = spanOfBox(box, it);
+    p.vs = spanOfBox(box, p.it);
     if (box.isEmpty() || !isFinite(box.min.x) || !isFinite(box.max.x)) return release(p);
-    const rect = spriteRect(box, it.w || 0, it.d || 0);
+    const rect = spriteRect(box, p.it.w || 0, p.it.d || 0);
     const rw = rect.x1 - rect.x0,
       rd = rect.z1 - rect.z0,
       L = Math.max(rw, rd);
@@ -494,26 +558,34 @@ function drawPrepared(g, p) {
     const cx2 = c.getContext("2d");
     cx2.drawImage(g.r.domElement, 0, 0, p.W, p.H, 0, 0, p.W, p.H);
     inkOutline(c, cx2, Math.max(1, Math.round(p.bucket / 160)));
-    return { img: c, rect: p.rect, w: p.it.w || 0, d: p.it.d || 0, px: p.W * p.H, prov: p.prov, vk: p.vk, vs: p.vs };
+    return { img: c, rect: p.rect, w: p.it.w || 0, d: p.it.d || 0, px: p.W * p.H,
+      prov: !!p.loading, loading: p.loading, bitmapFailures: p.bitmapFailures, vk: p.vk, vs: p.vs };
   } finally {
     g.root.remove(p.model);
     const drawMs = now() - t;
     noteBakeMs(p.syncMs + drawMs);
     // the longest background step of this slice: pump() sizes the next batch by it
-    if (!urgentWork()) sliceLongMs = Math.max(sliceLongMs, drawMs, p.syncMs);
+    sliceLongMs = Math.max(sliceLongMs, drawMs, p.syncMs);
     g.r.setViewport(0, 0, CANVAS_PX, CANVAS_PX); // the next user of the canvas gets all of it
   }
 }
-async function bakeBatch(reqs) {
+async function bakeBatch(reqs, urgent, since, valid) {
   const preps = [];
-  for (let i = 0; i < reqs.length; i++) {
-    if (i) await yieldTask(); // each build a task of its own
-    preps.push(await prepare(reqs[i].it, reqs[i].bucket));
-  }
-  const live = preps.filter(Boolean);
-  const out = preps.map(function () { return null; });
-  if (!live.length) return out;
+  const out = reqs.map(() => null);
+  const resume = async () => {
+    if (!valid()) return false;
+    if (pictureIdleStep(urgent(), since).waitMs && !await quietSlot(urgent, since, valid)) return false;
+    return valid();
+  };
   try {
+    for (let i = 0; i < reqs.length; i++) {
+      if (i) await yieldTask(); // each build a task of its own
+      if (!await resume()) return null;
+      preps.push(await prepare(reqs[i].it, reqs[i].bucket, resume));
+      if (!valid()) return null;
+    }
+    const live = preps.filter(Boolean);
+    if (!live.length) return out;
     let g = offscreenGL();
     if (!g) return out;
     if (fitCanvas(g)) {
@@ -521,6 +593,7 @@ async function bakeBatch(reqs) {
       g = offscreenGL();
       if (!g) return out;
     }
+    if (!await resume()) return null;
     const holder = new THREE.Group();
     live.forEach(function (p) {
       p.proxies = useSmallTextures(p.model, p.px);
@@ -528,23 +601,26 @@ async function bakeBatch(reqs) {
     });
     setUp(g, live[0].box, live[0].rect, live[0].L, live[0].W, live[0].H);
     try {
-      await g.r.compileAsync(holder, g.cam, g.scene);
+      await compilePictureModels(g, holder, resume);
     } finally {
       live.forEach(function (p) { holder.remove(p.model); });
     }
+    if (!valid()) return null;
     await offscreenIdle(g);
+    if (!valid()) return null;
     for (let i = 0; i < preps.length; i++) {
       const p = preps[i];
       if (!p) continue;
       if (reqs[i].ahead) await idleTick();
       else await yieldTask(); // this batch already received a quiet slot
+      if (!await resume()) return null;
       g = offscreenGL();
       if (!g) break;
       try { out[i] = drawPrepared(g, p); } catch (e) { out[i] = null; }
     }
     return out;
   } catch (e) {
-    return out;
+    return valid() ? out : null;
   } finally {
     preps.forEach(release);
   }
@@ -571,30 +647,56 @@ function inkOutline(c, ctx, px) {
   ctx.restore();
 }
 
-/* Resolves once every piece has its exact picture at this zoom (or after
-   `timeoutMs`), for exports that must not contain a glyph stand-in. */
-export function spritesSettled(items, SC, dpr, timeoutMs) {
-  const until = now() + (timeoutMs || 4000);
+/* Export demand is independent of which view is on screen. A failed or
+   superseded request makes the caller abort the capture. */
+export async function spritesSettled(items, SC, dpr, timeoutMs, capture = () => true) {
+  const doc = S.items, catalog = catalogGeneration;
+  const gestureDeadline = now() + (timeoutMs || 30000);
+  while (itemTransformHeld() && doc === S.items && now() < gestureDeadline) await wait(60);
+  if (itemTransformHeld() || doc !== S.items || catalog !== catalogGeneration) return false;
   // the plan draws a piece whose height is not yet measured as its glyph:
   // measure them all now (synchronously is fine for an export)
-  (items || []).forEach(function (it) {
-    try { itemVSpan(it); } catch (e) { /* drawn as floor-standing */ }
-  });
-  return new Promise(function (resolve) {
-    (function poll() {
+  const keyAtZoom = it => keyFor(it, spriteBucket(Math.max(it.w || 0, it.d || 0) * SC * (dpr || 1)));
+  const work = new Map(), keys = new Set();
+  for (const it of items || []) {
+    if (!(it.w > 0 && it.d > 0) || spriteMode(it) !== "sprite") continue;
+    let vspan;
+    try { vspan = itemVSpan(it); } catch (e) { /* drawn at floor level */ }
+    if (spriteMode(it, { vspan }) !== "sprite") continue;
+    const key = keyAtZoom(it);
+    work.set(it, key);
+    keys.add(key);
+  }
+  for (const key of keys) exportDemand.set(key, (exportDemand.get(key) || 0) + 1);
+  try {
+    let remaining = Infinity, until = now();
+    while (doc === S.items && catalog === catalogGeneration) {
       let missing = 0;
-      (items || []).forEach(function (it) {
-        const maxPx = Math.max(it.w || 0, it.d || 0) * SC * (dpr || 1);
-        const key = keyFor(it, spriteBucket(maxPx));
-        if (!cache.has(key)) {
-          missing++;
-          itemSprite(it, SC, dpr);
-        }
-      });
-      if (!missing || offscreenDead() || now() > until) return resolve(!missing);
-      setTimeout(poll, 60);
-    })();
-  });
+      for (const [it, key] of work) {
+        if (!doc.includes(it) || key !== keyAtZoom(it)) return false;
+        const sp = cachedPicture(key);
+        if (sp && !sp.prov) {
+          if (!sp.bitmapFailures?.some(bitmap => bitmap.loading)) continue;
+        } else if (failed.has(key) || offscreenDead()) return false;
+        missing++;
+        if (!sp) itemSprite(it, SC, dpr);
+      }
+      if (!missing && !itemTransformHeld()) return await capture();
+      if (missing < remaining) until = now() + (timeoutMs || 30000);
+      remaining = missing;
+      if (now() >= until) break;
+      quietWake?.();
+      await wait(60);
+    }
+    return false;
+  } finally {
+    for (const key of keys) {
+      const count = exportDemand.get(key);
+      if (count > 1) exportDemand.set(key, count - 1);
+      else exportDemand.delete(key);
+    }
+    pixels = trimCounted(cache, pixels, pixelBudget(), releaseSprite, picturePinned);
+  }
 }
 
 /* ---- pictures kept between sessions (IndexedDB) ----
@@ -605,21 +707,29 @@ export function spritesSettled(items, SC, dpr, timeoutMs) {
 const DB_NAME = "home3d_plan_sprites", STORE = "sprites";
 const persisted = new Map(); // key -> {blob, rect, w, d}
 const decoding = new Set();
+let database;
 function openDB() {
-  return new Promise(function (resolve, reject) {
+  if (database) return database;
+  database = new Promise(function (resolve, reject) {
     if (typeof indexedDB === "undefined") return reject(new Error("no IndexedDB"));
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = function () { req.result.createObjectStore(STORE, { keyPath: "key" }); };
-    req.onsuccess = function () { resolve(req.result); };
+    req.onsuccess = function () {
+      const db = req.result;
+      db.onversionchange = function () { db.close(); database = null; };
+      db.onclose = function () { database = null; };
+      resolve(db);
+    };
     req.onerror = function () { reject(req.error); };
-  });
+  }).catch(function (err) { database = null; throw err; });
+  return database;
 }
 /* A textured piece's texture is part of its key (tex / texParts are shape
    fields, js/plan_sprite_key.js), and a picture baked while any texture was
    still loading is provisional and never reaches here, so a textured
    picture that is not provisional is as stable as any other. */
 function persistable(it, sp) {
-  return !!it && !(sp && sp.prov);
+  return !!it && !sp?.prov && !sp?.bitmapFailures?.length;
 }
 /* toBlob reads the picture back from the GPU, and while anything else is
    compiling or uploading there (the 3D view right after a plan is
@@ -645,7 +755,7 @@ function flushPersist() {
   persisting = true;
   quietMoment(function () {
     persisting = false;
-    if (baking || queue.size) return; // pump() asks again when it is done
+    if (baking || queue.size || !toPersist.size) return;
     const key = toPersist.keys().next().value;
     encode(key, toPersist.get(key));
     toPersist.delete(key);
@@ -656,12 +766,13 @@ function encode(key, sp) {
   sp.img.toBlob(function (blob) {
     if (!blob) return;
     const rec = { key: key, v: SPRITE_VERSION, blob: blob, rect: sp.rect, w: sp.w, d: sp.d, t: Date.now(), vk: sp.vk, vs: sp.vs };
+    persisted.delete(key);
     persisted.set(key, rec);
+    const cap = deviceBudget().spritePersistCap;
+    while (persisted.size > cap) persisted.delete(persisted.keys().next().value);
     openDB().then(function (db) {
       const tx = db.transaction(STORE, "readwrite");
       tx.objectStore(STORE).put(rec);
-      tx.oncomplete = function () { db.close(); };
-      tx.onerror = function () { db.close(); };
     }).catch(function () {});
   }, "image/png");
 }
@@ -693,11 +804,11 @@ function hydrate() {
   openDB().then(function (db) {
     const tx = db.transaction(STORE, "readwrite"), st = tx.objectStore(STORE), req = st.getAll();
     req.onsuccess = function () {
-      const rows = (req.result || []).sort(function (a, b) { return b.t - a.t; });
+      const rows = (req.result || []).sort(function (a, b) { return a.t - b.t; });
       const MAX_PERSIST = deviceBudget().spritePersistCap;
       rows.forEach(function (r, i) {
-        if (r.v !== SPRITE_VERSION || i >= MAX_PERSIST) st.delete(r.key);
-        else if (!persisted.has(r.key)) {
+        if (r.v !== SPRITE_VERSION || rows.length - i > MAX_PERSIST) st.delete(r.key);
+        else if (!persisted.has(r.key) && persisted.size < MAX_PERSIST) {
           persisted.set(r.key, r);
           seedVSpan(r.vk, r.vs); // the plan knows each kept piece's height without building it
           const waiting = queue.get(r.key);
@@ -709,26 +820,19 @@ function hydrate() {
       });
     };
     tx.oncomplete = function () {
-      db.close();
       indexReady();
       generation++;
       if (persisted.size && typeof window !== "undefined") window.dispatchEvent(new Event("planSpritesReady"));
     };
-    tx.onerror = function () { db.close(); indexReady(); };
+    tx.onerror = indexReady;
   }).catch(indexReady);
 }
 
 /* A texture finished loading: pictures baked while one was pending may be
    stale, so they leave the cache (they stay the pieces' stand-ins in
-   lastById until the new picture lands). Every other picture is still right. */
+   lastByItem while available). Every other picture is still right. */
 export function invalidateTexturedSprites() {
-  texGen++;
   generation++;
-  cache.forEach(function (sp, key) {
-    if (!sp.prov) return;
-    cache.delete(key);
-    pixels -= sp.px;
-  });
   failed.clear();
   if (typeof window !== "undefined") window.dispatchEvent(new Event("planSpritesReady"));
 }
@@ -736,6 +840,9 @@ export function invalidateTexturedSprites() {
    definitions are re-hashed, so an edited model's pictures simply miss. */
 export function invalidateSprites() {
   generation++;
+  catalogGeneration++;
+  queue.clear();
+  quietWake?.();
   defSigs.clear();
   spriteDefaults.clear();
   failed.clear();

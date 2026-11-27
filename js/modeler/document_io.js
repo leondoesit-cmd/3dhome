@@ -649,6 +649,7 @@ function importStepDocument() {
   var input = document.createElement("input"); input.type = "file"; input.accept = ".step,.stp,model/step";
   input.addEventListener("change", async function () {
     var file = input.files && input.files[0]; if (!file) return;
+    var owner=documentOwnership();
     flash(t("kernelBusy"));
     try {
       var bytes=new Uint8Array(await file.arrayBuffer());
@@ -672,21 +673,25 @@ function importStepDocument() {
         imported.features[0].params.sourcePayload=cloneData(exactPayload);
         imported.metadata.import.exactSource={format:"brep",byteLength:exactPayload.byteLength,checksum:exactPayload.checksum};
       }
-      releaseExactRun();
+      var candidate=imported;
       if (!activeParts(E.def).length) {
         imported.key=E.def.key; imported.id=E.def.id || E.def.definitionId || E.def.key; imported.definitionId=imported.id;
-        imported.price=E.def.price || 0; E.def=imported;
+        imported.price=E.def.price || 0;
       } else {
+        candidate=cloneData(E.def);
         var suffix=uid(),importedParts=cloneData(imported.parts || []);
-        importedParts.forEach(function(importedPart){importedPart.id+="-"+suffix;importedPart.featureId+="-"+suffix;delete importedPart.parametricEnvelope;if(importedPart.meshData&&Array.isArray(importedPart.meshData.topology))importedPart.meshData.topology.forEach(function(entry){entry.ownerFeatureId=importedPart.featureId;entry.persistentId=importedPart.featureId+":"+entry.kind+":"+uid();});E.def.parts.push(importedPart);});
-        E.def.sketches=(E.def.sketches || []).concat(cloneData(imported.sketches || []));
-        E.def.metadata=E.def.metadata || {}; E.def.metadata.imports=(E.def.metadata.imports || []).concat([imported.metadata.import]);
-        E.def.authoringMode=inferAuthoringMode(Object.assign({},E.def,{authoringMode:null}));
-        normalizeDef(E.def); rebuildFeatureTreeFromDocument();
+        importedParts.forEach(function(importedPart){importedPart.id+="-"+suffix;importedPart.featureId+="-"+suffix;delete importedPart.parametricEnvelope;if(importedPart.meshData&&Array.isArray(importedPart.meshData.topology))importedPart.meshData.topology.forEach(function(entry){entry.ownerFeatureId=importedPart.featureId;entry.persistentId=importedPart.featureId+":"+entry.kind+":"+uid();});candidate.parts.push(importedPart);});
+        candidate.sketches=(candidate.sketches || []).concat(cloneData(imported.sketches || []));
+        candidate.metadata=candidate.metadata || {}; candidate.metadata.imports=(candidate.metadata.imports || []).concat([imported.metadata.import]);
+        candidate.authoringMode=inferAuthoringMode(Object.assign({},candidate,{authoringMode:null}));
+        normalizeDef(candidate); rebuildFeatureTreeFromDocument(candidate);
       }
       disposeBrep(canonicalShape); canonicalShape=null;
-      E.brepRun=await regenerateFeatures(E.def);
-      if (!E.brepRun.ok || !E.brepRun.finalShape) throw new Error(rebuildFailureMessage(E.brepRun.issues, "Imported exact body could not rebuild"));
+      var candidateRun=await regenerateFeatures(candidate);
+      if (!candidateRun.ok || !candidateRun.finalShape) throw new Error(rebuildFailureMessage(candidateRun.issues, "Imported exact body could not rebuild"));
+      if (!documentStillOwned(owner)) throw new Error("The open document changed during STEP import");
+      releaseExactRun();
+      E.def=candidate; E.brepRun=candidateRun; candidateRun=null;
       E.def.importedStep = cloneData(imported.metadata.import);
       E.sel=E.def.parts[E.def.parts.length-1]; E.ssel=[]; E.topologySelection=[];
       H.clear().seed(); partHistoryMarker.savedEdit=null; scheduleModelerDraft();
@@ -700,6 +705,7 @@ function importStepDocument() {
         units: unitOverride === "auto" ? tf("stepUnitsDeclared", {unit: declaredUnit}) : tf("stepUnitsOverride", {unit: unitOverride}),
       }));
     } catch (error) {
+      if (candidateRun) releaseRegeneration(candidateRun);
       if (shape) disposeBrep(shape);
       if (canonicalShape) disposeBrep(canonicalShape);
       flash(t("errStep") + ": " + String(error.message || error));

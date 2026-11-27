@@ -1,4 +1,4 @@
-import { regenerateFeatures, releaseRegeneration } from '../cad_feature_tree.js';
+import { regenerateFeatures } from '../cad_feature_tree.js';
 import { compileKernelFeatureTree } from './kernel_feature_adapter.js';
 import { savedLoftSources } from './swept_sources.js';
 import { stableStringify } from './dependency_graph.js';
@@ -6,13 +6,15 @@ import { createTopologyRegistry, resolveTopologyReference } from './topology.js'
 import { resolveFinishFace } from './finish_face_reference.js';
 import { workerInterference, workerAssemblyStep } from './worker_interference.js';
 import {workerAssemblyPrint} from './worker_assembly_print.js';
-import { isWorkerCacheBody } from './worker_body_cache.js';
+import { isWorkerCacheBody, persistsWorkerCacheBody, workerCacheRecord } from './worker_body_cache.js';
 import { createNativeBodyStore } from './native_body_store.js';
 import { leavesInputStanding } from './rebuild.js';
 import { toolFeatureRecipe } from './tool_recipe.js';
 import {collectNativeSections} from './native_section_query.js';
-import {nativeOperationRevision} from './native_operation_revision.js';
+import {nativeOperationRevision, nativeOperationRevisions} from './native_operation_revision.js';
 import {finishCacheParameters} from './finish_cache_parameters.js';
+import {featureBuildClock, span} from './trace_spans.js';
+import {KernelError, classifyKernelError, largestThatFits, sizeMayNotFit, toWireError} from '../cad_kernel/errors.js';
 import {
   serializeBrep, deserializeBrep, extractBrepTopology, hydrateSerializedBrepTopology, disposeBrep, shapeToMeshData, shapeMassProperties, shapeSolidCount, exportStep, setCadKernelModule,
   shellBrep, filletBrep, chamferBrep, domeBrep, draftBrep, makeBrepExtrusion, brepMaterialIntersection, brepFaceLineIntersections,
@@ -43,6 +45,73 @@ function sketchGeometry(sketch){
 function metadata(result) {
   return Object.fromEntries(resultFields.filter(key=>result[key]!==undefined).map(key=>[key,structuredClone(result[key])]));
 }
+// A fillet or chamfer the kernel refused for its size becomes a TooLarge
+// KernelError naming the largest size that builds (at most 6 more kernel
+// tries, stopped between tries by the job's cancel signal). Anything else
+// keeps its message and gets its kind.
+const SIZED_FINISHES=new Set(['fillet','chamfer']);
+async function sizedFinishError(error,request,attempt,signal,progress=()=>{}) {
+  const kind=classifyKernelError(error);
+  if(!SIZED_FINISHES.has(request.type) || !sizeMayNotFit(error) || !(request.amount>0) || request.params?.fullRound)
+    return error?.kind?error:new KernelError(kind,String(error?.message || error),{operation:request.type,requested:request.amount});
+  progress({stage:'finish',name:request.type+' (largest that fits)'});
+  const largest=await largestThatFits(async amount=>{
+    let trial;
+    try{trial=await attempt(amount);return !!trial?.shape && !trial.invalid;}
+    catch{return false;}
+    finally{if(trial)disposeBrep(trial);}
+  },request.amount,{signal});
+  if(signal?.aborted)return new KernelError('Cancelled','Exact CAD computation cancelled');
+  if(largest==null)return new KernelError('NoRoom',String(error?.message || error),{operation:request.type,requested:request.amount});
+  return new KernelError('TooLarge',String(error?.message || error),{operation:request.type,requested:request.amount,largest});
+}
+
+// Which parameters a cache key must hold. A parameter read only as `$name` in
+// feature params belongs to the keys of the features that read it and every
+// feature after them (keys are cumulative), so editing a late feature's
+// parameter no longer misses every earlier cached body. Sketch equations are
+// document-wide (one sketch's dimension can be written in terms of another's),
+// so a parameter any sketch constraint or variable names stays in every key, as
+// does one whose name is not a plain identifier. A used parameter's expression
+// brings in the parameters it reads. Matching is by identifier token over the
+// key text, so a name that merely appears is included: a spare miss, never a
+// stale hit.
+const identifierTokens=text=>String(text || '').match(/[\p{L}_][\p{L}\p{N}_]*/gu) || [];
+// Tokens inside the JSON string VALUES of a key text ("$w", "w*2",
+// {"parameter":"w"}), never its object keys, which name fields, not parameters.
+const valueTokens=text=>{
+  const tokens=[];
+  for(const match of String(text || '').matchAll(/"((?:[^"\\]|\\.)*)"(\s*:)?/g))if(!match[2])tokens.push(...identifierTokens(match[1]));
+  return tokens;
+};
+export function createParameterScope(document,overrides) {
+  const parameters=document.parameters || {},names=Object.keys(parameters);
+  const scoped=new Set(names.filter(name=>/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)));
+  const dependsOn=new Map(names.map(name=>{
+    const parameter=parameters[name],expression=parameter && typeof parameter==='object'?parameter.expression:'';
+    return [name,identifierTokens(expression).filter(token=>token!==name && Object.prototype.hasOwnProperty.call(parameters,token))];
+  }));
+  const used=new Set();
+  const use=name=>{if(used.has(name) || !Object.prototype.hasOwnProperty.call(parameters,name))return;used.add(name);dependsOn.get(name).forEach(use);};
+  const useTokens=tokens=>{for(const token of tokens)if(scoped.has(token))use(token);};
+  names.filter(name=>!scoped.has(name)).forEach(use);
+  for(const sketch of [...(document.sketches || []),...(document.sketch?[document.sketch]:[])])for(const constraint of sketch?.constraints || []){
+    if(constraint?.parameter)use(constraint.parameter);
+    useTokens(identifierTokens(constraint?.expr));
+  }
+  for(const variable of Array.isArray(document.variables)?document.variables:[])useTokens(identifierTokens(variable?.expr));
+  const seen=new Set();
+  return {
+    read(...texts){for(const text of texts.flat())if(text && !seen.has(text)){seen.add(text);useTokens(valueTokens(text));}},
+    used:()=>new Set(used),
+    fields(){
+      const pick=source=>source && typeof source==='object'?Object.fromEntries(Object.entries(source).filter(([name])=>used.has(name))):source;
+      const fields=[geometryKey({parameters:pick(parameters)}).slice(1,-1)];
+      if(overrides!==undefined)fields.push(geometryKey({parameterOverrides:pick(overrides)}).slice(1,-1));
+      return fields.filter(Boolean);
+    },
+  };
+}
 export function cadWorkerGeometryKeys(document,features,options={}) {
   const prefix=[],keys=new Map(),owners=new Set(),usedSketches=new Set(),usedReferences=new Set();
   // Serialize each input once, then assemble the same collision-free canonical
@@ -51,9 +120,9 @@ export function cadWorkerGeometryKeys(document,features,options={}) {
   const sketchKeys=(document.sketches || []).map(item=>[item.id,geometryKey(sketchGeometry(item))]);
   const referenceKeys=(document.references || []).map(item=>[item.id,geometryKey(item)]);
   const referenceGeometryKeys=(document.referenceGeometry || []).map(item=>[item,geometryKey(item)]);
-  const common={localFrame:document.localFrame,attachments:document.attachments,
-    parameters:document.parameters,variables:document.variables,parameterOverrides:options.parameterOverrides};
+  const common={localFrame:document.localFrame,attachments:document.attachments,variables:document.variables};
   const commonFields=Object.entries(common).map(([name,value])=>geometryKey({[name]:value}).slice(1,-1)).filter(Boolean);
+  const parameterScope=createParameterScope(document,options.parameterOverrides);
   const legacySketchKey=document.sketch?geometryKey(sketchGeometry(document.sketch)):null;
   const arrayField=(name,values)=>JSON.stringify(name)+':['+values.join(',')+']';
   let usesLegacySketch=false;
@@ -81,7 +150,7 @@ export function cadWorkerGeometryKeys(document,features,options={}) {
       const derived=feature.type==='loft'?['sections','sectionSegments']:feature.type==='sweep'?['profile','profileSegments','path','pathSegments']:[];
       derived.forEach(key=>delete params[key]);
     }
-    const kernelRevision=nativeOperationRevision(feature);
+    const kernelRevision=nativeOperationRevision(feature,document);
     prefix.push(geometryKey({id:feature.id,type:feature.type,params,inputs:feature.inputs,references:feature.references,suppressed:feature.suppressed,...(kernelRevision?{kernelRevision}:{})}));
     owners.add(feature.id);visit(feature);
     const resolvesProfile=['extrude','revolve'].includes(feature.type)
@@ -94,10 +163,12 @@ export function cadWorkerGeometryKeys(document,features,options={}) {
       if(document.sketch)usesLegacySketch=true;
       else if(resolvesProfile && document.sketches?.[0])visit(document.sketches[0].id);
     }
-    const fields=[arrayField('features',prefix),
-      arrayField('sketches',sketchKeys.filter(([id])=>usedSketches.has(id)).map(([,key])=>key)),
-      arrayField('references',referenceKeys.filter(([id])=>usedReferences.has(id)).map(([,key])=>key)),
-      arrayField('referenceGeometry',referenceGeometryKeys.filter(([item])=>usedReferences.has(item.id) || owners.has(item.ownerFeatureId) || owners.has(item.featureId)).map(([,key])=>key))];
+    const usedSketchKeys=sketchKeys.filter(([id])=>usedSketches.has(id)).map(([,key])=>key);
+    const usedReferenceKeys=referenceKeys.filter(([id])=>usedReferences.has(id)).map(([,key])=>key);
+    const usedReferenceGeometryKeys=referenceGeometryKeys.filter(([item])=>usedReferences.has(item.id) || owners.has(item.ownerFeatureId) || owners.has(item.featureId)).map(([,key])=>key);
+    parameterScope.read(prefix[prefix.length-1],usedSketchKeys,usedReferenceKeys,usedReferenceGeometryKeys,usesLegacySketch?legacySketchKey:'');
+    const fields=[arrayField('features',prefix),arrayField('sketches',usedSketchKeys),arrayField('references',usedReferenceKeys),
+      arrayField('referenceGeometry',usedReferenceGeometryKeys),...parameterScope.fields()];
     if(usesLegacySketch)fields.push('"sketch":'+legacySketchKey);
     // Merge already sorted common fields with the dynamic fields without
     // parsing, normalizing or walking the growing feature history again.
@@ -115,12 +186,12 @@ export function nativeWorkerHeads(document,run,requestedHead) {
   const consumed=new Set((document.features || []).filter(feature=>!feature.suppressed && run.results.has(feature.id) && !leavesInputStanding(document,feature)).flatMap(feature=>feature.inputs || []));
   return new Set([...run.results].filter(([id,body])=>body?.shape && (!consumed.has(id) || body===run.finalShape)).map(([id])=>id));
 }
-async function packBody(body,mesh=false,mass=false,meshOnly=false) {
+async function packBody(body,mesh=false,mass=false,meshOnly=false,serialized) {
   if(!body?.shape)return {metadata:metadata(body || {}),topology:body?.topology || []};
   const payload={metadata:metadata(body),topology:structuredClone(body.topology || [])};
   if(!body.invalid && !body.approximate)payload.metadata.nativeSolidCount=await shapeSolidCount(body);
   if(meshOnly && !body.invalid && !body.approximate)payload.proof='exact-native-mesh';
-  else payload.bytes=await serializeBrep(body);
+  else payload.bytes=serialized || await serializeBrep(body);
   if(mesh)payload.meshData=await shapeToMeshData(body,{deflection:.24,angle:.16});
   if(payload.meshData && payload.metadata.nativeSolidCount!==undefined)payload.meshData.nativeSolidCount=payload.metadata.nativeSolidCount;
   if(mass)payload.massProperties=await shapeMassProperties(body);
@@ -129,8 +200,8 @@ async function packBody(body,mesh=false,mass=false,meshOnly=false) {
 async function restoreBody(payload,ownerFeatureId) {
   const body=Object.assign(await deserializeBrep(payload.bytes),payload.metadata);
   try {
-    hydrateSerializedBrepTopology(body,payload.topology || [],{ownerFeatureId});
-    return body;
+    const {upgraded}=hydrateSerializedBrepTopology(body,payload.topology || [],{ownerFeatureId});
+    return {body,upgraded};
   }
   catch(error){disposeBrep(body);throw error;}
 }
@@ -140,48 +211,141 @@ async function restoreBody(payload,ownerFeatureId) {
 export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kernelModule}={}) {
   if(kernelModule)setCadKernelModule(kernelModule);
   const cache=new Map();let cacheBytes=0;
+  function evict(key) {
+    const prior=cache.get(key);
+    if(prior){cacheBytes-=prior.bytes.byteLength;cache.delete(key);}
+  }
   function remember(key,payload) {
     if(!key || !payload.bytes || payload.metadata.approximate || payload.metadata.invalid)return;
-    const prior=cache.get(key);if(prior)cacheBytes-=prior.bytes.byteLength;
-    cache.delete(key);cache.set(key,payload);cacheBytes+=payload.bytes.byteLength;
-    while(cacheBytes>64*1024*1024 || cache.size>24){const oldest=cache.keys().next().value;cacheBytes-=cache.get(oldest).bytes.byteLength;cache.delete(oldest);}
+    evict(key);cache.set(key,payload);cacheBytes+=payload.bytes.byteLength;
+    while(cacheBytes>64*1024*1024 || cache.size>24)evict(cache.keys().next().value);
+  }
+  // Live bodies: the native results of the last runs, kept by geometry key and
+  // handed straight back to the next rebuild (no serialization). An entry no
+  // run used in the last LIVE_RUNS rebuilds (enough for a few undo steps) is
+  // disposed, and at most LIVE_MAX are held. A retained body is
+  // never released with its run; one whose shape is gone is dropped unused.
+  const LIVE_RUNS=8,LIVE_MAX=1024,live=new Map();let generation=0;
+  const liveShapes=()=>new Set([...live.values()].map(entry=>entry.body.shape));
+  function liveEntry(key) {
+    const entry=key && live.get(key);if(!entry)return null;
+    if(!entry.body?.shape || entry.body.shape.isDeleted?.()){live.delete(key);return null;}
+    return entry;
+  }
+  function disposeUnlessHeld(body,held=liveShapes()){if(body?.shape && !held.has(body.shape))disposeBrep(body);}
+  function evictLive() {
+    const stale=[...live].filter(([,entry])=>entry.used<generation-LIVE_RUNS+1);
+    const overflow=Math.max(0,live.size-stale.length-LIVE_MAX);
+    const doomed=[...stale,...[...live].filter(([,entry])=>entry.used>=generation-LIVE_RUNS+1).slice(0,overflow)];
+    for(const [key] of doomed)live.delete(key);
+    const held=liveShapes();
+    for(const [,entry] of doomed)disposeUnlessHeld(entry.body,held);
+  }
+  // Release a run's results, except bodies the live cache still holds.
+  function releaseRun(run) {
+    if(!run?.results)return;
+    const held=liveShapes(),seen=new Set();
+    run.results.forEach(result=>{if(result?.shape && !seen.has(result.shape) && !held.has(result.shape)){seen.add(result.shape);disposeBrep(result);}});
   }
   async function rebuild(document,options,progress) {
+    generation+=1;evictLive();
     const keys=cadWorkerGeometryKeys(document,document.features || [],options),cachedResults=new Map();
+    const serialized=new WeakMap(),canonicalHits=new WeakSet(),liveHits=new Map(),restoredExtrusions=[];
     // Restore only what regeneration will run: the same rollback prefix as
     // regenerateFeatures (a missing head rebuilds, so restores, everything).
     const allFeatures=document.features || [],headIndex=options.rollbackId?allFeatures.findIndex(feature=>feature.id===options.rollbackId):-1;
     for(const feature of headIndex<0?allFeatures:allFeatures.slice(0,headIndex+1))if(isWorkerCacheBody(feature.type)){
+      const key=keys.get(feature.id),entry=liveEntry(key);
+      if(entry){
+        entry.used=generation;cachedResults.set(feature.id,entry.body);canonicalHits.add(entry.body);liveHits.set(feature.id,key);
+        if(entry.record?.resolvedExtrusion)restoredExtrusions.push([feature.id,structuredClone(entry.record.resolvedExtrusion)]);
+        progress({stage:'cache',name:feature.name || feature.type});continue;
+      }
+      if(!persistsWorkerCacheBody(feature.type))continue;
       const targets=Array.isArray(feature.references)?feature.references:feature.references?.topology;
-      const key=keys.get(feature.id),previewKey=feature.type==='shell'?finishKey(keys.get(feature.inputs?.[0]),'shell',feature.params,targets):null;
-      let payload=cache.get(key) || cache.get(previewKey);
+      const previewKey=feature.type==='shell'?finishKey(keys.get(feature.inputs?.[0]),'shell',feature.params,targets):null;
+      const sourceKey=!cache.has(key) && cache.has(previewKey)?previewKey:key;
+      let payload=cache.get(sourceKey);
       if(!payload){payload=await bodyStore.get(key);if(payload)remember(key,payload);}
       if(payload){
-        try{cachedResults.set(feature.id,await restoreBody(payload,feature.id));progress({stage:'cache',name:feature.name || 'Shell'});}
-        catch{cache.delete(key);await bodyStore.remove?.(key);}
+        try{
+          const {body,upgraded}=await restoreBody(payload,feature.id);
+          cachedResults.set(feature.id,body);serialized.set(body,payload.bytes);
+          if(sourceKey===key && !upgraded){
+            canonicalHits.add(body);
+            // Keep a hot native entry recent without serializing or writing it again.
+            if(cache.get(key)===payload){cache.delete(key);cache.set(key,payload);}
+          }
+          progress({stage:'cache',name:feature.name || 'Shell'});
+        }
+        catch{evict(sourceKey);if(sourceKey===key)await bodyStore.remove?.(key);}
       }
     }
-    let run;
+    let run;const clock=featureBuildClock(progress);
     try {
-      run=await regenerateFeatures(document,{...options,cachedResults,onProgress:progress});
-      for(const body of cachedResults.values())if(![...run.results.values()].includes(body))disposeBrep(body);
+      run=await regenerateFeatures(document,{...options,cachedResults,restoredExtrusions,onProgress:clock.onProgress});run.buildMs=clock.finish();
+      const resultBodies=new Set(run.results.values());
+      // A live body the run did not keep (its feature failed after restore)
+      // may have been disposed by the rebuild: forget it, never reuse it.
+      for(const [id,key] of liveHits)if(run.results.get(id)!==cachedResults.get(id))live.delete(key);
+      for(const [id,body] of cachedResults)if(!resultBodies.has(body) && !liveHits.has(id))disposeBrep(body);
       for(const feature of document.features || [])if(isWorkerCacheBody(feature.type)){
-        const body=run.results.get(feature.id);if(body?.shape){
-          const payload=await packBody(body),key=keys.get(feature.id);
+        const body=run.results.get(feature.id),key=keys.get(feature.id);
+        if(!key || !body?.shape || body.approximate || body.invalid)continue;
+        // A restored body keeps the record it was stored with; a new one gets
+        // its record from this run, or is not kept when it cannot be replayed.
+        const prior=live.get(key),record=prior?.body===body?prior.record:workerCacheRecord(feature,run,document);
+        if(record){live.set(key,{body,used:generation,record});}
+        else if(prior && prior.body!==body){live.delete(key);}
+        if(prior && prior.body!==body && !resultBodies.has(prior.body))disposeUnlessHeld(prior.body);
+        if(persistsWorkerCacheBody(feature.type) && !canonicalHits.has(body)){
+          const payload=await packBody(body,false,false,false,serialized.get(body));
           remember(key,payload);await bodyStore.put(key,payload);
+          serialized.set(body,payload.bytes);
         }
       }
-      return {run,keys};
-    } catch(error){if(run)releaseRegeneration(run);else cachedResults.forEach(disposeBrep);throw error;}
+      return {run,keys,serialized};
+    } catch(error){
+      if(run)releaseRun(run);
+      else for(const [id,body] of cachedResults)if(!liveHits.has(id))disposeBrep(body);
+      throw error;
+    }
   }
-  return async function execute(request,progress=()=>{}) {
-    if(request.kind==='interference')return workerInterference(request.components,rebuild,progress);
-    if(request.kind==='assembly-step')return workerAssemblyStep(request.components,rebuild,progress);
-    if(request.kind==='assembly-print')return workerAssemblyPrint(request.components,request.settings,rebuild,progress);
+  // Failure dumps (K7): the last few requests the kernel refused or partly
+  // failed, as replayable JSON for tools/replay_failure.mjs.
+  const failures=[];
+  const recordFailure=(request,outcome)=>{
+    if(request?.kind==='failure-dumps' || request?.kind==='trace')return;
+    try{
+      failures.push(JSON.parse(JSON.stringify({at:new Date().toISOString(),kernelRevision:nativeOperationRevisions,request,outcome})));
+      while(failures.length>5)failures.shift();
+    }catch{/* an unserializable request is not worth a dump */}
+  };
+  // Every request is one 'command' span; its features and kernel calls nest inside.
+  const execute=async(request,progress=()=>{},control={})=>{
+    if(request?.kind==='failure-dumps')return {dumps:failures.slice()};
+    try{
+      const result=await span('command',request?.kind || 'regenerate',()=>executeRequest(request,progress,control));
+      const failed=(result?.issues || []).filter(issue=>issue.code==='regeneration-failed');
+      if(failed.length)recordFailure(request,{issues:failed});
+      return result;
+    }catch(error){
+      if(classifyKernelError(error)!=='Cancelled')recordFailure(request,{error:toWireError(error)});
+      throw error;
+    }
+  };
+  // For tests and the profiler: how many native bodies the live cache holds.
+  execute.cacheStats=()=>({liveBodies:live.size,serializedBodies:cache.size,serializedBytes:cacheBytes,generation});
+  execute.failureDumps=()=>failures.slice();
+  return execute;
+  async function executeRequest(request,progress,control) {
+    if(request.kind==='interference')return workerInterference(request.components,rebuild,progress,{release:releaseRun});
+    if(request.kind==='assembly-step')return workerAssemblyStep(request.components,rebuild,progress,{release:releaseRun});
+    if(request.kind==='assembly-print')return workerAssemblyPrint(request.components,request.settings,rebuild,progress,{release:releaseRun});
     progress({stage:'start',name:request.kind==='finish'?request.type:'Exact model'});
     let document=request.document;
     if(request.canonical){const compiled=compileKernelFeatureTree(document);if(!compiled.ok)throw new Error(compiled.issues[0]?.message || 'Invalid feature history');document={...compiled.document,features:compiled.features};}
-    const {run,keys}=await rebuild(document,{...request.options,...(request.head?{rollbackId:request.head}:{})},progress);
+    const {run,keys,serialized}=await rebuild(document,{...request.options,...(request.head?{rollbackId:request.head}:{}),...(control.signal?{signal:control.signal}:{})},progress);
     try {
       if(request.kind==='part-step'){
         if(!run.ok || !run.finalShape?.shape)throw new Error(run.issues.find(issue=>issue.severity==='error')?.message || 'No supported solid features');
@@ -227,7 +391,8 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
         progress({stage:'finish',name:request.type});
         let finished;
         try {
-          finished=await operation(body,request.amount,options);
+          try{finished=await operation(body,request.amount,options);}
+          catch(error){throw await sizedFinishError(error,request,amount=>operation(body,amount,options),control.signal,progress);}
           extractBrepTopology(finished,{ownerFeatureId:'preview:'+request.type});
           const payload=await packBody(finished,true);
           if(request.type==='shell')remember(key,payload);
@@ -238,10 +403,14 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
       for(const [id,body] of run.results){
         if(body===run.finalShape)finalId=id;
         if(request.head && id!==request.head)continue;
-        progress({stage:'transfer',featureId:id,name:document.features?.find(feature=>feature.id===id)?.name || id});results.push([id,await packBody(body,!!body?.shape,!!request.massProperties,!!request.meshOnly || !nativeHeads.has(id))]);
+        const meshOnly=!!request.meshOnly || !nativeHeads.has(id);
+        // The wire transfer detaches its buffer. Keep retained cache bytes owned by the worker.
+        const wireBytes=meshOnly?undefined:serialized.get(body)?.slice();
+        progress({stage:'transfer',featureId:id,name:document.features?.find(feature=>feature.id===id)?.name || id});
+        results.push([id,await packBody(body,!!body?.shape,!!request.massProperties,meshOnly,wireBytes)]);
       }
       return {ok:run.ok,results,finalId,topology:run.topology,topologyBindings:run.topologyBindings,
-        resolvedExtrusions:[...run.resolvedExtrusions],boundaryUpdates:[...run.boundaryUpdates],referenceUpdates:run.referenceUpdates,issues:run.issues};
-    }finally{releaseRegeneration(run);}
-  };
+        resolvedExtrusions:[...run.resolvedExtrusions],boundaryUpdates:[...run.boundaryUpdates],referenceUpdates:run.referenceUpdates,issues:run.issues,buildMs:run.buildMs || {}};
+    }finally{releaseRun(run);}
+  }
 }

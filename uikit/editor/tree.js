@@ -148,7 +148,7 @@ export function createTreeBrowser(context) {
   }
 
   function onTreePointerMove(e) {
-    if (!treeDrag) return;
+    if (!treeDrag || treeDrag.pointerId !== e.pointerId) return;
     const point = { x: e.clientX, y: e.clientY };
     const thresh = treeDrag.pointerType === "touch" ? TOUCH_DRAG_THRESHOLD : 4;
     if (!treeDrag.active) {
@@ -165,20 +165,23 @@ export function createTreeBrowser(context) {
       list.scrollTop += 6;
     }
 
-    clearDropIndicators();
-
     const allRowBtns = [...list.querySelectorAll(".uikit-ins-tree-row")];
+    // Inside a row the browser already knows the hit. Keep the full ancestry
+    // for cycle checks; only measure all rows for gaps and out-of-list drags.
+    const hit = doc.elementFromPoint(point.x, point.y)?.closest(".uikit-ins-tree-row");
+    const hitBounds = hit && list.contains(hit) ? hit.getBoundingClientRect() : null;
+    const hitRow = hitBounds && point.y >= hitBounds.top && point.y <= hitBounds.top + hitBounds.height ? hit : null;
     const rowSpecs = allRowBtns.map((el) => {
       const id = el.dataset.nodeId;
       const pId = el.dataset.parentId || null;
       const n = (ctx.nodeFor && ctx.nodeFor(id)) || null;
-      const r = el.getBoundingClientRect();
+      const r = !hitRow ? el.getBoundingClientRect() : el === hitRow ? hitBounds : null;
       const isCont = !!(n && n.children);
       const isColl = isCont && collapsed.has(id);
       return {
         id,
         parentId: pId,
-        rect: { x: r.left, y: r.top, w: r.width, h: r.height },
+        rect: r && { x: r.left, y: r.top, w: r.width, h: r.height },
         isContainer: isCont,
         isCollapsed: isColl,
         childrenCount: (n && n.children && n.children.length) || 0,
@@ -198,6 +201,11 @@ export function createTreeBrowser(context) {
     };
 
     const target = treeDropTarget(rowSpecs, point, treeDrag.id, acceptsFn);
+    clearDropIndicators();
+    if (dwellTimer && treeDrag.dropTarget?.targetId !== target?.targetId) {
+      clearTimeout(dwellTimer);
+      dwellTimer = null;
+    }
     treeDrag.dropTarget = target;
 
     if (target && target.valid) {
@@ -240,11 +248,11 @@ export function createTreeBrowser(context) {
   }
 
   function onTreePointerUp(e) {
+    if (!treeDrag || treeDrag.pointerId !== e.pointerId) return;
     if (dwellTimer) {
       clearTimeout(dwellTimer);
       dwellTimer = null;
     }
-    if (!treeDrag) return;
     const current = treeDrag;
     treeDrag = null;
 
@@ -253,7 +261,7 @@ export function createTreeBrowser(context) {
       current.rowEl.classList.remove("is-dragging");
       clearDropIndicators();
 
-      if (current.dropTarget && current.dropTarget.valid) {
+      if (e.type !== "pointercancel" && current.dropTarget && current.dropTarget.valid) {
         const { parentId, index, zone } = current.dropTarget;
         if (typeof ctx.command === "function") {
           ctx.command("move", { id: current.id, parent: parentId, index });
@@ -268,6 +276,7 @@ export function createTreeBrowser(context) {
 
   doc.addEventListener("pointermove", onTreePointerMove);
   doc.addEventListener("pointerup", onTreePointerUp);
+  doc.addEventListener("pointercancel", onTreePointerUp);
 
   function destroy() {
     editingNodeId = null;
@@ -275,6 +284,7 @@ export function createTreeBrowser(context) {
     iconPicker = null;
     doc.removeEventListener("pointermove", onTreePointerMove);
     doc.removeEventListener("pointerup", onTreePointerUp);
+    doc.removeEventListener("pointercancel", onTreePointerUp);
     if (dwellTimer) {
       clearTimeout(dwellTimer);
       dwellTimer = null;
@@ -486,7 +496,7 @@ export function createTreeBrowser(context) {
     });
 
     rowEl.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || treeDrag) return;
       if (editingNodeId === node.id) return;
       if (e.target.closest(".uikit-ins-tree-mark") ||
           e.target.closest(".uikit-ins-tree-icon-btn") ||
@@ -495,6 +505,7 @@ export function createTreeBrowser(context) {
       }
       treeDrag = {
         id: node.id,
+        pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
         active: false,

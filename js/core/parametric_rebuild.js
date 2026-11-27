@@ -1,3 +1,4 @@
+import { authoringBuildTimes } from "./tree_issue_marks.js";
 import { materializeCabinetDefinition } from "./cabinet_definition.js";
 import { stableStringify } from "./dependency_graph.js";
 import { bodiesFromResults, rebuildDefinition, resolveParameters } from "./rebuild.js";
@@ -76,6 +77,9 @@ export function rebuildParametricDocument(source, overrides = {}, options = {}) 
    error issues on their authoring feature (a lowered `id:tool` step reports on
    `id`), so the tree row, the status bar and `lastRebuild` all say so. */
 export function withKernelFailures(run, kernelRun) {
+  // The worker times every kernel step; the tree shows them by authoring feature.
+  const buildMs = authoringBuildTimes(kernelRun?.buildMs);
+  if (run && buildMs) run = { ...run, buildMs };
   const failures = (kernelRun?.issues || []).filter((issue) => issue.code === "regeneration-failed" && issue.feature)
     .map((issue) => ({ featureId: String(issue.feature).split(":")[0], severity: "error", code: "regeneration-failed", message: issue.message, source: "kernel" }))
     .filter((issue, index, list) => list.findIndex((other) => other.featureId === issue.featureId) === index);
@@ -122,6 +126,8 @@ export function publishRebuildStatus(document, run) {
       ? (sketch.constraints || []).some((constraint) => !constraint.suppressed ? true : false) ? "partially-defined" : "under-defined"
       : "fully-defined";
   });
-  document.lastRebuild = { ok: run.ok, signature: run.signature, issues: cloneDomain(run.issues), rebuiltAt: Date.now() };
+  // Build times change on every rebuild, so they live here: lastRebuild is left
+  // out of every signature and stamp (stableStringify) and of worker documents.
+  document.lastRebuild = { ok: run.ok, signature: run.signature, issues: cloneDomain(run.issues), rebuiltAt: Date.now(), ...(run.buildMs ? { buildMs: { ...run.buildMs } } : {}) };
   return document;
 }

@@ -6,7 +6,7 @@ import {
 } from "./geometry.js";
 import "./wall_types.js";
 import { offsetGhost, touchDrawing } from "./wall_draw.js";
-import { pointAtWall, makeArcFromThreePoints } from "./wall_curves.js";
+import { pointAtWall, makeArcFromThreePoints, arcPaintSteps } from "./wall_curves.js";
 import { planFrameBounds } from "./plan2d/reference_floor.js";
 import { FURN, itemVSpan, vspec } from "./furniture.js";
 import "./smarthome.js";
@@ -1094,7 +1094,7 @@ function renderHUD() {
       : null;
     pc.save(); pc.strokeStyle = "#3f6b78"; pc.lineWidth = 2; pc.setLineDash([6, 5]); pc.beginPath();
     if (draftArc) {
-      var arcSteps = Math.max(12, Math.ceil(draftArc.L / 20));
+      var arcSteps = arcPaintSteps(draftArc.L);
       for (var ai2 = 0; ai2 <= arcSteps; ai2++) {
         var arcPoint = pointAtWall(draftArc, draftArc.L * ai2 / arcSteps);
         if (ai2) pc.lineTo(sx(arcPoint.x), sz(arcPoint.z)); else pc.moveTo(sx(arcPoint.x), sz(arcPoint.z));

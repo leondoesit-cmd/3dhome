@@ -236,6 +236,19 @@ export function pathFrames(points) {
   return frames;
 }
 
+// Interpolate the origin by arc length and restore an orthonormal section basis.
+export function sweepFrameAt(frames, t) {
+  const index = frames.findIndex(frame => frame.t >= t);
+  if (index <= 0) return index === 0 ? frames[0] : frames.at(-1);
+  const b = frames[index], a = frames[index - 1];
+  if (b.t === t) return b;
+  const f = (t - a.t) / (b.t - a.t);
+  const mix = (p, q) => ({ x:p.x+(q.x-p.x)*f, y:p.y+(q.y-p.y)*f, z:p.z+(q.z-p.z)*f });
+  const tangent = norm(mix(a.tangent, b.tangent));
+  const binormal = norm(cross(tangent, mix(a.normal, b.normal)));
+  return { origin: mix(a.origin, b.origin), tangent, binormal, normal: cross(binormal, tangent) };
+}
+
 // True for the typed form. A bare point array is the legacy shape and must keep
 // building a polygon wire exactly as it did before.
 export function isSegmentProfile(value) {

@@ -25,7 +25,6 @@
    dependency.
    ========================================================================== */
 import { THREE, TSL } from "./three_lazy.js";
-import { S } from "./state.js";
 import { materialFromRef, materialForLegacy, materialById, materialUrl, isOrganic } from "./material_library.js";
 import { materialTier, materialLibraryEnabled } from "./material_tier.js";
 import { PRESET_TEXTURES, getTexturePresetDataUrl } from "./textures.js";
@@ -40,15 +39,22 @@ export { materialById };
 var texCache = new Map(); // url → THREE.Texture (shared, never disposed)
 var failedIds = new Set();
 var inFlight = new Map(); // URL -> pending decode
-var pictureLoads;
+var pictureLoads, pictureFailures;
 
 // Capture dependencies during the synchronous build, including bitmaps
 // another renderer requested first. The wait belongs to just this model.
-export function pictureMaterialLoads(build) {
-  const previous = pictureLoads, loads = new Set();
+export function pictureMaterialLoads(build, failures = new Set()) {
+  const previous = pictureLoads, previousFailures = pictureFailures, loads = new Set();
   pictureLoads = loads;
-  try { build(); } finally { pictureLoads = previous; }
+  pictureFailures = failures;
+  try { build(); } finally { pictureLoads = previous; pictureFailures = previousFailures; }
   return loads.size ? Promise.all(loads) : null;
+}
+export function trackPictureMaterialLoad(load) {
+  if (load && pictureLoads) pictureLoads.add(load);
+}
+export function trackPictureMaterialFailure(failure) {
+  pictureFailures?.add(failure);
 }
 var quiet = 0;
 /* How many times a build asked for a bitmap that had not arrived yet (and
@@ -63,8 +69,6 @@ export function noteTextureMiss() {
 }
 
 function onLoaded() {
-  S.dirty3D = true;
-  S.repaint3D = true;
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customTextureLoaded"));
 }
 
@@ -98,14 +102,14 @@ export function pbrLoadsPending() { return inFlight.size > 0; }
 function loadTexture(url, srgb, id, tier) {
   var tx = texCache.get(url);
   if (tx) {
-    if (pictureLoads && inFlight.has(url)) pictureLoads.add(inFlight.get(url));
+    trackPictureMaterialLoad(inFlight.get(url));
     if (!quiet && !tx.image) tx.userData.announce = true;
     return tx;
   }
   var settle;
   var wait = new Promise(function (resolve) { settle = function () { inFlight.delete(url); resolve(); }; });
   inFlight.set(url, wait);
-  if (pictureLoads) pictureLoads.add(wait);
+  trackPictureMaterialLoad(wait);
   var done = function (t) {
     settle();
     // A material cannot use any of the three bitmaps until the last one
@@ -410,11 +414,17 @@ export function pbrSurfaceMaterial(entry, o) {
   var mat = physical ? new THREE.MeshPhysicalNodeMaterial() : new THREE.MeshStandardNodeMaterial();
   var tint = T.uniform(new THREE.Color(o.tint != null ? o.tint : 0xffffff));
   mat.colorNode = color.rgb.mul(tint);
+  mat.colorNode.plannerFragmentPreserving = true;
   // The node shader owns these inputs; .map and .color would describe a
   // plain white material to the room's CPU-side diffuse interreflection.
   mat.plannerFragmentMaps = [t.map, t.normalMap, t.ormMap];
   mat.bounceMap = t.map;
   mat.bounceTint = tint.value;
+  photoSurfaces.set(mat.colorNode, {
+    map: t.map, tint: tint.value, repeat: [rep[0], rep[1]],
+    rough: entry.rough ? (entry.rough[0] + entry.rough[1]) / 2 : mat.roughness,
+    metal: entry.metal > 0 ? entry.metal : 0,
+  });
   mat.bounceMetalMap = entry.metal > 0 ? t.ormMap : null;
   mat.normalNode = T.normalMap(normal.rgb);
   mat.roughnessNode = orm.g;
@@ -428,4 +438,10 @@ export function pbrSurfaceMaterial(entry, o) {
   if (o.envMapIntensity != null) mat.envMapIntensity = o.envMapIntensity;
   mat.userData.pbrMaterial = entry.id;
   return mat;
+}
+
+// Node material clones retain their shader nodes, including the tint uniform.
+const photoSurfaces = new WeakMap();
+export function photoSurface(material) {
+  return photoSurfaces.get(material.colorNode);
 }

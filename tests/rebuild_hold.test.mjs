@@ -3,7 +3,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { stripComments } from "./source.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
-import { holdRebuild, plannerCanvasHidden, HIDDEN_QUIET_MS, VISIBLE_EDIT_IDLE_MS, VISIBLE_PLAN_DRAG_REBUILD_MS } from "../js/view3d/rebuild_hold.js";
+import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
+import { createContext, runInContext } from "node:vm";
+import { parse } from "../vendor/acorn/acorn.mjs";
+import { readFileSync } from "node:fs";
+import { S, cancelDraftGestures } from "../js/state.js";
+import { createHistory } from "../js/edit_history.js";
+import { cancelPlannerGesture, registerPlannerController } from "../js/planner_input.js";
+import { holdRebuild, plannerCanvasHidden, queueTextureRefresh, takeTextureRefresh, HIDDEN_QUIET_MS, VISIBLE_EDIT_IDLE_MS, VISIBLE_PLAN_DRAG_REBUILD_MS } from "../js/view3d/rebuild_hold.js";
 import { stylesSource } from "./helpers/styles_source.mjs";
 
 const base = { pending: true, hidden: false, pressed: false, sinceInput: 1e6, onPlan: false, sinceRebuild: 1e6, gestureRebuildMs: 0 };
@@ -12,6 +19,141 @@ const hold = (o) => holdRebuild(Object.assign({}, base, o));
 test("nothing pending: never held", () => {
   assert.equal(hold({ pending: false, hidden: true, pressed: true, sinceInput: 0 }), false);
 });
+
+test("material bitmap completions coalesce through an item gesture", () => {
+  let invalidations = 0;
+  const invalidate = () => { invalidations++; };
+  assert.equal(takeTextureRefresh(false), false);
+  queueTextureRefresh(invalidate);
+  assert.equal(takeTextureRefresh(true), false);
+  queueTextureRefresh(invalidate);
+  assert.equal(takeTextureRefresh(true), false);
+  assert.equal(invalidations, 0);
+  assert.equal(takeTextureRefresh(false), true);
+  assert.equal(invalidations, 1);
+  assert.equal(takeTextureRefresh(false), false);
+});
+
+test("bitmap events rebuild in the real render loop once per released or cancelled item gesture", async t => {
+  const window = new EventTarget(), document = new EventTarget();
+  globalThis.window = window;
+  globalThis.document = document;
+  const original = { action: S.action, sel: S.sel, dirty3D: S.dirty3D };
+  const documentFields = ["items", "nodes", "walls", "openings", "markers", "slabOpenings", "annotations", "roomMeta"];
+  for (const key of documentFields) original[key] = S[key];
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+    registerPlannerController(null);
+    Object.assign(S, original);
+  });
+  const { itemTransformHeld } = await import("../js/picture_idle.js?rebuild-test");
+  let rebuilds = 0, frame, onPlan = false;
+  const missed = { missedTexture: true, sig: "untextured" };
+  const noop = () => {};
+  const context = createContext({
+    S, window, document, performance, itemTransformHeld, queueTextureRefresh, takeTextureRefresh, holdRebuild,
+    plannerCanvasHidden: () => false, pbrLoadsPending: () => false,
+    itemCache: new Map([[1, missed]]), structureTexturePending: () => false,
+    view3dLocals: { el: new EventTarget() },
+    upd: noop, applyEnv: noop, createSceneRegistry: () => ({ members: new Set() }),
+    dyn: null, scene: null, renderer: { initialized: false }, camera: null,
+    buildViewGizmo: noop, pendingNavigationView: null,
+    requestAnimationFrame(callback) { frame = callback; }, safeDeltaMilliseconds: n => n,
+    prewarmRun: null, currentPicturesPending: () => false, initialPrewarmPending: false,
+    gestureRebuildMs: 0, lastRebuildT: 0, firstCompiled: true,
+    schedulePrewarm: noop, rebuild3D() { rebuilds++; },
+    viewTween: null, tgtTween: null, walk: false, windowLights: null, extTick: null, seeFading: new Set(),
+    navTick: noop, syncPhysicsToThree: noop, syncDoorDaylight: noop, fitBounceLights: noop,
+    isPhysicsBusy: () => false,
+  });
+  window.closest = () => onPlan;
+  const source = moduleSource("js/view3d.js");
+  const listener = parse(source, { ecmaVersion: "latest", sourceType: "module" }).body
+    .find(node => node.expression?.arguments?.[0]?.value === "customTextureLoaded");
+  runInContext(source.slice(listener.start, listener.end), context);
+  S.dirty3D = false;
+  runInContext(withSetters(sourceFunctionText(source, "wireRenderLoopAndGestures")) + "\nwireRenderLoopAndGestures();", context);
+  const pointer = type => window.dispatchEvent(Object.assign(new Event(type), { pointerId: 1 }));
+  const cancel = plannerCancellation(context, document, noop);
+  missed.missedTexture = false;
+  window.dispatchEvent(new Event("customTextureLoaded"));
+  frame();
+  assert.equal(rebuilds, 0, "an offscreen bitmap completion cannot rebuild a complete scene");
+  missed.missedTexture = true;
+  for (const [action, end, view] of [
+    ["item", "pointerup", "3D"], ["item", "pointercancel", "plan"],
+    ["itemRotate", "pointerup", "plan"], ["itemElev", "pointercancel", "3D"],
+    ["itemRotate", "escape", "3D"], ["item", "undo", "plan"], ["itemElev", "mode", "3D"],
+  ]) {
+    onPlan = view === "plan";
+    S.sel = { kind: "item" };
+    S.action = action;
+    pointer("pointerdown");
+    const before = rebuilds;
+    missed.sig = "untextured";
+    window.dispatchEvent(new Event("customTextureLoaded"));
+    window.dispatchEvent(new Event("customTextureLoaded"));
+    frame();
+    assert.equal(rebuilds, before, action + " held in " + view);
+    assert.equal(missed.sig, "untextured");
+    if (end.startsWith("pointer")) pointer(end);
+    else {
+      assert.equal(itemTransformHeld(), true, "the pointer is still down before " + end);
+      cancel[end]();
+      assert.equal(S.action, null, "the production entry point ended the gesture");
+    }
+    frame(performance.now() + 1000);
+    frame(performance.now() + 1016);
+    assert.equal(rebuilds, before + 1, action + " ended by " + end);
+    assert.equal(missed.sig, null);
+    pointer("pointerup");
+  }
+});
+
+function plannerCancellation(context, document, noop) {
+  const source = name => readFileSync(new URL("../js/" + name + ".js", import.meta.url), "utf8");
+  const fn = (file, name) => sourceFunctionText(file, name).replace(/^export /, "");
+  const node = () => Object.assign(new EventTarget(), { append: noop, setAttribute: noop, classList: { remove: noop } });
+  document.getElementById = node;
+  document.createElement = node;
+  document.documentElement = { dataset: {} };
+  Object.assign(context, {
+    cancelPlannerGesture, cancelDraftGestures, CustomEvent, createHistory,
+    interactionLocals: { pointers: {}, cancelLongPress: noop, stopAutoPan: noop },
+    plan: node(), throttledPlanMove: { cancel: noop },
+    dragId: null, dragGrab: null, activeTransaction: null,
+    texUnpack: (key, value) => value, blueprintUnpack: noop, afterRestore: [], FURN: {},
+    ensureMEP: () => ({}), withoutRoomPrompts: call => call(),
+    ...Object.fromEntries([
+      "cancelTouchPrecisionTrial", "releaseTouchPrecisionTrial", "dropDragProxy", "endSnapSession",
+      "disarmHistoryGesture", "render2D", "fillProps", "refreshTree", "refreshMEPPanel",
+      "syncBlueprintTraceControls", "importParametricProject", "rebuildProject", "loadSmart",
+      "cancelVertex", "wallsButton", "initBuild3DUI", "onLangChange", "labels", "onAfterRender",
+      "setPlannerRenderHook", "paintPlanner3D", "setLegacyTouchEdit", "set3DChrome", "movePlanToolsTo",
+      "setPlannerInputView", "requestRender",
+    ].map(name => [name, noop])),
+    navButton: node,
+  });
+  const viewport = source("planner_3d"), pointer = source("interaction/pointer_up"), history = source("history");
+  const code = [
+    "var pane, canvas, hud, modeButton, lookButton, personButton, roofButton;",
+    fn(viewport, "initPlanner3D"), fn(viewport, "syncPlannerViewport"),
+    fn(pointer, "endAction"), fn(pointer, "cancelAction"),
+    fn(history, "apply"), fn(history, "requireNoCommandTransaction"), fn(history, "undo"),
+    'var snapshot = JSON.stringify({ idc: 1 });',
+    'var H = createHistory({get: () => snapshot, set: apply});',
+    'H.push("move"); snapshot = JSON.stringify({ idc: 2 });',
+    "initPlanner3D();",
+  ].join("\n");
+  runInContext(code, context);
+  registerPlannerController({ cancel: context.cancelAction });
+  return {
+    escape: () => context.window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" })),
+    undo: () => assert.equal(context.undo(), true),
+    mode: () => context.syncPlannerViewport("plan"),
+  };
+}
 
 test("a hidden pane waits for a real pause, not 300 ms", () => {
   assert.equal(hold({ hidden: true, sinceInput: 400 }), true, "the user is still at work");

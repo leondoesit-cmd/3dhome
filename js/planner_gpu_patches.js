@@ -3,9 +3,20 @@ const plannerRenderers = new WeakSet();
 const shadowPrototypes = new WeakSet();
 const textureUtilities = new WeakSet();
 
+function canReuseShadowDepth(renderer, material) {
+  return !!material && !renderer.shadowMap.transmitted && !material.transparent && !(material.transmission > 0) &&
+    !material.transmissionNode && !material.backdropNode && !material.castShadowNode &&
+    !material.alphaTest && !material.alphaTestNode && !material.alphaMap && !material.alphaHash &&
+    !material.alphaToCoverage && !material.maskNode && !material.maskShadowNode &&
+    !material.depthNode && !material.positionNode && !material.castShadowPositionNode &&
+    (!material.colorNode || material.colorNode.plannerFragmentPreserving === true);
+}
+
 export function installPlannerGpuPatches(three, renderer) {
-  if (three.REVISION !== "185" || !renderer) return;
+  if (three.REVISION !== "185" || !renderer || plannerRenderers.has(renderer)) return;
   plannerRenderers.add(renderer);
+  normalizeShadowDrawKey(renderer);
+  reuseOpaqueShadowDepth(renderer);
   const proto = three.PointShadowNode?.prototype;
   if (typeof proto?.renderShadow === "function" && !shadowPrototypes.has(proto)) {
     installPointShadows(three, proto);
@@ -17,6 +28,40 @@ export function installPlannerGpuPatches(three, renderer) {
     installAtlasUpdates(three, utils);
     textureUtilities.add(utils);
   }
+}
+
+export function normalizeShadowDrawKey(renderer) {
+  const draw = renderer._renderObjectDirect;
+  if (typeof draw !== "function") return;
+  renderer._renderObjectDirect = function (object, material) {
+    if (!material.isShadowPassMaterial || material.lights ||
+        !canReuseShadowDepth(this, this._currentSourceMaterial)) return draw.apply(this, arguments);
+    // The shared depth-only pass never reads receiveShadow. Its draw-list
+    // inclusion has already happened. An opaque source can also leave
+    // transparent as null or undefined when it has no backdrop node.
+    const receives = object.receiveShadow;
+    const transparent = material.transparent;
+    object.receiveShadow = false;
+    material.transparent = !!transparent;
+    try {
+      return draw.apply(this, arguments);
+    } finally {
+      object.receiveShadow = receives;
+      material.transparent = transparent;
+    }
+  };
+}
+
+export function reuseOpaqueShadowDepth(renderer) {
+  const getNodes = renderer._getShadowNodes;
+  if (typeof getNodes !== "function") return;
+  const depthOnly = { colorNode: null, depthNode: null, positionNode: null };
+  renderer._getShadowNodes = function (material) {
+    // A map's alpha is unused here. Colour graphs can discard fragments,
+    // so only omit a graph whose producer has marked it as safe.
+    if (canReuseShadowDepth(this, material)) return depthOnly;
+    return getNodes.call(this, material);
+  };
 }
 
 function installPointShadows(T, proto) {

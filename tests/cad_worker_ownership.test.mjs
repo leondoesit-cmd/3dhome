@@ -46,16 +46,20 @@ test('idle restart retains one page compilation, inflation and fetch without a s
   f.client.cancel();
 });
 
-test('cancelling startup rejects all queued jobs and its replacement reuses the pending compilation',async()=>{
+test('a scoped abort during startup rejects only its scope; a full reset reuses the pending compilation',async()=>{
   let finish,loads=0;
   const compiling=new Promise(resolve=>{finish=resolve;});
   const f=fixture({loadModule:()=>{loads++;return compiling;},idleMs:17});
   const controller=new AbortController();
   const a=f.client.request({kind:'finish'},{scope:'finish',signal:controller.signal});
   const b=f.client.request({kind:'regenerate'});
-  const rejected=[assert.rejects(a,{name:'AbortError'}),assert.rejects(b,{name:'AbortError'})];
   await tick();f.client.cancel('unrelated');assert.notEqual(f.workers[0].terminated,true);
-  controller.abort();await Promise.all(rejected);
+  controller.abort();await assert.rejects(a,{name:'AbortError'});
+  assert.notEqual(f.workers[0].terminated,true,'a scoped abort keeps the starting worker');
+  assert.deepEqual(f.client.activity().map(job=>job.scope),['rebuild'],'the rebuild is still waiting');
+  assert.equal(f.workers[0].messages.length,0,'nothing was sent before compilation, so no cancel message either');
+  const reset=assert.rejects(b,{name:'AbortError'});
+  f.client.cancel();await reset;
   assert.equal(f.workers[0].terminated,true);assert.deepEqual(f.client.activity(),[]);
   const next=f.client.request({kind:'regenerate'});
   const module=await prepareCadKernelModule();finish(module);await tick();
@@ -67,17 +71,22 @@ test('cancelling startup rejects all queued jobs and its replacement reuses the 
   f.client.cancel();
 });
 
-test('busy cancellation keeps the module and rejects running and queued work exactly as before',async()=>{
+test('busy scoped cancellation rejects only its scope and keeps the worker that holds the module',async()=>{
   const f=fixture({loadModule:prepareCadKernelModule});
   const first=f.client.request({kind:'finish'},{scope:'finish'});
   const queued=f.client.request({kind:'regenerate'});
-  const checks=[assert.rejects(first,{name:'AbortError'}),assert.rejects(queued,{name:'AbortError'})];
+  const check=assert.rejects(first,{name:'AbortError'});
   await tick();const module=f.workers[0].messages[0].kernelModule;
   assert.ok(module instanceof WebAssembly.Module);
-  f.client.cancel('finish');await Promise.all(checks);
+  f.client.cancel('finish');await check;
+  assert.equal(f.workers.length,1,'no new worker, so no new runtime start');
+  f.workers[0].emit({id:2,result:'queued rebuild'});assert.equal(await queued,'queued rebuild');
   const fresh=f.client.request({kind:'regenerate'});await tick();
-  assert.equal(f.workers[1].messages[0].kernelModule,module);
-  f.workers[1].emit({id:3,result:'fresh'});assert.equal(await fresh,'fresh');f.client.cancel();
+  f.workers[0].emit({id:3,result:'fresh'});assert.equal(await fresh,'fresh');
+  f.client.cancel();
+  const after=f.client.request({kind:'regenerate'});await tick();
+  assert.equal(f.workers[1].messages[0].kernelModule,module,'a document-wide reset still reuses the compiled module');
+  f.workers[1].emit({id:4,result:'after reset'});assert.equal(await after,'after reset');f.client.cancel();
 });
 
 test('unavailable modules and structured-clone failures fall back to the original request protocol',async()=>{

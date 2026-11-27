@@ -56,7 +56,7 @@ function wallGrid(walls, bounds, cell) {
       for (let x = x0; x <= x1; x++) grid[y * w + x] = 1;
     }
   }
-  return { grid, w, h, gx, gy };
+  return { grid, w, h, gx, gy, stamp: 1 };
 }
 
 // Flood the free region around a point: { cells, minU, maxU, minV, maxV } in
@@ -64,10 +64,16 @@ function wallGrid(walls, bounds, cell) {
 // region leaks to the border (not an enclosed room).
 function flood(g, p, axis, maxCells) {
   const sx = Math.floor(g.gx(p.x)), sy = Math.floor(g.gy(p.y));
-  if (sx < 0 || sy < 0 || sx >= g.w || sy >= g.h || g.grid[sy * g.w + sx]) return null;
-  const seen = new Uint8Array(g.w * g.h);
+  if (sx < 0 || sy < 0 || sx >= g.w || sy >= g.h || g.grid[sy * g.w + sx] === 1) return null;
+  // Wall cells stay at 1. Reuse free cells for visit stamps, including when
+  // an exterior flood returns early with a partially visited region.
+  if (g.stamp === 255) {
+    for (let i = 0; i < g.grid.length; i++) if (g.grid[i] !== 1) g.grid[i] = 0;
+    g.stamp = 1;
+  }
+  const stamp = ++g.stamp;
   const stack = [sy * g.w + sx];
-  seen[stack[0]] = 1;
+  g.grid[stack[0]] = stamp;
   const cu = Math.cos(axis), su = Math.sin(axis);
   let cells = 0, minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
   while (stack.length) {
@@ -81,8 +87,8 @@ function flood(g, p, axis, maxCells) {
     if (v < minV) minV = v;
     if (v > maxV) maxV = v;
     for (const j of [i - 1, i + 1, i - g.w, i + g.w]) {
-      if (!seen[j] && !g.grid[j]) {
-        seen[j] = 1;
+      if (g.grid[j] !== 1 && g.grid[j] !== stamp) {
+        g.grid[j] = stamp;
         stack.push(j);
       }
     }

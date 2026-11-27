@@ -91,7 +91,7 @@ export function resolvedSubshapeIds(resolutions, kind) {
 
 export async function regenerateFeatures(def, options = {}) {
   const features = ensureFeatureTree(def);
-  const results = new Map(), issues = [], topology = createTopologyRegistry(), topologyBindings = [], resolvedExtrusions = new Map(), boundaryUpdates = new Map();
+  const results = new Map(), issues = [], topology = createTopologyRegistry(), topologyBindings = [], resolvedExtrusions = new Map(options.restoredExtrusions || []), boundaryUpdates = new Map();
   const topologyHints=cachedExactTopology(def);
   const parameterRun = resolveParameters(def, options.parameterOverrides || {});
   issues.push(...parameterRun.issues);
@@ -248,7 +248,7 @@ export async function regenerateFeatures(def, options = {}) {
         let params=effectiveParams.centres ? effectiveParams : alignExtrusionToSupport(effectiveParams,topologyRun.resolutions);
         // A circular sketch supplies its centre, not the cutter's polygon.
         if(params.sketchId && (!params.layout || params.layout==="sketch")){
-          const sketch=(def.sketches||[]).find(s=>s.id===params.sketchId)||def.sketch;
+          const sketch=executionDef.sketches.find(s=>s.id===params.sketchId)||executionDef.sketch;
           const centres=holeLayoutPoints(params,sketch);
           if(!centres.length)throw new Error("Hole placement sketch requires a centre");
           params={...params,centres};

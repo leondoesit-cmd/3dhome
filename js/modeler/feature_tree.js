@@ -18,6 +18,8 @@ import { renderDependencyPresentation } from "../modeler_dependency_ui.js";
 import { cadIcon } from "../modeler_icons.js";
 import { cloneData, partNeedsExactMesh } from "../modeler_part_geometry.js";
 import { t, tf } from "../modeler_strings.js";
+import { issueClipboardText } from "../core/tree_issue_marks.js";
+import { treeIssueText } from "../tree_issue_strings.js";
 import { renderTreeModel } from "../modeler_tree.js";
 import { parametricRollbackBar, refreshParts, rollbackBar, runDiagnosticAction } from "../modeler/component_mates.js";
 import { currentHistoryNode, pushUndo, scheduleModelerDraft } from "../modeler/document_history.js";
@@ -605,6 +607,11 @@ function showTreeMenu(node, model, event, api) {
   closeTreeMenu();
   var items = [];
   if (node.can.edit) items.push({ label: t("ctxEditFeature"), icon: "ph-pencil-simple", run: function () { editTreeNode(node, model); } });
+  if (node.issueCount) items.push({ label: treeIssueText("treeCopyIssue"), icon: "ph-copy-simple", run: function () {
+    var text = issueClipboardText(node);
+    try { navigator.clipboard.writeText(text).then(function () { flash(treeIssueText("treeIssueCopied")); }, function () { flash(text); }); }
+    catch (_) { flash(text); }
+  } });
   if (node.kind === "feature") items.push({ label: "Change transparency", icon: "ph-eye", run: function () {
     var prior = (E.def.appearances || []).find(function (item) { return item.kind === "feature" && item.persistentId === node.targetId; });
     pushUndo("Change transparency");

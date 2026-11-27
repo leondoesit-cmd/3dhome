@@ -698,7 +698,7 @@ function presetMatches(id) {
   });
 }
 
-function applyPreset(id) {
+function applyPreset(id, phaseView) {
   var p = PRESETS[id];
   if (!p) return;
   S.layerSolo = null;
@@ -708,11 +708,13 @@ function applyPreset(id) {
   S.workSet = p.work;
   applyAutoLock();
   setWallMode(p.walls);
+  if (PHASE_VIEWS.includes(phaseView)) S.phaseView = phaseView;
   commit();
   flash(t("lay_preset_on", { name: t("lay_preset_" + id) }));
   // the planner ribbon may bring the preset's own tab forward (js/pro_ribbon.js)
   window.dispatchEvent(new CustomEvent("layers:preset", { detail: { id: id } }));
 }
+export { applyPreset as applyLayerPreset };
 
 function syncPresets() {
   if (!presetBar) return;

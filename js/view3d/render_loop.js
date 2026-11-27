@@ -2,10 +2,11 @@
    its pointer gestures, lifted out of build3D, split out of js/view3d.js. It
    shares the editor's state through live imports from ../view3d.js. */
 import { syncDoorDaylight } from "./backdrop.js";
-import { holdRebuild, plannerCanvasHidden } from "./rebuild_hold.js";
+import { holdRebuild, plannerCanvasHidden, takeTextureRefresh } from "./rebuild_hold.js";
 import { pbrLoadsPending } from "../pbr_material.js";
 import { currentPicturesPending } from "../plan_sprites.js";
 import { initialPrewarmPending } from "../plan_sprite_prewarm.js";
+import { itemTransformHeld, notePlannerPictureFrame, pictureIdleStep } from "../picture_idle.js";
 import { createSceneRegistry } from "../core/scene_registry.js";
 import { HumanFactory } from "../human.js";
 import { isPhysicsBusy, syncPhysicsToThree } from "../physics_facade.js";
@@ -13,13 +14,13 @@ import { safeDeltaMilliseconds } from "../physics_runtime.js";
 import { S, clamp } from "../state.js";
 import { applyEnv, buildViewGizmo, updateViewGizmo } from "../view3d/gizmo_env.js";
 import { applyItemOps, rebuild3D, rebuildMEP3D } from "../view3d/items_layers.js";
-import { finishPrewarm, fitBounceLights, prewarmHolds, schedulePrewarm, startPrewarm } from "../view3d/lighting.js";
+import { finishPrewarm, fitBounceLights, prewarmHolds, schedulePrewarm, startPrewarm, syncOutlineForFrame, trackPrewarmState } from "../view3d/lighting.js";
 import { editMove, editUp, focusAt, navTick } from "../view3d/navigation_edit.js";
 import { cP, panPixels, stepSeeFades, upd, zoomBy } from "../view3d/see_through.js";
 import { moveWalk, walkLook } from "../view3d/walk_mode.js";
 import {
   SETTLE_FRAMES, camera, compileGate, dec_settle, disposeRetired, dyn,
-  extTick, firstCompiled, gestureRebuildMs, lastRebuildT, markShadowRegion,
+  extTick, firstCompiled, gameRendererLock, gestureRebuildMs, lastRebuildT, markShadowRegion,
   needsRender, pendingNavigationView, phi, pitch, prepUntilDrawn, prewarmDue,
   prewarmRun, rebuildShadowT, regionShadowT, renderErrLogged, renderScene,
   renderer, restoreNavigationView, retired, scene, seeFading, set_compileGate,
@@ -30,9 +31,21 @@ import {
   set_shadowsDirty, set_shadowsFromRebuild, set_tgtTween, set_theta,
   set_tpDist, set_usePost, set_viewTween, set_yaw, settle, shadowDirtyBox,
   shadowThrottleT, shadowsDirty, shadowsFromRebuild, syncCameraVelocity,
-  syncSelectionOutline, syncShadowUpdates, tgt, tgtTween, theta, tpDist,
+  syncShadowUpdates, tgt, tgtTween, theta, tpDist,
   view3dLocals, viewTween, walk, walkView, windowLights, yaw,
 } from "../view3d.js";
+
+// A frame can still be compiling in the driver when render() returns.
+// Bound the number of frames waiting behind it, including the startup
+// settle frames. Keep taking input and retain any requested repaint.
+let plannerFramesInFlight = 0;
+function trackPlannerFrame(renderer) {
+  const queue = renderer.backend.isWebGPUBackend && renderer.backend.device?.queue;
+  if (!queue || gameRendererLock || extTick) return;
+  plannerFramesInFlight++;
+  const retire = () => { plannerFramesInFlight--; };
+  queue.onSubmittedWorkDone().then(retire, retire);
+}
 
 // lifted out of build3D()
 function wireRenderLoopAndGestures() {
@@ -278,12 +291,12 @@ function wireRenderLoopAndGestures() {
       S.repaint3D = false;
       set_needsRender(true);
     }
-    // per-item path first: it may escalate to S.dirty3D, and a full rebuild
-    // already covers everything it would have done
-    // a rebuild or an edit replaces what a shader in flight is built from
+    // A late texture can change shader variants. Keep the active item drag on
+    // the current materials and merge the upgrade into the next rebuild.
+    if (takeTextureRefresh(itemTransformHeld())) S.dirty3D = true;
     if (prewarmRun && (S.dirty3D || S.items3D.size || S.mep3D)) {
       prewarmRun.stop = true;
-      if (!finishPrewarm()) return;
+      finishPrewarm();
     }
     // A held rebuild that lands still ends in rebuild3D's "scene3d:rebuilt",
     // which views mirroring this scene (the inspector preview) refresh from.
@@ -401,16 +414,17 @@ function wireRenderLoopAndGestures() {
       set_settle(0);
       live = false;
     }
+    trackPrewarmState();
     if (prewarmRun) {
       if (live) prewarmRun.stop = true;
-      if (prewarmHolds()) return;
+      prewarmHolds();
     } else if (prewarmDue && time >= prewarmDue) {
-      if (needsRender || live || settle > 0) set_prewarmDue(time + 1000);
+      if (needsRender || live || settle > 0 || pictureIdleStep(false, time).waitMs) set_prewarmDue(time + 1000);
       else startPrewarm();
     }
     if (needsRender || live || settle > 0) {
-      // Live animation keeps TRAA's history fed on its own; `settle` only has to
-      // cover the frames after motion stops.
+      if (plannerFramesInFlight >= 2 && !gameRendererLock && !extTick) return;
+      // Live animation feeds TRAA, and settle covers the frames after motion stops.
       if (needsRender || live) set_settle(SETTLE_FRAMES);
       else dec_settle();
       set_needsRender(false);
@@ -459,8 +473,8 @@ function wireRenderLoopAndGestures() {
         shadowBox = null;
       } else if (shadowBox) set_regionShadowT(time);
       syncCameraVelocity();
-      syncShadowUpdates(shadowPass, shadowBox, shadowHold, editPointers.size > 0 && S.action === "item");
-      syncSelectionOutline();
+      syncShadowUpdates(shadowPass, shadowBox, shadowHold, itemTransformHeld());
+      syncOutlineForFrame();
       try {
         renderScene();
         if (prepUntilDrawn) {
@@ -478,8 +492,11 @@ function wireRenderLoopAndGestures() {
           if (window.console && console.error) console.error("renderScene failed, falling back to direct render:", e);
         }
         set_usePost(false);
+        syncOutlineForFrame();
         try { renderer.render(scene, camera); } catch (e2) {}
       }
+      trackPlannerFrame(renderer);
+      notePlannerPictureFrame();
       drewOnce = true;
       updateViewGizmo(); // keep the orientation triad in sync with the camera
     }

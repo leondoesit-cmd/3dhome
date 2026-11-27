@@ -272,13 +272,47 @@ export function admittedSunFlux(aperture, toSun, intensity) {
   return w * h * (aperture.transmission ?? CLEAR_GLASS) * facing * intensity * visible;
 }
 
+// All exterior windows on a storey sample the same caster transforms.
+export function windowCasterIndex(THREE, roots) {
+  const records = [], lastSun = new THREE.Vector3();
+  let revision, sunRevision;
+  return {
+    records() {
+      if (revision === occlusionRevision) return records;
+      revision = occlusionRevision;
+      records.length = 0;
+      for (const root of roots) {
+        if (!root) continue;
+        root.updateWorldMatrix(true, true);
+        root.traverse(mesh => {
+          if (!mesh.isMesh || !mesh.castShadow) return;
+          let box = null;
+          if (!mesh.isInstancedMesh && !mesh.isSkinnedMesh && !mesh.morphTargetInfluences) {
+            if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+            box = mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+          }
+          records.push({ mesh, box });
+        });
+      }
+      return records;
+    },
+    updateForSun(direction) {
+      if (sunRevision === occlusionRevision && direction.equals(lastSun)) return;
+      for (const root of roots) root?.updateWorldMatrix(true, true);
+      lastSun.copy(direction);
+      sunRevision = occlusionRevision;
+    },
+  };
+}
+
 // Nine equal-area samples on the outer face after clipping to the deep
 // reveal. Use actual caster geometry, including cutaway stand-ins. The
 // cached result survives lamp and paint edits until the building or sun moves.
 export function bindWindowOccluders(ap, THREE, roots, storeyRoot) {
   const ray = new THREE.Raycaster(), origin = new THREE.Vector3(), last = new THREE.Vector3();
+  const index = Array.isArray(roots) ? windowCasterIndex(THREE, roots) : roots;
   ray.layers.enableAll();
-  const casters = [], hits = [], box = new THREE.Box3();
+  const casters = [], hits = [];
   let boundsRevision;
   function updateCandidates() {
     boundsRevision = occlusionRevision;
@@ -286,22 +320,13 @@ export function bindWindowOccluders(ap, THREE, roots, storeyRoot) {
     const depth = ap.depth + 4.5;
     const face = new THREE.Vector3(ap.x - depth * ap.nx, ap.y - ap.h / 2, ap.z - depth * ap.nz);
     if (storeyRoot) storeyRoot.localToWorld(face);
-    for (const root of roots) {
-      if (!root) continue;
-      root.updateWorldMatrix(true, true);
-      root.traverse(o => {
-        if (!o.isMesh || !o.castShadow) return;
-        if (o.isInstancedMesh || o.isSkinnedMesh || o.morphTargetInfluences) {
-          casters.push(o); // base-geometry bounds need not contain the rendered vertices
-          return;
-        }
-        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-        box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-        // Every ray starts on the outer face and travels up and out. Most
-        // of a large building is behind this plane and needs no ray tests.
-        const x = ap.nx > 0 ? box.min.x : box.max.x, z = ap.nz > 0 ? box.min.z : box.max.z;
-        if (box.max.y >= face.y && (x - face.x) * ap.nx + (z - face.z) * ap.nz <= 1e-4) casters.push(o);
-      });
+    for (const { mesh, box } of index.records()) {
+      if (!box) {
+        casters.push(mesh); // a posed mesh can extend beyond its base bounds
+        continue;
+      }
+      const x = ap.nx > 0 ? box.min.x : box.max.x, z = ap.nz > 0 ? box.min.z : box.max.z;
+      if (box.max.y >= face.y && (x - face.x) * ap.nx + (z - face.z) * ap.nz <= 1e-4) casters.push(mesh);
     }
   }
   updateCandidates();
@@ -348,7 +373,7 @@ export function bindWindowOccluders(ap, THREE, roots, storeyRoot) {
     revision = occlusionRevision;
     last.copy(direction);
     if (boundsRevision !== revision) updateCandidates();
-    else for (const root of roots) root?.updateWorldMatrix(true, true);
+    index.updateForSun(direction);
     let clear = 0;
     for (let i = -1; i <= 1; i++) {
       for (let j = -1; j <= 1; j++) {

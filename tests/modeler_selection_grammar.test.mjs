@@ -325,3 +325,12 @@ test("the cursor and the hint name what is under the pointer", () => {
   // And it follows the pointer, which is not what refreshAll() tracks.
   assert.match(source, /E\.hoverTopology = next;\s*refreshDecorations\(\);[\s\S]{0,140}?syncHint\(\)/);
 });
+
+test("Shift+Space steps the overlap chip; Space alone still opens the view selector", async () => {
+  // Keyboard wiring Node cannot run: the part-mode pick cycle (offerPickCycle /
+  // stepPickCycle) gets the keyboard step SolidCraft's Select Other and
+  // CADCraft's Shift+Space give, without taking Space from the view selector.
+  const { sourceFunctionText } = await import("./helpers/source_function.mjs");
+  const onKey = sourceFunctionText(modelerSource(), "onKey");
+  assert.match(onKey, /e\.key === " "[^\n]*e\.shiftKey && E\.pickCycle\) stepPickCycle\(\); else showViewSelector\(\)/);
+});

@@ -33,11 +33,11 @@ function present(){
    const ids=new Set(pending.roomKey.split(','));
    const points=S.walls.filter(w=>ids.has(String(w.id))).flatMap(w=>[w.a,w.b]).map(i=>moved.get(i)||S.nodes[i]);
    const x0=Math.min(...points.map(p=>p.x)),x1=Math.max(...points.map(p=>p.x)),z0=Math.min(...points.map(p=>p.z)),z1=Math.max(...points.map(p=>p.z));
-   renderAgentPreview({kind:'room',outline:[{x:x0,z:z0},{x:x1,z:z0},{x:x1,z:z1},{x:x0,z:z1}]});
+   pending.preview=renderAgentPreview({kind:'room',outline:[{x:x0,z:z0},{x:x1,z:z0},{x:x1,z:z1},{x:x0,z:z1}]});
   }
  }
  const option=result?.options?.[selectedOption];
- if(option)renderAgentPreview({kind:'items',items:option.moves.map(i=>({center:{x:i.x,z:i.z},width:i.w,depth:i.d,rotation:i.rot}))});
+ if(option&&pending)pending.preview=renderAgentPreview({kind:'items',items:option.moves.map(i=>({center:{x:i.x,z:i.z},width:i.w,depth:i.d,rotation:i.rot}))});
 }
 export function roomFitSnapshot(roomKey){
  const scene=planningPlacementScene();
@@ -129,8 +129,8 @@ export function layoutToolsSection(room,helpers){
 }
 onAfterRender(()=>{
  if(!pending)return;
- const host=document.getElementById('planningGuide');
- if(host?.getClientRects().length)pending.seenVisible=true;
- if((pending.seenVisible&&!host?.getClientRects().length)||S.sel?.kind!=='room'||S.sel.ref!==pending.roomKey||fingerprint()!==pending.fingerprint){cancelLayoutAnalysis();return;}
- if(result?.options||result?.size)present();
+ const host=document.getElementById('planningGuide'),visible=!!host?.getClientRects().length;
+ if(visible)pending.seenVisible=true;
+ if((pending.seenVisible&&!visible)||S.sel?.kind!=='room'||S.sel.ref!==pending.roomKey||fingerprint()!==pending.fingerprint){cancelLayoutAnalysis();return;}
+ if((result?.options||result?.size)&&!pending.preview?.isCurrent())present();
 });

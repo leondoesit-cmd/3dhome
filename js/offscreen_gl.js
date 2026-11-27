@@ -13,7 +13,8 @@
    callers can ask again. On device or context loss the bundle is dropped for
    good and callers fall back to their flat art. */
 import { THREE, loadThree, threeLoaded } from "./three_lazy.js";
-import { createRenderer, ready, LUX } from "./gpu.js";
+import { createRenderer, ready, LUX, retainShaderCaches, forgetLightKeys } from "./gpu.js";
+import { offscreenPictureIdleStep } from "./picture_idle.js";
 
 const SIZE = 192;
 
@@ -22,6 +23,14 @@ let GL = null,
   // True from the moment the renderer is requested until its backend is live.
   // Pictures asked for in that window must NOT be memoized as failures.
   glPending = false;
+
+async function waitForPictureGesture() {
+  while (!glDead) {
+    const { waitMs } = offscreenPictureIdleStep(true);
+    if (!waitMs) return;
+    await new Promise(resolve => setTimeout(resolve, waitMs));
+  }
+}
 
 // Small equirect sky/ground gradient, prefiltered once. Without an environment
 // map every STEEL/GLASS surface in the catalog renders as a black hole.
@@ -40,11 +49,19 @@ async function skyEnv(r) {
   const tex = new THREE.CanvasTexture(c);
   tex.mapping = THREE.EquirectangularReflectionMapping;
   const pm = new THREE.PMREMGenerator(r);
-  const target = await precompilePmrem(r, pm, tex);
-  const rt = pm.fromEquirectangular(tex, target);
-  pm.dispose();
-  tex.dispose();
-  return rt.texture;
+  let target;
+  try {
+    target = await precompilePmrem(r, pm, tex);
+    await waitForPictureGesture();
+    if (glDead) {
+      target?.dispose();
+      return null;
+    }
+    return pm.fromEquirectangular(tex, target).texture;
+  } finally {
+    pm.dispose();
+    tex.dispose();
+  }
 }
 
 /* PMREMGenerator compiles its shaders synchronously on first use: ~0.7 s of
@@ -122,6 +139,9 @@ function spriteRig() {
 // Builds the offscreen scene. Deferred until the backend is up: PMREMGenerator
 // (skyEnv) issues real GPU work and throws on an uninitialized renderer.
 async function buildGL(r) {
+  await waitForPictureGesture();
+  if (glDead) return null;
+  retainShaderCaches(r, 1024);
   r.setPixelRatio(1);
   r.setSize(SIZE, SIZE, false);
   r.outputColorSpace = THREE.SRGBColorSpace;
@@ -131,6 +151,7 @@ async function buildGL(r) {
   r.shadowMap.type = THREE.PCFSoftShadowMap;
   const scene = new THREE.Scene();
   scene.environment = await skyEnv(r);
+  if (glDead) return null;
   const rigs = { thumb: thumbRig(), sprite: spriteRig() };
   Object.keys(rigs).forEach(function (k) { scene.add(rigs[k]); });
   const root = new THREE.Group();
@@ -148,6 +169,7 @@ async function buildGL(r) {
      draw-and-readback task. Pay it here, on an empty scene, in a task of
      its own. */
   await new Promise(function (resolve) { setTimeout(resolve, 0); });
+  if (glDead) return null;
   try {
     useRig(g, "thumb");
     r.render(scene, g.cam);
@@ -164,6 +186,58 @@ export function useRig(g, name) {
   Object.keys(g.rigs).forEach(function (k) { g.rigs[k].visible = k === name; });
   g.scene.environmentIntensity = RIG_ENV[name] != null ? RIG_ENV[name] : 1;
   g.r.toneMappingExposure = RIG_EXPOSURE[name] != null ? RIG_EXPOSURE[name] : 1;
+}
+
+const pictureCompileGates = new WeakMap();
+
+function gatePictureCompile(nodes, objects, resume) {
+  if (!resume || typeof nodes?.getForRenderAsync !== "function") return;
+  let gates = pictureCompileGates.get(nodes);
+  if (!gates) {
+    gates = new WeakMap();
+    pictureCompileGates.set(nodes, gates);
+    const getForRenderAsync = nodes.getForRenderAsync;
+    // Three yields between objects. Recheck the picture's slot before each
+    // new node build, even when the batch entered compileAsync before input.
+    nodes.getForRenderAsync = async function (renderObject) {
+      const check = gates.get(renderObject.object);
+      if (!check) return getForRenderAsync.call(this, renderObject);
+      if (!await check()) throw new Error("Picture compilation superseded");
+      const state = await getForRenderAsync.call(this, renderObject);
+      if (!await check()) throw new Error("Picture compilation superseded");
+      return state;
+    };
+  }
+  for (const object of objects) gates.set(object, resume);
+  return () => {
+    for (const object of objects) gates.delete(object);
+  };
+}
+
+export function compilePictureModels(g, model, resume) {
+  // A batch shares the first picture's camera. Visit geometry outside that
+  // frame too, or a later picture first compiles it during its readback.
+  const culled = [], objects = [];
+  model.traverse(o => {
+    if (o.material) objects.push(o);
+    if (o.isMesh && o.frustumCulled) {
+      culled.push(o);
+      o.frustumCulled = false;
+    }
+  });
+  // compileAsync restores the render tree before its first yield, but does
+  // not advance the draw count that three uses to cache the lights key.
+  forgetLightKeys(g.r);
+  const ungate = gatePictureCompile(g.r._nodes, objects, resume);
+  try {
+    const compiling = g.r.compileAsync(model, g.cam, g.scene);
+    return ungate ? Promise.resolve(compiling).finally(ungate) : compiling;
+  } catch (e) {
+    ungate?.();
+    throw e;
+  } finally {
+    for (const o of culled) o.frustumCulled = true;
+  }
 }
 
 /* One renderer, two background users: the presentation plan's pictures and
@@ -372,12 +446,25 @@ export function offscreenGL() {
       alpha: true,
       preserveDrawingBuffer: true,
     });
+    let disposed = false;
+    const dispose = function () {
+      if (!r.initialized || disposed) return;
+      disposed = true;
+      r._animation?.stop();
+      r.dispose();
+    };
+    const onDeviceLost = r.onDeviceLost.bind(r);
     // WebGPU device loss and WebGL context loss both arrive here.
-    r.onDeviceLost = function () {
+    r.onDeviceLost = function (info) {
+      if (glDead) return;
       GL = null;
       glDead = true;
+      try { onDeviceLost(info); } finally { dispose(); }
     };
-    ready(r).then(() => buildGL(r)).then((bundle) => {
+    ready(r).then(() => {
+      if (glDead) { dispose(); return null; }
+      return buildGL(r);
+    }).then((bundle) => {
       glPending = false;
       if (glDead) return; // lost while the environment was being made
       GL = bundle;
@@ -389,6 +476,7 @@ export function offscreenGL() {
     }).catch(() => {
       glPending = false;
       glDead = true;
+      dispose();
     });
   } catch (e) {
     glPending = false;

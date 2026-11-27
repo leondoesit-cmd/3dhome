@@ -4,7 +4,7 @@ import { THREE, ADDONS } from "./three_lazy.js";
 import { S, fin, PHYSICS_MATS, MAT_PROPS, FABRIC, WOOD, TOP, BEDC, RUGC, STEEL, ISL, GREEN, CAB } from "./state.js";
 import { pbrPixels } from "./pbr_textures.js";
 import { getTexturePresetBumpUrl } from "./textures.js";
-import { pbrEntryFor, pbrTextures, pbrDeferFallback, applyPbrMaps, legacyTextureUrl, sharedRepeat, noteTextureMiss } from "./pbr_material.js";
+import { pbrEntryFor, pbrTextures, pbrDeferFallback, applyPbrMaps, legacyTextureUrl, sharedRepeat, noteTextureMiss, trackPictureMaterialLoad, trackPictureMaterialFailure } from "./pbr_material.js";
 
 // Classify a part's physical material from how it is actually rendered:
 // transmissive/transparent → glass, high metalness → metal, then the
@@ -93,6 +93,55 @@ function withSkinTexture(opt) {
   return o;
 }
 
+const customBitmapLoads = new WeakMap();
+export function loadCustomBitmap(loader, url, onLoad) {
+  let texture, retryAt = Infinity;
+  const state = { loading: null, failed: false, retry };
+  function start() {
+    let settle;
+    state.loading = new Promise(resolve => { settle = resolve; });
+    return loader.load(url, loaded => {
+      // Keep the shared cache identity and the wrapping/colour-space settings.
+      if (texture && loaded !== texture) {
+        texture.image = loaded.image;
+        texture.needsUpdate = true;
+      }
+      state.failed = false;
+      state.loading = null;
+      settle(true);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("customTextureLoaded"));
+        if (window.cadUpdatePreview !== onLoad && typeof window.cadUpdatePreview === "function") window.cadUpdatePreview();
+      }
+      onLoad?.();
+    }, undefined, () => {
+      state.failed = true;
+      state.loading = null;
+      retryAt = performance.now() + 5000;
+      settle(false);
+    });
+  }
+  function retry() {
+    if (state.failed && !state.loading && performance.now() >= retryAt) start();
+  }
+  texture = start();
+  customBitmapLoads.set(texture, state);
+  return texture;
+}
+
+export function usePendingBitmap(texture) {
+  const state = customBitmapLoads.get(texture);
+  if (state && (state.loading || state.failed)) {
+    noteTextureMiss();
+    state.retry();
+    if (state.loading) {
+      trackPictureMaterialLoad(state.loading);
+    } else {
+      trackPictureMaterialFailure(state);
+    }
+  }
+}
+
 // Shared loader/mapping path for boxes, cylinders, spheres and custom cabinet
 // polygons.  Keeping this in one place prevents a new primitive from losing
 // the selected texture and keeps UV density consistent in centimetres.
@@ -114,16 +163,7 @@ export function applyTextureToMaterial(m, opt, width, height, depth) {
   if (!S.customTexCache[texUrl]) {
     var loader = new THREE.TextureLoader();
     loader.setCrossOrigin("anonymous");
-    var tx = loader.load(texUrl, function () {
-      // Parts built while this was still loading were left untextured on
-      // purpose; the event invalidates the item cache so they get rebuilt.
-      S.dirty3D = true;
-      S.repaint3D = true;
-      if (typeof window !== "undefined")
-        window.dispatchEvent(new CustomEvent("customTextureLoaded"));
-      if (typeof window !== "undefined" && typeof window.cadUpdatePreview === "function")
-        window.cadUpdatePreview();
-    });
+    var tx = loadCustomBitmap(loader, texUrl);
     tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
     if (THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace;
     S.customTexCache[texUrl] = tx;
@@ -134,7 +174,7 @@ export function applyTextureToMaterial(m, opt, width, height, depth) {
   // throws on `image.complete`, killing the render pass (black viewport).
   // The loader callback above flags a rebuild, which re-runs this with an image.
   if (!S.customTexCache[texUrl].image) {
-    noteTextureMiss(); // built without it: rebuilt when it lands
+    usePendingBitmap(S.customTexCache[texUrl]);
     return;
   }
   var maxDim = Math.max(Math.abs(width) || 0, Math.abs(depth) || 0) || 100;
@@ -148,12 +188,7 @@ export function applyTextureToMaterial(m, opt, width, height, depth) {
   if (bUrl) {
     if (!S.customBumpCache) S.customBumpCache = {};
     if (!S.customBumpCache[bUrl]) {
-      var btx = new THREE.TextureLoader().load(bUrl, function () {
-        S.dirty3D = true;
-        S.repaint3D = true;
-        if (typeof window !== "undefined")
-          window.dispatchEvent(new CustomEvent("customTextureLoaded"));
-      });
+      var btx = loadCustomBitmap(new THREE.TextureLoader(), bUrl);
       btx.wrapS = btx.wrapT = THREE.RepeatWrapping;
       S.customBumpCache[bUrl] = btx;
     }
@@ -161,7 +196,7 @@ export function applyTextureToMaterial(m, opt, width, height, depth) {
   if (bUrl && S.customBumpCache[bUrl].image) { // same wait-for-bitmap rule as the map
     m.bumpMap = sharedRepeat(S.customBumpCache[bUrl], ru, rv, m);
     m.bumpScale = opt.texBump != null ? opt.texBump : 0.20;
-  }
+  } else if (bUrl) usePendingBitmap(S.customBumpCache[bUrl]);
   m.needsUpdate = true;
 }
 
@@ -244,8 +279,8 @@ function applyDetail(m, geo, srcColor, opt, finalColor) {
     worldUVs(geo, lib.sizeCm);
     // Keep the native, pale library finish on stock furniture. A reskinned
     // part still needs its selected swatch on the tintable detail map.
-    applyPbrMaps(m, lib, 1, 1, { normalScale: 0.7, tint: finalColor !== srcColor ? finalColor : undefined });
     var base = opt.rough != null ? opt.rough : m.roughness;
+    applyPbrMaps(m, lib, 1, 1, { normalScale: 0.7, tint: finalColor !== srcColor ? finalColor : undefined });
     // the ORM map holds the catalogue's roughness; keep a part's own glossier
     // or rougher intent by scaling it rather than discarding it
     m.roughness = Math.min(1.6, Math.max(0.3, base / ((lib.rough[0] + lib.rough[1]) / 2 || 1)));

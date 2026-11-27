@@ -601,13 +601,28 @@ export function hexStr(n) {
   return "#" + ("000000" + ((n >>> 0) & 0xffffff).toString(16)).slice(-6);
 }
 export function throttle(fn) {
-  let p = false;
-  return (...args) => {
-    if (!p) {
-      p = true;
-      requestAnimationFrame(() => { fn(...args); p = false; });
-    }
+  let frame = null, latest;
+  function run() {
+    const args = latest;
+    frame = null;
+    latest = undefined;
+    fn(...args);
+  }
+  function schedule(...args) {
+    latest = args;
+    if (frame === null) frame = requestAnimationFrame(run);
+  }
+  schedule.flush = () => {
+    if (frame === null) return;
+    cancelAnimationFrame(frame);
+    run();
   };
+  schedule.cancel = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    latest = undefined;
+  };
+  return schedule;
 }
 
 /* Cancel every in-progress plan gesture and drop every transient reference INTO

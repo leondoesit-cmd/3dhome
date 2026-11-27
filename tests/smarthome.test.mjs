@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { S } from "../js/state.js";
+import { connectHub, disconnectHub, refreshFromHub } from "../js/smarthome_connect.js";
 import {
   applyCommand,
   applyScene,
@@ -30,6 +31,65 @@ import {
 function lamp(id, x, z) {
   return { id: id, type: "ceilingLight", x: x, z: z, w: 46, d: 46, h: 10, rot: 0 };
 }
+
+test("only the current hub socket can authenticate and repeated hub states do not rebuild", async t => {
+  squareRoom();
+  const it = lamp(1, 20, 20);
+  S.items = [it];
+  setBinding(it.id, { entityId: "light.test" });
+  const entity = { entity_id: "light.test", state: "on", attributes: { brightness: 128 } };
+  const sockets = [];
+  class Socket {
+    sent = [];
+    closed = false;
+    constructor() { sockets.push(this); }
+    send(msg) { this.sent.push(JSON.parse(msg)); }
+    close() { this.closed = true; }
+    message(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
+  }
+  const originalSocket = globalThis.WebSocket;
+  globalThis.WebSocket = Socket;
+  t.after(() => { globalThis.WebSocket = originalSocket; });
+  t.mock.method(globalThis, "fetch", async url => ({
+    ok: true, status: 200, text: async () => JSON.stringify(url.endsWith("/states") ? [entity] : {}),
+  }));
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const values = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: key => values.get(key), setItem: (key, value) => values.set(key, value),
+  } });
+  t.after(() => {
+    disconnectHub();
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  for (const token of ["old", "current"]) {
+    assert.equal((await connectHub({ proto: "ha", url: "http://hub.local", token })).ok, true);
+    await new Promise(resolve => setImmediate(resolve)); // initial poll
+  }
+  const [old, current] = sockets;
+  old.message({ type: "auth_required" });
+  old.onerror();
+  old.onclose();
+  current.message({ type: "auth_required" });
+  assert.deepEqual(old.sent, []);
+  assert.deepEqual(current.sent, [{ type: "auth", access_token: "current" }]);
+  assert.equal(current.closed, false);
+  assert.equal(it.smart.brightness, 50);
+  S.items3D.clear();
+  await refreshFromHub();
+  assert.equal(S.items3D.has(it.id), false);
+  entity.attributes.brightness = 255;
+  const event = { type: "event", event: { data: { entity_id: entity.entity_id, new_state: entity } } };
+  old.message(event);
+  assert.equal(it.smart.brightness, 50);
+  current.message(event);
+  assert.equal(it.smart.brightness, 100);
+  assert.equal(S.items3D.get(it.id), "build");
+  S.items3D.clear();
+  current.message(event);
+  assert.equal(S.items3D.has(it.id), false);
+});
 function ac(id, x, z) {
   return { id: id, type: "ac", x: x, z: z, w: 90, d: 24, h: 28, rot: 0 };
 }

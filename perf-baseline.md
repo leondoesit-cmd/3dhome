@@ -365,3 +365,104 @@ drag main-thread busy: 11181.3 ms over all three gestures (4 × 30 moves).
 
 mep_3d (power): draw calls with MEP 438 (under-floor x-ray off: 391) vs without 379; MEP meshes 59 (+0 instanced) of 488; rebuild3D 146.1 ms (buildMEP3D 39.1); toggle a system (panel eye) until the new frame is drawn: off 174 ms, on 223 ms (with 2 settle frames + GPU drain: 264 / 304 ms; full rebuild3D calls 0); inspector diameter edit until drawn 160 ms (full rebuild3D calls 0).
 
+## Planner probes — 2026-11-26-current
+
+Generated 2026-11-26T12:24:12.168Z by `node tools/perf_planner.mjs` · webgpu · real GPU Chrome · scene {"walls":18,"items":43,"mepNodes":74,"mepRuns":75,"mepAutoMs":null} · tiled scene {"walls":54,"items":129,"mepNodes":74,"mepRuns":75,"mepAutoMs":null} · three loaded at reload: true
+
+first_open (driver cache warm, 1000 ms after generating): 13103 ms to the first drawn frame (rebuild3D 575.6 ms, syncItems 359.8 ms; longest task 2556 ms; main thread busy 5435.6 ms). 507 meshes (257 furniture), 432 materials, 474 geometries, 35 pipelines, — shader modules. Longest stretch by app frame: renderer._renderObjectDirect 2021.5, (no 96.5, box 96.
+
+| scenario | first picture ms | all exact ms | longest task ms | long tasks | bakes | on disk at switch | cached before |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| sprites_cold | 2 | 1826 | 273 | 2 | 21 | 0/43 | 14 |
+| sprites_warm | 3903 | 3903 | 0 | 0 | 0 | 35/43 | 31 |
+| sprites_warm_now | 596 | 596 | 0 | 0 | 0 | 35/43 | 31 |
+| sprites_zoom (0.573→2.415) | — | 2882 | 0 | 0 | 34 | — | — |
+
+pres_paint (129 items): technical model 15.78 ms / paint, presentation model 12.82 ms (drawItemPresentation 2.07 ms); pan: 1.05 model paints / move, 19.86 ms model / move.
+
+mep_2d_idle: 0.1 HUD paints/s, 4.8 ms HUD/paint (drawMEP 3.8, signature 0.2), rAF 0.1 fps, main thread busy 1 %.
+
+| drag (mep_2d_drag) | grabbed | frame p50 ms | clashes ms/move | status ms/move | signature ms/move | model ms/move | panel ms/move | clashes calls | status calls | makeRouter | panel renders |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| device | mepNode | 19.8 | 0.09 | 0 | 0.3 | 0.41 | 0 | 2 | 0 | 0 | 0 |
+| bed | item | 34.4 | 0.09 | 0 | 0.32 | 8.2 | 0 | 4 | 0 | 0 | 0 |
+
+drag main-thread busy: 2509.9 ms over all three gestures (3 × 30 moves).
+
+mep_route: started true; frame p50 27 ms; makeRouter 23 calls (0.07 ms/move), wallPath 0.13 ms/move, routeResolve 0.25 ms/move; busy 832.9 ms / 30 moves.
+
+mep_3d (power): draw calls with MEP 445 (under-floor x-ray off: 398) vs without 385; MEP meshes 60 (+0 instanced) of 507; rebuild3D 51.9 ms (buildMEP3D 16.4); toggle a system (panel eye) until the new frame is drawn: off 48 ms, on 75 ms (with 2 settle frames + GPU drain: 70 / 102 ms; full rebuild3D calls 0); inspector diameter edit until drawn 54 ms (full rebuild3D calls 0).
+
+| planner_rebuild | items | rebuild3D ms | structure | items | MEP | itemSig n / ms | meshes | item meshes | pipelines |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| apartment | 43 | 47.1 | 32.6 | 1.1 | 13.3 | 43 / 1.1 | 507 | 257 | 38 |
+| tiled ×copies | 129 | 149.6 | 128.1 | 2.1 | 15.6 | 129 / 0.8 | 1447 | 771 | 53 |
+
+## Planner probes — 2026-11-26-head
+
+Generated 2026-11-26T12:31:22.787Z by `node tools/perf_planner.mjs` · webgpu · real GPU Chrome · scene {"walls":18,"items":43,"mepNodes":74,"mepRuns":75,"mepAutoMs":null} · tiled scene {"walls":54,"items":129,"mepNodes":74,"mepRuns":75,"mepAutoMs":null} · three loaded at reload: true
+
+first_open (driver cache warm, 1000 ms after generating): 12467 ms to the first drawn frame (rebuild3D 902.5 ms, syncItems 402.1 ms; longest task 2155 ms; main thread busy 4069.7 ms). 506 meshes (257 furniture), 431 materials, 473 geometries, 31 pipelines, — shader modules. Longest stretch by app frame: renderer._renderObjectDirect 1859.6, utils.updateTexture 137.2, (no 69.9.
+
+| scenario | first picture ms | all exact ms | longest task ms | long tasks | bakes | on disk at switch | cached before |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| sprites_warm | 7189 | 7189 | 0 | 0 | 0 | 35/43 | 31 |
+| sprites_warm_now | 2 | 307 | 55 | 1 | 0 | 35/43 | 31 |
+
+pres_paint (129 items): technical model 14.15 ms / paint, presentation model 14.17 ms (drawItemPresentation 2.36 ms); pan: 1.05 model paints / move, 15.28 ms model / move.
+
+| drag (mep_2d_drag) | grabbed | frame p50 ms | clashes ms/move | status ms/move | signature ms/move | model ms/move | panel ms/move | clashes calls | status calls | makeRouter | panel renders |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| device | mepNode | 22.4 | 0.12 | 0 | 0.36 | 0.31 | 0 | 2 | 0 | 0 | 0 |
+| bed | item | 33.1 | 0.09 | 0 | 0.32 | 6.97 | 0 | 4 | 0 | 0 | 0 |
+
+drag main-thread busy: 3302.3 ms over all three gestures (3 × 30 moves).
+
+## Planner probes — 2026-11-26-drag-hold
+
+Generated 2026-11-26T15:10:29.846Z by `node tools/perf_planner.mjs` · webgpu · real GPU Chrome · scene {"walls":18,"items":43,"mepNodes":74,"mepRuns":75,"mepAutoMs":null}
+
+| drag (mep_2d_drag) | grabbed | frame p50 ms | clashes ms/move | status ms/move | signature ms/move | model ms/move | panel ms/move | clashes calls | status calls | makeRouter | panel renders |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| device | mepNode | 11.3 | 0.07 | 0 | 0.13 | 0.23 | 0 | 2 | 0 | 0 | 0 |
+| bed | item | 12.9 | 0.06 | 0 | 0.16 | 0.66 | 0 | 4 | 0 | 0 | 0 |
+
+drag main-thread busy: 1120.2 ms over all three gestures (3 × 30 moves).
+
+## Planner probes — 2026-11-26-after-perf1
+
+Generated 2026-11-26T16:30:32.573Z by `node tools/perf_planner.mjs` · webgpu · real GPU Chrome · scene {"walls":18,"items":43,"mepNodes":74,"mepRuns":75,"mepAutoMs":null} · tiled scene {"walls":54,"items":129,"mepNodes":74,"mepRuns":75,"mepAutoMs":null} · three loaded at reload: true
+
+first_open (driver cache warm, 1000 ms after generating): 5670 ms to the first drawn frame (rebuild3D 570.1 ms, syncItems 246.5 ms; longest task 1254 ms; main thread busy 2574.3 ms). 506 meshes (257 furniture), 431 materials, 473 geometries, 31 pipelines, — shader modules. Longest stretch by app frame: renderer._renderObjectDirect 999.1, utils.updateTexture 169.1, (no 45.7.
+
+| scenario | first picture ms | all exact ms | longest task ms | long tasks | bakes | on disk at switch | cached before |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| sprites_cold | 5 | 5 | 0 | 0 | 0 | 3/43 | 62 |
+| sprites_warm | 1735 | 1735 | 0 | 0 | 0 | 35/43 | 31 |
+| sprites_warm_now | 7 | 7 | 0 | 0 | 0 | 35/43 | 31 |
+| sprites_zoom (0.573→2.415) | — | 1552 | 0 | 0 | 28 | — | — |
+
+pres_paint (129 items): technical model 5.57 ms / paint, presentation model 6.28 ms (drawItemPresentation 1.33 ms); pan: 1.05 model paints / move, 6.77 ms model / move.
+
+mep_2d_idle: 0.4 HUD paints/s, 1.333 ms HUD/paint (drawMEP 1.167, signature 0.133), rAF 1 fps, main thread busy 23 %.
+
+| drag (mep_2d_drag) | grabbed | frame p50 ms | clashes ms/move | status ms/move | signature ms/move | model ms/move | panel ms/move | clashes calls | status calls | makeRouter | panel renders |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| device | mepNode | 11.9 | 0.07 | 0 | 0.14 | 0.15 | 0 | 2 | 0 | 0 | 0 |
+| bed | item | 14.3 | 0.06 | 0 | 0.2 | 0.46 | 0 | 4 | 0 | 0 | 0 |
+
+drag main-thread busy: 932.6 ms over all three gestures (3 × 30 moves).
+
+mep_route: started true; frame p50 14.9 ms; makeRouter 23 calls (0.03 ms/move), wallPath 0.07 ms/move, routeResolve 0.12 ms/move; busy 356.5 ms / 30 moves.
+
+mep_3d (power): draw calls with MEP 445 (under-floor x-ray off: 398) vs without 385; MEP meshes 60 (+0 instanced) of 507; rebuild3D 30.5 ms (buildMEP3D 8); toggle a system (panel eye) until the new frame is drawn: off 25 ms, on 29 ms (with 2 settle frames + GPU drain: 36 / 41 ms; full rebuild3D calls 0); inspector diameter edit until drawn 27 ms (full rebuild3D calls 0).
+
+| planner_rebuild | items | rebuild3D ms | structure | items | MEP | itemSig n / ms | meshes | item meshes | pipelines |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| apartment | 43 | 28.7 | 20 | 0.8 | 7.6 | 43 / 0.2 | 507 | 257 | 34 |
+| tiled ×copies | 129 | 82.2 | 69.9 | 1.4 | 9.9 | 129 / 0.7 | 1447 | 771 | 43 |
+
+## Planner probes — undo-settled
+
+Generated 2026-11-27T07:25:42.204Z by `node tools/perf_planner.mjs` · webgpu · real GPU Chrome · scene {"walls":18,"items":43,"mepNodes":74,"mepRuns":75,"mepAutoMs":null} · tiled scene {"walls":54,"items":129,"mepNodes":74,"mepRuns":75,"mepAutoMs":null}
+

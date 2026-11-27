@@ -18,7 +18,7 @@ import { eraseHover } from "../plan2d/overlays.js";
 import { floorMeanColor, floorPaintCanvas, groundPaintCanvas } from "../primitives.js";
 import { FILL2D, S, TILE, clamp, fin } from "../state.js";
 import { openingHasSwingConflict } from "../swing_clearance.js";
-import { normalizeWallKind } from "../wall_curves.js";
+import { normalizeWallKind, arcPaintSteps } from "../wall_curves.js";
 import { normalizeWall, wallPhase } from "../wall_types.js";
 import { wallInkAll } from "../wall_ink.js";
 import {
@@ -123,7 +123,7 @@ function drawPresentationWalls(walls) {
 }
 
 function traceWallCentre(w) {
-  var g = wallGeom(w), steps = g.kind === "arc" ? Math.max(12, Math.ceil(g.L / 25)) : 1;
+  var g = wallGeom(w), steps = g.kind === "arc" ? arcPaintSteps(g.L, 25) : 1;
   pc.beginPath();
   for (var i = 0; i <= steps; i++) {
     var p = wallPointAt(w, g.L * i / steps);
@@ -143,7 +143,7 @@ function wallBandPolygon(w, from, to) {
     var band = wallBandOutline(w, from, to);
     if (band) return [band.a0, band.b0, band.b1, band.a1];
   }
-  var steps = g.kind === "arc" ? Math.max(12, Math.ceil(g.L / 20)) : 1,
+  var steps = g.kind === "arc" ? arcPaintSteps(g.L) : 1,
     a = [], b = [];
   for (var i = 0; i <= steps; i++) {
     var s = g.L * i / steps, p = wallPointAt(w, s), tng = wallTangentAt(w, s);
@@ -251,6 +251,14 @@ function paintPresentationSite(ctx, rooms, view) {
 function drawCachedRooms() {
   var rooms = detectRooms();
   var pixelW = plan ? plan.width : S.CW, pixelH = plan ? plan.height : S.CH;
+  function blitRoomLayer() {
+    if (S.planRot) {
+      pc.save();
+      pc.setTransform(pixelW / S.CW, 0, 0, pixelH / S.CH, 0, 0);
+    }
+    pc.drawImage(roomLayer.canvas, 0, 0, S.CW, S.CH);
+    if (S.planRot) pc.restore();
+  }
   var key =
     roomsTopologyKey() +
     "|" +
@@ -272,7 +280,7 @@ function drawCachedRooms() {
         return r.key + (roomHidden(r.key) ? "h" : "") + (roomFloor(r.key) || "") + ftKey;
       })
       .join(";") +
-    "|" + planStyle() + "|" + (pixelW / (S.CW || 1)) +
+    "|" + planStyle() + "|" + (S.planRot || 0) + "|" + (pixelW / (S.CW || 1)) +
     (S.site && S.site.enabled && S.site.show2D ? "|site" : "");
   if (
     roomLayer.key === key &&
@@ -280,7 +288,7 @@ function drawCachedRooms() {
     roomLayer.canvas.width === pixelW &&
     roomLayer.canvas.height === pixelH
   ) {
-    pc.drawImage(roomLayer.canvas, 0, 0, S.CW, S.CH);
+    blitRoomLayer();
     return { rooms: rooms, hid: hiddenSets(rooms) };
   }
   var hid = hiddenSets(rooms);
@@ -295,9 +303,10 @@ function drawCachedRooms() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, c.width, c.height);
   ctx.setTransform(pixelW / S.CW, 0, 0, pixelH / S.CH, 0, 0);
+  if (S.planRot) ctx.setTransform(pc.getTransform());
   paintRooms(ctx, rooms, pixelW / (S.CW || 1));
   set_roomLayer({ key: key, canvas: c });
-  pc.drawImage(c, 0, 0, S.CW, S.CH);
+  blitRoomLayer();
   return { rooms: rooms, hid: hid };
 }
 
@@ -693,7 +702,7 @@ function drawSegPreview(w, seg) {
   pc.lineWidth = Math.max(w.thickness * S.SC, 4);
   pc.setLineDash([7, 5]);
   pc.beginPath();
-  var steps = gm.kind === "arc" ? Math.max(6, Math.ceil(seg.width / 15)) : 1;
+  var steps = gm.kind === "arc" ? arcPaintSteps(seg.width, 15, 6) : 1;
   for (var i = 0; i <= steps; i++) {
     var p = wallPointAt(w, s - hw + seg.width * i / steps);
     if (!p) continue;

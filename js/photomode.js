@@ -3,6 +3,7 @@
 // edge-aware A-trous denoiser guided by first-hit albedo/normal buffers.
 import { has3D, init3D, extractPTScene } from "./view3d.js";
 import { t } from "./i18n.js";
+import { toneMapRows } from "./photomode/tone_map.js";
 
 var RES = {
   360: { h: 360, label: "p_qdraft" },
@@ -12,7 +13,7 @@ var RES = {
 };
 var DN_EVERY = 20; // run the denoiser every N passes (and once at completion)
 var DN_REF = 30; // spp at which denoise runs at full strength; it fades above this so converged frames stay sharp
-var RAW_MS = 350; // min interval between raw full repaints while rendering
+var RAW_MS = 350; // cooldown after a raw repaint before a worker pass can repaint
 
 var overlay = null,
   canvas = null,
@@ -30,6 +31,7 @@ var overlay = null,
   hintEl = null,
   renderBtn = null;
 var workers = [],
+  renderGeneration = 0,
   running = false,
   W = 0,
   H = 0,
@@ -42,8 +44,9 @@ var hdr = null,
   alb = null,
   nrm = null,
   lastDN = 0,
-  dnBusy = false,
-  rawLast = 0;
+  denoiseWorker = null,
+  denoisePending = false,
+  rawPaintEnd = 0;
 
 function el(tag, attrs, txt) {
   var e = document.createElement(tag);
@@ -161,6 +164,8 @@ function buildOverlay() {
 }
 
 function stopWorkers() {
+  renderGeneration++;
+  stopDenoise();
   workers.forEach(function (w) {
     try {
       w.postMessage({ type: "stop" });
@@ -178,115 +183,16 @@ function brightness() {
   return exEl ? (parseInt(exEl.value, 10) || 100) / 100 : 1;
 }
 
-function aces(x) {
-  x *= exposure * brightness();
-  var r = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-  return r < 0 ? 0 : r > 1 ? 1 : r;
-}
-
 /* tone map a row range from the given HDR buffer into the canvas */
 function paintRows(src, y0, y1) {
-  var G = 1 / 2.2;
-  for (var y = y0; y < y1; y++) {
-    var si = y * W * 3,
-      di = y * W * 4;
-    for (var x = 0; x < W; x++) {
-      img.data[di] = (255 * Math.pow(aces(src[si]), G)) | 0;
-      img.data[di + 1] = (255 * Math.pow(aces(src[si + 1]), G)) | 0;
-      img.data[di + 2] = (255 * Math.pow(aces(src[si + 2]), G)) | 0;
-      img.data[di + 3] = 255;
-      si += 3;
-      di += 4;
-    }
-  }
+  var scale = exposure * brightness();
+  toneMapRows(src, img.data, W, y0, y1, scale);
   ctx.putImageData(img, 0, 0, 0, y0, W, y1 - y0);
 }
 
-/* edge-aware A-trous filter over the full HDR buffer, guided by albedo + normal */
-function denoise() {
-  var n = W * H * 3,
-    a = new Float32Array(hdr),
-    b = new Float32Array(n);
-  var KW = [1, 2, 1, 2, 4, 2, 1, 2, 1],
-    steps = [1, 2, 4],
-    s,
-    y,
-    x;
-  for (s = 0; s < steps.length; s++) {
-    var st = steps[s];
-    for (y = 0; y < H; y++) {
-      for (x = 0; x < W; x++) {
-        var ci = (y * W + x) * 3;
-        var n0x = nrm[ci],
-          n0y = nrm[ci + 1],
-          n0z = nrm[ci + 2];
-        var sky0 = n0x * n0x + n0y * n0y + n0z * n0z < 0.5;
-        var a0 = alb[ci],
-          a1 = alb[ci + 1],
-          a2 = alb[ci + 2];
-        var c0 = a[ci],
-          c1 = a[ci + 1],
-          c2 = a[ci + 2];
-        var sw = 0,
-          sr = 0,
-          sg = 0,
-          sb = 0;
-        for (var dy = -1; dy <= 1; dy++) {
-          var yy = y + dy * st;
-          if (yy < 0 || yy >= H) continue;
-          for (var dx = -1; dx <= 1; dx++) {
-            var xx = x + dx * st;
-            if (xx < 0 || xx >= W) continue;
-            var qi = (yy * W + xx) * 3;
-            var w = KW[(dy + 1) * 3 + dx + 1];
-            var qnx = nrm[qi],
-              qny = nrm[qi + 1],
-              qnz = nrm[qi + 2];
-            var skyq = qnx * qnx + qny * qny + qnz * qnz < 0.5;
-            if (sky0 !== skyq) {
-              continue;
-            } // hard edge between sky and geometry
-            if (!sky0) {
-              var nd = n0x * qnx + n0y * qny + n0z * qnz;
-              if (nd < 0) nd = 0;
-              nd *= nd;
-              nd *= nd;
-              nd *= nd;
-              nd *= nd; // nd^16
-              w *= nd;
-            }
-            var da =
-              Math.abs(alb[qi] - a0) +
-              Math.abs(alb[qi + 1] - a1) +
-              Math.abs(alb[qi + 2] - a2);
-            w *= Math.exp(-da * 9);
-            var dc =
-              Math.abs(a[qi] - c0) +
-              Math.abs(a[qi + 1] - c1) +
-              Math.abs(a[qi + 2] - c2);
-            w *= Math.exp(-dc * 0.9);
-            sw += w;
-            sr += a[qi] * w;
-            sg += a[qi + 1] * w;
-            sb += a[qi + 2] * w;
-          }
-        }
-        if (sw > 0) {
-          b[ci] = sr / sw;
-          b[ci + 1] = sg / sw;
-          b[ci + 2] = sb / sw;
-        } else {
-          b[ci] = c0;
-          b[ci + 1] = c1;
-          b[ci + 2] = c2;
-        }
-      }
-    }
-    var t = a;
-    a = b;
-    b = t;
-  }
-  return a;
+function paintRaw() {
+  paintRows(hdr, 0, H);
+  rawPaintEnd = performance.now();
 }
 
 function minPass() {
@@ -320,36 +226,50 @@ function progressText() {
     : t("p_done", { spp: targetSpp, s: secs });
 }
 
-/* full repaint; when denoiseWanted and the checkbox is on, run the filter (async so the UI can update) */
+function stopDenoise() {
+  if (denoiseWorker) denoiseWorker.terminate();
+  denoiseWorker = null;
+  denoisePending = false;
+}
+
 function paintAll(denoiseWanted) {
   if (!hdr) return;
-  var amt = denoiseWanted ? dnAmount() : 0;
-  if (amt > 0 && !dnBusy) {
-    dnBusy = true;
-    var keep = progEl.textContent;
-    progEl.textContent = t("p_denoising", { keep: keep });
-    setTimeout(function () {
-      try {
-        var f = denoise();
-        if (amt < 1) {
-          // blend back toward the raw image so hard-won detail survives
-          var nn = W * H * 3;
-          for (var i = 0; i < nn; i++) f[i] = hdr[i] + amt * (f[i] - hdr[i]);
-        }
-        paintRows(f, 0, H);
-      } finally {
-        dnBusy = false;
-        progEl.textContent = progressText();
-      }
-    }, 16);
-  } else {
-    paintRows(hdr, 0, H);
+  var amount = denoiseWanted && minPass() > 0 ? dnAmount() : 0;
+  if (!amount) {
+    stopDenoise();
+    paintRaw();
     progEl.textContent = progressText();
+    return;
   }
+  if (denoiseWorker) {
+    denoisePending = true;
+    return;
+  }
+  progEl.textContent = t("p_denoising", { keep: progEl.textContent });
+  var worker = new Worker("js/photo_denoise.js");
+  denoiseWorker = worker;
+  worker.onmessage = function (event) {
+    if (worker !== denoiseWorker) return;
+    var pending = denoisePending;
+    stopDenoise();
+    paintRows(event.data, 0, H);
+    progEl.textContent = progressText();
+    if (pending) paintAll(true);
+  };
+  worker.onerror = function (err) {
+    if (worker !== denoiseWorker) return;
+    stopDenoise();
+    paintRaw();
+    progEl.textContent = t("p_errWorker", { msg: err.message || "" });
+  };
+  // Structured clone takes a consistent snapshot while the trace workers
+  // continue filling the live frame. Only one snapshot is in flight.
+  worker.postMessage({ W, H, hdr, alb, nrm, amount });
 }
 
 function start() {
   stopWorkers();
+  var generation = renderGeneration;
   var scene = extractPTScene();
   if (!scene) {
     progEl.textContent = t("f_no3d");
@@ -377,17 +297,16 @@ function start() {
   alb = new Float32Array(W * H * 3);
   nrm = new Float32Array(W * H * 3);
   targetSpp = parseInt(sppEl.value, 10) || 120;
-  bandPass = {};
   doneCount = 0;
   lastDN = 0;
-  dnBusy = false;
-  rawLast = 0;
+  rawPaintEnd = 0;
   startT = performance.now();
   running = true;
   progEl.textContent = t("p_prep");
   // one worker per available core; interleaved rows -> naturally load-balanced across cores
   var n = Math.max(2, Math.min(16, (navigator.hardwareConcurrency || 4) - 1));
   n = Math.min(n, H);
+  bandPass = new Uint32Array(n);
   function scatter(dst, src, y0, step, nRows) {
     for (var k = 0; k < nRows; k++)
       dst.set(
@@ -398,6 +317,7 @@ function start() {
   for (var w = 0; w < n; w++) {
     var wk = new Worker("js/pt-worker.js");
     wk.onmessage = function (e) {
+      if (generation !== renderGeneration) return;
       var d = e.data;
       if (d.type === "pass") {
         scatter(
@@ -411,12 +331,8 @@ function start() {
         var mp = minPass();
         // rows are interleaved, so raw updates repaint the whole frame (throttled);
         // once denoising kicks in, the canvas only updates via denoised repaints
-        if (dnStrength() === 0 || lastDN === 0) {
-          var now = performance.now();
-          if (now - rawLast > RAW_MS) {
-            rawLast = now;
-            paintRows(hdr, 0, H);
-          }
+        if ((dnStrength() === 0 || lastDN === 0) && performance.now() - rawPaintEnd > RAW_MS) {
+          paintRaw();
         }
         progEl.textContent = progressText();
         if (dnStrength() > 0 && mp - lastDN >= DN_EVERY) {
@@ -451,6 +367,7 @@ function start() {
       }
     };
     wk.onerror = function (err) {
+      if (generation !== renderGeneration) return;
       progEl.textContent = t("p_errWorker", { msg: err.message || "" });
       running = false;
     };

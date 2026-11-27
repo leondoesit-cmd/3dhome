@@ -123,11 +123,11 @@ function setupSkyAndWalkControls() {
   scene.add(skyDome);
 
   set_tgt(new THREE.Vector3(200, 70, 150));
-  if(pendingOrbitCamera){const saved=pendingOrbitCamera;set_pendingOrbitCamera(null);setOrbitCamera(saved);}
   set_radius(620);
   set_theta(0.92);
   set_phi(0.95);
   set_DEFr(620);
+  if(pendingOrbitCamera){const saved=pendingOrbitCamera;set_pendingOrbitCamera(null);setOrbitCamera(saved);}
 
   view3dLocals.el = renderer.domElement;
   var down = false, dragPan = false;

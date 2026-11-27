@@ -39,7 +39,8 @@ function fillPath(mask, w, h, subpaths, toCell) {
     xs.sort((p, q) => p - q);
     for (let i = 0; i + 1 < xs.length; i += 2) {
       const xa = Math.max(0, Math.round(xs[i])), xb = Math.min(w, Math.round(xs[i + 1]));
-      for (let x = xa; x < xb; x++) mask[y * w + x] ^= 1;
+      // Sorted even-odd crossing pairs give disjoint spans within this path.
+      if (xa < xb) mask.fill(1, y * w + xa, y * w + xb);
     }
   }
 }
@@ -109,41 +110,53 @@ export function fillWalls(prims, cmPerUnit, options = {}) {
     const mask = new Uint8Array(w * h);
     for (const p of g.paths) {
       // each path fills on its own (even-odd within it), paths union
-      const one = new Uint8Array(w * h);
-      fillPath(one, w, h, p.subpaths.filter((sp) => sp.points.length >= 3), toCell);
-      for (let i = 0; i < one.length; i++) if (one[i]) mask[i] = 1;
+      fillPath(mask, w, h, p.subpaths.filter((sp) => sp.points.length >= 3), toCell);
     }
-    const kept = new Uint8Array(w * h);
     let length = 0, area = 0;
     const thick = [];
     for (const piece of pieces(mask, w, h)) {
       const t = (2 * piece.area * cell) / piece.perimeter; // cm
       const m2 = (piece.area * cell * cell) / 1e4;
       if (t < WALL_MIN_CM || t > WALL_MAX_CM || m2 < PIECE_MIN_M2) continue;
-      for (const i of piece.cells) kept[i] = 1;
+      for (const i of piece.cells) mask[i] = 2;
       length += (piece.area * cell * cell) / t / 100; // m (area in cm² / thickness)
       area += m2;
       thick.push([t, m2]);
     }
-    if (length > 0) groups.push({ key, rgb: g.rgb, kept, length, area, thick });
+    if (length > 0) {
+      // Keep only contiguous runs of qualifying cells between colours.
+      const spans = [];
+      for (let i = 0; i < mask.length;) {
+        if (mask[i] !== 2) { i++; continue; }
+        const start = i++;
+        while (i < mask.length && mask[i] === 2) i++;
+        spans.push(start, i);
+      }
+      groups.push({ key, rgb: g.rgb, spans: Uint32Array.from(spans), length, area, thick });
+    }
   }
   if (!groups.length) return null;
   groups.sort((a, b) => b.length - a.length);
   const best = groups[0];
   if (best.length < 8) return null;
-  const mask = best.kept.slice();
+  const mask = new Uint8Array(w * h);
+  const include = (g) => {
+    for (let n = 0; n < g.spans.length; n += 2) mask.fill(1, g.spans[n], g.spans[n + 1]);
+  };
+  include(best);
   const chosen = [best];
   // other wall-thick colours that touch the winner (a second wall material)
   for (const g of groups.slice(1)) {
     if (g.length < 0.1 * best.length) continue;
     let touches = false;
-    for (let i = 0; i < w * h && !touches; i++) {
-      if (!g.kept[i]) continue;
-      const x = i % w;
-      touches = (x > 0 && mask[i - 1]) || (x < w - 1 && mask[i + 1]) || (i >= w && mask[i - w]) || (i < w * (h - 1) && mask[i + w]);
+    for (let n = 0; n < g.spans.length && !touches; n += 2) {
+      for (let i = g.spans[n]; i < g.spans[n + 1] && !touches; i++) {
+        const x = i % w;
+        touches = (x > 0 && mask[i - 1]) || (x < w - 1 && mask[i + 1]) || (i >= w && mask[i - w]) || (i < w * (h - 1) && mask[i + w]);
+      }
     }
     if (!touches) continue;
-    for (let i = 0; i < w * h; i++) if (g.kept[i]) mask[i] = 1;
+    include(g);
     chosen.push(g);
   }
   const median = (pairs) => {

@@ -16,7 +16,7 @@ export async function workerAssemblyPrint(components,settings,rebuild,progress=(
   if(!Array.isArray(components)||!components.length)throw new Error('Assembly print needs exact components');
   const compile=dependencies.compile || compileKernelFeatureTree,place=dependencies.place || placeBrep,release=dependencies.release || releaseRegeneration,dispose=dependencies.dispose || disposeBrep;
   const validate=dependencies.validate || (body=>validateBrepForExport(body,{maxToleranceCm:.005})),mesh=dependencies.mesh || shapeToMeshData;
-  const options=stlMeshOptions(settings),sources=new Map(),remaining=new Map(),occurrences=[];
+  const options={...stlMeshOptions(settings),manufacturing:true},sources=new Map(),remaining=new Map(),occurrences=[];
   const keys=components.map(item=>item.document?JSON.stringify(item.document):null);
   keys.forEach(key=>remaining.set(key,(remaining.get(key)||0)+1));
   const ids=new Set();

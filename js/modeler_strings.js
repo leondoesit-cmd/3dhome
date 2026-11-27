@@ -1506,7 +1506,7 @@ export var TXT = {
   selFilterSketch3d: ["מסנן סקיצה זמין בתצוגת הסקיצה", "The Sketch filter applies in the sketch view"],
   selAllTopology: ["נבחרו כל הישויות של הגוף", "Selected the whole body"],
   pickCycle: ["ישות {index} מתוך {count}", "{index} of {count} here"],
-  pickCycleTip: ["לחצו כדי לעבור לישות הבאה מתחת לסמן", "Click to step through what is under the cursor"],
+  pickCycleTip: ["לחצו (או Shift+רווח) כדי לעבור לישות הבאה מתחת לסמן", "Click (or Shift+Space) to step through what is under the cursor"],
   shortcutBar: ["סרגל קיצור", "Shortcut bar"],
   viewSelector: ["בורר מבט", "View selector"],
   isoView: ["איזומטרי", "Isometric"],

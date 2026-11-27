@@ -35,7 +35,7 @@ const arg = (name, dflt) => {
   return hit ? hit.slice(name.length + 3) : dflt;
 };
 const flag = (name) => argv.includes("--" + name);
-const ALL = ["first_open", "sprites_cold", "sprites_warm", "sprites_warm_now", "sprites_zoom", "pres_paint", "mep_2d_idle", "mep_2d_drag", "mep_route", "mep_3d", "planner_rebuild"];
+const ALL = ["first_open", "sprites_cold", "sprites_warm", "sprites_warm_now", "sprites_zoom", "pres_paint", "mep_2d_idle", "mep_2d_drag", "mep_route", "mep_3d", "planner_rebuild", "planner_undo"];
 const ONLY = new Set(arg("only", ALL.join(",")).split(","));
 const COPIES = Math.max(1, parseInt(arg("copies", "3"), 10) || 3);
 const WAIT_TECH = parseInt(arg("wait-tech", "3000"), 10);
@@ -335,7 +335,8 @@ async function main() {
     await step("mep_route", () => profiled(p, () => p.call(SC.mepRoute, { moves: 30 })));
     await step("mep_3d", () => p.call(SC.mep3d, { settleMs: 3000 }, 300000));
     await step("planner_rebuild", () => p.call(SC.plannerRebuild, { settleMs: 3000, repeats: 3 }, 300000));
-    if (ONLY.has("pres_paint") || ONLY.has("planner_rebuild")) {
+    await step("planner_undo", () => p.call(SC.plannerUndo, { settleMs: 1500, edits: 20 }, 300000));
+    if (ONLY.has("pres_paint") || ONLY.has("planner_rebuild") || ONLY.has("planner_undo")) {
       out.bigScene = await p.evaluate(`window.__H.setupScene(${COPIES})`);
       console.log("big scene", JSON.stringify(out.bigScene));
       await step("pres_paint", async () => {
@@ -345,6 +346,10 @@ async function main() {
       if (ONLY.has("planner_rebuild")) {
         const big = await p.call(SC.plannerRebuild, { settleMs: 3000, repeats: 3 }, 300000);
         if (out.results.planner_rebuild) out.results.planner_rebuild.big = big;
+      }
+      if (ONLY.has("planner_undo")) {
+        const big = await profiled(p, () => p.call(SC.plannerUndo, { settleMs: 1500, edits: 20 }, 300000));
+        if (out.results.planner_undo) out.results.planner_undo.big = big;
       }
     }
   } finally {

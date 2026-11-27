@@ -58,8 +58,9 @@ function walker(sweep) {
     position: new V(), quaternion: { x: 0, y: 0, z: 0, w: 1 },
     lookAt(x, y, z) { const q = this.quaternion; q.x = x - this.position.x; q.y = y - this.position.y; q.z = z - this.position.z; q.w = q.x + q.y; },
   };
+  const profile = { eyeHeight: 160, cameraRadius: 20, cameraDistance: 300, speed: 200 };
   const deps = {
-    navigationProfile: () => ({ eyeHeight: 160, cameraRadius: 20, cameraDistance: 300, speed: 200 }),
+    navigationProfile: () => profile,
     cameraRetraction, createWalkIdle, THREE: { Vector3: V }, layerRoots: () => roots,
     createCameraSweep: () => ({ distance: (r, pivot, dir, limit) => { api.sweeps++; return Math.min(limit, sweep()); } }),
     window: { dispatchEvent: (e) => events.push({ type: e.type, t: clock.t, pose: api.pose() }) },
@@ -73,14 +74,15 @@ function walker(sweep) {
       EYE_H = 0, tpDist = 0, avatar = { visible: false, position: new THREE.Vector3(), rotation: { y: 0 } }, freeMove = false, dyn = {}, cameraSweep = null, cameraBoom = 0,
       cameraAt = 0, needsRender = false, keys = {}, touchMove = { x: 0, z: 0 }, walkFloorPending = false;
     const walkIdle = createWalkIdle();
+    let walkProfileDistance;
     ${walkCode}
     return {
-      moveWalk, setYaw: (v) => { yaw = v; },
+      moveWalk, setYaw: (v) => { yaw = v; }, zoom: (v) => { tpDist = v; }, distance: () => tpDist,
       frame: () => ({ boom: cameraBoom, p: [camera.position.x, camera.position.y, camera.position.z],
         q: [camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w], obstructed: S.cameraObstructed }),
       pose: () => S.walk2D && { x: S.walk2D.x, z: S.walk2D.z, yaw: S.walk2D.yaw },
     };`);
-  const api = Object.assign(make(deps), { sweeps: 0, clock, events });
+  const api = Object.assign(make(deps), { sweeps: 0, clock, events, profile });
   return api;
 }
 // net.js sendPose's throttle, fed by the walk:look events
@@ -116,6 +118,17 @@ test("idle third person: same frames as running the look every frame, far fewer 
   const sentA = sentPoses(always.events), sentB = sentPoses(skipping.events);
   assert.deepEqual(sentB.at(-1), { x: 10, z: 20, yaw: 1.1 }, "the final pose reaches peers");
   assert.deepEqual(sentB, sentA);
+});
+
+test("third-person walking preserves zoom until the profile distance changes", () => {
+  const w = walker(() => Infinity);
+  w.moveWalk(0.016);
+  w.zoom(420);
+  w.moveWalk(0.016);
+  assert.equal(w.distance(), 420);
+  w.profile.cameraDistance = 120;
+  w.moveWalk(0.016);
+  assert.equal(w.distance(), 120);
 });
 
 test("the render loop tells moveWalk whether the scene may have moved", () => {

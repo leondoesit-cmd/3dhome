@@ -12,6 +12,8 @@ import { selectedSketchNavigationEntity, sketchEntityStep, sketchEntitySwipe, sk
 import { getLang } from "../i18n.js";
 import { VIEW_PRESETS, confirmationCornerState, contextMenuItems, contextToolbarItems, featureHistoryIndex, gestureFromSwipe, selectionBreadcrumb, shortcutBarItems } from "../modeler_chrome.js";
 import { FEATURE_COMMAND, buildCommandCatalog, commandUnavailableReason as catalogUnavailableReason } from "../modeler_commands.js";
+import { commandLocationIndex, commandSearchRows, commandSearchText, proRibbonLocationEntries, readRecentCommands, rememberRecentCommand } from "../modeler_command_search.js";
+import { proLabel, proTools } from "../pro_catalog.js";
 import { featureControlValue, validateFeatureInputs } from "../modeler_feature_form.js";
 import { cadIcon } from "../modeler_icons.js";
 import { revealModelerFeatureForm, showModelerSheet, syncModelerMobile } from "../modeler_mobile.js";
@@ -222,11 +224,13 @@ function syncCommandManager() {
   syncExplodeCommandState();
 }
 
+var commandSearchLocations = null;
 function openCommandSearch(seed) {
   if (!root) return;
   var overlay = root.querySelector("#mdCommandSearch"), input = root.querySelector("#mdCommandSearchInput");
   E.commandSearchRestore = document.activeElement;
   E.commandHighlight = 0;
+  commandSearchLocations = null; // the ribbon is rebuilt on a language switch
   overlay.hidden = false;
   input.value = seed || "";
   renderCommandResults();
@@ -257,17 +261,62 @@ function syncCommandSearchAria(commands) {
   input.setAttribute("aria-activedescendant", active ? commandSearchOptionId(active.id) : "");
 }
 
+/* Every command's place on the ribbon the user sees, as "Tab › Group": the pro
+   ribbon's catalog when that ribbon is showing (the default layout), else the
+   editor's own command manager, read off its buttons. */
+function ribbonCommandLocations() {
+  var pro = document.querySelector('.pr-editor-ribbon[data-pro-editor="model"]');
+  if (pro && pro.getClientRects().length) {
+    var lang = getLang();
+    return commandLocationIndex(proRibbonLocationEntries(proTools("model"), function (text) { return proLabel(text, lang); }));
+  }
+  var tabs = {}, entries = [];
+  root.querySelectorAll("[data-cmdtab]").forEach(function (b) { tabs[b.getAttribute("data-cmdtab")] = b.textContent.trim(); });
+  root.querySelectorAll("[data-command-pane]").forEach(function (pane) {
+    var tab = tabs[pane.getAttribute("data-command-pane")] || "";
+    pane.querySelectorAll(".md-command[data-command]").forEach(function (b) {
+      var label = b.closest(".md-command-group");
+      label = label && label.querySelector(".md-command-group-label");
+      entries.push({ id: b.getAttribute("data-command"), tab: tab, group: label ? label.textContent.trim() : "" });
+    });
+  });
+  return commandLocationIndex(entries);
+}
+
+function browserStorage() { return window.localStorage; }
+
+/* A command the user picked (ribbon, pro ribbon, this search): an available
+   one is remembered for the empty search's Recent list, then it runs.
+   runCommand itself stays free of it — tests evaluate its text alone. */
+function runPickedCommand(id) {
+  if (id && !commandUnavailableReason(id)) rememberRecentCommand(browserStorage, id);
+  runCommand(id);
+}
+
+function commandSearchLabel(segments) {
+  var label = el("span", "md-command-label");
+  segments.forEach(function (seg) {
+    label.appendChild(seg.hit ? el("b", "", seg.text) : document.createTextNode(seg.text));
+  });
+  return label;
+}
+
 function renderCommandResults() {
   if (!root) return;
   var input = root.querySelector("#mdCommandSearchInput"), host = root.querySelector("#mdCommandResults");
-  var query = String(input.value || "").trim().toLowerCase();
-  var list = commandCatalog().filter(function (c) {
-    return !query || (c.label + " " + c.group + " " + (c.terms || "") + " " + (c.shortcut || "")).toLowerCase().indexOf(query) >= 0;
-  }).slice(0, 12);
+  var rows = commandSearchRows(commandCatalog(), input.value, {
+    locations: commandSearchLocations || (commandSearchLocations = ribbonCommandLocations()),
+    recent: readRecentCommands(browserStorage),
+  });
+  var list = rows.map(function (r) { return r.command; });
   host.innerHTML = "";
   if (!list.length) { E.commandHighlight = 0; input.setAttribute("aria-activedescendant", ""); host.appendChild(el("div", "md-command-empty", t("noCommands"))); return; }
   if (E.commandHighlight >= list.length) E.commandHighlight = 0;
   list.forEach(function (c, index) {
+    var info = rows[index];
+    // the empty state's two lists, each under its heading
+    if (info.section !== "match" && (index === 0 || rows[index - 1].section !== info.section) && rows.some(function (r) { return r.section === "recent"; }))
+      host.appendChild(el("div", "md-command-section", commandSearchText(info.section, getLang())));
     var why = c.available && !c.available() ? ((c.reason && c.reason()) || t("cmdUnavailable")) : "";
     var row = el("button", "md-command-result" + (index === E.commandHighlight ? " selected" : "") + (why ? " unavailable" : ""));
     row.type = "button";
@@ -277,13 +326,18 @@ function renderCommandResults() {
     row.dataset.command = c.id;
     row.appendChild(el("span", "md-search-icon", cadIcon(c.id || c.icon)));
     var copy = el("span", "copy");
-    copy.appendChild(el("b", "", c.label));
-    copy.appendChild(el("small", "", why || c.group));
+    copy.appendChild(commandSearchLabel(info.segments));
+    copy.appendChild(el("small", "md-command-where", why || info.location));
     row.appendChild(copy);
-    if (c.shortcut) row.appendChild(el("kbd", "", c.shortcut));
+    if (info.keys.length) {
+      var caps = el("span", "md-keycaps");
+      caps.setAttribute("aria-label", c.shortcut);
+      info.keys.forEach(function (key) { caps.appendChild(el("kbd", "", key)); });
+      row.appendChild(caps);
+    }
     row.addEventListener("click", function () {
       if (why) { flash(why); return; }
-      runCommand(c.id);
+      runPickedCommand(c.id);
     });
     host.appendChild(row);
   });
@@ -972,7 +1026,7 @@ export {
   commandSelectionPrefer, commandUnavailableReason, currentCornerInput,
   dismissProfileOffer, featureSelectionReady, finishActiveCommand,
   leavingQuickForm, offerProfileFeatures, openCommandSearch, openQuickForm,
-  openSketchPointCoordinates, previewMouseGesture, renderCommandResults,
+  openSketchPointCoordinates, previewMouseGesture, renderCommandResults, runPickedCommand,
   returnToFeatureParameters, runChromeCommand, selectionFilterAvailable,
   selectionFilterLabel, setAssemblyMoveMode, setMobileAddSelection,
   setSelectionFilter, showContextMenu, showShortcutBar, showViewSelector,

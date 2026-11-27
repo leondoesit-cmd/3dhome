@@ -36,7 +36,7 @@ import { cancelFacePick, cancelReferenceSelection, finishModelPlane, fitSketch, 
 import { resolveTopologyPick } from "../modeler/topology_pick.js";
 import { applyDimensionEditor, dimensionTarget, editPlacedDimension, finishBoxSelect, finishDimensionDrag, finishWallChain, makeWallSegment, setEntityDimension, smartDimension } from "../modeler/tree_assembly.js";
 import { fitPreview, setModelDisplay } from "../modeler/view_modes.js";
-import { closeNoteEditor, hidePickCycle } from "../modeler/viewport_input.js";
+import { closeNoteEditor, hidePickCycle, stepPickCycle } from "../modeler/viewport_input.js";
 import { closeWelcome } from "../modeler/welcome_coach.js";
 import { addSmartDimension, dimensionHitYieldsToPoint } from "../sketch_dimensions.js";
 import { pickSketchModelTopology } from "../sketch_intersection.js";
@@ -1509,7 +1509,7 @@ function onKey(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
   if (e.key === "/") { e.preventDefault(); openCommandSearch(); return; }
-  if (e.key === " " && !editingField) { e.preventDefault(); showViewSelector(); return; }
+  if (e.key === " " && !editingField) { e.preventDefault(); if (e.shiftKey && E.pickCycle) stepPickCycle(); else showViewSelector(); return; }
   if (!editingField && e.key.toLowerCase() === "s" && !dynHasEntry()) { e.preventDefault(); showShortcutBar(); return; }
   if (e.key === "Tab" && E.inferenceCandidates && E.inferenceCandidates.length > 1 && !editingField) {
     e.preventDefault();

@@ -18,6 +18,7 @@ import { addPart } from "./library_store.js";
 import { applyCut } from "./prefs_snap.js";
 import { hitSketch } from "./sketch_entities.js";
 import { FLASH_MS, reportOpener, set_reportOpener } from "./drawing_sheet.js";
+import { logMessage, runToast } from "./messages_log.js";
 
 function drawModelerTouchPrecision(c) {
   var tc = E.touchPrecision;
@@ -266,18 +267,28 @@ function reportOpen() {
   return !!(host && !host.hidden);
 }
 
-// `holdMs` keeps a sentence up long enough to read; a one-word hint needs less
-function flash(msg, holdMs) {
+/* `holdMs` keeps a sentence up long enough to read; a one-word hint needs less.
+   Every message also lands in the Messages log (./messages_log.js), and the
+   flashed hint wears toast chrome: a severity dot, `opts.actions` as buttons
+   ([{label, run}]), and a close button whose ring counts the hold down.
+   opts.severity ("error" | "warn" | "info" | "success") overrides the guess
+   the log makes from the words; opts.busy shows a spinner. */
+function flash(msg, holdMs, opts) {
+  opts = opts || {};
+  var entry = logMessage(msg, opts);
   var hint = root && root.querySelector("#mdHint");
   if (!hint) return;
   var hold = holdMs || FLASH_MS;
+  if (E._toast) E._toast.stop();
   hint.textContent = msg;
   hint.classList.add("live", "flash");
   E.flashUntil = Date.now() + hold;
   // a held message is a sentence (a refusal naming relations): let it wrap
   hint.classList.toggle("wrap", !!holdMs);
-  clearTimeout(E._flashT);
-  E._flashT = setTimeout(function () { E.flashUntil = 0; hint.classList.remove("flash", "wrap"); syncTools(); }, hold);
+  var toast = E._toast = runToast(hint, entry, hold, opts.actions, {
+    hold: function (until) { if (E._toast === toast) E.flashUntil = until; },
+    end: function () { if (E._toast !== toast) return; E._toast = null; E.flashUntil = 0; hint.classList.remove("flash", "wrap"); syncTools(); },
+  });
 }
 
 // Whether a flashed message is still within its display window.

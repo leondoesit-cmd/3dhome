@@ -22,6 +22,18 @@ test("custom STL export remeshes curved geometry at the requested resolution", a
   } finally {disposeBrep(sphere);}
 });
 
+test("Custom manufacturing tolerances below Fine reach the native sphere mesher", async () => {
+  const count = async (settings) => {
+    const sphere = await makeBrepPrimitive({type:"sphere", r:1});
+    try {
+      const bytes = await exportBinaryStl(sphere, "resolution", settings);
+      return new DataView(bytes.buffer).getUint32(80,true);
+    } finally { disposeBrep(sphere); }
+  };
+  const fine = await count({quality:"fine"});
+  assert.ok(await count({quality:"custom", deviationMm:0.001, angleDegrees:2}) > fine);
+});
+
 test("binary STL has a valid little-endian triangle record and millimeter coordinates", () => {
   const bytes = binaryStlFromPositions([0, 0, 0, 2, 0, 0, 0, 3, 0], "fixture");
   const view = new DataView(bytes.buffer);

@@ -25,6 +25,7 @@ import { updatePreview } from "../modeler/library_panel.js";
 import { scheduleExactMesh } from "../modeler/prefs_snap.js";
 import { isCanonicalAuthoring } from "../modeler/sketch_workflow.js";
 import { sharedRepeat } from "../pbr_material.js";
+import { loadCustomBitmap, usePendingBitmap } from "../primitives.js";
 import { S, fin, uid } from "../state.js";
 import { THREE } from "../three_lazy.js";
 import {
@@ -398,18 +399,17 @@ function applyTexTo(mesh, p, wCm, hCm) {
   if (!S.customTexCache[p.tex]) {
     var loader = new THREE.TextureLoader();
     loader.setCrossOrigin("anonymous");
-    var tl = loader.load(p.tex, function () {
-      S.dirty3D = true;
-      S.repaint3D = true;
-      updatePreview();
-    });
+    var tl = loadCustomBitmap(loader, p.tex, updatePreview);
     tl.wrapS = tl.wrapT = THREE.RepeatWrapping;
     S.customTexCache[p.tex] = tl;
   }
   // Cloning before the bitmap lands yields a version>0 texture with a null
   // image, which throws inside the renderer's texture upload; the loader
   // callback above re-runs this once the image is decoded.
-  if (!S.customTexCache[p.tex].image) return;
+  if (!S.customTexCache[p.tex].image) {
+    usePendingBitmap(S.customTexCache[p.tex]);
+    return;
+  }
   // shared per repeat: every clone is its own GPU upload (see pbr_material.js)
   mesh.material.map = sharedRepeat(S.customTexCache[p.tex], (wCm || 100) / 100, (hCm || 100) / 100, mesh.material);
   mesh.material.color.setHex(0xffffff);

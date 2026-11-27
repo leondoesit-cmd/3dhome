@@ -23,7 +23,7 @@ export function resolveSketchRelationSources(document,ids,resolveEdge,intersectS
   const updates=[];
   for(const id of ids) {
     const index=document.sketches.findIndex(sketch=>sketch.id===id),sketch=document.sketches[index];
-    if(!sketch?.constraints?.some(c=>(c.type==='intersection'&&c.edgeA)||c.type==='onModelEdge'||c.type==='pierce'))continue;
+    if(!sketch?.constraints?.some(c=>!c.suppressed && ((c.type==='intersection'&&c.edgeA)||c.type==='onModelEdge'||c.type==='pierce')))continue;
     const updated=structuredClone(sketch);
     bindIntersectionTargets(updated,resolveEdge);
     if(updated.constraints.some(c=>c.sectionFace&&!c.suppressed)) {

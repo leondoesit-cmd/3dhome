@@ -164,8 +164,7 @@ export function buildCol() {
             best = d;
           }
         });
-        seg(l, r, best || undefined);
-        if (!best) col.doorSegs.pop();
+        if (best) seg(l, r, best);
       }
       pos = r;
     });

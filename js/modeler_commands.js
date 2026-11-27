@@ -3,6 +3,7 @@
 
 import { documentDescription } from "./core/custom_properties.js";
 import {assemblyHasExplodedOffsets} from './cad_exploded_view.js';
+import { messagesText } from "./modeler/messages_log.js";
 
 export const KEY_VIEW = { 4: "top", 5: "front", 6: "side" };
 
@@ -142,6 +143,8 @@ export function buildCommandCatalog(ctx) {
     { id:"exportglb", icon:"ph-cube", label:"Export GLB", group:t("cmdEvaluate"), terms:"model only glb gltf binary", available:partDoc, reason:needPart },
     { id:"equations", icon:"equations", label:"Equations", group:t("cmdSketch"), terms:"variables named dimensions equations", available:partDoc, reason:needPart },
     { id:"customprops", icon:"customprops", label:"Custom properties", group:t("cmdEvaluate"), terms:"document metadata description property" },
+    // Help > Messages: re-read and copy what the editor flashed (js/modeler/messages_log.js)
+    { id:"messages", icon:"messages", label:messagesText("title"), group:messagesText("help"), terms:messagesText("terms") },
     { id:"smartmates", icon:"smartmates", label:"Smart mates", group:t("cmdEvaluate"), terms:"assembly infer mate drag", available:assemblyDoc, reason:needAsm },
     { id:"sheetmetal", icon:"sheetmetal", label:"Sheet metal", group:t("cmdFeatures"), terms:"base flange edge flange unfold", available:partDoc, reason:needPart },
     { id:"branch", icon:"branch", label:"Branch", group:t("cmdEvaluate"), terms:"undo history tree alternate branch" },

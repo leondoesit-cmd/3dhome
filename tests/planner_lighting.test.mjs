@@ -5,7 +5,7 @@
 // the rig only exists on a GPU.
 import test from "node:test";
 import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -177,18 +177,274 @@ test("the inspector preview draws the planner scene with the planner's light mas
   assert.match(fit, /sun\.userData\.maskRoomUnshadowed = SKY_ONLY;/);
 });
 
-test("the night sky is built ahead, in the scene pass's own context", () => {
-  const block = fn("startPrewarm");
-  assert.match(block, /compileForScenePass\(stars, depth\)/);
-  // the scene pass's target and MRT stay set until the build is done, and its call depth keys the context
-  const compile = fn("compileForScenePass");
-  assert.match(compile, /renderer\.setRenderTarget\(prewarmPass\.renderTarget\);\s*renderer\.setMRT\(prewarmPass\._mrt\);/);
-  assert.match(compile, /d === undefined \? depth : d/);
-  assert.match(compile, /return Promise\.resolve\(p\)\.then\(done, done\);/);
-  // nothing is drawn, rebuilt or relit while a shader is being built from the lights
+test("hidden planner variants warm in the scene pass context and leave it available to the frame", () => {
   const loop = between("var live = doorsMoving", "if (needsRender || live || settle > 0) {");
-  assert.match(loop, /if \(prewarmHolds\(\)\) return;/);
-  assert.match(src, /if \(prewarmRun && \(S\.dirty3D \|\| S\.items3D\.size \|\| S\.mep3D\)\) \{\s*prewarmRun\.stop = true;\s*if \(!finishPrewarm\(\)\) return;/);
+  assert.match(loop, /prewarmHolds\(\);/);
+  assert.match(loop, /pictureIdleStep\(false, time\)\.waitMs/);
+  assert.match(src, /if \(prewarmRun && \(S\.dirty3D \|\| S\.items3D\.size \|\| S\.mep3D\)\) \{\s*prewarmRun\.stop = true;\s*finishPrewarm\(\);/);
   assert.match(fn("applyEnv").split("shadowsDirty = true;")[0], /prewarmRun\.envPending = true;\s*return;/);
   assert.match(fn("finishPrewarm"), /if \(run\.envPending\) applyEnv\(\);/);
+});
+
+test("a held drag aborts outline shader work at the next yield and the main draw avoids the cold key", async t => {
+  await exercisePrewarm(t, true, true);
+});
+
+test("outline and stars prewarm with the actual direct render keys", async t => {
+  await exercisePrewarm(t, false, false);
+});
+
+async function cpuWebGpuRenderer(t) {
+  const THREE = await import("../vendor/three/three.webgpu.js");
+  const renderer = new THREE.WebGPURenderer({ canvas: { width: 16, height: 16, style: {} } });
+  globalThis.self = {
+    requestAnimationFrame() {}, cancelAnimationFrame() {},
+    scheduler: { yield: () => Promise.resolve() },
+  };
+  t.after(() => { delete globalThis.self; });
+  renderer.backend.init = async () => { renderer.backend.renderer = renderer; };
+  renderer.hasFeature = () => false;
+  await renderer.init();
+  // Run three's renderer, node compiler and cache logic on the CPU. Stub
+  // resource allocation and GPU submission at their boundaries.
+  const noop = () => {};
+  renderer.backend.beginRender = renderer.backend.finishRender = noop;
+  renderer._renderOutput = noop;
+  renderer._textures.updateRenderTarget = target => Object.assign(renderer._textures.get(target),
+    { textures: target.textures, depthTexture: target.depthTexture, width: target.width, height: target.height });
+  renderer._geometries.updateForRender = renderer._bindings.updateForRender = noop;
+  renderer._pipelines.getForRender = renderer._pipelines.updateForRender = noop;
+  renderer._pipelines.isReady = () => true;
+  return { THREE, renderer };
+}
+
+test("planner shadow draws preserve discard in an opaque custom color node", async t => {
+  await exerciseCustomShadow(t, (THREE, material) => {
+    const { Fn, positionLocal, vec4 } = THREE.TSL;
+    material.colorNode = Fn(() => {
+      positionLocal.x.lessThan(0).discard();
+      return vec4(1);
+    })();
+  }, state => assert.match(state.fragmentShader, /\bdiscard\b/));
+});
+
+test("a custom shadow position node sees the caster's receiveShadow flag", async t => {
+  const observed = [];
+  await exerciseCustomShadow(t, (THREE, material) => {
+    const { Fn, positionLocal } = THREE.TSL;
+    material.castShadowPositionNode = Fn(builder => {
+      observed.push(builder.object.receiveShadow);
+      return positionLocal.add(builder.object.receiveShadow ? 9 : 0);
+    })();
+  }, state => {
+    assert.ok(state.vertexShader);
+    assert.deepEqual(observed, [true]);
+  });
+});
+
+async function exerciseCustomShadow(t, configure, verify) {
+  const { THREE, renderer } = await cpuWebGpuRenderer(t);
+  const { installPlannerGpuPatches } = await import("../js/planner_gpu_patches.js");
+  installPlannerGpuPatches(THREE, renderer);
+  const source = new THREE.MeshBasicNodeMaterial();
+  configure(THREE, source);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(), source);
+  mesh.position.z = -4;
+  mesh.castShadow = mesh.receiveShadow = true;
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  scene.add(mesh);
+  const shadow = new THREE.NodeMaterial();
+  shadow.isShadowPassMaterial = true;
+  shadow.colorNode = THREE.TSL.vec4(0, 0, 0, 1);
+  shadow.blending = THREE.NoBlending;
+  scene.overrideMaterial = shadow;
+  const states = [];
+  renderer.backend.draw = ro => states.push(renderer._nodes.getForRender(ro));
+  renderer.render(scene, camera);
+  assert.equal(states.length, 1);
+  verify(states[0]);
+}
+
+async function exercisePrewarm(t, usePost, interrupt) {
+  const { THREE, renderer } = await cpuWebGpuRenderer(t);
+  renderer.shadowMap.enabled = usePost;
+  let held = false, pause = interrupt, resume;
+  globalThis.self.scheduler.yield = () => pause ? new Promise(resolve => { resume = resolve; }) : Promise.resolve();
+  const drawKeys = new Map(), asyncKeys = new Map();
+  renderer.backend.draw = ro => drawKeys.set(ro.object, ro.initialCacheKey);
+  const getAsync = renderer._nodes.getForRenderAsync;
+  renderer._nodes.getForRenderAsync = async function (ro) {
+    const state = await getAsync.call(this, ro);
+    asyncKeys.set(ro.object, ro.initialCacheKey);
+    return state;
+  };
+  let stages = 0, syncBuilds = 0;
+  const create = renderer.backend.createNodeBuilder.bind(renderer.backend);
+  renderer.backend.createNodeBuilder = (...args) => {
+    const builder = create(...args), setStage = builder.setShaderStage, build = builder.build;
+    builder.setShaderStage = function (stage) { stages++; return setStage.call(this, stage); };
+    builder.build = function () { syncBuilds++; return build.call(this); };
+    return builder;
+  };
+  const scene = new THREE.Scene(), outer = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const prewarmPass = THREE.TSL.pass(scene, camera);
+  prewarmPass.setMRT(THREE.TSL.mrt({ output: THREE.TSL.output }));
+  outer.onBeforeRender = () => {
+    const target = renderer.getRenderTarget(), mrt = renderer.getMRT();
+    renderer.setRenderTarget(prewarmPass.renderTarget);
+    renderer.setMRT(prewarmPass._mrt);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(target);
+    renderer.setMRT(mrt);
+  };
+  const outline = new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(-1, -1, -4), new THREE.Vector3(1, 1, -2)));
+  outline.material.transparent = true;
+  const starGeo = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([0, 0, -3], 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsNodeMaterial());
+  scene.add(outline, stars);
+  let selected = false;
+  stars.visible = outline.visible = false;
+  const syncSelectionOutline = () => { outline.visible = selected; return outline; };
+  const api = Function("renderer", "scene", "camera", "prewarmPass", "usePost", "stars", "syncSelectionOutline",
+    "itemTransformHeld", withSetters(`
+      let prewarmDue, prewarmRun, starsWarm, lastPrewarmKey;
+      const warmedOutlines = new WeakMap(), gameRendererLock = false, itemsRoot = {}, PREWARM_IDLE_MS = 1000;
+      ${fn("startPrewarm", "scenePassDepth", "plannerPassDepth", "plannerLightSetKey", "plannerPrewarmKey", "schedulePrewarm",
+        "trackPrewarmState", "compileHiddenVariant", "compileForScenePass", "syncOutlineForFrame")}
+      return { startPrewarm, syncOutlineForFrame, trackPrewarmState, run: () => prewarmRun, due: () => prewarmDue };
+    `))(renderer, scene, camera, prewarmPass, usePost, stars, syncSelectionOutline, () => held);
+  const draw = () => renderer.render(usePost ? outer : scene, camera);
+  draw(); // Discover the scene pass depth from a real nested render.
+  api.trackPrewarmState();
+
+  const callerTarget = new THREE.RenderTarget(8, 8), callerMRT = THREE.TSL.mrt({ output: THREE.TSL.output });
+  function warm() {
+    renderer.setRenderTarget(callerTarget, 3, 2);
+    renderer.setMRT(null); // the direct planner path targets the canvas
+    // The main frame typically has no MRT. Use a distinct MRT for the
+    // nested path to also exercise restoration of that attachment state.
+    if (usePost) renderer.setMRT(callerMRT);
+    api.startPrewarm();
+    assert.equal(renderer.getRenderTarget(), callerTarget);
+    assert.equal(renderer.getActiveCubeFace(), 3);
+    assert.equal(renderer.getActiveMipmapLevel(), 2);
+    assert.equal(renderer.getMRT(), usePost ? callerMRT : null);
+    renderer.setRenderTarget(null);
+    renderer.setMRT(null);
+  }
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  warm();
+  if (interrupt) {
+    assert.equal(typeof resume, "function");
+    const parkedStage = stages;
+    held = selected = true;
+    api.syncOutlineForFrame();
+    draw();
+    assert.equal(drawKeys.has(outline), false);
+    assert.equal(syncBuilds, 0);
+    pause = false;
+    resume();
+    await turn();
+    assert.equal(stages, parkedStage, "neither the next shader stage nor three's fallback builder may run");
+    assert.equal(api.run().stop, true);
+    assert.equal(api.run().busy, false);
+    assert.equal(asyncKeys.size, 0);
+    held = false;
+    warm();
+  }
+  await turn();
+  assert.equal(api.run().busy, false);
+  assert.equal(asyncKeys.size, 2);
+  held = selected = stars.visible = true;
+  api.syncOutlineForFrame();
+  draw();
+  assert.deepEqual(drawKeys, asyncKeys, "real draws use the warmed shader keys for both objects");
+  assert.equal(syncBuilds, 0);
+
+  const oldOutlineKey = drawKeys.get(outline);
+  held = selected = stars.visible = false;
+  // Three restores the previous lights binding after rendering. Use a
+  // separate array so the main render list can change independently of it.
+  const lightsNode = renderer.lighting.getNode(scene);
+  const previousLights = lightsNode.getLights().slice();
+  lightsNode.setLights(previousLights);
+  const point = new THREE.PointLight();
+  scene.add(point);
+  api.syncOutlineForFrame();
+  draw();
+  api.trackPrewarmState();
+  assert.equal(lightsNode.getLights(), previousLights);
+  assert.ok(api.due() > performance.now(), "adding a point light schedules idle prewarm");
+  drawKeys.clear();
+  asyncKeys.clear();
+  held = selected = true;
+  api.syncOutlineForFrame();
+  draw();
+  assert.equal(drawKeys.has(outline), false, "the cold outline stays hidden while held");
+  assert.equal(syncBuilds, 0);
+
+  held = selected = false;
+  warm();
+  await turn();
+  assert.ok(asyncKeys.has(outline));
+  assert.notEqual(asyncKeys.get(outline), oldOutlineKey);
+  held = selected = true;
+  api.syncOutlineForFrame();
+  draw();
+  assert.equal(drawKeys.get(outline), asyncKeys.get(outline));
+  assert.equal(syncBuilds, 0);
+
+  held = false;
+  point.position.set(2, 1, -4);
+  drawKeys.clear();
+  draw();
+  api.trackPrewarmState();
+  assert.equal(api.due(), 0, "moving the point light leaves the warm-up timer clear");
+  assert.equal(drawKeys.get(outline), asyncKeys.get(outline));
+  assert.equal(syncBuilds, 0);
+  if (usePost) return;
+
+  for (const change of [() => { renderer.shadowMap.enabled = true; },
+    () => { renderer.shadowMap.type = THREE.BasicShadowMap; },
+    () => { renderer.outputColorSpace = THREE.LinearSRGBColorSpace; },
+    () => { renderer.toneMapping = THREE.ACESFilmicToneMapping; }]) {
+    const previous = drawKeys.get(outline);
+    held = selected = stars.visible = false;
+    change();
+    api.trackPrewarmState();
+    assert.ok(api.due() > performance.now(), "changed renderer state schedules another idle prewarm");
+    asyncKeys.clear();
+    drawKeys.clear();
+    warm();
+    await turn();
+    assert.notEqual(asyncKeys.get(outline), previous);
+    held = selected = stars.visible = true;
+    api.syncOutlineForFrame();
+    draw();
+    assert.equal(drawKeys.size, 2, "both re-warmed variants draw while held");
+    assert.deepEqual(drawKeys, asyncKeys);
+    assert.equal(syncBuilds, 0);
+  }
+}
+
+test("submitted frames hold their queue slots until completion or device loss", async () => {
+  const pending = [];
+  const renderer = { backend: { isWebGPUBackend: true, device: { queue: {
+    onSubmittedWorkDone: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  } } } };
+  const { track, inFlight } = Function("gameRendererLock", "extTick", `
+    let plannerFramesInFlight = 0;
+    ${fn("trackPlannerFrame")}
+    return { track: trackPlannerFrame, inFlight: () => plannerFramesInFlight };
+  `)(false, null);
+  track(renderer);
+  track(renderer);
+  assert.equal(inFlight(), 2);
+  pending[0].resolve();
+  await Promise.resolve();
+  assert.equal(inFlight(), 1);
+  pending[1].reject(new Error("device lost"));
+  await Promise.resolve();
+  assert.equal(inFlight(), 0);
+  assert.match(fn("wireRenderLoopAndGestures"), /if \(plannerFramesInFlight >= 2 && !gameRendererLock && !extTick\) return;/);
 });

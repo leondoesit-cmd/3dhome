@@ -71,3 +71,41 @@ test("sizeShadowMapsAtOnce sizes every new target, in the subclass too", async (
   assert.equal(a.shadowMap.kind, "2d");
   assert.equal(b.shadowMap.kind, "cube");
 });
+
+test("an opaque shadow draw reuses the non-receiving, opaque key", async () => {
+  const { normalizeShadowDrawKey } = await import("../js/planner_gpu_patches.js");
+  const draws = [];
+  const renderer = { shadowMap: {}, _currentSourceMaterial: {}, _renderObjectDirect(object, material) {
+    draws.push([object.receiveShadow, material.transparent]);
+    if (material.fail) throw new Error("draw");
+  } };
+  normalizeShadowDrawKey(renderer);
+  const caster = { receiveShadow: true };
+  const shadow = { isShadowPassMaterial: true, transparent: null };
+  renderer._renderObjectDirect(caster, shadow);
+  renderer._renderObjectDirect({ receiveShadow: false }, { isShadowPassMaterial: true, transparent: false });
+  assert.deepEqual(draws, [[false, false], [false, false]]);
+  assert.equal(caster.receiveShadow, true);
+  assert.equal(shadow.transparent, null);
+  assert.throws(() => renderer._renderObjectDirect(caster, { ...shadow, fail: true }), /draw/);
+  renderer._renderObjectDirect(caster, { transparent: false });
+  assert.deepEqual(draws.slice(2), [[false, false], [true, false]]);
+  assert.equal(caster.receiveShadow, true);
+});
+
+test("opaque textures and colour graphs use the common depth-only shadow nodes", async () => {
+  const { reuseOpaqueShadowDepth } = await import("../js/planner_gpu_patches.js");
+  const original = Symbol("original shadow nodes");
+  const renderer = { shadowMap: { transmitted: false }, _getShadowNodes: () => original };
+  reuseOpaqueShadowDepth(renderer);
+  const texture = { map: { isTexture: true } };
+  const color = { colorNode: { isNode: true, plannerFragmentPreserving: true } };
+  assert.deepEqual(renderer._getShadowNodes(texture), { colorNode: null, depthNode: null, positionNode: null });
+  assert.equal(renderer._getShadowNodes(texture), renderer._getShadowNodes(color));
+  for (const variant of [{ colorNode: { isNode: true } }, { transparent: true }, { alphaTest: 0.5 }, { alphaToCoverage: true }, { maskNode: {} },
+    { castShadowNode: {} }, { depthNode: {} }, { castShadowPositionNode: {} }, { transmission: 0.5 }]) {
+    assert.equal(renderer._getShadowNodes({ ...texture, ...variant }), original);
+  }
+  renderer.shadowMap.transmitted = true;
+  assert.equal(renderer._getShadowNodes(texture), original);
+});

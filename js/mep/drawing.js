@@ -1,7 +1,7 @@
 /* MEP run/node drawing, flow arrows and device geometry, split out of
    js/mep.js. It shares the editor's state through live imports from ../mep.js.
    */
-import { detectRooms, pointInPoly, wallGeom } from "../geometry.js";
+import { detectRooms, pointInPoly, wallTangentAt } from "../geometry.js";
 import { t } from "../i18n.js";
 import { layerBadge, runMidpoint, smallBadge, warnBadge } from "../mep/clashes.js";
 import { nodePos, runLength } from "../mep/topology.js";
@@ -72,7 +72,8 @@ function drawRun(pc, sx, sz, r, issue, flowInfo, phase) {
   pc.save();
   pc.lineJoin = "round";
   pc.lineCap = "round";
-  if (dead) pc.globalAlpha = 0.4; // dim the "not alive" runs
+  var baseAlpha = pc.globalAlpha;
+  if (dead) pc.globalAlpha *= 0.4; // dim the "not alive" runs
   // selection halo
   if (selected) {
     pc.beginPath();
@@ -89,11 +90,11 @@ function drawRun(pc, sx, sz, r, issue, flowInfo, phase) {
     pc.beginPath();
     traceRun(pc, sx, sz, r);
     pc.strokeStyle = "#ffffff";
-    pc.globalAlpha = dead ? 0.45 : 0.9;
+    pc.globalAlpha = baseAlpha * (dead ? 0.45 : 0.9);
     pc.lineWidth = lw + 5;
     pc.setLineDash([7, 5]);
     pc.stroke();
-    pc.globalAlpha = dead ? 0.4 : 1;
+    pc.globalAlpha = baseAlpha * (dead ? 0.4 : 1);
   }
   pc.beginPath();
   traceRun(pc, sx, sz, r);
@@ -109,7 +110,7 @@ function drawRun(pc, sx, sz, r, issue, flowInfo, phase) {
     pc.arc(sx(p.x), sz(p.z), selected ? 3.2 : 2.2, 0, 7);
     pc.fill();
   });
-  pc.globalAlpha = 1;
+  pc.globalAlpha = baseAlpha;
   // Live runs show how the service actually moves. Supply, gravity and return
   // get one arrow and, while motion is allowed, travelling dashes. A vent is
   // air leaving the stack, so it gets the arrow only. Data is a link: two
@@ -370,7 +371,6 @@ export function buildMEP3D(group, THREE, wallCut) {
     if (!mepVisible(n.sys) || !mepLayerVisible(n.layer)) return;
     if (!keptUnderCut(layerNodeY(n), cut)) return;
     var def = nodeKindDef(n.sys, n.k) || {};
-    var p = nodePos(n);
     var hex = new THREE.Color(MEP_SYS[n.sys].color).getHex();
     var s = def.hub ? 12 : 7, marker;
     if (n.sys === "power" && n.k === "light") {
@@ -381,7 +381,8 @@ export function buildMEP3D(group, THREE, wallCut) {
       marker = new THREE.Mesh(new THREE.BoxGeometry(w, h, Math.max(2.2, s * 0.3)), matFor(hex));
       if (n.wall != null) {
         var host = S.walls.find(function(wall) { return wall.id === n.wall; });
-        if (host) { var wg = wallGeom(host); marker.rotation.y = -Math.atan2(wg.uz, wg.ux); }
+        var tangent = host && wallTangentAt(host, n.s);
+        if (tangent) marker.rotation.y = -Math.atan2(tangent.uz, tangent.ux);
       }
     }
     var surface = deviceSurfacePosition(n);
@@ -407,11 +408,24 @@ export function buildMEP3D(group, THREE, wallCut) {
       anchors.push({ x: r.pts[i].x, z: r.pts[i].z, y: ys[i], sys: r.sys });
     });
   });
-  var riserSeen = {};
-  for (var a = 0; a < anchors.length; a++)
-    for (var b = a + 1; b < anchors.length; b++) {
-      var A2 = anchors[a], B2 = anchors[b];
-      if (A2.sys !== B2.sys) continue;
+  var cells = new Map(), riserSeen = {};
+  function cellKey(sys, x, z) { return sys + "/" + x + "/" + z; }
+  anchors.forEach(function (anchor, index) {
+    var key = cellKey(anchor.sys, Math.floor(anchor.x / 12), Math.floor(anchor.z / 12));
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(index);
+  });
+  for (var a = 0; a < anchors.length; a++) {
+    var A2 = anchors[a], cx = Math.floor(A2.x / 12), cz = Math.floor(A2.z / 12);
+    var nearby = [];
+    for (var dx = -1; dx <= 1; dx++) for (var dz = -1; dz <= 1; dz++) {
+      var cell = cells.get(cellKey(A2.sys, cx + dx, cz + dz));
+      if (cell) for (var index of cell) if (index > a) nearby.push(index);
+    }
+    // Retain the first original pair when rounded risers coincide.
+    nearby.sort((i, j) => i - j);
+    for (var b of nearby) {
+      var B2 = anchors[b];
       if (Math.hypot(A2.x - B2.x, A2.z - B2.z) > 12) continue;
       if (Math.abs(A2.y - B2.y) < 3) continue;
       var x = (A2.x + B2.x) / 2, z = (A2.z + B2.z) / 2;
@@ -424,14 +438,18 @@ export function buildMEP3D(group, THREE, wallCut) {
       var rr = rk && segCylinder(THREE, matFor(hex2), x, rk[0].y, z, x, rk[1].y, z, 1.4);
       if (rr) group.add(rr);
     }
+  }
 }
 // Mount plates on the interior finish instead of burying them at the datum.
 export function deviceSurfacePosition(n) {
   var p = nodePos(n), host = S.walls.find(function(w) { return w.id === n.wall; });
   if (!host || n.layer !== "wall") return p;
-  var g = wallGeom(host), nx = -g.uz, nz = g.ux;
-  var room = detectRooms().find(function(r) { return r.key === n.roomKey; }) ||
-    detectRooms().find(function(r) { return pointInPoly(p.x + nx * 20, p.z + nz * 20, r.pts) || pointInPoly(p.x - nx * 20, p.z - nz * 20, r.pts); });
+  var tangent = wallTangentAt(host, n.s);
+  if (!tangent) return p;
+  var nx = -tangent.uz, nz = tangent.ux;
+  var rooms = detectRooms();
+  var room = rooms.find(function(r) { return r.key === n.roomKey; }) ||
+    rooms.find(function(r) { return pointInPoly(p.x + nx * 20, p.z + nz * 20, r.pts) || pointInPoly(p.x - nx * 20, p.z - nz * 20, r.pts); });
   if (room && !pointInPoly(p.x + nx * 20, p.z + nz * 20, room.pts)) { nx = -nx; nz = -nz; }
   var offset = (host.thickness || 10) / 2 + 1.6;
   return { x: p.x + nx * offset, z: p.z + nz * offset };

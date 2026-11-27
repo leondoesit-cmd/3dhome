@@ -2,11 +2,13 @@
    and motion cones, split out of js/plan2d.js. It shares the editor's state
    through live imports from ../plan2d.js. */
 import { FURN, fcolor, flabel, isLamp, knownVSpan, lampColor, measureVSpanSoon, vspec } from "../furniture.js";
-import { roomHidden, roomName, roomsTopologyKey, wallById, wallGeom } from "../geometry.js";
+import { hiddenSets, roomHidden, roomName, roomsTopologyKey, wallById, wallGeom } from "../geometry.js";
 import { t } from "../i18n.js";
 import { roomLabelFont, roomLabelLines } from "../plan_labels.js";
 import { spriteMode } from "../plan_sprite_key.js";
-import { itemSprite } from "../plan_sprites.js";
+import { itemSprite, spritesSettled } from "../plan_sprites.js";
+import { isElevation } from "../elevation.js";
+import { isLayerHidden } from "../layers.js";
 import "../plan_sprite_prewarm.js";
 import { isPresentation, planTheme } from "../plan_style.js";
 import { symbolPrims } from "../plan_symbols.js";
@@ -190,7 +192,7 @@ function drawItemPresentation(it, w, d, isSel) {
       measureVSpanSoon(it);
       // and queue its picture now: the bake measures the height as it
       // builds, so both arrive together instead of one after the other
-      itemSprite(it, S.SC, canvasDpr());
+      itemSprite(it, S.SC, canvasDpr(), { visible: true });
       return false;
     }
     mode = spriteMode(it, { lamp: false, vspan: vspan });
@@ -206,13 +208,13 @@ function drawItemPresentation(it, w, d, isSel) {
     pc.beginPath();
     pc.moveTo(-w / 2, -d / 2); pc.lineTo(w / 2, d / 2);
     pc.moveTo(w / 2, -d / 2); pc.lineTo(-w / 2, d / 2);
-    pc.globalAlpha = 0.35;
+    pc.globalAlpha *= 0.35;
     pc.stroke();
     pc.restore();
     return true;
   }
   var dpr = canvasDpr(),
-    sp = itemSprite(it, S.SC, dpr);
+    sp = itemSprite(it, S.SC, dpr, { visible: true });
   if (!sp) return false;
   var kx = sp.w > 0 ? it.w / sp.w : 1, kz = sp.d > 0 ? it.d / sp.d : 1, r = sp.rect;
   pc.save();
@@ -242,6 +244,28 @@ function drawItemPresentation(it, w, d, isSel) {
     pc.stroke();
   }
   return true;
+}
+
+export async function waitForPlanPictures(capture = () => true) {
+  if (!isPresentation() || isElevation() || isLayerHidden("furniture")) return capture();
+  const view = () => [S.SC, canvasDpr(), S.CW, S.CH, S.OX, S.OY, S.planRot];
+  const captureItems = () => {
+    const hidden = hiddenSets().items;
+    return S.items.filter(it => !hidden[it.id] && inCapture(it));
+  };
+  const frame = view();
+  const items = captureItems(), original = new Set(items);
+  return spritesSettled(items, frame[0], frame[1], undefined, () =>
+    view().every((value, i) => value === frame[i]) &&
+    captureItems().every(it => original.has(it)) && capture());
+}
+
+function inCapture(it) {
+  const p = rotatePx(sx(it.x), sz(it.z));
+  // Allow for model overhang beyond the nominal footprint and for the ink
+  // and soft shadow around the sprite's silhouette.
+  const r = Math.hypot(it.w, it.d) * S.SC + 16;
+  return p.x + r >= 0 && p.y + r >= 0 && p.x - r <= S.CW && p.y - r <= S.CH;
 }
 
 /* Draft symbol primitives (js/plan_symbols.js) on the canvas, in an item's

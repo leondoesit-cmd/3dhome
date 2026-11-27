@@ -65,7 +65,7 @@ function norm180(d) {
    the rank and report phantom freedoms forever. Angular relations are
    expressed as sines/cross products rather than degrees so that one row is not
    a thousand times larger than its neighbours before equilibration. */
-export function conResiduals(c) {
+export function conResiduals(c, findWall = wallById) {
   if (!c || c.off || c.report) return []; // suppressed and reference dims constrain nothing
   var pa, pb, w, r, gw, gr, p, g;
   switch (c.type) {
@@ -83,7 +83,7 @@ export function conResiduals(c) {
 
     case "symmetric": {
       pa = anchorPos(c.a); pb = anchorPos(c.b);
-      var ax = axisOf(c.axis);
+      var ax = axisOf(c.axis, findWall);
       if (!pa || !pb || !ax) return [];
       var src = c.hold === "b" ? pb : pa, dst = c.hold === "b" ? pa : pb,
         m = mirror(src, ax);
@@ -108,19 +108,19 @@ export function conResiduals(c) {
       return pa && pb ? [pb.z - pa.z - c.value] : [];
 
     case "midpoint":
-      r = wallById(c.ref); p = anchorPos(c.point);
+      r = findWall(c.ref); p = anchorPos(c.point);
       if (!r || !p) return [];
       g = wallGeom(r);
       return [p.x - (g.a.x + g.b.x) / 2, p.z - (g.a.z + g.b.z) / 2];
 
     case "pointOnLine":
-      r = wallById(c.ref); p = anchorPos(c.point);
+      r = findWall(c.ref); p = anchorPos(c.point);
       if (!r || !p) return [];
       g = wallGeom(r);
       return [(p.x - g.a.x) * -g.uz + (p.z - g.a.z) * g.ux];
 
     case "pointWallDist":
-      r = wallById(c.ref); p = anchorPos(c.point);
+      r = findWall(c.ref); p = anchorPos(c.point);
       if (!r || !p) return [];
       g = wallGeom(r);
       return [(p.x - g.a.x) * -g.uz + (p.z - g.a.z) * g.ux -
@@ -128,35 +128,35 @@ export function conResiduals(c) {
         c.value];
 
     case "angle": {
-      var ni = anchorNode(c.joint), a1 = wallById(c.w1), a2 = wallById(c.w2);
+      var ni = anchorNode(c.joint), a1 = findWall(c.w1), a2 = findWall(c.w2);
       if (ni == null || !a1 || !a2) return [];
       return [Math.sin((norm180(jointNow(ni, a1, a2) - c.value) * Math.PI) / 180)];
     }
     case "equalAngle": {
-      var sr = sectorNow(c.referenceAngle), sd = sectorNow(c.drivenAngle);
+      var sr = sectorNow(c.referenceAngle, findWall), sd = sectorNow(c.drivenAngle, findWall);
       if (sr == null || sd == null) return [];
       return [Math.sin((norm180(sd - sr) * Math.PI) / 180)];
     }
     case "wallAngle":
-      w = wallById(c.wall); r = wallById(c.ref);
+      w = findWall(c.wall); r = findWall(c.ref);
       if (!w || !r) return [];
       gw = wallGeom(w); gr = wallGeom(r);
       return [Math.sin(gw.ang - gr.ang - (c.value * Math.PI) / 180)];
 
     case "parallel":
-      w = wallById(c.wall); r = wallById(c.ref);
+      w = findWall(c.wall); r = findWall(c.ref);
       if (!w || !r) return [];
       gw = wallGeom(w); gr = wallGeom(r);
       return [gw.ux * gr.uz - gw.uz * gr.ux];
     case "perpendicular":
-      w = wallById(c.wall); r = wallById(c.ref);
+      w = findWall(c.wall); r = findWall(c.ref);
       if (!w || !r) return [];
       gw = wallGeom(w); gr = wallGeom(r);
       return [gw.ux * gr.ux + gw.uz * gr.uz];
     case "collinear":
       /* Two equations: same direction AND no perpendicular offset. Collinear
          is the one relation that removes a rotation and a translation. */
-      w = wallById(c.wall); r = wallById(c.ref);
+      w = findWall(c.wall); r = findWall(c.ref);
       if (!w || !r) return [];
       gw = wallGeom(w); gr = wallGeom(r);
       return [
@@ -164,22 +164,22 @@ export function conResiduals(c) {
         (gw.a.x - gr.a.x) * -gr.uz + (gw.a.z - gr.a.z) * gr.ux,
       ];
     case "horizontal":
-      w = wallById(c.wall);
+      w = findWall(c.wall);
       return w ? [wallGeom(w).uz] : [];
     case "vertical":
-      w = wallById(c.wall);
+      w = findWall(c.wall);
       return w ? [wallGeom(w).ux] : [];
 
     case "equalLength":
-      w = wallById(c.wall); r = wallById(c.ref);
+      w = findWall(c.wall); r = findWall(c.ref);
       return w && r ? [wallGeom(w).L - wallGeom(r).L] : [];
     case "equalLengthSet": {
-      var ls = (c.walls || []).map(wallById).filter(Boolean).map(function (q) { return wallGeom(q).L; });
+      var ls = (c.walls || []).map(findWall).filter(Boolean).map(function (q) { return wallGeom(q).L; });
       return ls.slice(1).map(function (L) { return L - ls[0]; });
     }
 
     case "offset": {
-      w = wallById(c.wall); r = wallById(c.ref);
+      w = findWall(c.wall); r = findWall(c.ref);
       if (!w || !r) return [];
       gw = wallGeom(w); gr = wallGeom(r);
       var mx = (gw.a.x + gw.b.x) / 2, mz = (gw.a.z + gw.b.z) / 2,
@@ -192,12 +192,13 @@ export function conResiduals(c) {
       ];
     }
     case "equalSpacing": {
-      var rows = (c.walls || []).map(wallById).filter(Boolean).map(function (q) {
+      var walls = (c.walls || []).map(findWall).filter(Boolean);
+      if (walls.length < 3) return [];
+      var rows = walls.map(function (q) {
         var qg = wallGeom(q);
         return { x: (qg.a.x + qg.b.x) / 2, z: (qg.a.z + qg.b.z) / 2 };
       });
-      if (rows.length < 3) return [];
-      var base = wallGeom(wallById(c.walls[0]));
+      var base = wallGeom(walls[0]);
       if (!base) return [];
       var nx = -base.uz, nz = base.ux;
       var pos = rows.map(function (q) { return (q.x - base.a.x) * nx + (q.z - base.a.z) * nz; })
@@ -210,11 +211,11 @@ export function conResiduals(c) {
     /* Openings. Their variable is a scalar along a wall, not a point, so the
        residuals are in that same units-of-`s` space. */
     case "openCentre": {
-      var oc = openingById(c.opening), ocw = oc && wallById(oc.wall);
+      var oc = openingById(c.opening), ocw = oc && findWall(oc.wall);
       return ocw ? [openFaceDist(ocw, oc.s) - wallClearLength(ocw) / 2] : [];
     }
     case "openDist": {
-      var od = openingById(c.opening), odw = od && wallById(od.wall);
+      var od = openingById(c.opening), odw = od && findWall(od.wall);
       if (!odw) return [];
       if (c.cornerNode != null) {
         var corner = S.nodes[c.cornerNode], odp = openingPos(od);
@@ -257,13 +258,13 @@ function jointNow(ni, w1, w2) {
   }
   return ((bearing(w2) - bearing(w1)) * 180) / Math.PI;
 }
-function sectorNow(sec) {
+function sectorNow(sec, findWall) {
   if (!sec) return null;
-  var ni = anchorNode(sec.joint), w1 = wallById(sec.w1), w2 = wallById(sec.w2);
+  var ni = anchorNode(sec.joint), w1 = findWall(sec.w1), w2 = findWall(sec.w2);
   return ni == null || !w1 || !w2 ? null : jointNow(ni, w1, w2);
 }
-function axisOf(axis) {
-  var w = axis && wallById(axis.id);
+function axisOf(axis, findWall) {
+  var w = axis && findWall(axis.id);
   if (!w) return null;
   var g = wallGeom(w);
   if (!fin(g.L) || g.L <= 0) return null;
@@ -328,10 +329,10 @@ function dimensionedOpenings() {
 
 /* All residuals, plus which constraint each row came from, so a conflicting
    row can be named rather than merely counted. */
-function residuals(tags) {
+function residuals(list, findWall, tags) {
   var out = [];
-  wallCons().forEach(function (c) {
-    conResiduals(c).forEach(function (v) {
+  list.forEach(function (c) {
+    conResiduals(c, findWall).forEach(function (v) {
       out.push(fin(v) ? v : 0);
       if (tags) tags.push(c);
     });
@@ -342,16 +343,16 @@ function residuals(tags) {
 /* Central differences. Analytic derivatives for twenty-odd constraint types
    would be twenty-odd more places for a sign error to hide, and rank only
    needs the derivative to be right to a few digits. */
-function jacobian(vars, rowCount) {
+function jacobian(vars, rowCount, list, findWall) {
   var J = [];
   for (var i = 0; i < rowCount; i++) J.push(new Array(vars.length).fill(0));
   vars.forEach(function (v, j) {
     // a variable is either a corner coordinate or an opening's position
     var n = v.opening || S.nodes[v.ni], keep = n[v.k];
     n[v.k] = keep + EPS;
-    var plus = residuals();
+    var plus = residuals(list, findWall);
     n[v.k] = keep - EPS;
-    var minus = residuals();
+    var minus = residuals(list, findWall);
     n[v.k] = keep;
     for (var i = 0; i < rowCount; i++)
       J[i][j] = ((plus[i] || 0) - (minus[i] || 0)) / (2 * EPS);
@@ -371,7 +372,14 @@ function jacobian(vars, rowCount) {
 export function planDof() {
   var list = wallCons().filter(function (c) { return !c.off && !c.report; });
   var vars = variables();
-  var tags = [], res = residuals(tags);
+  // Node coordinates vary during finite differences, but wall identities do not.
+  var walls = new Map();
+  for (var w of S.walls) {
+    var key = String(w.id);
+    if (!walls.has(key)) walls.set(key, w);
+  }
+  var findWall = id => walls.get(String(id));
+  var tags = [], res = residuals(list, findWall, tags);
   /* Nothing stated at all: every coordinate is free. Guarded separately
      because a Jacobian with no rows has no rank to take. A plan with no
      VARIABLES but some equations is not short-circuited here — that is the
@@ -388,7 +396,7 @@ export function planDof() {
       status: vars.length ? "under-constrained" : "fully-constrained",
     };
 
-  var J = jacobian(vars, res.length),
+  var J = jacobian(vars, res.length, list, findWall),
     rank = rankOf(J),
     dof = Math.max(0, vars.length - rank);
 

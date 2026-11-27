@@ -3,7 +3,7 @@
    editor's state through live imports from ../ui.js. */
 import { isLocked, setLocked } from "../constraint_engine.js";
 import { parseLen } from "../display_units.js";
-import { pushHistory } from "../history.js";
+import { beginHistory, cancelPending, commitPending, pushHistory } from "../history.js";
 import { t } from "../i18n.js";
 import { applyNodePairRelation, chamferSelectedWalls, filletSelectedWalls, restoreSelectedSharpCorner, startConPick, togglePinSelected, updateSelectedCornerTreatment } from "../interaction.js";
 import { render2D } from "../plan2d.js";
@@ -61,24 +61,28 @@ async function runWallModifierAction(act, ev) {
     if (S.sel && S.sel.kind === "walls") {
       var selectedWalls = S.sel.refs;
       var relation = null;
-      pushHistory();
+      beginHistory();
       if (act === "wmEqualSpacing") relation = addEqualSpacing(selectedWalls.map(function (w) { return w.id; }));
       else if (act === "wmEqualLenSet") relation = addEqualLengthSet(selectedWalls.map(function (w) { return w.id; }));
-      else if (act === "wmWallAngle")
+      else if (act === "wmWallAngle" && selectedWalls.length === 2)
         // the SECOND selected wall is the reference, matching the
         // driven-first convention the rest of this palette uses
         relation = addWallAngle(selectedWalls[0].id, selectedWalls[1].id, null);
       else if (selectedWalls.length === 2) {
-        var driven = selectedWalls[1].id, reference = selectedWalls[0].id;
+        var driven = selectedWalls[0].id, reference = selectedWalls[1].id;
         relation = act === "wmOffset" ? addOffset(driven, reference, null) : addWallRelation({
           wmParallel: "parallel", wmPerpendicular: "perpendicular",
           wmCollinear: "collinear", wmEqualLength: "equalLength",
         }[act], driven, reference);
       }
       if (relation) {
+        commitPending();
         solveWallCons(); fillProps(); render2D(); refreshTree();
         flash("Wall relation added", "success");
-      } else flash("This relation does not fit the selected walls", "error");
+      } else {
+        cancelPending();
+        flash("This relation does not fit the selected walls", "error");
+      }
     }
   } else if (act === "reverseWallLayers" && S.sel && S.sel.kind === "wall") {
     /* A symmetric stack has nothing to mirror. The button is disabled in that
@@ -97,7 +101,6 @@ async function runWallModifierAction(act, ev) {
     var flipped = wallFaceMaterials(S.sel.ref);
     flash(t("wallReverseWhat", { out: flipped.out, in: flipped.in }), "success");
   } else if (act === "copyWallStyle" && S.sel && S.sel.kind === "wall") {
-    pushHistory();
     var styleWall = normalizeWall(S.sel.ref, S);
     S.wallDrawDefaults = {
       typeId: styleWall.wallTypeId,

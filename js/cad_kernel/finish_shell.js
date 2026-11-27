@@ -36,25 +36,41 @@ function edgeOnAnyFace(oc, edge, faces) {
 /* Fillet/chamfer accept an explicit edge list, or a face (every bounding
    edge). Empty edge ids used to mean "the whole body"; a face pick must not
    fall through to that, or selecting a lid would chamfer every rib. */
-function finishEdgeSelection(brep, options = {}) {
+function finishEdgeBucket(index, edge) {
+  const hash = edge.HashCode(2147483647);
+  if (!index.has(hash)) index.set(hash, []);
+  return index.get(hash);
+}
+
+function indexFinishFaces(oc, faces, index, owned) {
+  for (const face of faces) {
+    const explorer = new oc.TopExp_Explorer_2(face, oc.TopAbs_ShapeEnum.TopAbs_EDGE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+    try {
+      for (; explorer.More(); explorer.Next()) {
+        const edge = explorer.Current(); owned.push(edge);
+        finishEdgeBucket(index, edge).push({edge, face});
+      }
+    } finally { explorer.delete(); }
+  }
+}
+
+function finishEdgeSelection(brep, options, owned) {
   const edgeIds = options.edgePersistentIds || options.edges || [];
   const faceIds = options.facePersistentIds || options.faces || [];
-  return {
-    edgeIds,
-    faces: selectedBrepSubshapes(brep, "face", faceIds),
-    restrict: options.propagation === "feature" ? false : !!(edgeIds.length || faceIds.length),
-  };
+  const restrict = options.propagation !== "feature" && !!(edgeIds.length || faceIds.length);
+  const index = new Map();
+  if (restrict) {
+    for (const id of edgeIds) {
+      const edge = resolveBrepSubshape(brep, id, "edge");
+      if (edge) finishEdgeBucket(index, edge).push({edge});
+    }
+    indexFinishFaces(brep.oc, selectedBrepSubshapes(brep, "face", faceIds), index, owned);
+  }
+  return { restrict, index };
 }
 
 function edgeIsFinishTarget(brep, edge, selection) {
-  if (!selection?.restrict) return true;
-  if (selection.edgeIds && selection.edgeIds.length && brep.subshapes) {
-    for (const persistentId of selection.edgeIds) {
-      const candidate = resolveBrepSubshape(brep, persistentId, "edge");
-      if (candidate?.IsSame(edge)) return true;
-    }
-  }
-  return !!(selection.faces && selection.faces.length && edgeOnAnyFace(brep.oc, edge, selection.faces));
+  return !selection.restrict || selection.index.get(edge.HashCode(2147483647))?.some(entry => entry.edge.IsSame(edge));
 }
 
 // Chamfers, like fillets, consume persistent edge references rather than
@@ -120,7 +136,7 @@ export async function chamferBrep(brep, distance, options = {}) {
   if(options.mode && options.mode!=="equal-distance" && !brep.subshapes?.size)extractBrepTopology(brep);
   const maker = new oc.BRepFilletAPI_MakeChamfer(brep.shape);
   const progress = new oc.Message_ProgressRange_1();
-  const finish = finishEdgeSelection(brep, options);
+  const owned = [], seenIndex = new Map();
   const explorer = new oc.TopExp_Explorer_2(
     brep.shape,
     oc.TopAbs_ShapeEnum.TopAbs_EDGE,
@@ -137,39 +153,31 @@ export async function chamferBrep(brep, distance, options = {}) {
   // The asymmetric OCCT overloads need a face to identify the side on which
   // Distance 1 is measured. Topology ids give us a deterministic side; flip
   // selects the other face instead of numerically swapping user parameters.
+  let adjacentByEdge;
   const referenceFaceFor = (edge) => {
-    const adjacent = [];
-    const faces = Array.from(brep.subshapes || [])
-      .filter(([, entry]) => entry.kind === "face")
-      .sort(([left], [right]) => String(left).localeCompare(String(right)));
-    for (const [persistentId, entry] of faces) {
-      const faceExplorer = new oc.TopExp_Explorer_2(
-        entry.shape,
-        oc.TopAbs_ShapeEnum.TopAbs_EDGE,
-        oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
-      );
-      try {
-        while (faceExplorer.More()) {
-          const faceEdge = oc.TopoDS.Edge_1(faceExplorer.Current());
-          const matches = faceEdge.IsSame(edge);
-          faceEdge.delete?.();
-          if (matches) { adjacent.push({ persistentId, shape: entry.shape }); break; }
-          faceExplorer.Next();
-        }
-      } finally { faceExplorer.delete(); }
+    if (!adjacentByEdge) {
+      adjacentByEdge = new Map();
+      const faces = Array.from(brep.subshapes || []).filter(([, entry]) => entry.kind === "face")
+        .sort(([left], [right]) => String(left).localeCompare(String(right))).map(([, entry]) => entry.shape);
+      indexFinishFaces(oc, faces, adjacentByEdge, owned);
     }
-    if (!adjacent.length) throw new Error("Chamfer could not resolve an adjacent reference face");
-    return adjacent[options.flip && adjacent.length > 1 ? adjacent.length - 1 : 0].shape;
+    const adjacent = adjacentByEdge.get(edge.HashCode(2147483647))?.filter(entry => entry.edge.IsSame(edge));
+    if (!adjacent?.length) throw new Error("Chamfer could not resolve an adjacent reference face");
+    return (options.flip ? adjacent.at(-1) : adjacent[0]).face;
   };
   try {
+    const finish = finishEdgeSelection(brep, options, owned);
     while (explorer.More()) {
-      const edge = oc.TopoDS.Edge_1(explorer.Current());
-      if (seenEdges.some((candidate) => candidate.IsSame(edge))) {
+      const current = explorer.Current();
+      let edge;
+      try { edge = oc.TopoDS.Edge_1(current); } finally { current.delete(); }
+      const bucket = finishEdgeBucket(seenIndex, edge);
+      if (bucket.some((candidate) => candidate.IsSame(edge))) {
         edge.delete?.(); explorer.Next(); continue;
       }
-      seenEdges.push(edge);
+      bucket.push(edge); seenEdges.push(edge);
       const chosen = edgeIsFinishTarget(brep, edge, finish);
-      if (chosen && (!options.filter || options.filter(added, explorer.Current()))) {
+      if (chosen && (!options.filter || options.filter(added, edge))) {
         if (mode === "two-distance") {
           maker.Add_3(firstDistance, secondDistance, edge, referenceFaceFor(edge));
         } else if (mode === "distance-angle") {
@@ -194,7 +202,7 @@ export async function chamferBrep(brep, distance, options = {}) {
     }
     return { oc, shape: maker.Shape(), kind: "solid", operation: "chamfer" };
   } finally {
-    disposeAll(seenEdges);
+    disposeAll(seenEdges); disposeAll(owned);
     explorer.delete(); progress.delete(); maker.delete();
   }
 }
@@ -224,23 +232,21 @@ export async function shellBrep(brep, thickness, options = {}) {
      booleans share untouched faces with their operands, so shelling the
      caller's body directly loosened the features before the shell and every
      later attempt. */
-  const copier = new oc.BRepBuilderAPI_Copy_2(brep.shape, true, false);
-  const source = { ...brep, shape: copier.Shape() };
-  const faces = selected.map((face) => {
-    const copied = oc.TopoDS.Face_1(copier.ModifiedShape(face));
-    // ModifiedShape returns an unoriented face handle for some cuts. Preserve
-    // the picked face's outward direction or the offset may hollow the wrong
-    // side while still producing a formally valid solid.
-    copied.Orientation_2(face.Orientation_1());
-    return copied;
-  });
-  copier.delete();
-  brep = source;
-
-  const closingFaces = new oc.TopTools_ListOfShape_1();
-  const maker = new oc.BRepOffsetAPI_MakeThickSolid();
-  const progress = new oc.Message_ProgressRange_1();
+  const owned = [];
   try {
+    const copier = new oc.BRepBuilderAPI_Copy_2(brep.shape, true, false); owned.push(copier);
+    const shape = copier.Shape(); owned.push(shape);
+    brep = { ...brep, shape };
+    const faces = selected.map(face => {
+      const modified = copier.ModifiedShape(face); owned.push(modified);
+      const copied = oc.TopoDS.Face_1(modified); owned.push(copied);
+      // Preserve the picked face's outward direction on the copy.
+      copied.Orientation_2(face.Orientation_1());
+      return copied;
+    });
+    const closingFaces = new oc.TopTools_ListOfShape_1(); owned.push(closingFaces);
+    const maker = new oc.BRepOffsetAPI_MakeThickSolid(); owned.push(maker);
+    const progress = new oc.Message_ProgressRange_1(); owned.push(progress);
     faces.forEach((face) => closingFaces.Append_1(face));
     maker.MakeThickSolidByJoin(
       brep.shape,
@@ -255,7 +261,7 @@ export async function shellBrep(brep, thickness, options = {}) {
       progress,
     );
     if (maker.HasErrors?.() || !maker.IsDone?.()) return await shellFallbacks(brep, faces, thickness, options);
-    const shelled = maker.Shape();
+    const shelled = maker.Shape(); owned.push(shelled);
     /* OpenCascade's join offset can return a solid that fails its own check —
        HOUSING Shell1 on the loft/battery body has one inner cylinder face that
        stops 0.59 mm short of the loft. Every boolean after it then misbehaves.
@@ -279,20 +285,19 @@ export async function shellBrep(brep, thickness, options = {}) {
     });
     if (!shapeIsValid(oc, shelled) || openingStillSolid) {
       try {
-        const repaired = await shellFallbacks(brep, faces, thickness, options);
-        shelled.delete?.();
-        return repaired;
+        return await shellFallbacks(brep, faces, thickness, options);
       } catch (error) {
         if (openingStillSolid) {
-          shelled.delete?.();
           throw new Error("Shell left material behind the selected opening: " + (error?.message || error));
         }
+        owned.pop(); // transfer the last acquired handle to the caller
         return { oc, shape: shelled, kind: "solid", operation: "shell", invalid: "Shell produced an invalid solid (OpenCascade offset); features after it may fail" };
       }
     }
+    owned.pop();
     return { oc, shape: shelled, kind: "solid", operation: "shell" };
   } finally {
-    closingFaces.delete(); progress.delete(); maker.delete();
+    disposeAll(owned.reverse());
   }
 }
 
@@ -1198,6 +1203,6 @@ export async function thickenBrep(brep, thickness, options = {}) {
 }
 
 export {
-  edgeIsFinishTarget, edgeOnAnyFace, finishEdgeSelection, shapeHasSolid,
+  edgeIsFinishTarget, edgeOnAnyFace, finishEdgeBucket, finishEdgeSelection, shapeHasSolid,
   shapeVolume,
 };

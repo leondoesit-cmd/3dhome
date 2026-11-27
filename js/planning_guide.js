@@ -2,6 +2,7 @@
 // status is derived from the current faces, never cached as a second room list.
 import { roomPreset } from "./room_presets.js";
 import {PLANNING_UNITS} from './planning_units.js';
+import { normalizeStages } from "./planning_stages.js";
 
 export const PROJECT_INTENTIONS = ["recreate", "design", "explore"];
 export const PROPERTY_TYPES = ["unspecified", "apartment", "house", "other"];
@@ -37,6 +38,7 @@ export function normalizePlanningGuide(value) {
       usableAreaTarget: Number.isFinite(details.usableAreaTarget) && details.usableAreaTarget > 0 ? details.usableAreaTarget : null,
     },
     rooms,
+    stages: normalizeStages(source.stages),
   };
 }
 

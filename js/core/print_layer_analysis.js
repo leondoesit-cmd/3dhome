@@ -39,7 +39,17 @@ export function printLayerSourceStamp(source,printSetup) {
   });
   return JSON.stringify({document,printSetup});
 }
-function section(mesh,z,tolerance) {
+function triangleHeightRanges(mesh) {
+  const ranges = new Float64Array(mesh.triangles.length * 2);
+  mesh.triangles.forEach(([a,b,c], i) => {
+    const za=mesh.vertices[a][2], zb=mesh.vertices[b][2], zc=mesh.vertices[c][2];
+    ranges[i*2]=Math.min(za,zb,zc);
+    ranges[i*2+1]=Math.max(za,zb,zc);
+  });
+  return ranges;
+}
+
+function section(mesh,ranges,z,tolerance) {
   const points=[],buckets=new Map(),segments=[],adjacency=new Map(),unique=new Set();
   function weld(point){
     const cell=point.map(v=>Math.floor(v/tolerance));
@@ -47,7 +57,9 @@ function section(mesh,z,tolerance) {
       if(Math.hypot(points[id][0]-point[0],points[id][1]-point[1])<=tolerance)return id;
     const id=points.length,key=cell.join(',');points.push(point);if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(id);return id;
   }
-  for(const triangle of mesh.triangles){
+  for(let i=0;i<mesh.triangles.length;i++){
+    if (ranges[i*2]-z >= -tolerance || ranges[i*2+1]-z < -tolerance) continue;
+    const triangle=mesh.triangles[i];
     const vertices=triangle.map(i=>mesh.vertices[i]),hits=[];
     for(let j=0;j<3;j++){
       const a=vertices[j],b=vertices[(j+1)%3],da=Math.abs(a[2]-z)<=tolerance?0:a[2]-z,db=Math.abs(b[2]-z)<=tolerance?0:b[2]-z;
@@ -75,12 +87,14 @@ function section(mesh,z,tolerance) {
       const candidates=adjacency.get(next);edge=candidates[0]===edge?candidates[1]:candidates[0];node=next;
     }while(node!==start);
     // Triangulation diagonals create redundant collinear section vertices.
-    let changed=true;
-    while(changed&&path.length>3){changed=false;for(let i=0;i<path.length;i++){
+    for(let i=0;i<path.length && path.length>3;){
       const a=path[(i+path.length-1)%path.length],b=path[i],c=path[(i+1)%path.length];
       const cross=(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
-      if(Math.abs(cross)<=tolerance*Math.hypot(c[0]-a[0],c[1]-a[1])){path.splice(i,1);changed=true;break;}
-    }}
+      if(Math.abs(cross)<=tolerance*Math.hypot(c[0]-a[0],c[1]-a[1])){
+        path.splice(i,1);
+        i=i===path.length?0:Math.max(0,i-1);
+      } else i++;
+    }
     if(path.length<3||Math.abs(area(path))<=tolerance*tolerance)throw new Error('Layer contains a degenerate contour');
     contours.push({points:path});
   }
@@ -99,16 +113,24 @@ export async function analyzePrintLayers(meshes,{layerHeightMm=0.2,toleranceMm=0
   const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];let triangles=0,hash=2166136261;
   for(const mesh of meshes){closedMesh(mesh);triangles+=mesh.triangles.length;
     for(const p of mesh.vertices)for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],p[i]);hi[i]=Math.max(hi[i],p[i]);}
-    for(const text of [JSON.stringify(mesh.vertices),JSON.stringify(mesh.triangles)])for(let i=0;i<text.length;i++)hash=Math.imul(hash^text.charCodeAt(i),16777619)>>>0;
+    for(const rows of [mesh.vertices,mesh.triangles]){
+      hash=Math.imul(hash^91,16777619)>>>0; // '['
+      for(let row=0;row<rows.length;row++){
+        if(row)hash=Math.imul(hash^44,16777619)>>>0; // ','
+        const text=JSON.stringify(rows[row]);
+        for(let i=0;i<text.length;i++)hash=Math.imul(hash^text.charCodeAt(i),16777619)>>>0;
+      }
+      hash=Math.imul(hash^93,16777619)>>>0; // ']'
+    }
   }
   if(lo[2]<-toleranceMm||Math.abs(lo[2])>toleranceMm)throw new Error('Layer mesh must be placed on the Z=0 print bed');
   const count=Math.ceil((hi[2]-lo[2])/layerHeightMm);
   if(!count||count>maxLayers||count*triangles>maxTriangleSections)throw new Error('Layer analysis exceeds its bounded layer/triangle budget; increase layer height');
-  const layers=[];
+  const layers=[],ranges=meshes.map(triangleHeightRanges);
   for(let index=0;index<count;index++){
     assertCurrent?.();if(index%25===0&&yieldControl)await yieldControl();assertCurrent?.();
     const bottom=index*layerHeightMm,top=Math.min((index+1)*layerHeightMm,hi[2]),z=(bottom+top)/2;
-    const objects=meshes.map((mesh,i)=>({name:mesh.name||'Body '+(i+1),occurrenceId:mesh.occurrenceId||String(i+1),contours:section(mesh,z,toleranceMm)}));
+    const objects=meshes.map((mesh,i)=>({name:mesh.name||'Body '+(i+1),occurrenceId:mesh.occurrenceId||String(i+1),contours:section(mesh,ranges[i],z,toleranceMm)}));
     layers.push({number:index+1,bottomZMm:bottom,topZMm:top,sectionZMm:z,objects,areaMm2:objects.reduce((sum,item)=>sum+item.contours.reduce((value,c)=>value+c.signedAreaMm2,0),0)});
   }
   assertCurrent?.();

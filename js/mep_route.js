@@ -100,6 +100,25 @@ Router.prototype._nearestWall = function (p) {
   return best;
 };
 
+// Fork the untouched wall graph before registering devices. Per-pair routing
+// keeps its own taps because merging nearby stations and counting hops both
+// influence the shortest path. The wall geometry and opening spans are static.
+Router.prototype.fork = function () {
+  var copy = Object.create(Router.prototype);
+  copy.avoid = this.avoid;
+  copy.built = this.built;
+  copy.V = this.V.slice();
+  copy.E = this.E.map(edges => edges.slice());
+  copy.byKey = { ...this.byKey };
+  copy.wallIds = this.wallIds.slice();
+  copy.walls = {};
+  for (var id of copy.wallIds) {
+    var wall = this.walls[id];
+    copy.walls[id] = { ...wall, taps: wall.taps.slice() };
+  }
+  return copy;
+};
+
 // Register an endpoint and get back a vertex handle. `wall`/`s` come straight
 // off a wall-mounted device; anything else is projected onto the nearest wall
 // and joined to it by a single perpendicular spur — the drop a fitter makes.

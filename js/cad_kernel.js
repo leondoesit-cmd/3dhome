@@ -12,6 +12,7 @@ import "./core/revolve_geometry.js";
 import "./core/topology.js";
 import "./core/frame.js";
 import { isSegmentProfile } from "./core/profile_curves.js";
+import { traced } from "./core/trace_spans.js";
 import "./core/rib_profile.js";
 import "./core/extrude_extent.js";
 import {
@@ -39,11 +40,38 @@ import {
   hydrateSerializedBrepTopology, makeBrepPrimitive, rayHitsBrepFace,
   rayHitsExtendedBrepFace, resolveBrepSubshape,
 } from "./cad_kernel/topology_primitives.js";
+// Callers outside the kernel get the heavy operations wrapped in 'kernel'
+// profiler spans (js/core/trace_spans.js: one boolean test while tracing is
+// off). Calls between kernel pieces stay direct.
+const kernelSpan = (name, fn) => traced("kernel", name, fn);
+const tracedKernel = {
+  booleanBrep: kernelSpan("boolean", booleanBrep), filletBrep: kernelSpan("fillet", filletBrep),
+  makeBrepExtrusion: kernelSpan("extrude", makeBrepExtrusion), makeBrepRevolve: kernelSpan("revolve", makeBrepRevolve),
+  makeBrepSweep: kernelSpan("sweep", makeBrepSweep), makeBrepLoft: kernelSpan("loft", makeBrepLoft),
+  chamferBrep: kernelSpan("chamfer", chamferBrep), shellBrep: kernelSpan("shell", shellBrep), thickenBrep: kernelSpan("thicken", thickenBrep),
+  domeBrep: kernelSpan("dome", domeBrep), draftBrep: kernelSpan("draft", draftBrep), splitBrep: kernelSpan("split", splitBrep),
+  shapeToMeshData: kernelSpan("mesh", shapeToMeshData), mirrorBrep: kernelSpan("mirror", mirrorBrep),
+  linearPatternBrep: kernelSpan("linear pattern", linearPatternBrep), linearGridPatternBrep: kernelSpan("grid pattern", linearGridPatternBrep),
+  circularPatternBrep: kernelSpan("circular pattern", circularPatternBrep), curvePatternBrep: kernelSpan("curve pattern", curvePatternBrep),
+  serializeBrep: kernelSpan("serialize", serializeBrep), deserializeBrep: kernelSpan("deserialize", deserializeBrep),
+  importStep: kernelSpan("STEP import", importStep), exportStep: kernelSpan("STEP export", exportStep),
+  unifyBrepFaces: kernelSpan("unify faces", unifyBrepFaces),
+};
+const tracedBooleanBrep = tracedKernel.booleanBrep, tracedFilletBrep = tracedKernel.filletBrep;
+const tracedMakeBrepExtrusion = tracedKernel.makeBrepExtrusion, tracedMakeBrepRevolve = tracedKernel.makeBrepRevolve;
+const tracedMakeBrepSweep = tracedKernel.makeBrepSweep, tracedMakeBrepLoft = tracedKernel.makeBrepLoft;
+const tracedChamferBrep = tracedKernel.chamferBrep, tracedShellBrep = tracedKernel.shellBrep, tracedThickenBrep = tracedKernel.thickenBrep;
+const tracedDomeBrep = tracedKernel.domeBrep, tracedDraftBrep = tracedKernel.draftBrep, tracedSplitBrep = tracedKernel.splitBrep;
+const tracedShapeToMeshData = tracedKernel.shapeToMeshData, tracedMirrorBrep = tracedKernel.mirrorBrep;
+const tracedLinearPatternBrep = tracedKernel.linearPatternBrep, tracedLinearGridPatternBrep = tracedKernel.linearGridPatternBrep;
+const tracedCircularPatternBrep = tracedKernel.circularPatternBrep, tracedCurvePatternBrep = tracedKernel.curvePatternBrep;
+const tracedSerializeBrep = tracedKernel.serializeBrep, tracedDeserializeBrep = tracedKernel.deserializeBrep;
+const tracedImportStep = tracedKernel.importStep, tracedExportStep = tracedKernel.exportStep, tracedUnifyBrepFaces = tracedKernel.unifyBrepFaces;
 export { brepContainsPoint, brepFaceLineIntersections, extractBrepTopology, hydrateSerializedBrepTopology, makeBrepPrimitive, rayHitsBrepFace, rayHitsExtendedBrepFace, resolveBrepSubshape };
-export { booleanBrep, booleanVolumePlausible, filletBrep, fullRoundFilletDefinition, makeBrepCone, makeBrepExtrusion, makeBrepHelicalPipe, makeBrepHoleTool, makeBrepLoft, makeBrepRevolve, makeBrepSweep, shapeMassProperties, shapeSolidCount };
-export { chamferBrep, compoundShellMembers, shellBrep, thickenBrep };
-export { domeBrep, draftBrep, moveBodyBrep, placeBrep, placedBrepBounds, ribBrep, shapeToMeshData, splitBrep, transformBrep };
-export { boundsMayOverlap, brepConnectedGroups, brepMaterialIntersection, brepsOverlap, circularPatternBrep, compoundBrep, curvePatternBrep, deferSerializedBrep, deserializeBrep, disposeBrep, exportIges, exportStep, importStep, linearGridPatternBrep, linearPatternBrep, mirrorBrep, serializeBrep, translateBrep, unifyBrepFaces, validateBrepForExport };
+export { tracedBooleanBrep as booleanBrep, booleanVolumePlausible, tracedFilletBrep as filletBrep, fullRoundFilletDefinition, makeBrepCone, tracedMakeBrepExtrusion as makeBrepExtrusion, makeBrepHelicalPipe, makeBrepHoleTool, tracedMakeBrepLoft as makeBrepLoft, tracedMakeBrepRevolve as makeBrepRevolve, tracedMakeBrepSweep as makeBrepSweep, shapeMassProperties, shapeSolidCount };
+export { tracedChamferBrep as chamferBrep, compoundShellMembers, tracedShellBrep as shellBrep, tracedThickenBrep as thickenBrep };
+export { tracedDomeBrep as domeBrep, tracedDraftBrep as draftBrep, moveBodyBrep, placeBrep, placedBrepBounds, ribBrep, tracedShapeToMeshData as shapeToMeshData, tracedSplitBrep as splitBrep, transformBrep };
+export { boundsMayOverlap, brepConnectedGroups, brepMaterialIntersection, brepsOverlap, tracedCircularPatternBrep as circularPatternBrep, compoundBrep, tracedCurvePatternBrep as curvePatternBrep, deferSerializedBrep, tracedDeserializeBrep as deserializeBrep, disposeBrep, exportIges, tracedExportStep as exportStep, tracedImportStep as importStep, tracedLinearGridPatternBrep as linearGridPatternBrep, tracedLinearPatternBrep as linearPatternBrep, tracedMirrorBrep as mirrorBrep, tracedSerializeBrep as serializeBrep, translateBrep, tracedUnifyBrepFaces as unifyBrepFaces, validateBrepForExport };
 // for js/cad_kernel/analysis.js (live bindings: it sees every reassignment)
 export {
   DEFAULT_EXPORT_TOLERANCE_CM, browserKernelFactory, clearBrepTopology,

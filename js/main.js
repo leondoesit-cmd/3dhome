@@ -83,6 +83,7 @@ import { SEARCH_ALIASES } from "./furniture_meta.js";
 import { modelThumb, thumbAsync, hasThumb, clearThumbCache, loadThumbCache } from "./thumbs.js";
 import { escapeHTML } from "./safe.js";
 import { primeGpuTier } from "./material_tier.js";
+import { installTraceConsole } from "./core/trace_console.js";
 
 /* Wire the plan-level constraint layers into every solve, here rather than
    inside wall_constraints.js: both of those modules read wallCons(), so
@@ -538,7 +539,7 @@ function setSplit(topPct, persist) {
   curSplit = Math.max(limit.lo, Math.min(limit.hi, topPct));
   view3d.style.flex = "0 0 " + curSplit + "%";
   if (view2d) view2d.style.flex = "1 1 auto";
-  syncSurfaces();
+  resizeAll();
   if (persist) persistSplit();
 }
 function persistSplit() {
@@ -594,6 +595,7 @@ if (resizer) {
   }
   function endR() {
     if (!isR) return;
+    moveR.flush();
     isR = false;
     document.body.style.cursor = "";
     persistSplit(); // write once on release, not every drag frame
@@ -615,17 +617,18 @@ if (resizer) {
     passive: true,
   });
   window.addEventListener("mousemove", function (e) {
-    moveR(e.clientX, e.clientY);
+    if (isR) moveR(e.clientX, e.clientY);
   });
   window.addEventListener(
     "touchmove",
     function (e) {
-      moveR(e.touches[0].clientX, e.touches[0].clientY);
+      if (isR && e.touches.length) moveR(e.touches[0].clientX, e.touches[0].clientY);
     },
     { passive: true },
   );
   window.addEventListener("mouseup", endR);
   window.addEventListener("touchend", endR);
+  window.addEventListener("touchcancel", endR);
   resizer.addEventListener("dblclick", function () { setSplit(50, true); });
 }
 
@@ -779,6 +782,7 @@ function hideCtxMenu() {
   if (ctxMenu) ctxMenu.classList.remove("on", "as-sheet");
 }
 window.__hideCtxMenu = hideCtxMenu;
+installTraceConsole(window);
 function ctxItems() {
   // Build the action list from what is currently selected.
   var sel = S.sel;

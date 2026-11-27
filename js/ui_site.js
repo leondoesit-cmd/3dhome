@@ -440,7 +440,7 @@ function el(tag, cls, text) {
 // Attach a debounced address-autocomplete dropdown to a text input.
 //   anchor : positioned (relative) element the dropdown is appended to.
 //   onPick : fn({lat,lon,label}) called when a suggestion is chosen.
-// Returns a detach() to clean up the outside-click listener.
+// Detaching cancels pending suggestions when the picker closes.
 function attachAutocomplete(input, anchor, onPick) {
   var box = el("div", "site-ac");
   box.style.display = "none";
@@ -532,7 +532,7 @@ function attachAutocomplete(input, anchor, onPick) {
     // delay so a suggestion mousedown can complete first
     setTimeout(hide, 150);
   });
-  return hide;
+  return function detach() { clearTimeout(timer); reqSeq++; hide(); };
 }
 
 function openMapModal() {
@@ -558,15 +558,6 @@ function openMapModal() {
   searchRow.appendChild(searchIn);
   searchRow.appendChild(searchBtn);
   modal.appendChild(searchRow);
-
-  // Live suggestions: picking one moves the map + marker straight to it.
-  attachAutocomplete(searchIn, searchRow, function (r) {
-    if (map) {
-      map.setView([r.lat, r.lon], 18);
-      marker.setLatLng([r.lat, r.lon]);
-    }
-    searchIn.style.borderColor = "";
-  });
 
   var mapDiv = el("div", "site-map");
   modal.appendChild(mapDiv);
@@ -599,7 +590,7 @@ function openMapModal() {
   // Leaflet needs a laid-out container; defer init to next frame.
   var map, marker;
   var markerMoved = false;
-  requestAnimationFrame(function () {
+  var initFrame = requestAnimationFrame(function () {
     map = L.map(mapDiv).setView([startLat, startLon], startZoom);
     // Google imagery only when the user chose it AND has a key; the Map Tiles
     // session is async, so add Esri first and swap on success (fall back to it
@@ -632,11 +623,13 @@ function openMapModal() {
   });
 
   function close() {
+    cancelAnimationFrame(initFrame);
+    detach();
     if (map) {
       map.remove();
       map = null; // so a late Google-tiles callback becomes a no-op
     }
-    document.body.removeChild(overlay);
+    overlay.remove();
   }
   btnCancel.onclick = close;
   overlay.onclick = function (e) {
@@ -666,11 +659,8 @@ function openMapModal() {
       });
   }
   searchBtn.onclick = doSearch;
-  searchIn.onkeydown = function (e) {
-    if (e.key === "Enter") doSearch();
-  };
 
-  attachAutocomplete(searchIn, searchRow, function (r) {
+  var detach = attachAutocomplete(searchIn, searchRow, function (r) {
     if (map) {
       map.setView([r.lat, r.lon], 18);
       marker.setLatLng([r.lat, r.lon]);
@@ -678,6 +668,10 @@ function openMapModal() {
     }
     searchIn.style.borderColor = "";
   });
+
+  searchIn.onkeydown = function (e) {
+    if (e.key === "Enter" && !e.defaultPrevented) doSearch();
+  };
 
   btnOk.onclick = function () {
     if (!marker) return;

@@ -59,7 +59,7 @@ test("lines are light on a dark canvas and ink on a light one", () => {
 });
 
 function recorder() {
-  const calls = { stroke: 0, fillRect: 0, moveTo: 0 };
+  const calls = { stroke: 0, fill: 0, rect: 0, fillRect: 0, moveTo: 0 };
   const ctx = new Proxy({}, {
     get(_, k) {
       if (k in calls) return () => { calls[k]++; };
@@ -76,10 +76,19 @@ test("every style paints within bounds, and Off paints nothing", () => {
     for (const sc of [0.05, 0.5, 2]) {
       const { ctx, calls } = recorder();
       paintGrid(ctx, { ext, sc, ox: 37, oy: -12, dark: true, prefs: { style, opacity: 0.6 } });
-      const marks = calls.stroke + calls.fillRect;
+      const marks = calls.stroke + calls.fill + calls.fillRect;
       if (style === "none") assert.equal(marks, 0);
       else assert.ok(marks > 0, `${style} at ${sc} drew nothing`);
-      assert.ok(calls.fillRect <= 12000 && calls.moveTo <= 4000, `${style} at ${sc}: ${JSON.stringify(calls)}`);
+      assert.ok(calls.rect + calls.fillRect <= 12000 && calls.moveTo <= 4000, `${style} at ${sc}: ${JSON.stringify(calls)}`);
     }
   }
+});
+
+test("a far-out fit paints a bounded major dot grid in one fill", () => {
+  const { ctx, calls } = recorder();
+  paintGrid(ctx, { ext: { bxmin: 0, bxmax: 1200, bymin: 0, bymax: 800 },
+    sc: 0.000001, ox: 0, oy: 0, prefs: { style: "dots" } });
+  assert.ok(calls.rect > 0 && calls.rect < 6000);
+  assert.equal(calls.fill, 1);
+  assert.equal(calls.fillRect, 0);
 });

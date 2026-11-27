@@ -64,10 +64,12 @@ function makeStandIn(src) {
    key whose change means the stand-in's shadow map must be drawn again */
 function syncStandIn(c, src) {
   var key = [];
+  src.updateWorldMatrix(true, false);
   c.matrix.copy(src.matrixWorld);
   c.matrixWorld.copy(src.matrixWorld);
   key.push.apply(key, src.matrixWorld.elements);
   if (c.target && src.target) {
+    src.target.updateWorldMatrix(true, false);
     c.target.matrix.copy(src.target.matrixWorld);
     c.target.matrixWorld.copy(src.target.matrixWorld);
     key.push.apply(key, src.target.matrixWorld.elements);

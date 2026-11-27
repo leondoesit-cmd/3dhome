@@ -71,6 +71,25 @@ test('a light that starts casting is followed only at swapIn', () => {
   own.swapOut(true);
 });
 
+test('a warm swap reads light and target matrices after their parents move without a main paint', () => {
+  const { scene, dyn } = plannerScene();
+  const spot = new THREE.SpotLight();
+  const targetParent = new THREE.Group();
+  scene.add(targetParent);
+  dyn.add(spot);
+  targetParent.add(spot.target);
+  const own = createInspectorLights();
+  own.swapIn(scene, null);
+  own.swapOut(true);
+  dyn.position.x = 100;
+  targetParent.position.z = 200;
+  assert.equal(own.swapIn(scene, null), false, 'the existing light variant is reused');
+  const standIn = own.standIns().find(light => light.isSpotLight);
+  assert.equal(standIn.matrixWorld.elements[12], 100);
+  assert.equal(standIn.target.matrixWorld.elements[14], 200);
+  own.swapOut(true);
+});
+
 test('maps are redrawn after a rebuild or a move, not on every frame', () => {
   const { scene, sun } = plannerScene();
   const own = createInspectorLights();

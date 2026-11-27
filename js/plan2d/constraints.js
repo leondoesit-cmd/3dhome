@@ -45,7 +45,8 @@ function drawConTargetHighlight(c, col, hot) {
   pc.save();
   pc.shadowBlur = 0;
   pc.setLineDash([]);
-  pc.globalAlpha = 0.32;
+  var baseAlpha = pc.globalAlpha;
+  pc.globalAlpha *= 0.32;
   pc.strokeStyle = col;
   pc.lineWidth = 8;
   Object.keys(wallIds).forEach(function (id) {
@@ -54,7 +55,7 @@ function drawConTargetHighlight(c, col, hot) {
     traceWallCentre(w);
     pc.stroke();
   });
-  pc.globalAlpha = 0.92;
+  pc.globalAlpha = baseAlpha * 0.92;
   pc.lineWidth = 2;
   points.concat(openings).forEach(function (p) {
     pc.beginPath(); pc.arc(sx(p.x), sz(p.z), 8, 0, Math.PI * 2); pc.stroke();
@@ -239,11 +240,12 @@ function planPill(x, y, w, h, color, strong) {
   pc.shadowColor = "transparent";
   pc.shadowBlur = 0;
   pc.shadowOffsetY = 0;
-  pc.globalAlpha = strong ? 0.75 : 0.4;
+  var baseAlpha = pc.globalAlpha;
+  pc.globalAlpha *= strong ? 0.75 : 0.4;
   pc.strokeStyle = color;
   pc.lineWidth = 1;
   pc.stroke();
-  pc.globalAlpha = 1;
+  pc.globalAlpha = baseAlpha;
 }
 
 /* A label's pill size in pixels, as label() draws it. */

@@ -20,6 +20,11 @@ function tolCm(px) {
   return isFinite(v) && v > 0 ? v : px * PICK_SLOP;
 }
 
+export function openingDragStation(w, x, z, g) {
+  if (g.kind === "arc") return wallProject(w, x, z).s;
+  return (x - g.a.x) * g.ux + (z - g.a.z) * g.uz;
+}
+
 function kindList(kind) {
   return KIND_CACHE[kind] || (KIND_CACHE[kind] = [kind]);
 }

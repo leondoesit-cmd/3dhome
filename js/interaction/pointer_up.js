@@ -27,7 +27,7 @@ import { plan, render2D } from "../plan2d.js";
 import { inputBounds, inputIs3D, inputScale, registerPlannerController, setPlannerInputView, toBasePx, wx, wz } from "../planner_input.js";
 import { carryChildren, inLockedStack, refreshSupport, releaseLockedRiders } from "../stack.js";
 import { S, clamp, throttle } from "../state.js";
-import { releaseTouchPrecisionTrial, touchPrecisionTrialOwns } from "../touch_precision_ui.js";
+import { cancelTouchPrecisionTrial, releaseTouchPrecisionTrial, touchPrecisionTrialOwns } from "../touch_precision_ui.js";
 import { setConstraintHover, syncWarnHighlight } from "../ui_warn.js";
 import { fillProps, flash, placeFurnAt, refreshTree, select, setLockStruct, syncStairVoids, turnItem } from "../ui.js";
 import { refLocked } from "../user_layers.js";
@@ -95,19 +95,16 @@ function finishPlanItemDrag(sel, released) {
 // lifted out of initInteraction()
 function wireLongPressAndPointerUp() {
   const throttledPlanMove=throttle(function (e) {
-    setPlannerInputView(null);
-    (0, interactionLocals.autoPanFrom)(e);
-    (0, interactionLocals.planMove)(e);
-  });
-  plan.addEventListener('pointermove',e=>{
-    // offsetX/offsetY are target-relative only during event dispatch. Capture
-    // the canvas coordinates before deferring work to the animation frame.
     const r=plan.getBoundingClientRect();
-    throttledPlanMove({type:e.type,clientX:e.clientX,clientY:e.clientY,offsetX:e.clientX-r.left,offsetY:e.clientY-r.top,
+    const move={type:e.type,clientX:e.clientX,clientY:e.clientY,offsetX:e.clientX-r.left,offsetY:e.clientY-r.top,
       pointerId:e.pointerId,pointerType:e.pointerType,button:e.button,buttons:e.buttons,altKey:e.altKey,shiftKey:e.shiftKey,
       ctrlKey:e.ctrlKey,metaKey:e.metaKey,timeStamp:e.timeStamp,target:e.target,isTrusted:e.isTrusted,
-      preventDefault:()=>{},stopPropagation:()=>{}});
+      preventDefault:()=>{},stopPropagation:()=>{}};
+    setPlannerInputView(null);
+    (0, interactionLocals.autoPanFrom)(move);
+    (0, interactionLocals.planMove)(move);
   });
+  plan.addEventListener('pointermove', throttledPlanMove);
 
   function endAction(e) {
     try {
@@ -444,10 +441,25 @@ function wireLongPressAndPointerUp() {
       interactionLocals.gestureSession = null;
     }
   }
-  registerPlannerController({down:interactionLocals.pointerDown, move:interactionLocals.planMove, up:endAction, cancel:endAction, double:doubleClick});
-  window.addEventListener("planner-cancel-gesture", () => endAction({type:"pointercancel"}));
-  plan.addEventListener("pointerup", e => { setPlannerInputView(null); endAction(e); });
-  plan.addEventListener("pointercancel", endAction);
+  function cancelAction(e) {
+    throttledPlanMove.cancel();
+    if (e.pointerId == null) {
+      interactionLocals.pointers = {};
+      cancelTouchPrecisionTrial();
+    } else {
+      delete interactionLocals.pointers[e.pointerId];
+      releaseTouchPrecisionTrial(e.pointerId, true);
+    }
+    interactionLocals.touchHostPlacement = interactionLocals.twoTap = interactionLocals.pinch = null;
+    S.touchDrag = false;
+    S.wallDrag = S.nodeDrag = S.mepDrag = S.elevGrab = S.stackHost = S.alignX = S.alignZ = null;
+    plan.classList.remove("is-panning");
+    endAction(e);
+  }
+  registerPlannerController({down:interactionLocals.pointerDown, move:interactionLocals.planMove, up:endAction, cancel:cancelAction, double:doubleClick});
+  window.addEventListener("planner-cancel-gesture", () => cancelAction({type:"pointercancel"}));
+  plan.addEventListener("pointerup", e => { setPlannerInputView(null); try { throttledPlanMove.flush(); } finally { endAction(e); } });
+  plan.addEventListener("pointercancel", cancelAction);
   if (typeof window !== "undefined")
     window.addEventListener("plan:view-axis", syncElevationTools);
   plan.addEventListener("pointerleave", function () {

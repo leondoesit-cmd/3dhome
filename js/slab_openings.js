@@ -38,17 +38,15 @@ export function openingCorners(o) {
 export function hitSlabOpening(px, pz, pad) {
   if (layerRank("structure") === Infinity) return null;
   pad = pad || 0;
-  var list = slabOpenings(), i, o, cs, minx, maxx, minz, maxz;
+  var list = slabOpenings(), i, o;
   for (i = list.length - 1; i >= 0; i--) {
     o = list[i];
     if (!fin(o.x) || !fin(o.z) || !(o.w > 0) || !(o.d > 0)) continue;
-    cs = openingCorners(o);
-    minx = Math.min(cs[0].x, cs[1].x, cs[2].x, cs[3].x) - pad;
-    maxx = Math.max(cs[0].x, cs[1].x, cs[2].x, cs[3].x) + pad;
-    minz = Math.min(cs[0].z, cs[1].z, cs[2].z, cs[3].z) - pad;
-    maxz = Math.max(cs[0].z, cs[1].z, cs[2].z, cs[3].z) + pad;
-    if (px < minx || px > maxx || pz < minz || pz > maxz) continue;
-    if (pointInPoly(px, pz, cs)) return o;
+    var angle = (o.rot || 0) * Math.PI / 180;
+    var c = Math.cos(angle), s = Math.sin(angle);
+    var dx = px - o.x, dz = pz - o.z;
+    if (Math.abs(dx * c + dz * s) <= o.w / 2 + pad &&
+        Math.abs(dz * c - dx * s) <= o.d / 2 + pad) return o;
   }
   return null;
 }

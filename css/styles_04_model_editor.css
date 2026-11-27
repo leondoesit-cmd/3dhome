@@ -2015,7 +2015,7 @@ body.pro-skin #modeler .md-mid > .md-status > .md-exact-activity { display:inlin
 #modeler .md-h5:not(:first-child) { margin-top: 8px; }
 #modeler .md-note { font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-muted); line-height: 1.5; }
 #modeler .md-topology-selection { display: grid; gap: 5px; margin-bottom: 8px; }
-#modeler .md-topology-ref { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
+#modeler .md-topology-ref { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--border-color); border-radius: 7px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
 #modeler .md-topology-kind { flex-shrink: 0; color: var(--accent); font-size: max(10px, var(--fs-floor, 0px)); font-weight: 700; text-transform: uppercase; white-space: nowrap; }
 #modeler .md-topology-id { min-width: 0; overflow: hidden; color: var(--text-main); font-size: max(10px, var(--fs-floor, 0px)); text-overflow: ellipsis; white-space: nowrap; text-align: end; }
 #modeler .md-sep { height: 1px; background: var(--separator); margin: 2px 0; }

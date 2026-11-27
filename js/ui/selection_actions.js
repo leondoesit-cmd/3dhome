@@ -3,7 +3,7 @@
    shares the editor's state through live imports from ../ui.js and
    ./ui_locals.js. */
 import { executeCommand } from "../commands/index.js";
-import { hiddenSets, itemsInRoom, roomByKey, roomFloor } from "../geometry.js";
+import { distSeg, hiddenSets, itemsInRoom, roomByKey, roomFloor, wallGeom } from "../geometry.js";
 import { layoutSetId, layoutSetMembers, setLayoutSetId } from "../group_frame.js";
 import { currentHistoryId, pushHistory } from "../history.js";
 import { getLang, onLangChange, t } from "../i18n.js";
@@ -292,68 +292,65 @@ async function runSelectionAction(act, ev) {
     }
   } else if (act === "matchFloor") {
     if (S.sel && S.sel.kind === "opening") {
-      pushHistory();
       var o = S.sel.ref;
       var oWall = S.walls.find(function(w) { return w.id === o.wall; });
       if (oWall) {
-        import("../geometry.js").then(function(geom) {
-          var og = geom.wallGeom(oWall);
-          var px = og.a.x + og.ux * o.s, pz = og.a.z + og.uz * o.s;
-          var nearbyKeys = [];
-          Object.keys(S.roomMeta).forEach(function(k) {
-            var wids = k.split(",");
-            var hasNear = S.walls.some(function(w) {
-              if (wids.indexOf(String(w.id)) === -1) return false;
-              var wg = geom.wallGeom(w);
-              return geom.distSeg(px, pz, wg.a.x, wg.a.z, wg.b.x, wg.b.z) < w.thickness/2 + 20;
-            });
-            if (hasNear) nearbyKeys.push(k);
+        var og = wallGeom(oWall);
+        var px = og.a.x + og.ux * o.s, pz = og.a.z + og.uz * o.s;
+        var nearbyKeys = [];
+        Object.keys(S.roomMeta).forEach(function(k) {
+          var wids = k.split(",");
+          var hasNear = S.walls.some(function(w) {
+            if (wids.indexOf(String(w.id)) === -1) return false;
+            var wg = wallGeom(w);
+            return distSeg(px, pz, wg.a.x, wg.a.z, wg.b.x, wg.b.z) < w.thickness/2 + 20;
           });
-          if (nearbyKeys.length > 1) {
-            if (nearbyKeys.length === 2) {
-              var srcFloor = geom.roomFloor(nearbyKeys[0]);
-              if (S.roomMeta[nearbyKeys[0]].isCorridor) srcFloor = geom.roomFloor(nearbyKeys[1]);
-              nearbyKeys.forEach(function(k) {
-                S.roomMeta[k].floor = srcFloor;
-              });
+          if (hasNear) nearbyKeys.push(k);
+        });
+        if (nearbyKeys.length > 1) {
+          var rooms = S.roomMeta;
+          function matchFrom(key) {
+            if (rooms !== S.roomMeta || !rooms[key]) return;
+            var floor = roomFloor(key);
+            var targets = nearbyKeys.filter(k => rooms[k] && rooms[k].floor !== floor);
+            if (targets.length) {
+              pushHistory();
+              targets.forEach(k => { rooms[k].floor = floor; });
               S.dirty3D = true;
               render2D();
-              flash(t("f_floorMatched"), "success");
-            } else {
-              var dlgMf = openModal(t("match_floor"));
-              var list = document.createElement("div");
-              list.className = "modal-list";
-              nearbyKeys.forEach(function (k) {
-                var b = document.createElement("button");
-                var rName = (S.roomMeta[k] && S.roomMeta[k].name) || t("room");
-                b.innerHTML = '<i class="ph ph-squares-four"></i> ';
-                b.appendChild(
-                  document.createTextNode(
-                    rName + " (" + t("floor_" + geom.roomFloor(k)) + ")"
-                  )
-                );
-                b.onclick = function () {
-                  var srcFloor = geom.roomFloor(k);
-                  nearbyKeys.forEach(function (k2) {
-                    S.roomMeta[k2].floor = srcFloor;
-                  });
-                  S.dirty3D = true;
-                  render2D();
-                  flash(t("f_floorMatched"), "success");
-                  dlgMf.close();
-                };
-                list.appendChild(b);
-              });
-              dlgMf.body.appendChild(list);
-              var closeBtn = document.createElement("button");
-              closeBtn.textContent = t("cancel");
-              closeBtn.onclick = dlgMf.close;
-              dlgMf.actions.appendChild(closeBtn);
             }
-          } else {
-            flash(t("f_noAdjRoom"), "error");
+            flash(t("f_floorMatched"), "success");
           }
-        });
+          if (nearbyKeys.length === 2) {
+            matchFrom(rooms[nearbyKeys[0]].isCorridor ? nearbyKeys[1] : nearbyKeys[0]);
+          } else {
+            var dlgMf = openModal(t("match_floor"));
+            var list = document.createElement("div");
+            list.className = "modal-list";
+            nearbyKeys.forEach(function (k) {
+              var b = document.createElement("button");
+              var rName = (S.roomMeta[k] && S.roomMeta[k].name) || t("room");
+              b.innerHTML = '<i class="ph ph-squares-four"></i> ';
+              b.appendChild(
+                document.createTextNode(
+                  rName + " (" + t("floor_" + roomFloor(k)) + ")"
+                )
+              );
+              b.onclick = function () {
+                matchFrom(k);
+                dlgMf.close();
+              };
+              list.appendChild(b);
+            });
+            dlgMf.body.appendChild(list);
+            var closeBtn = document.createElement("button");
+            closeBtn.textContent = t("cancel");
+            closeBtn.onclick = dlgMf.close;
+            dlgMf.actions.appendChild(closeBtn);
+          }
+        } else {
+          flash(t("f_noAdjRoom"), "error");
+        }
       }
     }
   } else if (act === "rotL" && S.sel && S.sel.kind === "item" && !refLocked(S.sel.ref)) {

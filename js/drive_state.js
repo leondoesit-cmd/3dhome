@@ -64,7 +64,8 @@ export const D = {
   // --- world: buildings + roads ---
   bldGroup: null,
   roadGroup: null,
-  bldPolys: [],
+  bldPolys: new Map(),
+  largeBuildings: [],
   bldRegistry: [],
   bldBatch: null, // per-chunk facade batches, merged by flushBuildingBatch()
   ways: [], // drivable road centrelines for the AI traffic
@@ -181,7 +182,8 @@ export function resetSessionState() {
   D.steerVis = 0;
   D.stepAcc = 0;
   D.bobT = 0;
-  D.bldPolys = [];
+  D.bldPolys.clear();
+  D.largeBuildings.length = 0;
   D.bldRegistry = [];
   D.bldBatch = null;
   D.ways = [];

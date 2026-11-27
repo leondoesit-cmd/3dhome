@@ -15,7 +15,7 @@ import { sx, sz, rotatePx, centerOn } from './plan_view.js';
 import { pointAtWall, wallCurveGeom } from './wall_curves.js';
 import { footprint } from './layout_analysis.js';
 import { detectRooms, wallPointAt, wallGeom } from './geometry.js';
-import { switchFloor } from './floors.js';
+import { switchFloorAndWait } from './floors.js';
 import { select } from './ui_props.js';
 import { requestRender, setOrbitCamera, getOrbitCamera, getNavigationView, restoreNavigationView } from './view3d.js';
 import { normalizeNavigationProfile, navigationProfile, passageClearance } from './navigation_profile.js';
@@ -47,9 +47,12 @@ function targetFromSelection(){
   if(sel.kind==='room')id=S.roomMeta[sel.ref]?.hid||sel.ref;
   return id!=null?{kind:sel.kind,id,floorId:S.workspace.activeFloor}:null;
 }
-function focusTarget(target){
+async function focusTarget(target){
   if(!target)return;
-  if(target.floorId!==S.workspace.activeFloor){Promise.resolve(switchFloor(target.floorId)).then(()=>focusTarget(target));return;}
+  if(target.floorId!==S.workspace.activeFloor){
+    if(!S.workspace.floors.some(floor=>floor.id===target.floorId))return;
+    if(!await switchFloorAndWait(target.floorId)||S.workspace.activeFloor!==target.floorId)return;
+  }
   const obj=surveyTarget(S,target);
   if(target.kind==='room'){
     const key=Object.keys(S.roomMeta).find(k=>k===target.id||S.roomMeta[k].hid===target.id);
@@ -79,10 +82,12 @@ export function initSurvey(){
   surveyStore('get','practice-return').then(saved=>{if(saved&&S.workspace?.survey?.mode==='practice')openSurvey();}).catch(()=>{});
 }
 function renderSurvey(force=false){
-  if(!panel||panel.hidden)return;
-  const survey=normalizeSurvey(S.workspace.survey),progress=surveyProgress(S);
-  const signature=JSON.stringify([survey,S.sel?.kind,S.sel?.ref?.id,S.sel?.kind==='room'?S.sel.ref:null,progress.missions.map(m=>m.stale),preview?.fingerprint]);
-  if(!force&&(signature===lastSignature||body.contains(document.activeElement)))return;
+  if(!panel||panel.hidden||(!force&&body.contains(document.activeElement)))return;
+  const enabled=S.workspace.survey?.enabled===true;
+  if(!enabled&&!force&&lastSignature==='disabled')return;
+  const survey=normalizeSurvey(S.workspace.survey),progress=enabled?surveyProgress(S):null;
+  const signature=enabled?JSON.stringify([survey,S.sel?.kind,S.sel?.ref?.id,S.sel?.kind==='room'?S.sel.ref:null,progress.missions.map(m=>m.stale),preview?.fingerprint]):'disabled';
+  if(!force&&signature===lastSignature)return;
   lastSignature=signature;
   const scroll=body.scrollTop;body.replaceChildren();
   status.textContent=survey.enabled?`${progress.checked}/${progress.total} ${st('progress')}`:'';
@@ -94,7 +99,7 @@ function renderSurvey(force=false){
   body.append(button(survey.paused?'resume':'pause',()=>transact('pause',()=>{S.workspace.survey={...survey,paused:!survey.paused};})));
   if(!survey.paused){
     const list=el('ol',null,'survey-missions');
-    for(const m of progress.missions){const li=el('li'),b=el('button',`${m.complete?'✓':m.state==='skipped'?'↷':'○'} ${m.title||st(m.stage)}${m.stale?' · '+st('stale'):''}`);b.type='button';b.setAttribute('aria-current',String(m.id===survey.activeMission));b.onclick=()=>{S.workspace.survey.activeMission=m.id;observationTarget=m.target?.kind==='floor'?null:m.target;focusTarget(m.target);renderSurvey(true);};li.append(b);list.append(li);}body.append(list);
+    for(const m of progress.missions){const li=el('li'),b=el('button',`${m.complete?'✓':m.state==='skipped'?'↷':'○'} ${m.title||st(m.stage)}${m.stale?' · '+st('stale'):''}`);b.type='button';b.setAttribute('aria-current',String(m.id===survey.activeMission));b.onclick=handle(async()=>{S.workspace.survey.activeMission=m.id;observationTarget=m.target?.kind==='floor'?null:m.target;await focusTarget(m.target);renderSurvey(true);});li.append(b);list.append(li);}body.append(list);
     const mission=survey.missions.find(m=>m.id===survey.activeMission)||survey.missions[0];
     if(mission){body.append(el('h3',mission.title||st(mission.stage)),el('p',st(mission.stage+'_help'),'survey-help'));body.append(missionForm(mission,survey));}
   }
@@ -222,7 +227,13 @@ function paintSurveyOverlay(path,label){
   }
 }
 function paintSurvey2D(){
-  if(!overlay)return;const parent=overlay.parentElement,w=parent.clientWidth,h=parent.clientHeight,dpr=Math.min(devicePixelRatio||1,2);if(!w||!h)return;
+  if(!overlay)return;
+  if(!S.workspace.survey?.enabled){
+    if(!overlay.hidden){overlay.hidden=true;overlay.width=overlay.height=0;}
+    return;
+  }
+  if(overlay.hidden)overlay.hidden=false;
+  const parent=overlay.parentElement,w=parent.clientWidth,h=parent.clientHeight,dpr=Math.min(devicePixelRatio||1,2);if(!w||!h)return;
   if(overlay.width!==Math.round(w*dpr)||overlay.height!==Math.round(h*dpr)){overlay.width=Math.round(w*dpr);overlay.height=Math.round(h*dpr);}
   const c=overlay.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,w,h);
   const project=p=>rotatePx(sx(p.x),sz(p.z));

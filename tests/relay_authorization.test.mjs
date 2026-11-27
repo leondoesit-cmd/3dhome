@@ -53,6 +53,25 @@ const join = async (c, room = c.room) => {
   await c.sync();
 };
 
+test("unauthenticated departure and duplicate hello send only the replacement roster", async (t) => {
+  const relay = await startRelay(t);
+  const observer = await client(t, relay, "a");
+  const old = await client(t, relay, "b");
+  await observer.sync();
+  observer.messages.length = 0;
+  const anonymous = await openSocket(relay.port, relay.origin);
+  await new Promise((resolve) => {
+    anonymous.once("close", resolve);
+    anonymous.end(maskedFrame("", 8));
+  });
+  await observer.sync();
+  assert.equal(observer.messages.filter((m) => m.t === "roster").length, 0);
+  await client(t, relay, "b");
+  await until(() => old.socket.destroyed);
+  await observer.sync();
+  assert.equal(observer.messages.filter((m) => m.t === "roster").length, 1);
+});
+
 test("room joins stay private until the owner admits; denial and forged approval keep guests out", async (t) => {
   const relay = await startRelay(t);
   const owner = await client(t, relay, "a"), guest = await client(t, relay, "b"), denied = await client(t, relay, "c");

@@ -56,6 +56,20 @@ test("split: loop lights in id order as three adds them; the rest stay three's, 
   assert.deepEqual([kept.length, looped.length], [0, 1]);
 });
 
+test("in a preview without shadow maps, a main-view shadow assignment leaves the light in the loop", () => {
+  const point = light("point", { cast: true, userData: { maskRoom: UNMASKED, maskRoomUnshadowed: 4 } });
+  const projector = light("spot", { cast: true, map: {} });
+  const kept = [], looped = [];
+  splitLights([point, projector], kept, looped, LOOP_MAX, false);
+  assert.deepEqual(kept, [projector]);
+  assert.deepEqual(looped, [point]);
+  assert.equal(point.castShadow, true);
+  assert.equal(lightMaskFor(point, { shadowMap: { enabled: false } }), 4);
+  splitLights([point, projector], kept, looped, LOOP_MAX, true);
+  assert.deepEqual(kept, [point, projector]);
+  assert.deepEqual(looped, []);
+});
+
 test("past the loop's capacity a light falls back to three's own code, still lit", () => {
   const many = Array.from({ length: 5 }, () => light("point"));
   const kept = [], looped = [];

@@ -194,6 +194,29 @@ function handled(promise) {
   return promise;
 }
 
+export async function navigateAndWaitForLoad(cdp, url) {
+  const loaded = Promise.withResolvers();
+  handled(loaded.promise);
+  const onMessage = raw => {
+    if (JSON.parse(raw).method === "Page.loadEventFired") loaded.resolve();
+  };
+  const onClose = () => loaded.reject(new Error("CDP connection closed during navigation"));
+  cdp.ws.on("message", onMessage);
+  cdp.ws.once("close", onClose);
+  cdp.ws.once("error", loaded.reject);
+  let timer;
+  try {
+    await cdp.send("Page.navigate", { url });
+    timer = setTimeout(loaded.resolve, 15000);
+    await loaded.promise;
+  } finally {
+    clearTimeout(timer);
+    cdp.ws.off("message", onMessage);
+    cdp.ws.off("close", onClose);
+    cdp.ws.off("error", loaded.reject);
+  }
+}
+
 export class CDP {
   constructor(ws) {
     this.ws = ws;
@@ -480,22 +503,7 @@ export async function openPage({ width = 375, height = 812, lang = "en", mobile 
        result. Such a page is "booted" once its module graph has run, which is
        one painted frame after load. */
     async goto(path = "/", { boot = true } = {}) {
-      await cdp.send("Page.navigate", { url: app.origin + path });
-      await new Promise((r) => {
-        const timer = setTimeout(() => {
-          cdp.ws.off("message", listener);
-          r();
-        }, 15000);
-        const done = (m) => {
-          if (m.method === "Page.loadEventFired") {
-            clearTimeout(timer);
-            cdp.ws.off("message", listener);
-            r();
-          }
-        };
-        const listener = (raw) => done(JSON.parse(raw));
-        cdp.ws.on("message", listener);
-      });
+      await navigateAndWaitForLoad(cdp, app.origin + path);
       /* The load event only says the document arrived; the ES-module graph
          boots after it, and a fixed sleep here is a race that a cold cache or
          a loaded machine loses — the test then pokes a half-built UI and fails

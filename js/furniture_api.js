@@ -4,6 +4,7 @@ import { S, uid, fin, MOUNTH, WALL_H, WALL_T } from "./state.js";
 import { setSkin, clearGroup } from "./primitives.js";
 import { FURN, variantOf } from "./furniture_models.js";
 import { ensureItemDefinition, rebuildItem } from "./core/project.js";
+import { cloneDomain } from "./core/schema.js";
 import { designNewStairs } from "./stair_floors.js";
 import { setLayoutSetId } from "./group_frame.js";
 import { reseat } from "./stack.js";
@@ -11,20 +12,20 @@ import { reseat } from "./stack.js";
 // build a piece into `g` with its variant finish applied. Every caller that
 // renders furniture (3D scene, vertical-span probe, modeler import) goes
 // through here so the skin is always set AND always cleared.
-export function buildItem(g, it) {
+export function buildItem(g, it, projectState = S) {
   var f = FURN[it.type];
   if (!f || !f.build) return;
   // Procedural furniture builders are derived-representation adapters. Resolve
   // their canonical definition/parameters before asking them for meshes.
   if (it && it.id != null) {
-    var definition = ensureItemDefinition(S, it, f),
-      cached = S.parametric && S.parametric.derived && S.parametric.derived[it.id],
+    var definition = ensureItemDefinition(projectState, it, f),
+      cached = projectState.parametric.derived[it.id],
       overrides = it.parameterOverrides || {};
     if (!cached || cached.definitionId !== definition.id ||
         cached.definitionRevision !== definition.revision ||
         cached.parameters.width !== overrides.width ||
         cached.parameters.depth !== overrides.depth ||
-        cached.parameters.height !== overrides.height) rebuildItem(S, it, f);
+        cached.parameters.height !== overrides.height) rebuildItem(projectState, it, f);
   }
   var sk = variantOf(it);
   if (it && (it.tex || it.texParts)) {
@@ -63,6 +64,15 @@ export function buildItem(g, it) {
   } finally {
     setSkin(null);
   }
+}
+
+export function buildItemPicture(g, source) {
+  const item = cloneDomain(source);
+  const definitions = {};
+  const definition = S.parametric?.definitions?.[item.definitionId];
+  if (definition) definitions[item.definitionId] = cloneDomain(definition);
+  buildItem(g, item, { parametric: { definitions } });
+  return item;
 }
 // plan/elevation/thumbnail fill color, honoring the variant's own `col`
 export function fcolor(it) {

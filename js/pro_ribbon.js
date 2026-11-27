@@ -17,7 +17,7 @@ import {
   editorSwitchHTML, wireEditorSwitch, proToast, registerShell, wireShell, syncShell, aiOn, wireVoice,
   projectChipHTML, shellActionsHTML, commandBarHTML, aiStatusHTML, fitCommandBar, activeEditor,
 } from "./pro_shell.js";
-import { S } from "./state.js";
+import { S, throttle } from "./state.js";
 import { markDirty } from "./persist.js";
 import { partCodeAnswer, partCodeToast } from "./part_code_labels.js";
 import "./editor_agent_ui.js"; // the AI card of the model editor's and cabinet designer's bars
@@ -394,13 +394,9 @@ function fillRibbon(host, editor, tabIndex, key) {
   fitRibbon(host);
 }
 
-/* ---- fitting a tab to its window (js/ribbon_fit.js decides) ----
-   Full size; else dense (the editors' ribbons take a third row); else the
-   last groups fold, each into ONE button named after its group that drops its
-   tools down. A folded group keeps its tool buttons in place, hidden, so the
-   armed-tool sync, the tests and the tour still find them; the drop-down is a
-   fresh menu of the same tools. Only a window too narrow even for that scrolls,
-   and then with visible ‹ › buttons rather than a hidden scrollbar. */
+/* Measure full, dense and folded groups only as needed by planRibbonFit.
+   Folding keeps the original buttons for armed-tool sync and the tour.
+   A row that still overflows gets visible scroll buttons. */
 function fitRibbon(host) {
   var body = host && host.querySelector(".pr-groups");
   if (!body || !body.clientWidth) return; // collapsed, or a compact layout hides it
@@ -418,11 +414,15 @@ function fitRibbon(host) {
   var cs = getComputedStyle(body);
   var available = body.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   var widths = groups.map(function (g) { return { full: g.getBoundingClientRect().width }; });
-  host.classList.add("pr-dense");
-  groups.forEach(function (g, j) { widths[j].dense = g.getBoundingClientRect().width; });
-  groups.forEach(function (g) { g.classList.add("pr-g-folded"); });
-  groups.forEach(function (g, j) { widths[j].folded = g.getBoundingClientRect().width; });
-  groups.forEach(function (g) { g.classList.remove("pr-g-folded"); });
+  var fullFits = widths.reduce((sum, w) => sum + w.full, 0) <= available + 0.5;
+  if (!fullFits) {
+    host.classList.add("pr-dense");
+    groups.forEach(function (g, j) { widths[j].dense = g.getBoundingClientRect().width; });
+    if (widths.reduce((sum, w) => sum + w.dense, 0) > available + 0.5) {
+      groups.forEach(function (g) { g.classList.add("pr-g-folded"); });
+      groups.forEach(function (g, j) { widths[j].folded = g.getBoundingClientRect().width; });
+    }
+  }
   var plan = planRibbonFit(widths, available);
   host.classList.toggle("pr-dense", plan.dense);
   groups.forEach(function (g, j) { g.classList.toggle("pr-g-folded", j >= groups.length - plan.fold); });
@@ -1399,15 +1399,14 @@ function mountPlannerShell() {
     shellMounted = true;
     /* Refit when anything that shares the row can have moved: the window, the
        view mode (the centre canvas's classes), and the plan's own tool panels. */
-    var refit = function () { requestAnimationFrame(fitPlannerBar); };
+    var refit = throttle(fitPlannerBar), placeSoon = throttle(placeDesk);
     window.addEventListener("resize", refit);
 
     if (window.MutationObserver) {
-      if (canvas) new MutationObserver(function () { refit(); placeDesk(); }).observe(canvas, { attributes: true, attributeFilter: ["class"] });
+      if (canvas) new MutationObserver(function () { refit(); placeSoon(); }).observe(canvas, { attributes: true, attributeFilter: ["class"] });
       var tools = document.getElementById("plan-tools");
       if (tools) new MutationObserver(refit).observe(tools, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "hidden", "style"] });
     }
-    setInterval(fitPlannerBar, 1500);
     onLangChange(function () {
       document.querySelectorAll("#center-canvas > .ps-cmdbar, #cad-status .ps-ai-status").forEach(function (el) { el.remove(); });
       mountPlannerShell();
@@ -1415,9 +1414,9 @@ function mountPlannerShell() {
     // Opening, loading or joining a project changes the name without an event
     // of its own; syncShell only writes what changed, so a slow poll is cheap.
     // (The workflow row is built after the ribbon, so placing is re-checked too.)
-    setInterval(function () { syncShell(); placeDesk(); }, 1500);
+    setInterval(function () { syncShell(); placeSoon(); refit(); }, 1500);
     if (DESK && DESK.addEventListener) DESK.addEventListener("change", placeDesk);
-    if (window.MutationObserver) new MutationObserver(placeDesk).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    if (window.MutationObserver) new MutationObserver(placeSoon).observe(document.body, { attributes: true, attributeFilter: ["class"] });
     // the inspector turns into a drawer at 1024px: Split's 3D follows it across
     window.addEventListener("resize", function () { placeSplit3D(proDesk()); });
   }

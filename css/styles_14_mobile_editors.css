@@ -1877,7 +1877,7 @@ body.dock-rail #cabdes.cb-compact:not(.cb-is3d) .cb-right .cb-prev-wrap {
   border-radius: 9px; border: 1px solid var(--border-color);
   color: var(--text-muted); background: var(--input-bg); font-size: 12px;
 }
-.roomscan-capability.pending i { animation: spin .9s linear infinite; }
+.roomscan-capability.pending i { animation: texSpinnerRotate .9s linear infinite; }
 .roomscan-capability.ready { color: var(--success); border-color: color-mix(in srgb, var(--success) 34%, var(--border-color)); }
 .roomscan-capability.limited { color: var(--text-muted); }
 .roomscan-help {

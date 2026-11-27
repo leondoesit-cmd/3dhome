@@ -25,7 +25,6 @@
   "js/rc_world.js": 1662,
   "js/ui.js": 1604,
   "js/ui_cabinet_view.js": 1773,
-  "js/view3d.js": 1612,
   "js/wall_constraints.js": 1822
  },
  "functions": {
@@ -64,7 +63,7 @@
   "js/sketch_solver.js#residualTerms": 362,
   "js/track/road_mesh.js#buildRoadCandidate": 376,
   "js/ui.js#applyDataRequest": 323,
-  "js/ui/selection_actions.js#runSelectionAction": 331,
+  "js/ui/selection_actions.js#runSelectionAction": 330,
   "js/ui/wall_inputs.js#wireWalkTogglesAndWallInputs": 308,
   "js/ui_blueprint.js#openBlueprintModal": 440,
   "js/ui_cabinet.js#buildDOM": 390,
@@ -76,8 +75,8 @@
   "js/ui_room_scan.js#openRoomScanModal": 674,
   "js/unit_settings.js#buildUnitSettingsPane": 361,
   "js/video_presets.js#getTopicVideoFrames": 568,
-  "js/video_studio.js#openVideoStudio": 399,
-  "js/view3d/items_layers.js#rebuild3D": 561,
+  "js/video_studio.js#openVideoStudio": 393,
+  "js/view3d/items_layers.js#rebuild3D": 557,
   "js/view3d/render_loop.js#wireRenderLoopAndGestures": 436,
   "js/view3d/site_cutaway.js#buildStraightWall": 581,
   "js/view3d/sky_walk.js#setupSkyAndWalkControls": 374,
@@ -89,6 +88,6 @@
   "uikit/editor/inspector.js#createInspector": 1016,
   "uikit/editor/tree.js#createTreeBrowser": 729,
   "uikit/index.js#createUIKit": 513,
-  "uikit/runtime/render.js#createRenderer": 503
+  "uikit/runtime/render.js#createRenderer": 482
  }
 }

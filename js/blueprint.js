@@ -328,19 +328,27 @@ export function extractJSON(text) {
     }
   }
   // Truncation repair: walk the string tracking nesting, then close everything.
-  let stack = [], inStr = false, esc = false, end = raw.length;
+  let stack = [], inStr = false, esc = false, quoteStart = -1;
   for (let i = 0; i < raw.length; i++) {
     const c = raw[i];
     if (esc) { esc = false; continue; }
     if (c === "\\") { esc = true; continue; }
-    if (c === '"') { inStr = !inStr; continue; }
+    if (c === '"') {
+      if (!inStr) quoteStart = i;
+      inStr = !inStr;
+      continue;
+    }
     if (inStr) continue;
     if (c === "{" || c === "[") stack.push(c);
     else if (c === "}" || c === "]") stack.pop();
   }
   // drop a trailing partial token (e.g. `"widt`) back to the last safe comma/bracket
-  let cut = raw.slice(0, end).replace(/,\s*"[^"]*$/, "").replace(/,\s*$/, "");
-  if (inStr) cut += '"';
+  let cut = raw;
+  if (inStr) {
+    const prefix = raw.slice(0, quoteStart).trimEnd();
+    if (stack.at(-1) === "{" && /[,{]$/.test(prefix)) cut = prefix.replace(/,$/, "");
+    else cut = (esc ? raw.slice(0, -1) : raw) + '"';
+  } else cut = raw.replace(/,\s*$/, "");
   let suffix = "";
   for (let i = stack.length - 1; i >= 0; i--) suffix += stack[i] === "{" ? "}" : "]";
   try {
@@ -353,6 +361,12 @@ export function extractJSON(text) {
 // ---------------------------------------------------------------- validation
 
 const DIM_MIN = 100, DIM_MAX = 1500; // sane room side lengths, cm
+
+function roomCoordinate(value) {
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
 
 export function validateFloorplan(data) {
   const fp = data && data.floorplan ? data.floorplan : data;
@@ -374,8 +388,8 @@ export function validateFloorplan(data) {
       translated_label: r.translated_label || r.original_label || "Room " + (i + 1),
       width: cw,
       length: cl,
-      x: isFinite(Number(r.x)) ? Number(r.x) : null,
-      y: isFinite(Number(r.y)) ? Number(r.y) : null,
+      x: roomCoordinate(r.x),
+      y: roomCoordinate(r.y),
       features: Array.isArray(r.features) ? r.features : [],
       clamped: cw !== w || cl !== l,
     };
@@ -449,7 +463,7 @@ export function toLayout(fp) {
 
   // Doors: connect each room to its most-adjacent neighbor (longest shared edge).
   const doors = [];
-  const connected = new Set([layoutRooms[0] && layoutRooms[0].name]);
+  const connected = new Set([layoutRooms[0]]);
   const shared = (a, b) => {
     const eps = 1;
     let len = 0;
@@ -459,18 +473,23 @@ export function toLayout(fp) {
       len = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
     return Math.max(0, len);
   };
-  layoutRooms.slice(1).forEach((r) => {
-    let best = null, bestLen = 0;
-    layoutRooms.forEach((o) => {
-      if (o === r || !connected.has(o.name)) return;
-      const s = shared(r, o);
-      if (s > bestLen) { bestLen = s; best = o; }
-    });
-    if (best && bestLen >= 90) {
-      doors.push({ from: best.name, to: r.name, width: WET.test(r.name) ? 70 : 80, s: Math.min(100, bestLen / 2) });
-      connected.add(r.name);
+  let previousSize;
+  do {
+    previousSize = connected.size;
+    for (const r of layoutRooms) {
+      if (connected.has(r)) continue;
+      let best = null, bestLen = 0;
+      for (const o of layoutRooms) {
+        if (!connected.has(o)) continue;
+        const s = shared(r, o);
+        if (s > bestLen) { bestLen = s; best = o; }
+      }
+      if (best && bestLen >= 90) {
+        doors.push({ from: best.name, to: r.name, width: WET.test(r.name) ? 70 : 80, s: Math.min(100, bestLen / 2) });
+        connected.add(r);
+      }
     }
-  });
+  } while (connected.size > previousSize && connected.size < layoutRooms.length);
   // entrance on the biggest non-wet room's bottom wall
   const main = layoutRooms.slice().sort((a, b) => (b.x1 - b.x0) * (b.z1 - b.z0) - (a.x1 - a.x0) * (a.z1 - a.z0))
     .find((r) => !WET.test(r.name)) || layoutRooms[0];

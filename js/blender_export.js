@@ -272,6 +272,7 @@ function triangleCount(geo) {
      - a hidden LAYER is a deliberate choice and follows opts.hidden,
      - the zero-opacity ceiling slab built when ceilings are off is neither. */
 function isExportable(o, ctx, inHiddenLayer) {
+  if (ctx.lightTargets.has(o)) return false;
   if (o.isSprite || o.isLine || o.isPoints) return false; // no glTF representation
   if (o.userData && o.userData.exportSkip) return false;
   if (o.visible === false && !(o.userData && o.userData.seeThrough)) {
@@ -291,6 +292,15 @@ function convertLight(src, ctx) {
   var k = ctx.k;
   var out = src.clone();
   out.position.copy(src.position).multiplyScalar(k);
+  if (src.target && (src.isSpotLight || src.isDirectionalLight)) {
+    if (src.target.parent === src) out.remove(out.children[src.children.indexOf(src.target)]);
+    var targetPosition = src.target.getWorldPosition(new THREE.Vector3());
+    if (src.parent) src.parent.worldToLocal(targetPosition);
+    var direction = targetPosition.sub(src.position);
+    if (direction.lengthSq()) out.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), direction.normalize());
+    out.target.position.set(0, 0, -1);
+    out.add(out.target);
+  }
   /* Candela here is calibrated against centimetre throws (js/gpu.js CD), and
      illuminance falls off as 1/d^2 — so a scene shrunk by k has to have its
      punctual intensity scaled by k^2 or every lamp arrives 10,000x too hot.
@@ -324,7 +334,6 @@ function cloneSubtree(src, ctx, kind) {
     if (!ctx.opts.lights || isBounceLight(src)) return null;
     out = convertLight(src, ctx);
     // the light's own position was scaled inside convertLight
-    out.quaternion.copy(src.quaternion);
     out.scale.copy(src.scale);
     return out;
   } else {
@@ -364,6 +373,10 @@ export function buildBlenderScene(options) {
   var dyn = opts.source || getDynGroup();
   if (!dyn) return null;
   var ctx = newContext(opts);
+  ctx.lightTargets = new WeakSet();
+  dyn.traverse(function (node) {
+    if (node.isLight && node.target?.type === "Object3D" && !node.target.children.length) ctx.lightTargets.add(node.target);
+  });
 
   var scene = new THREE.Scene();
   scene.name = sanitizeBlenderName((S.workspace && S.workspace.name) || "Home", "Home");

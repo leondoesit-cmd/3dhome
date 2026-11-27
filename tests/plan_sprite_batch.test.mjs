@@ -2,7 +2,7 @@
    docs/perf_review_fixes.md 1.1, 1.2, 3.1 and the input-stop rule. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pickBatch, storeCounted, quietStep, INPUT_QUIET_MS, fingerprint } from "../js/plan_sprite_batch.js";
+import { pickBatch, storeCounted, trimCounted, quietStep, INPUT_QUIET_MS, MAX_PICTURE_WAIT_MS, fingerprint } from "../js/plan_sprite_batch.js";
 
 const req = (key, pri, id) => ({ key, pri, it: { id } });
 
@@ -58,11 +58,53 @@ test("the cache evicts the oldest past the budget, keeps the newest, and the cou
   assert.equal(px, 1000);
 });
 
+test("capture pins can outlast the budget and are evictable after capture", () => {
+  const cache = new Map(), pins = new Set(["chair", "table"]);
+  const pinned = key => pins.has(key);
+  let px = storeCounted(cache, "chair", { px: 70 }, 0, 100, null, pinned);
+  px = storeCounted(cache, "unrelated", { px: 20 }, px, 100, null, pinned);
+  px = storeCounted(cache, "table", { px: 70 }, px, 100, null, pinned);
+  assert.deepEqual([...cache.keys()], ["chair", "table"]);
+  assert.equal(px, 140);
+  pins.clear();
+  assert.equal(trimCounted(cache, px, 100, null, pinned), 70);
+  assert.deepEqual([...cache.keys()], ["table"]);
+});
+
 test("background bakes wait for quiet input, urgent ones go at once", () => {
   assert.deepEqual(quietStep({ urgent: true, now: 100, lastInput: 99 }), { go: true });
   assert.deepEqual(quietStep({ urgent: false, now: 1000, lastInput: 800 }), { waitMs: INPUT_QUIET_MS - 200 });
   assert.deepEqual(quietStep({ urgent: false, now: 5000, lastInput: 800 }), { idle: true });
   assert.deepEqual(quietStep({ urgent: false, now: 5, lastInput: -Infinity }), { idle: true });
+});
+
+test("picture work after a drop waits for the final 3D settle frame", () => {
+  const afterDrop = { lastInput: 800, lastPlannerFrame: 1050 };
+  assert.deepEqual(quietStep({ ...afterDrop, now: 1090, pressed: true }), { waitMs: INPUT_QUIET_MS });
+  assert.deepEqual(quietStep({ ...afterDrop, now: 1500 }), { waitMs: INPUT_QUIET_MS - 450 });
+  assert.deepEqual(quietStep({ ...afterDrop, now: 1750 }), { idle: true });
+  assert.deepEqual(quietStep({ ...afterDrop, now: 1750, lastPlannerFrame: 1730 }), { waitMs: INPUT_QUIET_MS - 20 });
+});
+
+test("a deadline allows one background slice through live frames after the settle frames", () => {
+  const since = 1000, now = since + MAX_PICTURE_WAIT_MS;
+  const live = { since, now, lastInput: since, lastPlannerFrame: now - 1 };
+  assert.deepEqual(quietStep({ ...live, now: now - 2 }), { waitMs: 2 });
+  assert.deepEqual(quietStep(live), { idle: true, bounded: true });
+  assert.deepEqual(quietStep({ ...live, since: now }), { waitMs: INPUT_QUIET_MS - 1 });
+  assert.deepEqual(quietStep({ ...live, itemHeld: true, urgent: true }), { waitMs: INPUT_QUIET_MS });
+});
+
+test("settling frames from passive redraws every 500 ms cannot extend the drop deadline", () => {
+  const release = 1450;
+  const state = { lastInput: release, since: 1200 };
+  assert.deepEqual(quietStep({ ...state, now: release + 450, lastPlannerFrame: release + 400,
+    lastSettleFrame: release + 400 }), { waitMs: 650 });
+  for (const redraw of [3000, 6000, 60000]) {
+    const now = release + redraw;
+    assert.deepEqual(quietStep({ ...state, now, lastPlannerFrame: now - 32,
+      lastSettleFrame: now - 32 }), { idle: true, bounded: true });
+  }
 });
 
 test("the prewarm fingerprint moves with any item field and is stable otherwise", () => {
@@ -98,9 +140,8 @@ test("the pump holds the renderer for pictures only while a batch bakes (review 
   const { stripComments } = await import("./source.mjs");
   const { sourceFunctionText } = await import("./helpers/source_function.mjs");
   const pump = sourceFunctionText(stripComments(readFileSync(new URL("../js/plan_sprites.js", import.meta.url), "utf8")), "pump");
-  assert.match(pump, /if \(!urgent\) \{\s*setSpritesUrgent\(false\);\s*await quietSlot\(\);/);
-  assert.match(pump, /setSpritesUrgent\(true\);[\s\S]*pickBatch\(queue, batchSize,/);
-  assert.ok(pump.indexOf("await quietSlot()") < pump.indexOf("setSpritesUrgent(true)"), "parked waiting for quiet means the tiles may run");
+  assert.match(pump, /setSpritesUrgent\(false\);\s*const slot = await quietSlot\(/);
+  assert.match(pump, /setSpritesUrgent\(true\);[\s\S]*pickBatch\(queue, slot\.bounded \? 1 : batchSize,/);
   assert.match(pump, /batchSize = adaptBatch\(batchSize, \{ longTaskMs: sliceLongMs \}, top\);/);
 });
 
@@ -109,8 +150,129 @@ test("the tile warm-up re-checks for a bake after its GPU drain, right before it
   const { stripComments } = await import("./source.mjs");
   const { sourceFunctionText } = await import("./helpers/source_function.mjs");
   const warm = sourceFunctionText(stripComments(readFileSync(new URL("../js/thumbs.js", import.meta.url), "utf8")), "warmOne");
-  assert.match(warm, /await spritesFirst\(\);\s*const drained = gl\(\);\s*if \(drained\) await offscreenIdle\(drained\);\s*if \(!spritesBusy\(\)\) break;/);
+  assert.match(warm, /await spritesFirst\(\);\s*const drained = gl\(\);\s*if \(drained\) await offscreenIdle\(drained\);\s*if \(!spritesBusy\(\) && !pictureIdleStep\(false, since\)\.waitMs\) break;/);
   // no await between that last check and the snap
-  const after = warm.slice(warm.indexOf("if (!spritesBusy()) break;"), warm.indexOf("url = snap(g, box)"));
+  const after = warm.slice(warm.indexOf("g.root.add(model);"), warm.indexOf("capture = captureThumb(paintThumb(g, box))"));
   assert.doesNotMatch(after, /await /);
+  assert.match(warm, /capture = captureThumb\(paintThumb\(g, box\)\);[\s\S]*g\.root\.remove\(model\);\s*}\s*const url = await capture;/);
+});
+
+test("background thumbnails wait for PNG encoding asynchronously", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { sourceFunctionText } = await import("./helpers/source_function.mjs");
+  const source = readFileSync(new URL("../js/thumbs.js", import.meta.url), "utf8");
+  const capture = Function("FileReader", "return " + sourceFunctionText(source, "captureThumb"))(class {
+    readAsDataURL(blob) {
+      this.result = "data:" + blob.type + ";base64,cG5n";
+      this.onload();
+    }
+  });
+  let encode, complete = false;
+  const png = capture({ toBlob: callback => { encode = callback; } }).then(result => {
+    complete = true;
+    return result;
+  });
+  await Promise.resolve();
+  assert.equal(complete, false);
+  encode({ type: "image/png" });
+  assert.equal(await png, "data:image/png;base64,cG5n");
+});
+
+test("a library thumbnail waits for its shared custom finish to be decoded", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { sourceFunctionText } = await import("./helpers/source_function.mjs");
+  const { pictureMaterialLoads, quietPbrLoads } = await import("../js/pbr_material.js");
+  const { loadCustomBitmap, usePendingBitmap } = await import("../js/primitives.js");
+  const source = readFileSync(new URL("../js/thumbs.js", import.meta.url), "utf8");
+  const remembered = [];
+  let finish, builds = 0, drawn = 0, current;
+  const texture = loadCustomBitmap({
+    load(url, ready) {
+      const bitmap = { image: null };
+      finish = () => { bitmap.image = { url }; ready(bitmap); };
+      return bitmap;
+    },
+  }, "fixture://library-finish.png");
+  const slot = async () => {};
+  const deps = {
+    THREE: { Group: class {} }, pictureMaterialLoads, quietPbrLoads,
+    keyOf: () => "fixture#same-key", cache: new Map(), FURN: { fixture: {} },
+    buildItem(model) {
+      builds++;
+      if (!texture.image) usePendingBitmap(texture);
+      model.textured = !!texture.image;
+    },
+    warmSince: 0, TEX_PX: 256, idleSlot: slot, pictureIdleStep: () => ({}),
+    wait: () => new Promise(() => {}), boundsOf: () => ({}), clearGroup() {},
+    shrinkAll: slot, useSmallTextures: () => [], fitSize: () => false, frame() {}, useRig() {},
+    compilePictureModels: slot, offscreenIdle: slot, spritesFirst: slot, spritesBusy: () => false,
+    gl: () => ({ root: { add(model) { current = model; }, remove() { current = null; } } }),
+    paintThumb() { drawn++; return current.textured ? "textured" : "fallback"; },
+    captureThumb: async pixels => pixels, remember: (key, pixels) => remembered.push([key, pixels]),
+  };
+  const warm = Function(...Object.keys(deps),
+    [sourceFunctionText(source, "buildModel"), sourceFunctionText(source, "warmOne"), "return warmOne"].join("\n"))(...Object.values(deps));
+  const pending = warm("fixture");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(builds, 1);
+  assert.equal(drawn, 0);
+  assert.deepEqual(remembered, []);
+  finish();
+  await pending;
+  assert.equal(builds, 2);
+  assert.equal(drawn, 1);
+  assert.deepEqual(remembered, [["fixture#same-key", "textured"]]);
+});
+
+test("the tile warm-up honors a bounded slot even with a stream of 2 ms idle callbacks", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { sourceFunctionText } = await import("./helpers/source_function.mjs");
+  const src = readFileSync(new URL("../js/thumbs.js", import.meta.url), "utf8");
+  const idleCallbacks = [], timers = [];
+  let held = true;
+  const idleSlot = Function("idle", "pictureIdleStep", "setTimeout", "return " + sourceFunctionText(src, "idleSlot"))(
+    fn => idleCallbacks.push(fn), () => quietStep({ now: 4000, since: 1000, lastInput: 1000, lastPlannerFrame: 3999, itemHeld: held }),
+    fn => timers.push(fn));
+  let steps = 0;
+  const ready = idleSlot(1000).then(() => { steps++; });
+  const tinyIdle = { timeRemaining: () => 2, didTimeout: false };
+  idleCallbacks.shift()(tinyIdle);
+  assert.equal(steps, 0);
+  assert.equal(timers.length, 1);
+  held = false;
+  timers.shift()();
+  for (let i = 0; i < 5 && idleCallbacks.length; i++) idleCallbacks.shift()(tinyIdle);
+  await Promise.resolve();
+  assert.equal(steps, 1);
+  await ready;
+  assert.equal(idleCallbacks.length, 0);
+});
+
+test("2 ms thumbnail callbacks make progress at the request deadline without planner frames", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { sourceFunctionText } = await import("./helpers/source_function.mjs");
+  const src = readFileSync(new URL("../js/thumbs.js", import.meta.url), "utf8");
+  const callbacks = [];
+  let now = 1000, granted = false;
+  const idleSlot = Function("idle", "pictureIdleStep", "return " + sourceFunctionText(src, "idleSlot"))(
+    fn => callbacks.push(fn), (urgent, since) => quietStep({ urgent, since, now, lastInput: -Infinity }));
+  const ready = idleSlot(now).then(() => { granted = true; });
+  const tinyIdle = { timeRemaining: () => 2, didTimeout: false };
+  for (; now < 1000 + MAX_PICTURE_WAIT_MS; now += 20) callbacks.shift()(tinyIdle);
+  assert.equal(granted, false);
+  callbacks.shift()(tinyIdle);
+  await Promise.resolve();
+  assert.equal(granted, true);
+  await ready;
+});
+test("sprite disposal runs only for displaced images", () => {
+  const cache = new Map(), removed = [];
+  const dispose = (key, image) => removed.push([key, image]);
+  const a = { px: 6 }, b = { px: 5 }, replacement = { px: 4 };
+  let px = storeCounted(cache, "a", a, 0, 10, dispose);
+  px = storeCounted(cache, "a", a, px, 10, dispose);
+  px = storeCounted(cache, "b", b, px, 10, dispose);
+  px = storeCounted(cache, "b", replacement, px, 10, dispose);
+  assert.deepEqual(removed, [["a", a], ["b", b]]);
+  assert.equal(px, 4);
 });

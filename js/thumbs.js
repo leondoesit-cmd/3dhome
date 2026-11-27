@@ -7,10 +7,11 @@
 // the icon IS the model. Same builder as the 3D view, so a model can never
 // disagree with its icon.
 import { THREE } from "./three_lazy.js";
-import { offscreenGL, offscreenPending, offscreenIdle, useRig, shrinkAll, useSmallTextures, dropSmallTextures, spritesFirst, spritesBusy } from "./offscreen_gl.js";
+import { offscreenGL, offscreenDead, offscreenPending, offscreenIdle, useRig, shrinkAll, useSmallTextures, dropSmallTextures, spritesFirst, spritesBusy, compilePictureModels } from "./offscreen_gl.js";
 import { FURN, buildItem } from "./furniture.js";
 import { clearGroup } from "./primitives.js";
-import { quietPbrLoads, pbrLoading } from "./pbr_material.js";
+import { quietPbrLoads, pictureMaterialLoads } from "./pbr_material.js";
+import { offscreenPictureIdleStep as pictureIdleStep } from "./picture_idle.js";
 
 const SIZE = 192; // render resolution; tiles display it at ~48px
 // front-right three-quarter view (models face +z): reads depth without hiding
@@ -45,7 +46,7 @@ function keyOf(type) {
   const f = FURN[type];
   return f && f.custom && typeof f.custom === "object" ? type + "#" + fingerprint(f.custom) : type;
 }
-const THUMB_DB = "home3d_thumbnails_v5";
+const THUMB_DB = "home3d_thumbnails_v6";
 const THUMB_STORE = "images";
 
 function thumbDB() {
@@ -172,14 +173,30 @@ function fitSize(g) {
   g.r.setSize(SIZE, SIZE, false);
   return true;
 }
-// The picture itself, synchronous from the draw to the readback: the model
-// must already be under g.root and carry its small textures.
-function snap(g, box) {
+// The model is already under g.root and carries its small textures.
+function paintThumb(g, box) {
   frame(g.cam, box);
   fitSize(g);
   useRig(g, "thumb");
   g.r.render(g.scene, g.cam);
-  return g.r.domElement.toDataURL();
+  return g.r.domElement;
+}
+
+function snap(g, box) {
+  return paintThumb(g, box).toDataURL();
+}
+
+function captureThumb(canvas) {
+  return new Promise(resolve => {
+    // toBlob takes the current frame before this shared canvas is reused.
+    canvas.toBlob(blob => {
+      if (!blob) return resolve("");
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(blob);
+    });
+  });
 }
 
 function render(g, type) {
@@ -212,12 +229,15 @@ export function modelThumb(type) {
   // the catalogUpdated fired on init will bring us back here for the real icon.
   if (!g && offscreenPending()) return "";
   if (g && FURN[type]) {
+    const failures = new Set();
+    let loading;
     try {
-      url = render(g, type);
+      loading = pictureMaterialLoads(() => { url = render(g, type); }, failures);
     } catch (e) {
       url = "";
     }
     clearGroup(g.root); // the model is one-shot: free its GPU buffers now
+    if (loading || failures.size) return url;
   }
   remember(key, url);
   return url;
@@ -237,36 +257,41 @@ async function warmOne(type, slot = idleSlot) {
   if (cache.has(key) || !FURN[type]) return;
   const model = new THREE.Group();
   let proxies = [];
+  const since = warmSince;
   try {
-    buildModel(model, type, true);
-    // A library material it uses still loading means the build fell back to
-    // the material's old preset; wait for the bitmaps and build again (the
-    // last time keeping the stand-ins, should something still be loading).
-    for (let i = 0; i < 2; i++) {
-      const loading = pbrLoading();
-      if (!loading) break;
+    const failures = new Set();
+    let loading = pictureMaterialLoads(() => buildModel(model, type, true), failures);
+    // A shared bitmap can arrive in stages (the bump map starts after color).
+    // Rebuild with the decoded maps and leave incomplete pictures uncached.
+    for (let i = 0; loading && i < 2; i++) {
       await Promise.race([loading, wait(10000)]);
+      if (pictureIdleStep(slot !== idleSlot, since).waitMs) await slot(since);
       if (cache.has(key) || !FURN[type] || keyOf(type) !== key) return;
       clearGroup(model);
-      buildModel(model, type, i === 0);
+      failures.clear();
+      loading = pictureMaterialLoads(() => buildModel(model, type, i === 0), failures);
     }
+    if (loading || failures.size) return;
     const box = boundsOf(model);
     if (!box) return remember(key, "");
     await shrinkAll(model, TEX_PX, false);
-    await slot();
+    await slot(since);
     let g = gl();
     if (!g || cache.has(key)) return;
     if (fitSize(g)) {
-      await slot(); // a resize is a task of its own
+      await slot(since); // a resize is a task of its own
       g = gl();
       if (!g || cache.has(key)) return;
     }
     proxies = useSmallTextures(model, TEX_PX);
     frame(g.cam, box);
     useRig(g, "thumb");
-    await g.r.compileAsync(model, g.cam, g.scene);
+    await compilePictureModels(g, model, async () => {
+      if (pictureIdleStep(slot !== idleSlot, since).waitMs) await slot(since);
+      return !offscreenDead() && FURN[type] && keyOf(type) === key && !cache.has(key);
+    });
     await offscreenIdle(g);
-    await slot();
+    await slot(since);
     /* The warm-up's readback (snap) waits for the whole GPU: right after the
        plan's pictures were drawn that was a ~200 ms frozen task. While they
        are queued it waits for them, then for the GPU to drain. Tiles a grid
@@ -275,25 +300,27 @@ async function warmOne(type, slot = idleSlot) {
       // a bake that started while we waited for the drain put new work on
       // the GPU: wait for that too. The last check and the snap below run in
       // one task, so nothing can start between them.
-      for (let tries = 0; tries < 20; tries++) {
+      for (;;) {
         await spritesFirst();
         const drained = gl();
         if (drained) await offscreenIdle(drained);
-        if (!spritesBusy()) break;
+        if (!spritesBusy() && !pictureIdleStep(false, since).waitMs) break;
+        await slot(since);
       }
     }
     g = gl();
     if (!g || cache.has(key)) return;
     g.root.add(model);
-    let url = "";
+    let capture;
     try {
-      url = snap(g, box);
+      capture = captureThumb(paintThumb(g, box));
     } catch (e) {
-      url = "";
+      capture = "";
     } finally {
       g.root.remove(model);
     }
-    remember(key, url);
+    const url = await capture;
+    if (!cache.has(key) && FURN[type] && keyOf(type) === key) remember(key, url);
   } finally {
     clearGroup(model);
     proxies.forEach((p) => p.dispose());
@@ -319,39 +346,29 @@ export function clearThumbCache() {
    the model editor's saved models and the pickers open with their pictures
    already there. Pieces added later (a model saved in the editor, a project
    bringing its own) are picked up the same way. */
-let warmQueue = [], warming = false, warmAsked = false;
+let warmQueue = [], warming = false, warmAsked = false, warmSince = 0;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const idle = typeof requestIdleCallback === "function"
   ? (fn, timeout) => requestIdleCallback(fn, timeout ? { timeout } : undefined)
   : (fn) => setTimeout(() => fn({ timeRemaining: () => 10, didTimeout: false }), 60);
-/* Someone is using the app right now: a drag, a wheel turn, typing. The
-   warm-up keeps out of the way until it has been quiet for a moment. */
-let lastInput = -Infinity;
-const INPUT_QUIET_MS = 700;
-if (typeof window !== "undefined") {
-  const touch = () => { lastInput = performance.now(); };
-  ["pointerdown", "wheel", "keydown", "touchstart"].forEach((ev) => window.addEventListener(ev, touch, { capture: true, passive: true }));
-  window.addEventListener("pointermove", (e) => { if (e.buttons) touch(); }, { capture: true, passive: true });
-}
-/* Resolves in a genuinely idle moment: no recent input and a browser idle
-   period with room left in it. No timeout on purpose — while the 3D view, an
-   editor or a drag keeps every frame busy there is no idle time, and the
-   warm-up simply pauses until there is. */
-function idleSlot() {
+/* Prefer idle time with room left in it. A live 3D view also gets a
+   bounded slot for one library picture, after input and settling. */
+function idleSlot(since) {
   return new Promise((resolve) => {
     const ask = () => idle((deadline) => {
-      const quietFor = performance.now() - lastInput;
-      if (quietFor < INPUT_QUIET_MS) setTimeout(ask, INPUT_QUIET_MS - quietFor);
-      else if (!deadline.didTimeout && deadline.timeRemaining() < 8) ask();
+      const { waitMs, bounded } = pictureIdleStep(false, since);
+      if (waitMs) setTimeout(ask, waitMs);
+      else if (!bounded && !deadline.didTimeout && deadline.timeRemaining() < 8) ask();
       else resolve();
-    });
+    }, 150);
     ask();
   });
 }
 async function warmLoop() {
   try {
+    warmSince = performance.now();
     while (warmQueue.length) {
-      await idleSlot();
+      await idleSlot(warmSince);
       if (!gl()) {
         // the renderer is still coming up (it announces "thumbsReady"), or there is no GPU
         if (offscreenPending()) warmAsked = true;
@@ -361,6 +378,7 @@ async function warmLoop() {
       // and so do the plan's pictures while the presentation plan waits for them
       while (asking) await asked;
       await spritesFirst();
+      if (pictureIdleStep(false, warmSince).waitMs) continue;
       const type = warmQueue.shift();
       if (!type || !FURN[type] || hasThumb(type)) continue;
       try {
@@ -368,6 +386,7 @@ async function warmLoop() {
       } catch (e) {
         // a model that cannot be drawn keeps its flat art; the next pass retries it
       }
+      warmSince = performance.now();
     }
     if (!asking) dropSmallTextures(); // the small copies were only for the warm-up
   } finally {
@@ -394,7 +413,12 @@ export function prewarmThumbs() {
 const jobs = new Map(); // cache key -> { type, key, promise, resolve }
 let urgent = [], batchAt = 0, batchOpen = false;
 let asking = false, asked = Promise.resolve(); // `asked` settles when the queue is drained
-const soon = () => new Promise((resolve) => idle(resolve, 120));
+async function soon() {
+  await new Promise(resolve => idle(resolve, 120));
+  for (let step = pictureIdleStep(true); step.waitMs; step = pictureIdleStep(true)) {
+    await wait(step.waitMs);
+  }
+}
 
 // Promise of the picture for a catalog type ("" if it cannot be drawn).
 // Deduplicated per picture; a stored or already-made picture resolves at once.
@@ -453,6 +477,7 @@ async function drawSoon({ type, key }) {
     const hit = cache.get(key);
     if (hit !== undefined) return hit;
     if (!FURN[type] || keyOf(type) !== key) return "";
+    if (pictureIdleStep(true).waitMs) await soon();
     if (!gl()) {
       if (!offscreenPending()) return ""; // no GPU: the tile keeps its flat art
       await wait(200); // the renderer is still coming up

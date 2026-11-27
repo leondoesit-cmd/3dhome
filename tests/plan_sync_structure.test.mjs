@@ -282,7 +282,9 @@ test("project guide and semantic room types synchronize without sharing referenc
   room(S, 0, 0, 400, 300, 1);
   S.roomMeta["1,2,3,4"] = { hid: "r5", name: "Guest", roomType: "bedroom" };
   S.workspace.guidance = { version: 1, enabled: true, intention: "recreate", details: { displayUnit: "m", entrances: {"floor-1":"9"}, routeWidth: 90, propertyType: "apartment", usableAreaTarget: 80 },
-    rooms: [{ id: "wanted-1", type: "bedroom", name: "Guest", width: 181.25, depth: 202.75, floorId: "floor-1", roomHid: "r5", skipped: false }] };
+    rooms: [{ id: "wanted-1", type: "bedroom", name: "Guest", width: 181.25, depth: 202.75, floorId: "floor-1", roomHid: "r5", skipped: false }],
+    stages: { status: { site: "done", structure: "skipped", services: "todo", interior: "todo", present: "todo" },
+      siteDocs: ["survey", "photos"], siteNote: "Survey received" } };
   const target = peer();
   target.workspace = { activeFloor: "floor-1" };
   const op = structurePlanOp();

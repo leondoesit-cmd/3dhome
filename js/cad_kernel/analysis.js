@@ -354,11 +354,16 @@ export async function importStep(data, fileName = "import.step", options = {}) {
   const reader = new oc.STEPControl_Reader_1(), progress = new oc.Message_ProgressRange_1();
   try {
     oc.FS.writeFile(path, data instanceof Uint8Array ? data : new Uint8Array(data));
-    reader.ReadFile(path);
+    if (reader.ReadFile(path).value !== oc.IFSelect_ReturnStatus.IFSelect_RetDone.value) throw new Error("STEP reader could not read the file");
     const systemLengthUnit=Number(options.millimetersPerUnit ?? options.unitsPerMeter) || CAD_WORKING_UNIT.millimetersPerUnit;
     reader.SetSystemLengthUnit(systemLengthUnit);
-    reader.TransferRoots(progress);
-    return { oc, shape: reader.OneShape(), kind: "imported-step", sourceName: fileName, workingUnit:CAD_WORKING_UNIT.name };
+    if (!(reader.TransferRoots(progress) > 0)) throw new Error("STEP file has no transferable roots");
+    const shape = reader.OneShape();
+    if (!shape || shape.IsNull()) {
+      shape?.delete();
+      throw new Error("STEP file contains no shape");
+    }
+    return { oc, shape, kind: "imported-step", sourceName: fileName, workingUnit:CAD_WORKING_UNIT.name };
   } finally {
     try { oc.FS.unlink(path); } catch (_) {}
     reader.delete(); progress.delete();

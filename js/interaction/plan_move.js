@@ -8,7 +8,7 @@ import { elevDragItemTo, elevDragOpeningTo, elevDragTo, elevPick, elevationHit }
 import { itemVSpan } from "../furniture.js";
 import { detectRooms, equalWallAngleTranslation, snapAdj, usedNodes, wallById, wallGeom, wallProject } from "../geometry.js";
 import { commitPending } from "../history.js";
-import { hitItem, hitNode, hitWall, planPickSurface, tolCm, updateWallProbe } from "../interaction/hit_test.js";
+import { openingDragStation, hitItem, hitNode, hitWall, planPickSurface, tolCm, updateWallProbe } from "../interaction/hit_test.js";
 import { auditDragProxy, groupWallMove, moveItemTo, weldNodes } from "../interaction/layout_drag.js";
 import { itemRotateMove } from "../interaction/item_rotate.js";
 import { dragMEP } from "../interaction/mep_tools.js";
@@ -610,7 +610,7 @@ function wirePlanMove() {
       var o = S.sel.ref,
         w = wallById(o.wall),
         gm = wallGeom(w);
-      var s = (px - gm.a.x) * gm.ux + (pz - gm.a.z) * gm.uz - S.dragOff.s;
+      var s = openingDragStation(w, px, pz, gm) - S.dragOff.s;
       o.s = clamp(s, o.width / 2, gm.L - o.width / 2);
       S.dirty3D = true;
       render2D();

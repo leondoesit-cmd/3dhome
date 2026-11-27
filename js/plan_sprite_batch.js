@@ -52,15 +52,16 @@ export class PictureQueue extends Map {
    requests for a key in the batch (and any still queued) ride along in the
    entry's `also`, so their items get the picture when it lands. A key
    `isCached` says is already stored is dropped, not baked. */
-export function pickBatch(queue, n, isCached) {
+export function pickBatch(queue, n, isCached, priority = req => req.pri) {
   const batch = [], byKey = new Map();
   const want = Math.max(1, n | 0);
   while (batch.length < want && queue.size) {
-    let bestId = null,
-      best = null;
+    let bestId = null, best = null, bestPriority = -Infinity;
     queue.forEach(function (req, id) {
-      if (!best || req.pri > best.pri) { best = req; bestId = id; }
+      const rank = priority(req);
+      if (rank > bestPriority) { best = req; bestId = id; bestPriority = rank; }
     });
+    if (!best) break;
     queue.delete(bestId);
     if (isCached && isCached(best.key)) continue;
     const same = byKey.get(best.key);
@@ -84,33 +85,45 @@ export function pickBatch(queue, n, isCached) {
    the new pixel count. A picture replaced under the same key leaves the count
    first, so it never drifts; the oldest pictures go while the count is over
    `budget` (the newest always stays). */
-export function storeCounted(cache, key, sp, pixels, budget) {
+export function storeCounted(cache, key, sp, pixels, budget, onEvict, pinned) {
   let px = pixels;
   const old = cache.get(key);
   if (old) {
     px -= old.px || 0;
     cache.delete(key);
+    if (onEvict && old !== sp) onEvict(key, old);
   }
   cache.set(key, sp);
-  px += sp.px || 0;
-  while (px > budget && cache.size > 1) {
-    const oldest = cache.keys().next().value;
-    px -= cache.get(oldest).px || 0;
-    cache.delete(oldest);
+  return trimCounted(cache, px + (sp.px || 0), budget, onEvict, pinned, key);
+}
+
+export function trimCounted(cache, pixels, budget, onEvict, pinned, keep) {
+  let px = pixels;
+  for (const [key, evicted] of cache) {
+    if (px <= budget || cache.size === 1) break;
+    if (key === keep || pinned?.(key)) continue;
+    px -= evicted.px || 0;
+    cache.delete(key);
+    if (onEvict) onEvict(key, evicted);
   }
   return px;
 }
 
-/* A background bake (pictures made ahead of time) waits for a quiet moment:
-   no input for `quietMs` and a real idle period. `s.urgent` (the presentation
-   plan is on screen) goes at once.
-   Returns {go:true}, {waitMs} (input was too recent) or {idle:true} (ask the
-   browser for a real idle period, then go). */
+/* Missing on-screen and export pictures can skip the idle wait. Item
+   gestures stop every bake. Continuous live frames allow a single small
+   background slice per deadline. Passive redraws share the frame deadline. */
 export const INPUT_QUIET_MS = 700;
+export const MAX_PICTURE_WAIT_MS = 3000;
 export function quietStep(s) {
+  if (s.itemHeld) return { waitMs: INPUT_QUIET_MS };
   if (s.urgent) return { go: true };
-  const quietFor = s.now - s.lastInput;
-  if (quietFor < INPUT_QUIET_MS) return { waitMs: INPUT_QUIET_MS - quietFor };
+  if (s.pressed) return { waitMs: INPUT_QUIET_MS };
+  const quietAt = s.lastInput + INPUT_QUIET_MS;
+  const frameQuietAt = (s.lastPlannerFrame ?? -Infinity) + INPUT_QUIET_MS;
+  const deadline = Math.max(s.lastInput, s.since ?? s.now) + MAX_PICTURE_WAIT_MS;
+  const readyAt = Math.max(quietAt, Math.min(frameQuietAt, deadline));
+  if (s.now < readyAt) return { waitMs: readyAt - s.now };
+  if (s.now >= deadline) return { idle: true, bounded: true };
   return { idle: true };
 }
 

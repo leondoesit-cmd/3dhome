@@ -112,7 +112,7 @@ function nestedCircleClearance(sketch, options) {
 
 /* Buckets keep the crossing search near-linear on sketches the editor actually
    sees; a quadratic scan over a few thousand chords stalls the canvas. */
-function forEachNearbyPair(segments, visit) {
+function forEachNearbyPair(segments, tolerance, visit) {
   if (segments.length < 2) return;
   let extent = 0;
   segments.forEach((s) => { extent += Math.hypot(s.x2 - s.x1, s.y2 - s.y1); });
@@ -120,8 +120,8 @@ function forEachNearbyPair(segments, visit) {
   const buckets = new Map();
   const key = (gx, gy) => gx + ":" + gy;
   segments.forEach((s, index) => {
-    const gx0 = Math.floor(Math.min(s.x1, s.x2) / cell), gx1 = Math.floor(Math.max(s.x1, s.x2) / cell);
-    const gy0 = Math.floor(Math.min(s.y1, s.y2) / cell), gy1 = Math.floor(Math.max(s.y1, s.y2) / cell);
+    const gx0 = Math.floor((Math.min(s.x1, s.x2) - tolerance) / cell), gx1 = Math.floor((Math.max(s.x1, s.x2) + tolerance) / cell);
+    const gy0 = Math.floor((Math.min(s.y1, s.y2) - tolerance) / cell), gy1 = Math.floor((Math.max(s.y1, s.y2) + tolerance) / cell);
     // a segment far longer than the cell would touch a whole row of cells; a
     // single bucket for those keeps the map small and still finds every hit
     if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 64) { const k = "long"; if (!buckets.has(k)) buckets.set(k, []); buckets.get(k).push(index); return; }
@@ -159,7 +159,7 @@ function projectOnSegment(px, py, s) {
    same coordinate and weld into one vertex. */
 function splitParameters(segments, tolerance) {
   const cuts = segments.map(() => []);
-  forEachNearbyPair(segments, (i, j) => {
+  forEachNearbyPair(segments, tolerance, (i, j) => {
     const a = segments[i], b = segments[j];
     const rx = a.x2 - a.x1, ry = a.y2 - a.y1, sx = b.x2 - b.x1, sy = b.y2 - b.y1;
     const denom = rx * sy - ry * sx;
@@ -169,10 +169,10 @@ function splitParameters(segments, tolerance) {
       if (t > -1e-9 && t < 1 + 1e-9 && u > -1e-9 && u < 1 + 1e-9) {
         cuts[i].push(Math.min(1, Math.max(0, t)));
         cuts[j].push(Math.min(1, Math.max(0, u)));
+        return;
       }
-      return;
     }
-    // Collinear or near-parallel: only an endpoint landing on the other chord
+    // Without a crossing, an endpoint close enough to the other chord
     // matters, and welding takes care of the rest.
     [[a.x1, a.y1, j], [a.x2, a.y2, j]].forEach(([px, py, target]) => {
       const hit = projectOnSegment(px, py, segments[target]);

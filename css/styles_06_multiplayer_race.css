@@ -163,7 +163,7 @@
 .agent-tag-dim .agent-tag-text { fill:var(--text-main); }
 .hist-ai { display:inline-grid;place-items:center;margin-inline-end:5px;padding:0 5px;height:15px;border-radius:8px;background:var(--accent);color:var(--on-accent,#fff);font-size:max(9.5px, var(--fs-floor, 0px));font-weight:700;letter-spacing:.02em;vertical-align:1px; }
 .agent-incomplete-message { display:block; color:var(--warn,#9b5315); font-weight:700; margin-top:6px; }
-.agent-choice-overflow { display:block;margin-top:8px;color:var(--muted); }
+.agent-choice-overflow { display:block;margin-top:8px;color:var(--text-muted); }
 .agent-preview-motion { stroke-width:2;stroke-dasharray:4 5;marker-end:none; }
 .agent-preview-opening { fill:color-mix(in srgb,var(--accent) 24%,transparent); }
 @keyframes agent-preview-dash { to { stroke-dashoffset:-30; } }

@@ -858,3 +858,43 @@
   min-width: 0;
   text-overflow: ellipsis;
 }
+
+/* Planning guide: project stages (js/ui_planning_stages.js) */
+.guide-stages {
+  list-style: none;
+  padding-inline-start: 0;
+  display: grid;
+  gap: 8px;
+  counter-reset: guide-stage;
+}
+.guide-stage {
+  counter-increment: guide-stage;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.guide-stage.current { border-color: var(--accent); }
+.guide-stage-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.guide-stage-name, .guide-site-docs-title { margin-block: 0; }
+.guide-stage-name::before { content: counter(guide-stage) "."; margin-inline-end: 0.4em; }
+.guide-stage[data-status="done"] .guide-stage-name { color: var(--text-muted); }
+.guide-stage[data-status="done"] .guide-stage-status::before { content: "✓"; margin-inline-end: 0.35em; }
+.guide-stage[data-status="skipped"] .guide-stage-heading { color: var(--text-muted); }
+.guide-stage-status {
+  padding-block: 2px;
+  padding-inline: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  font-size: 12px;
+}
+.guide-stage .guide-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.guide-stage button { min-block-size: 36px; }
+.guide-site-doc { display: flex; gap: 6px; align-items: flex-start; margin-block: 6px; }
+.guide-panel .guide-stage input[type="checkbox"] { inline-size: auto; min-block-size: 0; flex: none; }
+.guide-stage textarea { inline-size: 100%; box-sizing: border-box; resize: vertical; }
+/* the sidebar's labels default to nowrap: the checklist and note wrap inside the card */
+.guide-stage, .guide-stage > details { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+.guide-stage .guide-field, .guide-site-doc span { white-space: normal; }

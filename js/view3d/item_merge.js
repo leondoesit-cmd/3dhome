@@ -66,6 +66,8 @@ function meshKey(o) {
   if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || o.children.length) return null;
   var m = o.material, g = o.geometry;
   if (!m || Array.isArray(m) || m.transparent || !g || !g.isBufferGeometry) return null;
+  // Fixture optics drives each emitter's material from its own radiating area.
+  if (m.userData.glow || m.userData.lampShade) return null;
   if (g.morphAttributes && Object.keys(g.morphAttributes).length) return null;
   if (g.drawRange.start !== 0 || g.drawRange.count !== Infinity) return null;
   var names = Object.keys(g.attributes);

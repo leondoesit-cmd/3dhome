@@ -28,7 +28,7 @@ import "./furniture.js";
 import "./core/runtime.js";
 import "./textures.js";
 import { pbrTextures, pbrSurfaceMaterial } from "./pbr_material.js";
-import { photoLampPower } from "./primitives.js";
+import "./primitives.js";
 import { createLightLoop } from "./light_loop.js";
 import { createRoomBounce, roomInspectionFill, UNMASKED } from "./room_bounce.js";
 import { HumanFactory } from "./human.js";
@@ -73,7 +73,7 @@ import {
   schedulePrewarm, startPrewarm, missesCachedSpotShadow,
 } from "./view3d/lighting.js";
 import {
-  applyItemOps, applyLayers3D, pickableRoots, rebuild3D, selected3DBox,
+  applyItemOps, applyLayers3D, pickableRoots, rebuild3D, selected3DBox, structureTexturePending,
 } from "./view3d/items_layers.js";
 import {
   clearGameRendererQuality, isFreeMove, isWalk, moveWalk,
@@ -81,8 +81,12 @@ import {
   walkLook, walkViewMode,
 } from "./view3d/walk_mode.js";
 import { wireRenderLoopAndGestures } from "./view3d/render_loop.js";
+import { queueTextureRefresh, takeTextureRefresh } from "./view3d/rebuild_hold.js";
+import { itemTransformHeld } from "./picture_idle.js";
 import { setupSkyAndWalkControls } from "./view3d/sky_walk.js";
 import { setupRendererAndShadows } from "./view3d/renderer_setup.js";
+import { extractPTScene } from "./view3d/photo_scene.js";
+export { extractPTScene };
 export { clearGameRendererQuality, isFreeMove, isWalk, setGameRendererQuality, toggleFreeMove, toggleWalk, toggleWalkView, walkViewMode };
 export { applyLayers3D, rebuild3D };
 export { initPhysicsForScene };
@@ -179,6 +183,8 @@ export {
   set_prewarmPass, set_ready3D, set_renderer, set_roomBounce, set_scene,
   set_sun, set_traaPass, set_velUniforms, traaPass, velUniforms,
 };
+// for js/view3d/photo_scene.js (live bindings: it sees every reassignment)
+export { envPT };
 
 /* "Is there a live 3D scene?" — a QUESTION now, not a load-time constant.
    It used to be `typeof THREE !== "undefined"`, i.e. always true, evaluated the
@@ -296,10 +302,7 @@ export function registerPlannerLights(r) {
   roomBounce.register(r);
   return true;
 }
-/* Ends the idle prewarm's run (see startPrewarm) and says whether one was in
-   progress: until it ends the scene pass's target and MRT are in use. The
-   run stops after the build in flight, as input here stops it; the next
-   quiet spell starts it again. */
+/* Stop scheduling idle builds. An already submitted pipeline may finish. */
 export function stopShadowSetPrewarm() {
   if (!prewarmRun) return false;
   prewarmRun.stop = true;
@@ -675,7 +678,9 @@ function applyPlannerQuality() {
   plannerShadowsEnabled = effective !== "performance";
   renderer.shadowMap.enabled = plannerShadowsEnabled || !!S.invisibleRoof;
   if (sun) sun.shadow.mapSize.set(effective === "quality" ? 4096 : 2048, effective === "quality" ? 4096 : 2048);
-  usePost = effective !== "performance" && !!post;
+  var nextPost = effective !== "performance" && !!post;
+  if (usePost !== nextPost) schedulePrewarm();
+  usePost = nextPost;
   // GTAO at half resolution is nearly indistinguishable at "balanced" and roughly
   // halves the AO cost; "quality" runs it 1:1.
   if (aoPass) aoPass.resolutionScale = effective === "quality" ? 1 : 0.5;
@@ -924,6 +929,7 @@ function syncSelectionOutline() {
     selectionOutline.box.copy(box);
     selectionOutline.updateMatrixWorld(true);
   }
+  return selectionOutline;
 }
 
 /* Editing a model in the modeler changes how a piece is BUILT without changing
@@ -944,9 +950,10 @@ window.addEventListener("catalogUpdated", function () {
    in the house, and a texture first wanted by the walls (the dollhouse cut's
    finishes) then rebuilt all the furniture once per image that landed. */
 window.addEventListener("customTextureLoaded", function () {
-  itemCache.forEach(function (c) { if (c.missedTexture) c.sig = null; });
-  S.dirty3D = true;
-  needsRender = true;
+  if (!structureTexturePending() && !Array.from(itemCache.values()).some(c => c.missedTexture)) return;
+  queueTextureRefresh(function () {
+    itemCache.forEach(function (c) { if (c.missedTexture) c.sig = null; });
+  });
 });
 
 var reusableWalls = new Map();
@@ -1002,22 +1009,17 @@ var MAX_SHADOW_MAPS = 8;
    their existing shaders when the hour changes. The star field, hidden by
    day, still needs its own shader the first time the sky goes dark.
 
-   Once the view has been idle a few seconds, compileAsync builds that
-   shader ahead. Two things make it the shader the frames will ask for:
-   the scene pass's target and MRT stay set until the build is done (the
-   output code depends on them), and the render context is the one the
-   scene pass draws in, at its call depth (three keys every shader on it;
-   compileAsync alone takes depth 0, which no planner frame uses). Nothing
-   is drawn meanwhile. Anything that wants a frame (input, a time change,
-   an edit) ends the run after the build in flight. */
+   Idle compileAsync prepares it and the selection outline in the render
+   context the frame uses. The scene pass's MRT and call depth matter to
+   the shader key. The target is restored before yielding to the browser. */
 var prewarmPass = null; // the scene pass: its target, MRT and call depth key the shaders
 function set_prewarmPass(value) { return prewarmPass = value; }
 var prewarmDue = 0; // when to start (performance.now), 0 for nothing to do
 function set_prewarmDue(value) { return prewarmDue = value; }
 var prewarmRun = null; // the run in progress
 function set_prewarmRun(value) { return prewarmRun = value; }
-var PREWARM_IDLE_MS = 3000;
-var starsWarm = false; // the star field's shader is built (see startPrewarm)
+var PREWARM_IDLE_MS = 1000;
+var starsWarm = null; // the last scene pass warmed for the star field
 function set_starsWarm(value) { return starsWarm = value; }
 // Retained public descriptor. One caster set serves all hours.
 var SHADOW_SETS = [{ sun: true }];
@@ -1071,7 +1073,7 @@ var seeFading = new Set(), // walls moving this frame
    needs a transparent variant, and the GPU compiled them all on the frame the
    fade began. While the Faded style is chosen, this builds one variant per
    kind of wall material ahead of time, asynchronously, on tiny stand-in meshes
-   that stay in the scene (a pipeline lives only while something uses it). */
+   kept in an off-scene group so their pipelines stay live between fades. */
 var warmRoot = null,
   warmKeys = new Set(),
   warmGeo = null,
@@ -1274,250 +1276,11 @@ export function snapshot3D() {
 // Flush a pending rebuild so the extractor sees the current model.
 export function ensureBuilt() {
   if (!ready3D) return;
+  if (takeTextureRefresh(itemTransformHeld())) S.dirty3D = true;
   if (S.dirty3D) {
     S.dirty3D = false;
     rebuild3D(applyEnv);
   }
-}
-
-// Extract the full scene as plain data (analytic prims + triangles) for the path-tracer worker.
-export function extractPTScene() {
-  if (!ready3D) return null;
-  ensureBuilt();
-  if (!envPT) applyEnv();
-  scene.updateMatrixWorld(true);
-  var fwd = camera.getWorldDirection(new THREE.Vector3());
-  var right = new THREE.Vector3()
-    .crossVectors(fwd, new THREE.Vector3(0, 1, 0))
-    .normalize();
-  var up = new THREE.Vector3().crossVectors(right, fwd);
-  var sd = new THREE.Vector3()
-    .subVectors(sun.target.position, sun.position)
-    .normalize();
-  const photoExposure = renderer.toneMappingExposure;
-  var materials = [],
-    matKey = {},
-    textures = [],
-    texKey = {},
-    prims = [],
-    lights = [];
-  function regTex(map) {
-    if (texKey[map.uuid] != null) return texKey[map.uuid];
-    var img = map.image,
-      c = document.createElement("canvas");
-    c.width = img.width;
-    c.height = img.height;
-    var x = c.getContext("2d");
-    x.drawImage(img, 0, 0);
-    var d = x.getImageData(0, 0, c.width, c.height);
-    texKey[map.uuid] = textures.length;
-    textures.push({
-      w: c.width,
-      h: c.height,
-      rx: map.repeat.x || 1,
-      ry: map.repeat.y || 1,
-      data: d.data,
-    });
-    return texKey[map.uuid];
-  }
-  function regMat(m) {
-    var em =
-      m.emissive && (m.emissive.r || m.emissive.g || m.emissive.b)
-        ? [m.emissive.r, m.emissive.g, m.emissive.b]
-        : [0, 0, 0];
-    var rec = {
-      color: [m.color.r, m.color.g, m.color.b],
-      rough: m.roughness != null ? m.roughness : 0.8,
-      metal: m.metalness || 0,
-      opacity: m.transmission ? 1 - m.transmission : m.transparent ? m.opacity : 1,
-      emissive: em,
-      emissiveI: (m.emissiveIntensity || 0) * photoExposure / 3,
-      tex: m.map ? regTex(m.map) : -1,
-    };
-    var key =
-      rec.color.join(",") +
-      "|" +
-      rec.rough +
-      "|" +
-      rec.metal +
-      "|" +
-      rec.opacity +
-      "|" +
-      rec.emissive.join(",") +
-      "|" +
-      rec.emissiveI +
-      "|" +
-      rec.tex;
-    if (matKey[key] == null) {
-      matKey[key] = materials.length;
-      materials.push(rec);
-    }
-    return matKey[key];
-  }
-  // rigid inverse of matrixWorld as row-major affine 12 floats (e is column-major)
-  function rigidInv(o) {
-    var e = new THREE.Matrix4().copy(o.matrixWorld).invert().elements;
-    return [
-      e[0],
-      e[4],
-      e[8],
-      e[12],
-      e[1],
-      e[5],
-      e[9],
-      e[13],
-      e[2],
-      e[6],
-      e[10],
-      e[14],
-    ];
-  }
-  function aabbOf(o) {
-    var b = new THREE.Box3().setFromObject(o);
-    return [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z];
-  }
-  function triPrim(mi, A, B, C, uv) {
-    return {
-      t: "t",
-      m: mi,
-      p: [A.x, A.y, A.z, B.x, B.y, B.z, C.x, C.y, C.z],
-      uv: uv,
-      aabb: [
-        Math.min(A.x, B.x, C.x) - 0.5,
-        Math.min(A.y, B.y, C.y) - 0.5,
-        Math.min(A.z, B.z, C.z) - 0.5,
-        Math.max(A.x, B.x, C.x) + 0.5,
-        Math.max(A.y, B.y, C.y) + 0.5,
-        Math.max(A.z, B.z, C.z) + 0.5,
-      ],
-    };
-  }
-  dyn.traverse(function (o) {
-    if (o.userData?.exportSkip) return;
-    if (o.isPointLight || o.isSpotLight) {
-      if (!o.userData.win) {
-        var lp = o.getWorldPosition(new THREE.Vector3());
-        lights.push({
-          p: [lp.x, lp.y, lp.z],
-          r: o.userData.sourceRadius || 7,
-          color: [o.color.r, o.color.g, o.color.b],
-          power: photoLampPower(o, photoExposure),
-        });
-      }
-      return;
-    }
-    if (!o.isMesh) return;
-    var m = o.material;
-    if (!m || (m.transparent && m.opacity === 0)) return; // invisible ceiling
-    var g = o.geometry,
-      mi = regMat(m),
-      p = g.parameters;
-    if (g.type === "BoxGeometry" || g.type === "RoundedBoxGeometry") {
-      // Always use bounding box: RoundedBoxGeometry extends BoxGeometry and
-      // inherits type="BoxGeometry", but passes (1,1,1) to super so
-      // g.parameters are wrong.  computeBoundingBox works for both.
-      g.computeBoundingBox();
-      var hx = (g.boundingBox.max.x - g.boundingBox.min.x) / 2;
-      var hy = (g.boundingBox.max.y - g.boundingBox.min.y) / 2;
-      var hz = (g.boundingBox.max.z - g.boundingBox.min.z) / 2;
-      prims.push({
-        t: "b",
-        m: mi,
-        inv: rigidInv(o),
-        h: [hx, hy, hz],
-        aabb: aabbOf(o),
-      });
-    } else if (g.type === "CylinderGeometry") {
-      prims.push({
-        t: "c",
-        m: mi,
-        inv: rigidInv(o),
-        r: Math.max(p.radiusTop, p.radiusBottom),
-        hh: p.height / 2,
-        aabb: aabbOf(o),
-      });
-    } else if (g.type === "SphereGeometry") {
-      var wp = o.getWorldPosition(new THREE.Vector3());
-      prims.push({
-        t: "s",
-        m: mi,
-        c: [wp.x, wp.y, wp.z],
-        r: p.radius,
-        aabb: aabbOf(o),
-      });
-    } else if (g.type === "PlaneGeometry") {
-      var hw = p.width / 2,
-        hh = p.height / 2,
-        MW = o.matrixWorld;
-      var A = new THREE.Vector3(-hw, -hh, 0).applyMatrix4(MW),
-        B = new THREE.Vector3(hw, -hh, 0).applyMatrix4(MW),
-        C = new THREE.Vector3(hw, hh, 0).applyMatrix4(MW),
-        D = new THREE.Vector3(-hw, hh, 0).applyMatrix4(MW);
-      prims.push(triPrim(mi, A, B, C, [0, 0, 1, 0, 1, 1]));
-      prims.push(triPrim(mi, A, C, D, [0, 0, 1, 1, 0, 1]));
-    } else if (g.isBufferGeometry && g.attributes && g.attributes.position) {
-      // Real triangles with their uvs: polyMesh floors/ceilings (indexed) and
-      // the walls, which are ExtrudeGeometry and therefore NON-indexed — they
-      // used to be dropped entirely, so photo mode rendered a house with no walls.
-      var pa = g.attributes.position,
-        ua = g.attributes.uv,
-        ix = g.index ? g.index.array : null,
-        cnt = ix ? ix.length : pa.count,
-        MW2 = o.matrixWorld,
-        k;
-      for (k = 0; k + 2 < cnt; k += 3) {
-        var i0 = ix ? ix[k] : k,
-          i1 = ix ? ix[k + 1] : k + 1,
-          i2 = ix ? ix[k + 2] : k + 2;
-        var a = new THREE.Vector3()
-          .fromBufferAttribute(pa, i0)
-          .applyMatrix4(MW2);
-        var b2 = new THREE.Vector3()
-          .fromBufferAttribute(pa, i1)
-          .applyMatrix4(MW2);
-        var c2 = new THREE.Vector3()
-          .fromBufferAttribute(pa, i2)
-          .applyMatrix4(MW2);
-        var uv = ua
-          ? [
-              ua.getX(i0),
-              ua.getY(i0),
-              ua.getX(i1),
-              ua.getY(i1),
-              ua.getX(i2),
-              ua.getY(i2),
-            ]
-          : [0, 0, 0, 0, 0, 0];
-        prims.push(triPrim(mi, a, b2, c2, uv));
-      }
-    }
-  });
-  return {
-    camera: {
-      pos: [camera.position.x, camera.position.y, camera.position.z],
-      fwd: [fwd.x, fwd.y, fwd.z],
-      up: [up.x, up.y, up.z],
-      fov: camera.fov,
-      // Photo mode uses the live projection ratio by default. Previously its
-      // fixed 16:9 canvas changed the framing and made other viewports look
-      // stretched or cropped when entering photo mode.
-      aspect: camera.aspect,
-    },
-    sun: {
-      dir: [sd.x, sd.y, sd.z],
-      color: [sun.color.r, sun.color.g, sun.color.b],
-      // Worker multiplies irradiance by SUN_SCALE=3 before diffuse reflection.
-      intensity: sun.intensity * photoExposure / (3 * Math.PI),
-      angRad: 0.032,
-    },
-    sky: { ...envPT, zenith: envPT.zenith.map(v => v * photoExposure),
-      horizon: envPT.horizon.map(v => v * photoExposure), ground: envPT.ground.map(v => v * photoExposure) },
-    exposure: 1, // meter before the worker's firefly clamp
-    materials: materials,
-    textures: textures,
-    prims: prims,
-    lights: lights,
-  };
 }
 
 /* Build the 3D scene. ASYNC now: it fetches three first (js/three_lazy.js), so

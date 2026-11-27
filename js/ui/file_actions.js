@@ -10,8 +10,8 @@ import { t } from "../i18n.js";
 import { setTool } from "../interaction.js";
 import { loadMEP } from "../mep.js";
 import { getDirtyRevision, markSaved } from "../persist.js";
-import { planStyle } from "../plan_style.js";
 import { fitView, planImageCanvas, render2D, updatePlanGizmo } from "../plan2d.js";
+import { waitForPlanPictures } from "../plan2d/items.js";
 import { S, DEFAULT_HOUR } from "../state.js";
 import { normalizeSurvey } from "../survey.js";
 import { renderPanel as refreshMEPPanel } from "../ui_mep.js";
@@ -135,15 +135,11 @@ async function runFileAction(act, ev) {
          is the model half and exporting it would lose selection chrome,
          guides and cursors. planImageCanvas() renders both synchronously and
          returns a composited offscreen copy. */
-      if (planStyle() === "presentation") {
-        /* A presentation export must not ship a line-glyph stand-in for a
-           piece whose picture is still baking: wait for every sprite at
-           this zoom (bounded, so a model that will not render cannot hang
-           the export). */
-        var dprNow = Math.min(window.devicePixelRatio || 1, 2);
-        await (await import("../plan_sprites.js")).spritesSettled(S.items, S.SC, dprNow, 6000);
+      var src = await waitForPlanPictures(planImageCanvas);
+      if (!src) {
+        flash(t("f_pngFail"), "error");
+        return;
       }
-      var src = planImageCanvas();
       /* …but that copy is offscreen, so its `clientWidth` is 0 and the dpr
          below would silently collapse to 1, halving every label and rule on a
          retina export. Measure the LIVE element instead — it is the one with

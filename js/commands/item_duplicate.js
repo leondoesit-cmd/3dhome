@@ -32,8 +32,11 @@ export function prepareItemDuplicate(params, env) {
     return items.find(function(item) { return String(item.id) === String(id); });
   });
   if (sources.some(function(item) { return !item; })) return fail("ITEM_SOURCE_NOT_FOUND");
-  var offsetX = params.offsetX == null ? 30 : Number(params.offsetX);
-  var offsetZ = params.offsetZ == null ? 30 : Number(params.offsetZ);
+  // No offset at all is the UI's "duplicate" (a 30 cm diagonal step); naming one
+  // axis means the other stays put, so "copy it 100 cm down" lands straight below.
+  var noOffset = params.offsetX == null && params.offsetZ == null;
+  var offsetX = params.offsetX == null ? (noOffset ? 30 : 0) : Number(params.offsetX);
+  var offsetZ = params.offsetZ == null ? (noOffset ? 30 : 0) : Number(params.offsetZ);
   if (!finite(offsetX) || !finite(offsetZ) || sources.some(function(item) {
     return !finite(Number(item.x)) || !finite(Number(item.z));
   })) return fail("INVALID_ITEM_POSITION");

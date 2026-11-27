@@ -51,6 +51,20 @@ test("private, loopback, link-local, mapped, and multicast addresses are rejecte
   assert.equal(isPublicAddress("2606:4700:4700::1111"), true);
 });
 
+test("IPv6 scope uses prefix bits regardless of omitted leading zeroes", () => {
+  for (const addr of ["fc00::", "fdff::1"]) {
+    assert.equal(isLanAddress(addr), true);
+    assert.equal(isPublicAddress(addr), false);
+  }
+  for (const addr of ["fc::1", "0fd0::1", "fe8::1", "ff::1"]) {
+    assert.equal(isLanAddress(addr), false);
+    assert.equal(isPublicAddress(addr), true); // outside the relay's excluded prefixes
+  }
+  for (const addr of ["fe80::1", "febf::1", "ff02::1"]) {
+    assert.equal(isPublicAddress(addr), false);
+  }
+});
+
 test("smart-home LAN resolver allows home hubs and refuses metadata / public SSRF", async () => {
   assert.equal(isLanAddress("192.168.1.42"), true);
   assert.equal(isLanAddress("10.0.0.5"), true);

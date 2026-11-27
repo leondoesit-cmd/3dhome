@@ -3,7 +3,8 @@
    editor's state through live imports from ../view3d.js. */
 import { faceShiftAt, straightThroughAt, tJoinStep, wallGeom, wallSolidAtNode } from "../geometry.js";
 import { legacyTextureUrl, pbrEntryFor, sharedRepeat } from "../pbr_material.js";
-import { box, limitPaintReflectance } from "../primitives.js";
+import { box, limitPaintReflectance, loadCustomBitmap, usePendingBitmap } from "../primitives.js";
+import { wallXrayOpacity } from "../build3d_prefs.js";
 import { GLASS, HANDLE, MAT_PROPS, S, WALLC, WOOD, clamp } from "../state.js";
 import { getTexturePresetBumpUrl } from "../textures.js";
 import { THREE } from "../three_lazy.js";
@@ -507,7 +508,7 @@ function buildStraightWall(w, col, tex) {
       if (bandTex) {
         if (!S.customTexCache) S.customTexCache = {};
         if (!S.customTexCache[bandTex]) {
-          var tx = new THREE.TextureLoader().load(bandTex, function() { S.dirty3D = true; S.repaint3D = true; });
+          var tx = loadCustomBitmap(new THREE.TextureLoader(), bandTex);
           tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
           tx.colorSpace = THREE.SRGBColorSpace;
           S.customTexCache[bandTex] = tx;
@@ -516,26 +517,27 @@ function buildStraightWall(w, col, tex) {
         if (S.customTexCache[bandTex].image) {
           mat.map = sharedRepeat(S.customTexCache[bandTex], 1 / scale, 1 / scale, mat); // one upload per repeat
           mat.color.setHex(0xffffff);
-        }
+        } else usePendingBitmap(S.customTexCache[bandTex]);
         var bUrl = getTexturePresetBumpUrl(bandTex);
         if (bUrl) {
           if (!S.customBumpCache) S.customBumpCache = {};
           if (!S.customBumpCache[bUrl]) {
-            var btx = new THREE.TextureLoader().load(bUrl, function() { S.dirty3D = true; S.repaint3D = true; });
+            var btx = loadCustomBitmap(new THREE.TextureLoader(), bUrl);
             btx.wrapS = btx.wrapT = THREE.RepeatWrapping;
             S.customBumpCache[bUrl] = btx;
           }
           if (S.customBumpCache[bUrl].image) {
             mat.bumpMap = sharedRepeat(S.customBumpCache[bUrl], 1 / scale, 1 / scale, mat);
             mat.bumpScale = w.texBump != null ? w.texBump : 0.20;
-          }
+          } else usePendingBitmap(S.customBumpCache[bUrl]);
         }
       }
       limitPaintReflectance(mat);
       if (xray) {
         if (isSharedSurface(mat)) mat = mat.clone(); // never change a shared surface
         mat.transparent = true;
-        mat.opacity = 0.18;
+        mat.opacity = wallXrayOpacity();
+        mat.userData.wallXray = true;
         mat.depthWrite = false;
       }
       var mesh = new THREE.Mesh(geom, mat);
@@ -569,14 +571,14 @@ function buildStraightWall(w, col, tex) {
     });
 
     // the studs stop at the dollhouse cut, as the boards do
-    addWallFraming(structureRoot, H < Hfull ? Object.assign({}, w, { height: H }) : w, xray);
+    addWallFraming(g, H < Hfull ? Object.assign({}, w, { height: H }) : w, xray);
 
     if (skirtShapes.length) {
       var skGeom = new THREE.ExtrudeGeometry(skirtShapes, { depth: skT, bevelEnabled: false });
       skGeom.translate(0, 0, -skT / 2);
       mitre(skGeom);
       var skMat = new THREE.MeshStandardMaterial({ color: skirtC, roughness: 0.9, flatShading: true });
-      if (xray) { skMat.transparent = true; skMat.opacity = 0.18; skMat.depthWrite = false; }
+      if (xray) { skMat.transparent = true; skMat.opacity = wallXrayOpacity(); skMat.depthWrite = false; skMat.userData.wallXray = true; }
       var skMesh = new THREE.Mesh(skGeom, skMat);
       skMesh.receiveShadow = !xray;
       skMesh.castShadow = !xray;

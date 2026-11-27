@@ -1,13 +1,13 @@
 /* MEP signatures, 3D segment approach and clash detection, split out of
    js/mep.js. It shares the editor's state through live imports from ../mep.js.
    */
-import { detectRooms, distSeg, wallGeom } from "../geometry.js";
+import { detectRooms, distSeg, wallGeom, wallProject } from "../geometry.js";
 import { layerRank } from "../layers.js";
 import { makeRouter } from "../mep_route.js";
 import { drawNode, drawRoutePreview, drawRun } from "../mep/drawing.js";
-import { computeMEPFlow, computeMEPStatus } from "../mep/routing.js";
+import { computeMEPFlow, computeMEPStatus, mepConnectivity } from "../mep/routing.js";
 import { nodePos, runLength, withNodePosMemo } from "../mep/topology.js";
-import { S, clamp, fin } from "../state.js";
+import { S, fin } from "../state.js";
 import {
   _aliveCount, _mepRot, _sig, _state, ensureMEP,
   nodeKindDef, runKindDef, runPointY, set__aliveCount, set__mepRot, set__sig,
@@ -221,7 +221,8 @@ export function getMEPState() {
   var sig = mepSignature(m);
   if (sig !== _sig) {
     set__sig(sig);
-    set__state({ status: computeMEPStatus(), flow: computeMEPFlow(), clashes: computeMEPClashes() });
+    var graph = mepConnectivity();
+    set__state({ status: computeMEPStatus(graph), flow: computeMEPFlow(graph), clashes: computeMEPClashes() });
   }
   return _state;
 }
@@ -267,12 +268,10 @@ export function snapMEPPoint(px, pz) {
   // 2) project onto the nearest wall centerline
   var bestW = null, bwd = tolW;
   S.walls.forEach(function (w) {
-    var g = wallGeom(w);
-    var t = ((px - g.a.x) * g.ux + (pz - g.a.z) * g.uz);
-    t = clamp(t, 0, g.L);
-    var qx = g.a.x + g.ux * t, qz = g.a.z + g.uz * t;
-    var d = Math.hypot(px - qx, pz - qz);
-    if (d < bwd) { bwd = d; bestW = { x: qx, z: qz, wall: w.id, s: t }; }
+    var hit = wallProject(w, px, pz);
+    if (hit && hit.distance < bwd) {
+      bwd = hit.distance; bestW = { x: hit.x, z: hit.z, wall: w.id, s: hit.s };
+    }
   });
   if (bestW) return bestW;
   // 3) grid

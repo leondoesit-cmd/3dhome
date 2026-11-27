@@ -1206,6 +1206,6 @@ export {
   hidePickCycle, hitInstant3d, instant3dAuthoringState, lockMateComponentPair,
   mateFramesFit, mateReferenceFromPick, mateTypeFits, openNoteEditor,
   pickAssemblyComponent, renderTreeAnnotations, screenDeltaAlongAxis,
-  screenDeltaToWorld, showSelectThrough, stampComponentRef,
+  screenDeltaToWorld, showSelectThrough, stampComponentRef, stepPickCycle,
   syncFilletEndpoints, syncInstant3dValue, ungroundedComponentPair,
 };

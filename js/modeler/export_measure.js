@@ -570,7 +570,7 @@ async function openPrintSetupForm() {
   }else{
     var run=exactRunIsCurrent()?E.brepRun:await regenerateExactModel();
     if(!run?.ok || !run.finalShape){flash("Print setup needs a closed native solid",4000);return;}
-    try{mesh=await shapeToMeshData(run.finalShape,{deflection:0.002,angle:0.08});}
+    try{mesh=await shapeToMeshData(run.finalShape,{deflection:0.002,angle:0.08,manufacturing:true});}
     catch(error){flash(String(error.message || error),4000);return;}
   }
   var saved=printDocument.printSetup || {},preview=el("div","md-print-bed-preview"),inputs;

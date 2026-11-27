@@ -69,14 +69,39 @@ export function toCm(numStr, unitStr, dflt) {
 
 /* ---- HTML → text + structured data ---------------------------------------- */
 
+// Consume each raw element/comment once, including an unclosed one at EOF.
+// Tag matches cannot cross another '<', even when the input is malformed.
+function scanPage(html, visit) {
+  var tags = /<!--|<[^<>]+>/g, m;
+  while ((m = tags.exec(html))) {
+    var tag = m[0], bodyStart = tags.lastIndex, bodyEnd = bodyStart;
+    if (tag === "<!--") {
+      var end = html.indexOf("-->", bodyStart);
+      tags.lastIndex = end < 0 ? html.length : end + 3;
+    } else {
+      var raw = /^<(script|style|noscript|svg)\b/i.exec(tag);
+      if (raw) {
+        var close = new RegExp("</" + raw[1] + ">", "ig");
+        close.lastIndex = bodyStart;
+        var match = close.exec(html);
+        bodyEnd = match ? match.index : html.length;
+        tags.lastIndex = match ? close.lastIndex : html.length;
+      }
+    }
+    visit(tag, m.index, bodyStart, bodyEnd, tags.lastIndex);
+  }
+}
+
 export function htmlToText(html) {
-  var t = String(html || "")
-    .replace(/<(script|style|noscript|svg)[^>]*>[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<\/(td|th|li|tr|p|div|dt|dd|h[1-6])>/gi, " · ")
-    .replace(/<br\s*\/?>/gi, " · ")
-    .replace(/<[^>]+>/g, " ");
-  return normalizeText(decodeEntities(t)).replace(/\s+/g, " ").trim();
+  html = String(html || "");
+  var chunks = [], previous = 0;
+  scanPage(html, function (tag, start, bodyStart, bodyEnd, end) {
+    chunks.push(html.slice(previous, start),
+      /^<\/(td|th|li|tr|p|div|dt|dd|h[1-6])>$|^<br\s*\/?>$/i.test(tag) ? " · " : " ");
+    previous = end;
+  });
+  chunks.push(html.slice(previous));
+  return normalizeText(decodeEntities(chunks.join(""))).replace(/\s+/g, " ").trim();
 }
 
 export function decodeEntities(s) {
@@ -94,11 +119,15 @@ export function decodeEntities(s) {
 }
 
 export function pageTitle(html) {
-  var m = String(html || "").match(/<title[^>]*>([\s\S]{0,300}?)<\/title>/i);
+  var m = String(html || "").match(/<title\b[^<>]*>([\s\S]{0,300}?)<\/title>/i);
   var t = m ? normalizeText(decodeEntities(m[1])).replace(/\s+/g, " ").trim() : "";
   if (!t) {
-    var og = String(html || "").match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']{1,200})["']/i);
-    if (og) t = normalizeText(decodeEntities(og[1])).trim();
+    var meta = /<meta\b[^<>]*>/gi, tag;
+    while ((tag = meta.exec(html))) {
+      if (!/\sproperty=["']og:title["']/i.test(tag[0])) continue;
+      var og = /\scontent=["']([^"']{1,200})["']/i.exec(tag[0]);
+      if (og) { t = normalizeText(decodeEntities(og[1])).trim(); break; }
+    }
   }
   return t;
 }
@@ -106,13 +135,14 @@ export function pageTitle(html) {
 // schema.org Product blocks — the highest-quality source by far: the retailer
 // states width/depth/height itself instead of us guessing from prose.
 export function parseJsonLd(html) {
-  var out = [], re = /<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi, m;
-  while ((m = re.exec(html))) {
-    var raw = decodeEntities(m[1]).trim();
+  var out = [];
+  scanPage(html, function (tag, start, bodyStart, bodyEnd) {
+    if (!/^<script\b/i.test(tag) || !/application\/ld\+json/i.test(tag)) return;
+    var raw = decodeEntities(html.slice(bodyStart, bodyEnd)).trim();
     var j = null;
-    try { j = JSON.parse(raw); } catch (e) { continue; }
+    try { j = JSON.parse(raw); } catch (e) { return; }
     walk(j, 0);
-  }
+  });
   return out;
   function walk(n, depth) {
     if (!n || depth > 6) return;
@@ -154,6 +184,7 @@ var AXIS_WORDS = [
 // Labeled measurements anywhere in the page text: "Width: 140 cm",
 // "רוחב 140 ס\"מ", "Height (cm): 90". Returns {w,d,l,h,dia} in cm.
 export function labeledDims(text) {
+  text = String(text || "").replace(/\s+/g, " ");
   var out = {};
   AXIS_WORDS.forEach(function (aw) {
     var axis = aw[0], word = aw[1];

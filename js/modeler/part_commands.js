@@ -59,6 +59,7 @@ import {
   openParametricFeature, openRackGearForm, openSketchRepairs, refreshAll,
   requestDocumentType, root,
 } from "../modeler.js";
+import { openMessagesPanel } from "./messages_log.js";
 
 function runCommand(id) {
   if (!id) return;
@@ -90,6 +91,7 @@ function runCommand(id) {
   if (id === "exportglb") { exportModelGlb(); closeCommandSearch(); return; }
   if (id === "equations") { setTab("sketch"); fillSketchPane(); requestAnimationFrame(function () { Array.from(root.querySelectorAll("#mdSketch .md-h5")).find(function (node) { return node.textContent.trim() === t("equations"); })?.scrollIntoView({ block: "nearest" }); }); closeCommandSearch(); return; }
   if (id === "customprops") { openCustomProperties(); closeCommandSearch(); return; }
+  if (id === "messages") { closeCommandSearch(); openMessagesPanel(root); return; }
   if (id === "smartmates") { E.smartMateMode = !E.smartMateMode; setTab("ops"); flash(t("smartMate") + ": " + (E.smartMateMode ? "On" : "Off")); closeCommandSearch(); return; }
   if (id === "sheetmetal") {
     closeCommandSearch();

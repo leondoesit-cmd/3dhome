@@ -159,7 +159,7 @@ export function buildColModel() {
     return { x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1, y0: r.y0, y1: r.y1, item: r.item };
   });
   col.rects = Col2D.padRects(Col2D.mergeItemRects(raw), 0.35);
-  // the road surface survives scene rebuilds — re-attach it from the track
+  Col2D.buildSpatialIndex(col, 180);
   if (R.track && R.track.col) {
     col.road = R.track.col.road.slice();
     col.surface = (R.track.col.surface || []).slice();

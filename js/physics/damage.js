@@ -171,8 +171,8 @@ function damageStaticPart(physicsObj, struckMesh, rayDir, point, hit) {
           const imp = vec3(rayDir.x, rayDir.y - 0.2, rayDir.z).scale(body.mass * 400);
           const jitter = vec3((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6);
           applyImpulseCm(body, applyClampToVec(imp, body.mass), jitter);
-          ctx.debris.push({ mesh: shard, body: body });
         }
+        ctx.debris.push({ mesh: shard, body, ownedGeometry: shard.geometry });
       });
       spawnParticles(impact3, color, 6, dynContainer);
       return;
@@ -225,7 +225,7 @@ function spawnFragments(mesh, dynContainer, impactImpulse, impactPoint, targetCo
       (Math.random() - 0.5) * 8,
     );
     applyImpulseCm(body, applyClampToVec(imp, body.mass), jitter);
-    ctx.debris.push({ mesh: shard, body: body });
+    ctx.debris.push({ mesh: shard, body, ownedGeometry: shard.geometry });
   });
 }
 

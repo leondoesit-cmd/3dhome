@@ -119,7 +119,7 @@ export function intersectionOfModelEdges(sketch, edgeA, edgeB) {
 
 export function bindIntersectionTargets(sketch, resolveEdge) {
   for (const constraint of sketch.constraints || []) {
-    if (constraint.type !== "intersection" || constraint.sectionFace || !constraint.edgeA || !constraint.edgeB) continue;
+    if (constraint.suppressed || constraint.type !== "intersection" || constraint.sectionFace || !constraint.edgeA || !constraint.edgeB) continue;
     const edgeA = resolveEdge?.(constraint.edgeA), edgeB = resolveEdge?.(constraint.edgeB);
     if (!edgeA || !edgeB) throw new Error("An intersection edge is unavailable");
     const hit = intersectionOfModelEdges(sketch, edgeA, edgeB);
@@ -538,7 +538,7 @@ export function pierceOfSketchEntity(sketch, source, entityId, worldPoint) {
 
 export function bindPierceTargets(sketch, sketches, worldPoint) {
   for (const constraint of sketch.constraints || []) {
-    if (constraint.type !== "pierce" || !constraint.sketchId) continue;
+    if (constraint.suppressed || constraint.type !== "pierce" || !constraint.sketchId) continue;
     const source = (sketches || []).find((item) => item.id === constraint.sketchId);
     if (!source) throw new Error("The pierced sketch is unavailable");
     const hit = pierceOfSketchEntity(sketch, source, constraint.entityId, worldPoint);
@@ -551,6 +551,7 @@ export function bindPierceTargets(sketch, sketches, worldPoint) {
 export function sketchIntersectionOwners(sketch) {
   const ids = [];
   for (const constraint of sketch.constraints || []) {
+    if (constraint.suppressed) continue;
     if (constraint.type === "onModelEdge" && constraint.edge?.ownerFeatureId) { ids.push(constraint.edge.ownerFeatureId); continue; }
     if (constraint.type !== "intersection") continue;
     if (constraint.edgeA?.ownerFeatureId) ids.push(constraint.edgeA.ownerFeatureId);
