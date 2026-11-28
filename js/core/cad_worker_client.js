@@ -1,6 +1,7 @@
 import { regenerateFeatures } from '../cad_feature_tree.js';
 import { fromWireError } from '../cad_kernel/errors.js';
 import { deserializeBrep, hydrateSerializedBrepTopology, disposeBrep, prepareCadKernelModule, deferSerializedBrep, loadCadKernel } from '../cad_kernel.js';
+import { compileKernelFeatureTree } from './kernel_feature_adapter.js';
 
 export function restoreCadWorkerWireResult(result) {
   for (const [,payload] of result?.results || []) {
@@ -195,7 +196,7 @@ export function topologyInCadWorker(document,head,options={}) {
   return browserClient().request({kind:'topology',document:cadWorkerDocument(document),head},{...options,scope:'topology-refresh'});
 }
 async function restore(payload,id) {
-  if(payload.proof==='exact-native-mesh')return cadWorkerMeshResult(payload);
+  if(payload.topologyOnly===true || payload.proof==='exact-native-mesh')return cadWorkerMeshResult(payload);
   if(!payload.bytes)return {...payload.metadata,topology:payload.topology};
   // Publish opaque bytes only after native synchronous consumers can use the
   // main-thread heap. Instantiation reuses the page-owned compiled Module.
@@ -214,17 +215,24 @@ async function restore(payload,id) {
 // export or geometric operations, which keep using the default restore route.
 export function cadWorkerMeshResult(payload) {
   const result={...payload.metadata,topology:payload.topology || []};
-  if(payload.proof!=='exact-native-mesh')return result;
-  if(result.invalid || result.approximate || !payload.meshData?.positions?.length)throw new Error('The exact worker mesh proof is incomplete');
-  result.verifiedSerializedExact=true;
-  result.workerMeshData=payload.meshData;
-  result.workerMeshData.topology=result.topology;
+  if(payload.topologyOnly===true)result.topologyOnly=true;
+  else {
+    if(payload.proof!=='exact-native-mesh')return result;
+    if(result.invalid || result.approximate || !payload.meshData?.positions?.length)throw new Error('The exact worker mesh proof is incomplete');
+    result.verifiedSerializedExact=true;
+    result.workerMeshData=payload.meshData;
+    result.workerMeshData.topology=result.topology;
+  }
   if(payload.massProperties)result.workerMassProperties=payload.massProperties;
   return result;
 }
 export async function regenerateInCadWorker(document,options={}) {
   if(!cadWorkerAvailable())return regenerateFeatures(document,options);
-  const data=await browserClient().request({kind:'regenerate',document:cadWorkerDocument(document),options:{parameterOverrides:options.parameterOverrides,rollbackId:options.rollbackId},head:options.requestedHead,massProperties:!!options.massProperties,meshOnly:options.restoreMode==='mesh',coalesceKey:options.coalesceKey},options);
+  const request={kind:'regenerate',document:cadWorkerDocument(document),
+    options:{parameterOverrides:options.parameterOverrides,rollbackId:options.rollbackId},head:options.requestedHead,
+    massProperties:!!options.massProperties,meshOnly:options.restoreMode==='mesh',coalesceKey:options.coalesceKey};
+  if(Array.isArray(options.meshHeads))request.meshHeads=options.meshHeads;
+  const data=await browserClient().request(request,options);
   const results=new Map(),tracker=browserClient().track(options.scope || 'rebuild','Restoring exact geometry');
   const abort=()=>browserClient().cancel(options.scope || 'rebuild');
   options.signal?.addEventListener('abort',abort,{once:true});
@@ -237,6 +245,25 @@ export async function regenerateInCadWorker(document,options={}) {
     return {...data,results,finalShape:results.get(data.finalId),resolvedExtrusions:new Map(data.resolvedExtrusions),boundaryUpdates:new Map(data.boundaryUpdates)};
   }catch(error){results.forEach(disposeBrep);throw error;}
   finally{options.signal?.removeEventListener('abort',abort);tracker.end();}
+}
+export async function measureHeadsInCadWorker(document,heads,options={}) {
+  options.signal?.throwIfAborted();
+  const massHeads=[...new Set(heads)];
+  if(!massHeads.length)return new Map();
+  if(!cadWorkerAvailable())throw new Error('Exact head measurement needs a browser CAD worker');
+  const compiled=compileKernelFeatureTree(document);
+  if(!compiled.ok)throw new Error(compiled.issues[0]?.message || 'Invalid feature history');
+  const result=await browserClient().request({kind:'regenerate',
+    document:cadWorkerDocument({...compiled.document,features:compiled.features}),
+    meshHeads:[],massHeads,options:{parameterOverrides:options.parameterOverrides,rollbackId:options.rollbackId},
+  },options);
+  options.signal?.throwIfAborted();
+  const measured=new Map(result.results);
+  return new Map(massHeads.map(head=>{
+    const payload=measured.get(head);
+    return [head,payload?.massProperties ? {massProperties:payload.massProperties}
+      : {error:payload?.error || 'The displayed body could not be rebuilt'}];
+  }));
 }
 export async function finishInCadWorker(document,head,type,operation,options={}) {
   if(!cadWorkerAvailable())throw new Error('Exact finish computation needs a browser CAD worker');

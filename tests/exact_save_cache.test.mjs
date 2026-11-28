@@ -29,6 +29,46 @@ test('material-only repeated save reuses isolated exact mesh and topology byte-f
   assert.equal(cache.get({...document},compiled),null,'another document cannot borrow this proof');
 });
 
+test('selective save proof must cover every requested head',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  compiled.features.push({id:'other',type:'box',params:{w:2,h:2,d:2},inputs:[]});
+  assert.equal(cache.put(document,compiled,run,['solid','other']),false);
+  assert.equal(cache.put(document,compiled,run,['solid']),true);
+  assert.equal(cache.get(document,compiled,['solid','other']),null);
+  assert.deepEqual(cache.get(document,compiled,['solid']),run);
+});
+
+test('selective save proof preserves topology-only intermediates',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  compiled.features.unshift({id:'base',type:'box',params:{w:2,h:2,d:2},inputs:[]});
+  compiled.features[1].inputs=['base'];
+  const intermediate={topologyOnly:true,topology:[{persistentId:'base:face:1',kind:'face'}]};
+  run.results.set('base',intermediate);
+  assert.equal(cache.put(document,compiled,run,['solid']),true);
+  assert.deepEqual(cache.get(document,compiled,['solid']).results.get('base'),intermediate);
+  assert.equal(cache.get(document,compiled,['base']),null);
+});
+
+test('empty head lists do not qualify a save proof',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  assert.equal(cache.put(document,compiled,run,[]),false);
+  assert.equal(cache.put(document,compiled,run,['solid']),true);
+  assert.equal(cache.get(document,compiled,[]),null);
+  run.results.clear();
+  assert.equal(cache.put(document,compiled,run,[]),false);
+});
+
+test('legacy save cache calls still require any verified mesh',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  assert.equal(cache.put(document,compiled,run),true);
+  assert.deepEqual(cache.get(document,compiled),run);
+
+  const noMeshCache=createExactSaveCache();
+  run.results.set('solid',{topologyOnly:true,topology:[]});
+  assert.equal(noMeshCache.put(document,compiled,run),false);
+  assert.equal(noMeshCache.get(document,compiled),null);
+});
+
 for(const change of [
   c=>c.features[0].params.depth=3,
   c=>c.document.sketches[0].points[0].x+=1e-8,

@@ -12,7 +12,7 @@
 //   moduleSource("js/view3d.js")   moduleFiles("js/view3d.js")
 import { readFileSync, readdirSync } from "node:fs";
 
-const ROOT = new URL("../../", import.meta.url);
+export const MODULE_ROOT = new URL("../../", import.meta.url);
 const cache = new Map();
 
 // "js/view3d.js" -> { base: "js/", name: "view3d" }
@@ -23,11 +23,11 @@ function split(rel) {
 }
 
 // repo-relative paths: the main file, then js/<name>/*.js sorted
-export function moduleFiles(rel) {
+export function moduleFiles(rel, root = MODULE_ROOT) {
   const { base, name } = split(rel);
   let parts = [];
   try {
-    parts = readdirSync(new URL(base + name + "/", ROOT)).filter((f) => f.endsWith(".js")).sort();
+    parts = readdirSync(new URL(base + name + "/", root)).filter((f) => f.endsWith(".js")).sort();
   } catch {}
   return [rel, ...parts.map((f) => base + name + "/" + f)];
 }
@@ -36,25 +36,27 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 // `import ... from "...";`, single- or multi-line, at the start of a line
 const IMPORT = /^import\s[^;]*?\sfrom\s*["'][^"']+["'];[ \t]*\n/gm;
 
+export function modulePieceCleaner(rel) {
+  const { base, name } = split(rel);
+  // `export { ... };` lists, with the "// for js/<name>/..." line above them.
+  const exportList = new RegExp(
+    "^(?:// for " + escapeRe(base + name) + "/[^\\n]*\\n)?export \\{[^}]*\\};[ \\t]*\\n", "gm");
+  const fromPiece = new RegExp("from\\s*[\"']\\./" + escapeRe(name) + "/");
+  return (source, file) => source.replace(/\r\n/g, "\n")
+    .replace(IMPORT, (entry) => file === rel && !fromPiece.test(entry) ? entry : "")
+    .replace(exportList, "");
+}
+
 export function moduleSource(rel) {
   if (!cache.has(rel)) {
-    const { base, name } = split(rel);
-    // `export { ... };` lists, with the "// for js/<name>/..." line above them
-    const exportList = new RegExp(
-      "^(?:// for " + escapeRe(base + name) + "/[^\\n]*\\n)?export \\{[^}]*\\};[ \\t]*\\n", "gm");
-    const fromPiece = new RegExp("from\\s*[\"']\\./" + escapeRe(name) + "/");
-    cache.set(
-      rel,
-      moduleFiles(rel)
-        .map((f, i) => {
-          const s = readFileSync(new URL(f, ROOT), "utf8").replace(/\r\n/g, "\n");
-          const own = i === 0
-            ? s.replace(IMPORT, (m) => (fromPiece.test(m) ? "" : m))
-            : s.replace(IMPORT, "");
-          return own.replace(exportList, "");
-        })
-        .join("\n"),
-    );
+    cache.set(rel, joinModuleSources(rel));
   }
   return cache.get(rel);
+}
+
+export function joinModuleSources(rel, root = MODULE_ROOT) {
+  const clean = modulePieceCleaner(rel);
+  return moduleFiles(rel, root)
+    .map((f) => clean(readFileSync(new URL(f, root), "utf8"), f))
+    .join("\n");
 }

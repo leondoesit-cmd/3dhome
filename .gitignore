@@ -37,3 +37,9 @@ desktop/src-tauri/gen/
 # Codex source images and run log for the material bake (tools/textures)
 tools/textures/src/
 tools/textures/gen_log.json
+
+# Local session/run output
+/.ses
+/lighting_shots/
+/perf-shots/
+/bench/agent_eval/results-*.jsonl

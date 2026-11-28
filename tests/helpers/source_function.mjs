@@ -2,29 +2,44 @@ import { parse } from '../../vendor/acorn/acorn.mjs';
 
 const parsed = new Map();
 
+export function parseSource(source) {
+  return parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+}
+
+export function visitSourceNodes(node, visit) {
+  if (!node || typeof node.type !== 'string') return;
+  if (visit(node) === false) return;
+  for (const value of Object.values(node)) {
+    if (Array.isArray(value)) value.forEach(child => visitSourceNodes(child, visit));
+    else if (value && typeof value === 'object') visitSourceNodes(value, visit);
+  }
+}
+
+export function functionDeclarationRanges(ast) {
+  const functions = new Map();
+  visitSourceNodes(ast, node => {
+    if (node.type !== 'FunctionDeclaration' || !node.id) return;
+    const matches = functions.get(node.id.name) || [];
+    matches.push([node.start, node.end]);
+    functions.set(node.id.name, matches);
+  });
+  return functions;
+}
+
+export function missingOrAmbiguousFunction(name, count) {
+  return new Error(`Expected one function ${name}, found ${count}`);
+}
+
 // Read the declaration itself rather than depending on indentation or line endings.
 export function sourceFunctionText(source, name) {
   let functions = parsed.get(source);
   if (!functions) {
-    functions = new Map();
-    const visit = node => {
-      if (!node || typeof node !== 'object') return;
-      if (node.type === 'FunctionDeclaration' && node.id) {
-        const matches = functions.get(node.id.name) || [];
-        matches.push(node);
-        functions.set(node.id.name, matches);
-      }
-      for (const value of Object.values(node)) {
-        if (Array.isArray(value)) value.forEach(visit);
-        else if (value && typeof value === 'object') visit(value);
-      }
-    };
-    visit(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }));
+    functions = functionDeclarationRanges(parseSource(source));
     parsed.set(source, functions);
   }
   const matches = functions.get(name) || [];
-  if (matches.length !== 1) throw new Error(`Expected one function ${name}, found ${matches.length}`);
-  return source.slice(matches[0].start, matches[0].end);
+  if (matches.length !== 1) throw missingOrAmbiguousFunction(name, matches.length);
+  return source.slice(...matches[0]);
 }
 
 // Split modules write their host module's top-level state through generated

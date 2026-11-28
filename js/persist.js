@@ -7,9 +7,12 @@
 // markDirty/markSaved pair from here.
 import {isExtensionOriginError} from "./core/error_origin.js";
 import { t, onLangChange } from "./i18n.js";
-import { needsRecovery, pruneCleanSessions } from "./recovery.js";
+import {
+  CLEAN_SESSION_LIMIT, isCleanSnapshot, isSessionAlive, needsRecovery, pruneCleanSessions, recoveryCandidates,
+} from "./recovery.js";
 
-const AUTO_KEY = "home3d_auto"; // { json, at } — the rolling background copy
+const AUTO_KEY = "home3d_auto"; // legacy key and prefix for per-session fallback copies
+const LEGACY_DB_ID = "latest";
 const LIVE_KEY = "home3d_live"; // {sessionId: heartbeat timestamp}
 const CLEAN_KEY = "home3d_clean"; // {sessionId: clean-shutdown timestamp}
 const CHANNEL = "home3d_sessions";
@@ -24,13 +27,14 @@ var dirty = false; // model changed since the last explicit save/export
 var dirtyRevision = 0;
 var timer = null;
 var lastWritten = null; // avoid rewriting an identical payload
+var latestAutoWrite = 0;
+var lastRecoverableWrite = 0;
 var quotaWarned = false;
 var sessionId = makeSessionId();
 var sessionChannel = null;
 var probes = new Map();
-// A clean planner snapshot can outlive many model-only sessions. Its clean
-// marker must outlive it too, or bounded session pruning invents a crash.
-var autoDBSession = null;
+
+function autoLocalKey(id) { return AUTO_KEY + ":" + id; }
 
 function makeSessionId() {
   try {
@@ -54,11 +58,11 @@ function recoveryDB() {
     req.onerror = function () { reject(req.error); };
   });
 }
-async function writeAutoDB(snap) {
+async function updateAutoDB(update) {
   var database = await recoveryDB();
   return new Promise(function (resolve, reject) {
     var tx = database.transaction(RECOVERY_STORE, "readwrite");
-    tx.objectStore(RECOVERY_STORE).put(Object.assign({ id: "latest" }, snap));
+    update(tx.objectStore(RECOVERY_STORE));
     tx.oncomplete = function () { database.close(); resolve(); };
     tx.onerror = function () { database.close(); reject(tx.error); };
     /* A quota failure at commit ABORTS the transaction without a request
@@ -68,26 +72,38 @@ async function writeAutoDB(snap) {
     tx.onabort = function () { database.close(); reject(tx.error || new Error("autosave aborted")); };
   });
 }
-async function readAutoDB() {
+function writeAutoDB(snap) {
+  return updateAutoDB(function (store) {
+    store.put(Object.assign({ id: snap.session }, snap));
+  });
+}
+async function readAutoDB(sessionsOnly = false) {
   var database = await recoveryDB();
   return new Promise(function (resolve, reject) {
     var tx = database.transaction(RECOVERY_STORE, "readonly");
-    var req = tx.objectStore(RECOVERY_STORE).get("latest");
-    req.onsuccess = function () { resolve(req.result || null); };
+    var store = tx.objectStore(RECOVERY_STORE);
+    var req = sessionsOnly ? store.getAllKeys() : store.getAll();
+    req.onsuccess = function () {
+      if (!sessionsOnly || !req.result.includes(LEGACY_DB_ID)) {
+        resolve(req.result);
+        return;
+      }
+      // New records are keyed by session ID. The legacy key needs a value lookup.
+      var legacy = store.get(LEGACY_DB_ID);
+      legacy.onsuccess = function () {
+        resolve(req.result.filter(function (id) { return id !== LEGACY_DB_ID; }).concat(legacy.result?.session));
+      };
+    };
     req.onerror = function () { reject(req.error); };
     tx.oncomplete = function () { database.close(); };
     tx.onabort = function () { database.close(); reject(tx.error || new Error("read aborted")); };
   });
 }
-async function clearAutoDB() {
-  var database = await recoveryDB();
-  return new Promise(function (resolve) {
-    var tx = database.transaction(RECOVERY_STORE, "readwrite");
-    tx.objectStore(RECOVERY_STORE).delete("latest");
-    tx.oncomplete = function () { database.close(); resolve(); };
-    tx.onerror = function () { database.close(); resolve(); };
-    tx.onabort = function () { database.close(); resolve(); };
-  });
+function deleteAutoDBIf(store, id, matches) {
+  var req = store.get(id);
+  req.onsuccess = function () {
+    if (req.result && matches(req.result)) store.delete(id);
+  };
 }
 
 /* ---- dirty tracking ------------------------------------------------------
@@ -132,23 +148,32 @@ function writeAuto() {
   }
   if (json === lastWritten) return;
   var snap = { json: json, at: Date.now(), session: sessionId };
+  var write = ++latestAutoWrite;
   lastWritten = json;
-  // Recovery metadata stays in localStorage. The scene JSON itself is only
-  // written to IndexedDB so a large plan cannot blow the 5 MB quota.
+  // Only the latest attempt owns retry and warning state. An older attempt
+  // can still provide a recovery copy until a newer write has kept its JSON.
   writeAutoDB(snap).then(function () {
-    autoDBSession = snap.session;
-    try { localStorage.setItem(AUTO_KEY, JSON.stringify({ at: snap.at, session: sessionId, indexedDB: true })); }
-    catch (e) { warnQuota(); }
-  }).catch(function () {
-    // IndexedDB failed; a compact scene can still ride in localStorage.
-    var held = false;
-    try {
-      localStorage.setItem(AUTO_KEY, JSON.stringify(json.length < 500000 ? snap : { at: snap.at, session: sessionId, indexedDB: false }));
-      held = json.length < 500000;
-    } catch (e) { warnQuota(); }
-    // Nothing holds this payload when it was too big for the fallback or that
-    // failed too: let the next write try again instead of skipping it as written.
-    if (!held && lastWritten === json) lastWritten = null;
+    if (write < lastRecoverableWrite) return;
+    lastRecoverableWrite = write;
+    // Startup reads IndexedDB directly, so this marker is best effort.
+    try { localStorage.setItem(autoLocalKey(snap.session), JSON.stringify({ at: snap.at, session: snap.session, indexedDB: true })); }
+    catch (_) {}
+    if (write === latestAutoWrite) quotaWarned = false;
+  }, function () {
+    if (write < lastRecoverableWrite) return;
+    if (json.length < 500000) {
+      try {
+        localStorage.setItem(autoLocalKey(snap.session), JSON.stringify(snap));
+        lastRecoverableWrite = write;
+        if (write === latestAutoWrite) quotaWarned = false;
+        return;
+      } catch (_) {}
+    }
+    // Leave the previous recovery record intact and let this revision retry.
+    if (write === latestAutoWrite) {
+      lastWritten = null;
+      warnQuota();
+    }
   });
 }
 function warnQuota() {
@@ -169,11 +194,35 @@ function warnQuota() {
 
    A normal reload or close exits cleanly and is never prompted about — that
    case is covered by the beforeunload guard instead. */
-function readAuto() {
-  try {
-    var raw = localStorage.getItem(AUTO_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch (_) { return null; }
+function readLocalAuto(key) {
+  var raw = localStorage.getItem(key);
+  try { return raw ? JSON.parse(raw) : null; } catch (_) { return null; }
+}
+function readLocalAutos() {
+  var records = [];
+  for (var i = 0; i < localStorage.length; i++) {
+    var key = localStorage.key(i);
+    if (key !== AUTO_KEY && !key?.startsWith(AUTO_KEY + ":")) continue;
+    var snap = readLocalAuto(key);
+    if (snap) records.push({ snap, localKey: key });
+  }
+  return records;
+}
+function sameSnapshot(a, b) {
+  return a && a.session === b.session && a.at === b.at && a.json === b.json;
+}
+async function clearRecovery(records) {
+  var dbRecords = records.filter(function (record) { return !record.localKey; });
+  if (dbRecords.length) {
+    await updateAutoDB(function (store) {
+      dbRecords.forEach(function ({ snap }) {
+        deleteAutoDBIf(store, snap.id, function (current) { return sameSnapshot(current, snap); });
+      });
+    });
+  }
+  records.forEach(function ({ snap, localKey }) {
+    if (localKey && sameSnapshot(readLocalAuto(localKey), snap)) localStorage.removeItem(localKey);
+  });
 }
 function readMap(key) {
   try {
@@ -190,6 +239,8 @@ function writeMap(key, value) {
 function beat() {
   var leases = readMap(LIVE_KEY), now = Date.now();
   Object.keys(leases).forEach(function (id) {
+    // Keep the old single lease as crash evidence for sessionless snapshots.
+    if (id === "legacy") return;
     if (!isFinite(leases[id]) || now - leases[id] > STALE_MS * 3) delete leases[id];
   });
   leases[sessionId] = now;
@@ -201,12 +252,24 @@ function dropLease() {
   writeMap(LIVE_KEY, leases);
 }
 function markClean() {
-  var clean = readMap(CLEAN_KEY), now = Date.now();
-  clean[sessionId] = now;
-  // Local metadata normally names the same snapshot as IDB; keep both when
-  // a fallback write leaves two different retained copies. Never add a clean
-  // marker for an unresolved backup: only preserve markers already present.
-  writeMap(CLEAN_KEY, pruneCleanSessions(clean, [readAuto()?.session, autoDBSession]));
+  var clean = readMap(CLEAN_KEY);
+  clean[sessionId] = Date.now();
+  writeMap(CLEAN_KEY, clean);
+  pruneCleanMarkers().catch(function () {});
+}
+async function pruneCleanMarkers() {
+  var before = readMap(CLEAN_KEY);
+  if (Object.keys(before).length <= CLEAN_SESSION_LIMIT) return;
+  // Recheck the records that still exist, including copies whose deletion failed
+  // or whose contents changed. Session keys avoid loading the plan JSON again.
+  var retained = typeof indexedDB === "undefined" ? [] : await readAutoDB(true);
+  readLocalAutos().forEach(function ({ snap }) { retained.push(snap.session); });
+  var clean = readMap(CLEAN_KEY);
+  var ids = Object.keys(clean);
+  // A peer may have closed while the IDB lookup was in progress.
+  ids.forEach(function (id) { if (clean[id] !== before[id]) retained.push(id); });
+  var kept = pruneCleanSessions(clean, retained);
+  if (Object.keys(kept).length < ids.length) writeMap(CLEAN_KEY, kept);
 }
 function installSessionChannel() {
   if (typeof BroadcastChannel !== "function") return;
@@ -242,18 +305,7 @@ function probeSession(target) {
     }, 250);
   });
 }
-async function shouldRecover(snap, leasesBeforeBeat) {
-  var alive = snap && snap.session ? await probeSession(snap.session) : null;
-  return needsRecovery(snap, {
-    now: Date.now(),
-    staleMs: STALE_MS,
-    alive: alive,
-    cleanAt: snap && snap.session ? readMap(CLEAN_KEY)[snap.session] : undefined,
-    leaseAt: snap && snap.session ? leasesBeforeBeat[snap.session] : undefined,
-    legacyLeaseAt: leasesBeforeBeat.legacy,
-  });
-}
-function offerRecovery(snap) {
+function offerRecovery({ snap, records }) {
   if (!snap || !snap.json) return;
 
   var when = "";
@@ -281,6 +333,7 @@ function offerRecovery(snap) {
         if (!applied) { api.flash(t("rec_fail"), "error"); return; }
         // A recovered plan has not yet been explicitly saved in this session.
         markDirty();
+        clearRecovery(records).catch(function () {});
         api.flash(t("rec_done"), "success");
       }, function () { api.flash(t("rec_fail"), "error"); });
     } catch (e) {
@@ -292,16 +345,48 @@ function offerRecovery(snap) {
   var fresh = document.createElement("button");
   fresh.textContent = t("rec_fresh");
   fresh.addEventListener("click", function () {
-    try {
-      localStorage.removeItem(AUTO_KEY);
-    } catch (e) {}
-    clearAutoDB().catch(function () {});
+    clearRecovery(records).catch(function () {});
     m.close();
   });
 
   m.actions.appendChild(fresh);
   m.actions.appendChild(restore);
   restore.focus();
+}
+
+async function recoverOnStartup(leasesBeforeBeat) {
+  var cleanBeforeRead = readMap(CLEAN_KEY);
+  var dbSnaps = await readAutoDB().catch(function () { return []; });
+  var records = dbSnaps.map(function (snap) { return { snap }; });
+  try { records = records.concat(readLocalAutos()); } catch (_) {}
+  var sessions = [...new Set(records.map(function ({ snap }) { return snap.session; })
+    .filter(function (id) { return id && id !== sessionId; }))];
+  var replies = await Promise.all(sessions.map(probeSession));
+  var now = Date.now();
+  var cleanAfterProbe = readMap(CLEAN_KEY);
+  var legacy = { now: now, staleMs: STALE_MS, legacyLeaseAt: leasesBeforeBeat.legacy };
+  var states = new Map(sessions.map(function (id, i) {
+    // Keep markers we saw before probing if another tab has since pruned them.
+    var cleanAt = cleanBeforeRead[id];
+    var latest = cleanAfterProbe[id];
+    if (Number.isFinite(latest) && (!Number.isFinite(cleanAt) || latest > cleanAt)) cleanAt = latest;
+    return [id, { now: now, staleMs: STALE_MS, cleanAt: cleanAt, alive: replies[i], leaseAt: leasesBeforeBeat[id] }];
+  }));
+
+  var first = recoveryCandidates(records).find(function ({ snap }) {
+    return snap.session !== sessionId && needsRecovery(snap, states.get(snap.session) || legacy);
+  });
+  if (first) offerRecovery(first);
+
+  var cleanDB = [], cleanLocal = [];
+  records.forEach(function (record) {
+    var state = states.get(record.snap.session);
+    if (state && isCleanSnapshot(record.snap, state.cleanAt) && !isSessionAlive(state))
+      (record.localKey ? cleanLocal : cleanDB).push(record);
+  });
+  // A failed IndexedDB delete can be retried on startup without blocking the fallback cleanup.
+  await Promise.allSettled([clearRecovery(cleanDB), clearRecovery(cleanLocal)]);
+  await pruneCleanMarkers().catch(function () {});
 }
 
 /* ---- global failure net --------------------------------------------------
@@ -348,7 +433,6 @@ export function initPersistence(deps) {
 
   // Read previous state before adding this tab's lease. BroadcastChannel tells
   // a real second tab apart from a freshly-reopened crashed session.
-  var localSnap = readAuto();
   var leasesBeforeBeat = readMap(LIVE_KEY);
   installSessionChannel();
   beat();
@@ -376,11 +460,5 @@ export function initPersistence(deps) {
     if (document.visibilityState === "hidden" && dirty) writeAuto();
   });
 
-  readAutoDB().catch(function () { return null; }).then(function (dbSnap) {
-    autoDBSession = dbSnap?.session || null;
-    var snap = dbSnap && dbSnap.json && (!localSnap || !localSnap.json || (dbSnap.at || 0) >= (localSnap.at || 0)) ? dbSnap : localSnap;
-    return shouldRecover(snap, leasesBeforeBeat).then(function (recover) {
-      if (recover && snap && snap.json) offerRecovery(snap);
-    });
-  });
+  recoverOnStartup(leasesBeforeBeat);
 }

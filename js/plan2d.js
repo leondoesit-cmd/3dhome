@@ -160,7 +160,7 @@ function mepAnimStep(time) {
     var dt = mepLastFrame ? Math.min(80, time - mepLastFrame) : 33;
     mepLastFrame = time;
     mepFlowPhase = (mepFlowPhase + FLOW_SPEED * dt) % 100000;
-    requestRenderHUD();
+    requestRenderHUDVisual();
   }
   requestAnimationFrame(mepAnimStep);
 }
@@ -201,7 +201,7 @@ function warnAnimStep(time) {
   if (!warnLastFrame || time - warnLastFrame >= 45) {
     warnLastFrame = time;
     warnPhase = time / 1000;
-    requestRenderHUD();
+    requestRenderHUDVisual();
   }
   requestAnimationFrame(warnAnimStep);
 }
@@ -587,15 +587,15 @@ export function render2D() {
 export function requestRender2D() {
   schedulePaint(dragProxy ? 1 : 2);
 }
-// A HUD-only frame. The animation loops (MEP flow, warning glow, angle guide)
-// and anything else that only moves an overlay ask for this. A single
-// unresolved warning breathes at 22 Hz for as long as it goes unresolved, and
-// used to redraw every room, wall and item of the plan on each of those frames.
+// A HUD-only frame for geometry edits drawn on the HUD, such as dragging an
+// animated MEP run. Invalidate the spatial index at request time so the next
+// pointer query sees the edit, even if the paint is coalesced with an earlier
+// animation request.
 export function requestRenderHUD() {
   schedulePaint(1);
 }
-// A HUD frame for a change the model canvas does not draw (a drafting rubber
-// band: S.previewPt, snap marks, the wall probe): the spatial index stays valid.
+// A HUD frame for visual changes that leave the spatial index valid, such as
+// animation phases, drafting rubber bands, snap marks and the wall probe.
 export function requestRenderHUDVisual() {
   schedulePaint(1, true);
 }

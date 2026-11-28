@@ -108,9 +108,9 @@
       }
     },
     "js/ui/selection_actions.js": {
-      "total": 6,
+      "total": 4,
       "functions": {
-        "runSelectionAction": 3,
+        "runSelectionAction": 1,
         "runSelectionAction > rotPicks.forEach()[0]": 1,
         "runSelectionAction > S.sel.refs.forEach()[0]": 1,
         "runSelectionAction > S.sel.refs.forEach()[0] #2": 1

@@ -149,6 +149,11 @@ function sketchEquationScope(document,overrides) {
     field:()=>field ??= dimensions.size?geometryKey({equationDimensions:Object.fromEntries(dimensions)}).slice(1,-1):null,
   };
 }
+export function cadWorkerRollbackPrefix(features,rollbackId) {
+  const headIndex=rollbackId?features.findIndex(feature=>feature.id===rollbackId):-1;
+  return headIndex<0?features:features.slice(0,headIndex+1);
+}
+
 export function cadWorkerGeometryKeys(document,features,options={}) {
   const prefix=[],keys=new Map(),owners=new Set(),usedSketches=new Set(),usedReferences=new Set();
   // Serialize each input once, then assemble the same collision-free canonical
@@ -229,15 +234,100 @@ export function nativeWorkerHeads(document,run,requestedHead) {
   const consumed=new Set((document.features || []).filter(feature=>!feature.suppressed && run.results.has(feature.id) && !leavesInputStanding(document,feature)).flatMap(feature=>feature.inputs || []));
   return new Set([...run.results].filter(([id,body])=>body?.shape && (!consumed.has(id) || body===run.finalShape)).map(([id])=>id));
 }
-async function packBody(body,mesh=false,meshOnly=false,serialized) {
+const DISPLAY_MESH_OPTIONS={deflection:.24,angle:.16};
+
+function displayMeshOptions(request) {
+  return {
+    deflection:request.meshOptions?.deflection ?? DISPLAY_MESH_OPTIONS.deflection,
+    angle:request.meshOptions?.angle ?? DISPLAY_MESH_OPTIONS.angle,
+  };
+}
+
+// Account for the typed buffers and estimate the retained plain data, including
+// the face ranges and triangle index lists. JS object overhead varies by engine.
+function displayMeshSize(value) {
+  if(ArrayBuffer.isView(value))return value.byteLength;
+  if(Array.isArray(value))return value.reduce((bytes,item)=>bytes+displayMeshSize(item),16);
+  if(value && typeof value==='object')return Object.entries(value).reduce(
+    (bytes,[name,item])=>bytes+name.length*2+displayMeshSize(item),16);
+  return typeof value==='string'?value.length*2:8;
+}
+
+function copyDisplayMesh(mesh,retain=false) {
+  const {positions,subshapeMap,...rest}=mesh;
+  const coordinates=retain?Float64Array.from(positions):new Array(positions.length);
+  if(!retain)for(let i=0;i<positions.length;i++)coordinates[i]=positions[i];
+  const trianglesByFace=Object.create(null);
+  for(const [id,triangles] of Object.entries(subshapeMap))trianglesByFace[id]=triangles.slice();
+  return {...structuredClone(rest),positions:coordinates,subshapeMap:trianglesByFace};
+}
+
+// Retained meshes belong to live entries. Run pins only own native handles.
+function createDisplayMeshCache(liveEntry,displayMeshBytes=32*1024*1024) {
+  const byteLimit=Number.isFinite(displayMeshBytes)?Math.max(0,displayMeshBytes):0;
+  const lru=new Set();
+  let meshBytes=0,peakMeshBytes=0,mesherCalls=0;
+  function drop(entry){
+    if(!entry.displayMesh)return;
+    meshBytes-=entry.displayMesh.bytes;
+    delete entry.displayMesh;
+    lru.delete(entry);
+  }
+  function refresh(entry){
+    lru.delete(entry);
+    lru.add(entry);
+  }
+  function checkBinding(entry){
+    const packed=entry.displayMesh;
+    // Extraction and hydration replace both containers when names are rebound.
+    if(packed && (packed.topology!==entry.body.topology || packed.subshapes!==entry.body.subshapes))drop(entry);
+  }
+  async function pack(body,key,options=DISPLAY_MESH_OPTIONS){
+    const entry=byteLimit && liveEntry(key);
+    if(entry?.body===body){
+      checkBinding(entry);
+      const packed=entry.displayMesh;
+      if(packed && packed.deflection===options.deflection && packed.angle===options.angle){
+        refresh(entry);
+        // The wire detaches typed buffers. Preserve the public plain positions
+        // array and give each reply its own copies of the other mesh fields.
+        return copyDisplayMesh(packed.mesh);
+      }
+    }
+    const {topology,subshapes}=body;
+    mesherCalls+=1;
+    const mesh=await shapeToMeshData(body,options);
+    if(entry?.body!==body || liveEntry(key)!==entry || topology!==body.topology || subshapes!==body.subshapes)return mesh;
+    drop(entry);
+    const {positions,...attributes}=mesh;
+    const bytes=positions.length*Float64Array.BYTES_PER_ELEMENT+displayMeshSize(attributes);
+    if(bytes>byteLimit)return mesh;
+    while(meshBytes+bytes>byteLimit)drop(lru.values().next().value);
+    entry.displayMesh={...options,topology,subshapes,bytes,mesh:copyDisplayMesh(mesh,true)};
+    refresh(entry);
+    meshBytes+=bytes;
+    peakMeshBytes=Math.max(peakMeshBytes,meshBytes);
+    return mesh;
+  }
+  return {pack,drop,checkBinding,stats:()=>({mesherCalls,displayMeshBytes:meshBytes,peakDisplayMeshBytes:peakMeshBytes})};
+}
+
+async function packBody(body,{mesh,meshOnly=false,serialized,topologyOnly=false}={}){
   if(!body?.shape)return {metadata:metadata(body || {}),topology:body?.topology || []};
   const payload={metadata:metadata(body),topology:structuredClone(body.topology || [])};
   if(!body.invalid && !body.approximate)payload.metadata.nativeSolidCount=await shapeSolidCount(body);
+  if(topologyOnly)return {...payload,topologyOnly:true};
   if(meshOnly && !body.invalid && !body.approximate)payload.proof='exact-native-mesh';
   else payload.bytes=serialized || await serializeBrep(body);
-  if(mesh)payload.meshData=await shapeToMeshData(body,{deflection:.24,angle:.16});
+  if(mesh)payload.meshData=await mesh(body);
   if(payload.meshData && payload.metadata.nativeSolidCount!==undefined)payload.meshData.nativeSolidCount=payload.metadata.nativeSolidCount;
   return payload;
+}
+function massHeadRebuildError(id,document,issues) {
+  // A single-head display used the first regeneration failure in its rollback prefix.
+  const prefix=new Set(cadWorkerRollbackPrefix(document.features || [],id).map(feature=>feature.id));
+  return issues.find(issue=>issue.code==='regeneration-failed' && prefix.has(issue.feature))?.message
+    || 'The displayed body could not be rebuilt';
 }
 async function restoreBody(payload,ownerFeatureId) {
   const body=Object.assign(await deserializeBrep(payload.bytes),payload.metadata);
@@ -248,6 +338,31 @@ async function restoreBody(payload,ownerFeatureId) {
   catch(error){disposeBrep(body);throw error;}
 }
 
+function serializedBodySource(cache,feature,key,keys) {
+  if(cache.has(key) || feature.type!=='shell')return key;
+  const targets=Array.isArray(feature.references)?feature.references:feature.references?.topology;
+  const previewKey=finishKey(keys.get(feature.inputs?.[0]),'shell',feature.params,targets);
+  return cache.has(previewKey)?previewKey:key;
+}
+async function prefetchPersistentBodies(bodyStore,features,keys,cache,liveEntry) {
+  const memory=new Map(),missing=new Set();
+  for(const feature of features)if(persistsWorkerCacheBody(feature.type)){
+    const key=keys.get(feature.id);
+    if(liveEntry(key))continue;
+    const sourceKey=serializedBodySource(cache,feature,key,keys),payload=cache.get(sourceKey);
+    // An earlier restore can evict a later in-memory hit from the LRU.
+    if(payload)memory.set(key,{sourceKey,payload});
+    else missing.add(key);
+  }
+  if(missing.size){
+    try{
+      const persisted=await bodyStore.getMany([...missing]);
+      if(persisted)return {memory,persisted};
+    }catch{/* Rebuild the bodies when persistence is unavailable. */}
+  }
+  return {memory,persisted:new Map()};
+}
+
 export function cadWorkerFailureOutcome(result) {
   const issues=(result?.issues || []).filter(issue=>issue.code==='regeneration-failed' || issue.severity==='error');
   return result?.ok===false || issues.length ? {issues} : null;
@@ -255,7 +370,7 @@ export function cadWorkerFailureOutcome(result) {
 
 // The worker retains exact serialized results, not mesh stand-ins. Restoring a
 // cached Shell gives every run its own handles, so releasing a run is safe.
-export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kernelModule,measureMassProperties=shapeMassProperties}={}) {
+export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kernelModule,measureMassProperties=shapeMassProperties,displayMeshBytes}={}) {
   if(kernelModule)setCadKernelModule(kernelModule);
   const cache=new Map();let cacheBytes=0;
   function evict(key) {
@@ -273,6 +388,7 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
   // evicted, and at most LIVE_MAX cache entries are held. An assembly can own
   // several runs at once, independently of which cache entries survive.
   const LIVE_RUNS=8,LIVE_MAX=1024,live=new Map(),shapeOwners=new Map(),runBodies=new WeakMap();
+  const displayMeshes=createDisplayMeshCache(liveEntry,displayMeshBytes);
   let generation=0;
   function retainShape(shape){shapeOwners.set(shape,(shapeOwners.get(shape) || 0)+1);}
   function releaseShape(shape,body){
@@ -284,11 +400,13 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
   function dropLive(key){
     const entry=live.get(key);
     if(!entry)return;
+    displayMeshes.drop(entry);
     live.delete(key);releaseShape(entry.shape,entry.body);
   }
   function liveEntry(key) {
     const entry=key && live.get(key);if(!entry)return null;
-    if(entry.body.shape!==entry.shape || entry.shape.isDeleted?.()){dropLive(key);return null;}
+    const {body,shape}=entry;
+    if(body.shape!==shape || shape.isDeleted?.() || body.invalid || body.approximate){dropLive(key);return null;}
     return entry;
   }
   async function massPropertiesForBody(key,body) {
@@ -300,9 +418,21 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
     if(liveEntry(key)===entry)entry.massProperties=mass;
     return structuredClone(mass);
   }
+  async function attachHeadMass(payload,id,body,keys,document,issues,control) {
+    const pause=control.cancellationCheckpoint?.();
+    if(pause)await pause;
+    control.signal?.throwIfAborted();
+    if(!body?.shape || body.invalid || body.approximate){
+      payload.error=massHeadRebuildError(id,document,issues);
+      return;
+    }
+    try{payload.massProperties=await massPropertiesForBody(keys.get(id),body);}
+    catch(error){payload.error=String(error?.message || error);}
+    control.signal?.throwIfAborted();
+  }
   function rememberLive(key,body,record){
     const prior=live.get(key);
-    if(prior?.body===body){prior.used=generation;return;}
+    if(prior?.body===body){displayMeshes.checkBinding(prior);prior.used=generation;return;}
     dropLive(key);
     if(!record)return;
     const shape=body.shape;
@@ -331,14 +461,16 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
   }
   async function rebuild(document,options,progress) {
     generation+=1;evictLive();
-    const allFeatures=document.features || [],keys=cadWorkerGeometryKeys(document,allFeatures,options),cachedResults=new Map();
+    // Key and restore the same prefix regeneration runs. Keep the full document
+    // available for dependencies such as equations driven by later sketches.
+    const features=cadWorkerRollbackPrefix(document.features || [],options.rollbackId);
+    const keys=cadWorkerGeometryKeys(document,features,options),cachedResults=new Map();
     const serialized=new WeakMap(),canonicalHits=new WeakSet(),bodies=new Map(),restoredExtrusions=[];
     const clock=featureBuildClock(progress);
     try {
-      // Restore only what regeneration will run: the same rollback prefix as
-      // regenerateFeatures (a missing head rebuilds, so restores, everything).
-      const headIndex=options.rollbackId?allFeatures.findIndex(feature=>feature.id===options.rollbackId):-1;
-      for(const feature of headIndex<0?allFeatures:allFeatures.slice(0,headIndex+1))if(isWorkerCacheBody(feature.type)){
+      const {memory,persisted}=typeof bodyStore.getMany==='function'
+        ? await prefetchPersistentBodies(bodyStore,features,keys,cache,liveEntry) : {};
+      for(const feature of features)if(isWorkerCacheBody(feature.type)){
         const key=keys.get(feature.id),entry=liveEntry(key);
         if(entry){
           entry.used=generation;cachedResults.set(feature.id,entry.body);canonicalHits.add(entry.body);
@@ -347,11 +479,19 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
           progress({stage:'cache',name:feature.name || feature.type});continue;
         }
         if(!persistsWorkerCacheBody(feature.type))continue;
-        const targets=Array.isArray(feature.references)?feature.references:feature.references?.topology;
-        const previewKey=feature.type==='shell'?finishKey(keys.get(feature.inputs?.[0]),'shell',feature.params,targets):null;
-        const sourceKey=!cache.has(key) && cache.has(previewKey)?previewKey:key;
-        let payload=cache.get(sourceKey);
-        if(!payload){payload=await bodyStore.get(key);if(payload)remember(key,payload);}
+        let sourceKey=serializedBodySource(cache,feature,key,keys),payload=cache.get(sourceKey);
+        const pinned=memory?.get(key);
+        memory?.delete(key);
+        if(!payload && pinned){({sourceKey,payload}=pinned);}
+        if(!payload){
+          if(persisted){
+            payload=persisted.get(key);
+            persisted.delete(key);
+          }else{
+            try{payload=await bodyStore.get(key);}catch{}
+          }
+          if(payload)remember(key,payload);
+        }
         if(payload){
           try{
             const {body,upgraded}=await restoreBody(payload,feature.id);
@@ -364,13 +504,16 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
             }
             progress({stage:'cache',name:feature.name || 'Shell'});
           }
-          catch{evict(sourceKey);if(sourceKey===key)await bodyStore.remove?.(key);}
+          catch{
+            evict(sourceKey);
+            if(sourceKey===key){try{await bodyStore.remove?.(key);}catch{}}
+          }
         }
       }
       const run=await regenerateFeatures(document,{...options,cachedResults,restoredExtrusions,onProgress:clock.onProgress});
       for(const body of run.results.values())retain(bodies,body);
       run.buildMs=clock.finish();
-      for(const feature of allFeatures)if(isWorkerCacheBody(feature.type)){
+      for(const feature of features)if(isWorkerCacheBody(feature.type)){
         const body=run.results.get(feature.id),key=keys.get(feature.id),prior=liveEntry(key);
         if(!key || !body?.shape || body.approximate || body.invalid)continue;
         // A restored body keeps the record it was stored with; a new one gets
@@ -379,15 +522,19 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
         rememberLive(key,body,record);
       }
       evictLive();
-      for(const feature of allFeatures)if(persistsWorkerCacheBody(feature.type)){
+      const writes=typeof bodyStore.putMany==='function'?[]:null;
+      for(const feature of features)if(persistsWorkerCacheBody(feature.type)){
         const body=run.results.get(feature.id),key=keys.get(feature.id);
         if(!key || !body?.shape || body.approximate || body.invalid)continue;
         if(!canonicalHits.has(body)){
-          const payload=await packBody(body,false,false,serialized.get(body));
-          remember(key,payload);await bodyStore.put(key,payload);
+          const payload=await packBody(body,{serialized:serialized.get(body)});
+          remember(key,payload);
+          if(writes)writes.push([key,payload]);
+          else{try{await bodyStore.put(key,payload);}catch{}}
           serialized.set(body,payload.bytes);
         }
       }
+      if(writes?.length){try{await bodyStore.putMany(writes);}catch{}}
       runBodies.set(run,bodies);
       return {run,keys,serialized};
     } catch(error){
@@ -419,8 +566,8 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
       throw error;
     }
   };
-  // For tests and the profiler: how many native bodies the live cache holds.
-  execute.cacheStats=()=>({liveBodies:live.size,serializedBodies:cache.size,serializedBytes:cacheBytes,generation});
+  execute.cacheStats=()=>({liveBodies:live.size,serializedBodies:cache.size,serializedBytes:cacheBytes,generation,
+    ...displayMeshes.stats()});
   execute.failureDumps=()=>failures.slice();
   return execute;
   async function executeRequest(request,progress,control) {
@@ -485,21 +632,37 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
           try{finished=await operation(body,request.amount,options);}
           catch(error){throw await sizedFinishError(error,request,amount=>operation(body,amount,options),control,progress);}
           extractBrepTopology(finished,{ownerFeatureId:'preview:'+request.type});
-          const payload=await packBody(finished,true);
+          const payload=await packBody(finished,{mesh:displayMeshes.pack});
           if(request.type==='shell')remember(key,payload);
           return {body:payload};
         }finally{if(finished)disposeBrep(finished);}
       }
-      const results=[],nativeHeads=nativeWorkerHeads(document,run,request.head);let finalId=null;
+      // Selective meshing filters payloads after regeneration, so all rebuilt
+      // features still contribute topology, bindings and diagnostics.
+      const meshHeads=Array.isArray(request.meshHeads)?new Set(request.meshHeads):null;
+      const massHeads=Array.isArray(request.massHeads)?new Set(request.massHeads):null;
+      const nativeHeads=meshHeads?null:nativeWorkerHeads(document,run,request.head);
+      const meshOptions=displayMeshOptions(request);
+      const results=[];let finalId=null;
       for(const [id,body] of run.results){
         if(body===run.finalShape)finalId=id;
-        if(request.head && id!==request.head)continue;
-        const meshOnly=!!request.meshOnly || !nativeHeads.has(id);
+        if(request.head && id!==request.head && !massHeads?.has(id))continue;
+        const meshOnly=!!request.meshOnly || !nativeHeads?.has(id);
+        const topologyOnly=!!meshHeads && (!meshHeads.has(id) || body?.invalid || body?.approximate);
         // The wire transfer detaches its buffer. Keep retained cache bytes owned by the worker.
         const wireBytes=meshOnly?undefined:serialized.get(body)?.slice();
         progress({stage:'transfer',featureId:id,name:document.features?.find(feature=>feature.id===id)?.name || id});
-        const payload=await packBody(body,!!body?.shape,meshOnly,wireBytes);
-        if(request.massProperties && body?.shape)payload.massProperties=await massPropertiesForBody(keys.get(id),body);
+        const payload=await packBody(body,{meshOnly,serialized:wireBytes,topologyOnly,
+          mesh:()=>displayMeshes.pack(body,keys.get(id),meshOptions)});
+        if(massHeads?.delete(id)){
+          if(topologyOnly)payload.topologyOnly=true;
+          await attachHeadMass(payload,id,body,keys,document,run.issues,control);
+        }else if(request.massProperties && body?.shape)payload.massProperties=await massPropertiesForBody(keys.get(id),body);
+        results.push([id,payload]);
+      }
+      for(const id of massHeads || []){
+        const payload={metadata:{},topology:[],topologyOnly:true};
+        await attachHeadMass(payload,id,null,keys,document,run.issues,control);
         results.push([id,payload]);
       }
       return {ok:run.ok,results,finalId,topology:run.topology,topologyBindings:run.topologyBindings,

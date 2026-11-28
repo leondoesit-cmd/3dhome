@@ -1,8 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cadWorkerGeometryKeys} from '../js/core/cad_worker_runtime.js';
+import {cadWorkerGeometryKeys,cadWorkerRollbackPrefix,createCadWorkerExecutor} from '../js/core/cad_worker_runtime.js';
 import {nativeOperationRevisions} from '../js/core/native_operation_revision.js';
 import {stableStringify} from '../js/core/dependency_graph.js';
+
+function boxHistory() {
+  return {features:Array.from({length:600},(_,index)=>({
+    id:'box-'+(index+1),type:'box',params:{w:2,h:3,d:4},
+  }))};
+}
+
+function rollbackKeys(document,rollbackId) {
+  return cadWorkerGeometryKeys(document,cadWorkerRollbackPrefix(document.features,rollbackId));
+}
+
+test('rollback to box 10 emits the first 10 full-history keys byte for byte',()=>{
+  const document=boxHistory();
+  const full=cadWorkerGeometryKeys(document,document.features);
+  const keys=rollbackKeys(document,'box-10');
+  assert.equal(keys.size,10);
+  assert.deepEqual([...keys],[...full].slice(0,10));
+});
+
+test('a missing or unknown rollback head emits all 600 keys',()=>{
+  const document=boxHistory();
+  const full=cadWorkerGeometryKeys(document,document.features);
+  assert.equal(full.size,600);
+  assert.deepEqual(rollbackKeys(document,undefined),full);
+  assert.deepEqual(rollbackKeys(document,'gone'),full);
+});
+
+test('worker regeneration skips key serialization past the rollback boundary',async()=>{
+  const document=boxHistory();
+  const serialized=[];
+  // Suppressed boxes exercise worker key generation without building native bodies.
+  for(const feature of document.features){
+    feature.suppressed=true;
+    const probe=feature.params.probe={};
+    Object.defineProperty(probe,'toJSON',{value(){serialized.push(feature.id);return {};}});
+  }
+  const result=await createCadWorkerExecutor()({kind:'regenerate',document,options:{rollbackId:'box-10'}});
+  assert.equal(result.ok,true);
+  assert.deepEqual(serialized,document.features.slice(0,10).map(feature=>feature.id));
+});
 
 test('worker Shell cache tolerates saved attached-frame roundoff but tracks driving edits',()=>{
  const document={sketches:[{id:'stock',points:[{id:1,x:2,y:3}],frame:{origin:{x:0,y:-.5416630433329717,z:-3.302}}}],features:[
@@ -46,19 +86,31 @@ test('appending or selecting an unrelated active sketch retains named extrusion 
   for(const id of ['boss','shell'])assert.notEqual(keys(edited).get(id),before.get(id));
 });
 
-test('a parameter-linked later dimension enters the equation key without a saved value', () => {
+test('rollback keys retain equations driven by a parameter-linked later sketch and its references', () => {
   const driver = {id:'driver', constraints:[{name:'LaterWidth', type:'distance', parameter:'a'}]};
   const document = {
     parameters:{a:{value:2}, b:{value:3}},
-    sketches:[{id:'profile', constraints:[{expr:'LaterWidth'}, {parameter:'a'}, {parameter:'b'}]}, driver],
-    features:[{id:'extrusion', type:'extrude', params:{sketchId:'profile', profileEntityIds:[1]}}],
+    references:[{id:'support', offset:4}],
+    sketches:[{id:'profile', support:'support', constraints:[{expr:'LaterWidth'}, {parameter:'a'}, {parameter:'b'}]}, driver],
+    features:[
+      {id:'extrusion', type:'extrude', params:{sketchId:'profile', profileEntityIds:[1]}},
+      {id:'later-extrusion', type:'extrude', params:{sketchId:'driver', profileEntityIds:[1]}},
+    ],
   };
-  const key = () => JSON.parse(cadWorkerGeometryKeys(document, document.features).get('extrusion'));
+  const key = () => {
+    const keys = rollbackKeys(document,'extrusion');
+    const rolledBack = keys.get('extrusion');
+    assert.equal(keys.size,1);
+    assert.equal(rolledBack,cadWorkerGeometryKeys(document,document.features).get('extrusion'));
+    return JSON.parse(rolledBack);
+  };
   const first = key();
+  assert.equal(first.equationDimensions.LaterWidth.value,2);
+  assert.deepEqual(first.references,document.references);
   driver.constraints[0].parameter = 'b';
   const edited = key();
   assert.deepEqual(edited.parameters, first.parameters);
-  assert.notDeepEqual(edited, first);
+  assert.equal(edited.equationDimensions.LaterWidth.value,3);
 });
 
 test('legacy active and first-sketch fallback geometry remain native cache dependencies',()=>{

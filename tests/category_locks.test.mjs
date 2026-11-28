@@ -120,6 +120,9 @@ test("single and multi-item rotation respect group locks", async () => {
   const rotate = readFunction(moduleSource("js/ui.js"), "runSelectionAction", {
     S, refLocked, uiLocals: { AL_ACTS: {} }, pushHistory: () => snapshots++,
     rotStep: () => 15, turnItem: (it, deg) => { it.rot = deg; }, fillProps: noop, render2D: noop,
+    // Single-item rotL/rotR run item.move (tests/panel_item_rotation_actions.test.mjs);
+    // here only runSelectionAction's lock guard is under test.
+    rotateSelectedItem: (it, act) => { snapshots++; it.rot = (((it.rot + (act === "rotL" ? -15 : 15)) % 360) + 360) % 360; },
   });
   const lighting = categoryState("lighting");
   lighting.locked = true;

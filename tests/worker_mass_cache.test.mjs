@@ -101,3 +101,23 @@ test('mass is measured on every request for a body outside the live cache', asyn
   assert.deepEqual(await readMass(execute, request), first);
   assert.equal(measure.mock.callCount(), 2);
 });
+
+test('selective head mass shares the memo and a measurement failure stays local to its head', async t => {
+  let fail=true;
+  const measure=t.mock.fn(async body=>{
+    if(fail){fail=false;throw new Error('Body has no measurable closed solid volume');}
+    return shapeMassProperties(body);
+  });
+  const execute=createCadWorkerExecutor({measureMassProperties:measure});
+  const {document}=boxRequest();
+  document.features.push(boxRequest('second').document.features[0]);
+  const run=await execute({kind:'regenerate',document,meshHeads:[],massHeads:['box','second']});
+  const results=new Map(run.results);
+  assert.equal(results.get('box').error,'Body has no measurable closed solid volume');
+  assert.equal(results.get('box').massProperties,undefined);
+  const mass=results.get('second').massProperties;
+  assert.ok(mass);
+  assert.equal(measure.mock.callCount(),2);
+  assert.deepEqual(await readMass(execute,{kind:'regenerate',document,head:'second',meshOnly:true,massProperties:true}),mass);
+  assert.equal(measure.mock.callCount(),2);
+});

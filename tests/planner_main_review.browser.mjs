@@ -20,7 +20,7 @@ test("save status follows edits, stays dirty after recovery backup, and translat
       window.__saveStatusInitial = document.getElementById("planSaveStatus").textContent;
       markDirty();
     });
-    await page.waitUntil(() => !!localStorage.getItem("home3d_auto"), { what: "recovery backup" });
+    await page.waitUntil(() => Object.keys(localStorage).some(key => key.startsWith("home3d_auto:")), { what: "recovery backup" });
     const status = await page.eval(async () => {
       const { markSaved } = await import("/js/persist.js");
       const { setLang } = await import("/js/i18n.js");

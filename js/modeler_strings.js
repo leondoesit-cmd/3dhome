@@ -1578,9 +1578,9 @@ export var TXT = {
   saveCopyKeyConflict: ["לא ניתן היה ליצור מזהה ייחודי לעותק. נסו שוב.", "Could not create a unique key for the copy. Try saving again."],
   saveAssemblyConflict: ["ההרכבה נשמרה בלשונית אחרת. פתחו את העותק העדכני מהספרייה לפני שמירת השינויים.", "This assembly was saved in another tab. Reopen its latest library copy before saving your changes."],
   savedNamed: ["{name} נשמר", "{name} saved"],
+  saveFailedNamed: ["שמירת {name} נכשלה", "Could not save {name}"],
   draftSaveFailed: ["גיבוי העבודה נכשל — אחסון הדפדפן מלא", "Could not back up your work — browser storage is full"],
   saveStorageFull: ["אחסון הדפדפן מלא או אינו זמין.", "Browser storage is full or unavailable."],
-
   /* ---- feature edit, exchange and sheet-metal notices ---- */
   featureEditCancelled: ["עריכת התכונה בוטלה · הפרמטרים הקודמים שוחזרו", "Feature edit cancelled · previous parameters restored"],
   featureRebuiltFromHistory: ["התכונה נבנתה מחדש מההיסטוריה · כל המבטים עודכנו", "Feature rebuilt from history · all views updated"],

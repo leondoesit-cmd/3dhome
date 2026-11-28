@@ -2,7 +2,7 @@
    align...), dispatched by runAction, split out of js/ui/run_action.js. It
    shares the editor's state through live imports from ../ui.js and
    ./ui_locals.js. */
-import { executeCommand } from "../commands/index.js";
+import { executeCommand, itemMoveCommand } from "../commands/index.js";
 import { distSeg, hiddenSets, itemsInRoom, roomByKey, roomFloor, wallGeom } from "../geometry.js";
 import { layoutSetId, layoutSetMembers, setLayoutSetId } from "../group_frame.js";
 import { currentHistoryId, pushHistory } from "../history.js";
@@ -95,6 +95,29 @@ function itemOnWallAction() {
   fillProps();
   render2D();
   flash(wallPlaneText(done === "on" ? "putOnWall" : "putOnFloor"), "success");
+}
+
+function rotateSelectedItem(item, act) {
+  const step = rotStep();
+  const angle = act === "rotL" ? item.rot - step : item.rot + step;
+  const rot = ((angle % 360) + 360) % 360;
+  const result = executeCommand(itemMoveCommand, { itemId: item.id, rot }, {
+    domain: "planner",
+    state: S,
+    history: UI_COMMAND_HISTORY,
+    version: { current: currentHistoryId },
+    services: {
+      canPlaceItem: target => !refLocked(target),
+      commitItemPlacement(target, placement) {
+        turnItem(target, placement.rotation);
+        return { ok: true };
+      },
+    },
+  });
+  if (!result.ok) return;
+  S.dirty3D = true;
+  fillProps();
+  render2D();
 }
 
 // split out of runAction()
@@ -353,18 +376,8 @@ async function runSelectionAction(act, ev) {
         }
       }
     }
-  } else if (act === "rotL" && S.sel && S.sel.kind === "item" && !refLocked(S.sel.ref)) {
-    pushHistory();
-    turnItem(S.sel.ref, (((S.sel.ref.rot - rotStep()) % 360) + 360) % 360);
-    S.dirty3D = true;
-    fillProps();
-    render2D();
-  } else if (act === "rotR" && S.sel && S.sel.kind === "item" && !refLocked(S.sel.ref)) {
-    pushHistory();
-    turnItem(S.sel.ref, (((S.sel.ref.rot + rotStep()) % 360) + 360) % 360);
-    S.dirty3D = true;
-    fillProps();
-    render2D();
+  } else if ((act === "rotL" || act === "rotR") && S.sel?.kind === "item" && !refLocked(S.sel.ref)) {
+    rotateSelectedItem(S.sel.ref, act);
   } else if (act === "rotSel90") {
     /* The quarter turn, independent of the 15/45/90 step control. The step
        lives in the item inspector, which on a phone is behind a sheet — a

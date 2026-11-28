@@ -61,7 +61,7 @@ test('unit buttons captured by an old card cannot repaint stale mass after docum
   assert.match(f.body.rows.find(row=>row.label==='massCentre').value,/Y 0\.4567475/);
 });
 
-test('actual part Mass card consumes worker-native mass proof without restoring a UI-thread BREP and recomputes density',async()=>{
+test('legacy part Mass card keeps its existing exact-display path and recomputes density',async()=>{
  const f=fixture(),options=[];let released=0;
  f.E.def.parts[0].density=7.8;f.context.evaluateMassProperties=evaluateMassProperties;
  const proof={verifiedSerializedExact:true,workerMassProperties:{volume:2,centerOfMass:{x:1,y:2,z:3},inertia:[[1,0,0],[0,1,0],[0,0,1]],solidCount:1,bounds:{min:{x:0,y:1,z:2},max:{x:2,y:3,z:4}}}};
@@ -72,4 +72,29 @@ test('actual part Mass card consumes worker-native mass proof without restoring 
  assert.equal(released,2);assert.ok(f.body.rows.some(row=>row.label==='massMass'&&row.value.includes('0.0092')));
  assert.ok(f.body.rows.some(row=>row.label==='massCentre'&&row.value.includes('Y 2')));
  assert.equal(proof.shape,undefined,'only verified native worker integrals are needed for part mass');
+});
+
+test('canonical part Mass card batches fused projections and retains legacy rows',async()=>{
+ const f=fixture(),requests=[],legacy=[];
+ Object.assign(f.E.def,{
+  metadata:{authoringSystem:'parametric-v1'},features:[{id:'head'},{id:'shank'},{id:'other'}],
+  parts:[{id:'head-part',featureId:'head'},{id:'shank-part',featureId:'shank',density:7.8,materialQualificationId:'qualified'},
+   {id:'other-part',featureId:'other',density:4.6},{id:'legacy-part',density:1}],
+ });
+ const props={volume:2,centerOfMass:{x:1,y:2,z:3},inertia:[[1,0,0],[0,1,0],[0,0,1]],solidCount:1,
+  bounds:{min:{x:0,y:1,z:2},max:{x:2,y:3,z:4}}};
+ Object.assign(f.context,{
+  evaluateMassProperties,cadWorkerAvailable:()=>true,cutTargetFeatureId:part=>part.featureId==='other'?'other':'fused',
+  measureHeadsInCadWorker:async(snapshot,heads)=>{
+   requests.push({snapshot,heads});return new Map(heads.map(head=>[head,{massProperties:props}]));
+  },
+  exactDisplayBody:async part=>{legacy.push(part.id);return {brep:{workerMassProperties:props},release:()=>legacy.push('released')};},
+ });
+ await f.context.show();
+ assert.equal(requests.length,1);
+ assert.notEqual(requests[0].snapshot,f.E.def);
+ assert.deepEqual(requests[0].heads,['fused','other']);
+ assert.deepEqual(legacy,['legacy-part','released']);
+ assert.ok(f.body.rows.some(row=>row.label==='massMass'&&row.value.includes('0.02680')));
+ assert.equal(f.body.rows.filter(row=>row.label.startsWith('massBodyRow')).length,3);
 });

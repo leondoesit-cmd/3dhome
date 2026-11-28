@@ -35,8 +35,9 @@ globalThis.document = {
 };
 
 const { S } = await import("../js/state.js");
-const { planIndex } = await import("../js/spatial_index.js");
+const { createSpatialIndex, planIndex } = await import("../js/spatial_index.js");
 const { interactionLocals } = await import("../js/interaction.js");
+const { planIndexRecords } = await import("../js/interaction/hit_test.js");
 const { wirePlanMove } = await import("../js/interaction/plan_move.js");
 const plan2d = await import("../js/plan2d.js");
 
@@ -168,30 +169,67 @@ test("the drafting branches of planMove ask for the HUD-only paint (wiring)", ()
 });
 
 /* ---- the animation loops ---- */
-function loops(over) {
+function loops(index = createSpatialIndex([])) {
   const src = moduleSource("js/plan2d.js");
   const layers = { annotations: "show", mep: "show" };
   const calls = { hud: 0, full: 0, warnings: 0 };
   const queued = [];
-  const ctx = vm.createContext(Object.assign({
+  const ctx = vm.createContext({
     S: { mep: { show: true } }, plan: { offsetParent: {} }, isElevation: () => false,
     isLayerVisible: (id) => layers[id] === "show", isLayerGhosted: (id) => layers[id] === "ghost",
     isLayerHidden: (id) => layers[id] === "hide", mepAliveCount: () => 3,
     activeWarnings: () => { calls.warnings++; return [{ key: "end:1" }]; },
-    requestRenderHUD: () => calls.hud++,
+    planIndex: index, dragProxy: null, afterRender: [],
+    renderHUD: () => calls.hud++,
     // a full paint, next frame: the model pass, then the HUD pass (which runs ensureMEPAnim)
     requestRender2D: () => { calls.full++; queued.push(() => { ctx.mepModelPass(); ctx.ensureMEPAnim(); }); },
     requestAnimationFrame: (fn) => queued.push(fn), matchMedia: () => ({ matches: false }),
-  }, over || {}));
+  });
   const top = src.slice(src.indexOf("let mepFlowPhase"), src.indexOf("function prefersReducedMotion"))
     + src.slice(src.indexOf("let warnPhase"), src.indexOf("function warnShouldAnimate"));
-  vm.runInContext(top + ["prefersReducedMotion", "mepShouldAnimate", "mepAnimStep", "ensureMEPAnim", "mepOnHud", "mepModelPass",
-    "warnShouldAnimate", "warnAnimStep", "ensureWarnAnim", "bandAlpha"].map((n) => sourceFunctionText(src, n)).join("\n")
+  vm.runInContext(top + "var paintLevel = 0, paintQueued = false;\n"
+    + ["prefersReducedMotion", "mepShouldAnimate", "mepAnimStep", "ensureMEPAnim", "mepOnHud", "mepModelPass",
+      "warnShouldAnimate", "warnAnimStep", "ensureWarnAnim", "bandAlpha",
+      "schedulePaint", "requestRenderHUD", "requestRenderHUDVisual"].map((n) => sourceFunctionText(src, n)).join("\n")
     + "\nthis.phase = () => mepFlowPhase; this.running = () => [mepAnimOn, warnAnimOn];", ctx);
   let now = 0;
   const tick = (ms) => { now += ms; const q = queued.splice(0); q.forEach((fn) => fn(now)); return q.length; };
   return { ctx, layers, calls, tick, queued };
 }
+
+test("each HUD animation repaints without rebuilding the index, and wall edits still rebuild it", () => {
+  const animationBuilds = {};
+  for (const [start, expectedPaints] of [["ensureMEPAnim", 4], ["ensureWarnAnim", 3]]) {
+    room();
+    let builds = 0;
+    const index = createSpatialIndex(() => {
+      builds++;
+      return planIndexRecords();
+    });
+    const findsWall = (z) => index.query(300, z, 1, ["wall"]).some((record) => record.id === "w0");
+    assert.ok(findsWall(0), "the pointer query warms the index");
+    assert.equal(findsWall(-200), false, "the wall is outside the destination query");
+    const warmBuilds = builds;
+
+    const L = loops(index);
+    L.ctx[start]();
+    for (let i = 0; i < 8; i++) {
+      L.tick(16);
+      assert.ok(findsWall(0), "pointer queries between frames still find the wall");
+    }
+    assert.equal(L.calls.hud, expectedPaints, start);
+    animationBuilds[start] = builds - warmBuilds;
+
+    S.nodes[0].z = S.nodes[1].z = -200;
+    const beforeEditBuilds = builds;
+    L.ctx.requestRenderHUD();
+    assert.equal(index.isStale(), true, "the geometry-changing HUD request invalidates immediately");
+    assert.equal(builds, beforeEditBuilds, "rebuilding waits for the next query");
+    assert.ok(findsWall(-200), "the next query finds the moved wall before the paint");
+    assert.equal(builds, beforeEditBuilds + 1);
+  }
+  assert.deepEqual(animationBuilds, { ensureMEPAnim: 0, ensureWarnAnim: 0 });
+});
 
 test("the warning glow stops while the annotations layer is hidden and restarts when it shows", () => {
   const L = loops();

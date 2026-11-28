@@ -3,12 +3,14 @@
 // many features it recomputes, after the edits people make all the time.
 //
 //   node tools/bench_edit.mjs [--runs 3] [--model plate-bosses] [--json] [--trace]
+//                         [--display-mesh-bytes 33554432]
 //
 // Each model is built on ONE executor (as the app's worker keeps one between
 // edits), then put through: an unchanged rebuild, a late parameter edit,
 // setting it back, an early parameter edit, undo (the earlier document again)
 // and redo. Per step it reports the median wall time over --runs fresh
-// executors and the features recomputed (visited minus restored from cache).
+// executors, the features recomputed (visited minus restored from cache), and
+// the mesher calls and retained display-mesh bytes.
 // The numbers are the "before" and "after" for the evaluation cache work; see
 // docs/performance-<date>.md. --trace prints the profiler's top self-time rows.
 import { createCadWorkerExecutor } from "../js/core/cad_worker_runtime.js";
@@ -112,16 +114,18 @@ async function timed(execute, document, canonical = false, headId = null) {
     if (event?.stage === "rebuild" && event.featureId && !String(event.featureId).startsWith("feature:sketch:")) visited += 1;
     if (event?.stage === "cache") restored += 1;
   };
+  const before = execute.cacheStats().mesherCalls;
   const start = performance.now();
   // Like the editor's viewport rebuild: ask for the displayed (last) body only.
   const head = headId || document.features[document.features.length - 1].id;
   const result = await execute({ kind: "regenerate", document, ...(head ? { head } : {}), canonical, meshOnly: true }, progress);
   const ms = performance.now() - start;
   if (!result.ok) throw new Error("rebuild failed: " + (result.issues || []).map(issue => issue.message).join("; "));
-  return { ms, recomputed: visited - restored, visited, restored };
+  const { mesherCalls, displayMeshBytes } = execute.cacheStats();
+  return { ms, recomputed: visited - restored, visited, restored, mesherCalls: mesherCalls - before, displayMeshBytes };
 }
 
-export async function benchModel(model, { runs = 3 } = {}) {
+export async function benchModel(model, { runs = 3, displayMeshBytes } = {}) {
   const base = model.document;
   const value = name => model.variant ? model.values[name] : base.parameters[name].value;
   const make = (name, next) => model.variant ? model.variant({ ...model.values, ...(name ? { [name]: next } : {}) }) : name ? withParameter(base, name, next) : base;
@@ -137,7 +141,7 @@ export async function benchModel(model, { runs = 3 } = {}) {
   ];
   const samples = steps.map(() => []);
   for (let run = 0; run < runs; run++) {
-    const execute = createCadWorkerExecutor({ bodyStore: memoryStore() });
+    const execute = createCadWorkerExecutor({ bodyStore: memoryStore(), displayMeshBytes });
     for (let i = 0; i < steps.length; i++) samples[i].push(await timed(execute, steps[i][1], !!model.canonical, model.head || null));
   }
   const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
@@ -147,6 +151,8 @@ export async function benchModel(model, { runs = 3 } = {}) {
     recomputed: samples[i][0].recomputed,
     visited: samples[i][0].visited,
     restored: samples[i][0].restored,
+    mesherCalls: median(samples[i].map(sample => sample.mesherCalls)),
+    displayMeshBytes: Math.max(...samples[i].map(sample => sample.displayMeshBytes)),
   }));
 }
 
@@ -157,6 +163,12 @@ function parseArgs(argv) {
     else if (argv[i] === "--model") args.model = argv[++i];
     else if (argv[i] === "--json") args.json = true;
     else if (argv[i] === "--trace") args.trace = true;
+    else if (argv[i] === "--display-mesh-bytes") {
+      args.displayMeshBytes = Number(argv[++i]);
+      if (!Number.isSafeInteger(args.displayMeshBytes) || args.displayMeshBytes < 0) {
+        throw new Error("--display-mesh-bytes requires a nonnegative integer");
+      }
+    }
   }
   return args;
 }
@@ -170,15 +182,17 @@ async function main() {
     if (!MODELS[name]) throw new Error("unknown model " + name + " (have: " + Object.keys(MODELS).join(", ") + ")");
     const model = MODELS[name]();
     const features = (model.document || model.variant(model.values)).features.length;
-    report[name] = { features, steps: await benchModel(model, args) };
+    const steps = await benchModel(model, args);
+    report[name] = { features, steps, peakDisplayMeshBytes: Math.max(...steps.map(step => step.displayMeshBytes)) };
   }
   if (args.trace) { setTraceEnabled(false); report.trace = summarizeSpans(traceSpans(), 15); }
   if (args.json) { console.log(JSON.stringify(report, null, 2)); return; }
   for (const name of names) {
     console.log("\n" + name + " (" + report[name].features + " features, median of " + args.runs + " runs)");
-    console.log("| Step | ms | Recomputed | Restored from cache |");
-    console.log("|---|---:|---:|---:|");
-    for (const row of report[name].steps) console.log("| " + row.step + " | " + row.ms + " | " + row.recomputed + " | " + row.restored + " |");
+    console.log("| Step | ms | Recomputed | Restored from cache | Mesher calls | Display mesh bytes |");
+    console.log("|---|---:|---:|---:|---:|---:|");
+    for (const row of report[name].steps) console.log("| " + [row.step, row.ms, row.recomputed, row.restored, row.mesherCalls, row.displayMeshBytes].join(" | ") + " |");
+    console.log("Peak retained display mesh bytes " + report[name].peakDisplayMeshBytes);
   }
   if (report.trace) {
     console.log("\nTop self time");

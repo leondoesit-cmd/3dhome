@@ -5,6 +5,7 @@
 // The open document, its history and its display are never touched.
 import { E } from "../modeler.js";
 import { evaluateMassProperties } from "../cad_mass_properties.js";
+import { cadWorkerAvailable, measureHeadsInCadWorker } from "../core/cad_worker_client.js";
 import { FEATURE_CATALOG } from "../core/feature_catalog.js";
 import { checkExpectations, expectationIssues, parameterIssues, summarizeBodies } from "../core/param_check.js";
 import { cloneData } from "../modeler_part_geometry.js";
@@ -31,10 +32,13 @@ function findFeature(doc, key) {
 let parameterCheckRun = 0;
 
 async function measure(doc, signal, scope) {
+  signal?.throwIfAborted();
   const releases = [];
   try {
     const result = await evaluateMassProperties(doc, {
       bodyKey: function (part) { return (doc.features || []).some(function (f) { return f.id === part.featureId; }) ? cutTargetFeatureId(part, doc) : part; },
+      measureHeads: cadWorkerAvailable() ? measureHeadsInCadWorker : undefined,
+      signal, scope,
       buildSolid: async function (part) {
         signal?.throwIfAborted();
         const display = await exactDisplayBody(part, doc, null, { massProperties: true, restoreMode: "mesh", signal, scope });

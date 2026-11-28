@@ -20,7 +20,7 @@ import { flattenAssembly } from "../core/assembly_structure.js";
 import { externalizeAttachments } from "../core/attachment_store.js";
 import { inferAuthoringMode } from "../core/authoring_mode.js";
 import { encodeBinaryPayload } from "../core/binary_payload.js";
-import { regenerateInCadWorker as regenerateFeatures } from "../core/cad_worker_client.js";
+import { cadWorkerAvailable, measureHeadsInCadWorker, regenerateInCadWorker as regenerateFeatures } from "../core/cad_worker_client.js";
 import { setDocumentDescription, setDocumentProperty } from "../core/custom_properties.js";
 import { documentDefaults } from "../core/document_presets.js";
 import { captureExactTopology } from "../core/exact_topology_cache.js";
@@ -162,9 +162,7 @@ async function showMassProperties() {
     },
   }) : await evaluateMassProperties(snapshot,{
     bodyKey:function(part){return snapshot.metadata?.authoringSystem==="parametric-v1" && (snapshot.features || []).some(function(feature){return feature.id===part.featureId;}) ? cutTargetFeatureId(part,snapshot) : part;},
-    // Part mass uses the worker's native integral/bounds proof and does not
-    // need to deserialize a second BREP on the UI thread. Assembly placement
-    // queries above still require the native shape for transformed bounds.
+    measureHeads:snapshot.metadata?.authoringSystem==="parametric-v1" && cadWorkerAvailable() ? measureHeadsInCadWorker : undefined,
     buildSolid:async function(part){var display=await exactDisplayBody(part,snapshot,null,{massProperties:true,restoreMode:'mesh'});releases.set(display.brep,display.release);return display.brep;},
     releaseSolid:function(solid){releases.get(solid)?.();releases.delete(solid);},
   });
@@ -759,6 +757,17 @@ async function saveModel() {
   var savingGeneration = H.generation;
   var savingEdit = H.editRevision("part"), savingSession=partHistoryMarker;
   var expectedRecord=cloneData(libraryOpenBaseline);
+  function ownsSaveEdit() {
+    if (E.def !== savingDoc || E.srcItem !== savingItem || currentHistoryNode() !== savingNode) return false;
+    return partHistoryMarker===savingSession && H.generation===savingGeneration && H.editRevision("part")===savingEdit && E.docType==="part";
+  }
+  function showSaveProgress(key) {
+    if (ownsSaveEdit()) saveProgress(key,savingDoc);
+  }
+  function reportSaveFailure(key, body) {
+    if (E.def === savingDoc) report(t("reportKickerSave"),t(key),body);
+    else flash(tf("saveFailedNamed", { name: def.name || def.key }), undefined, { severity: "error" });
+  }
   E.def.name = root.querySelector("#mdName").value || E.def.name;
   setDocumentDescription(E.def, root.querySelector("#mdDescription").value);
   E.def.price = +root.querySelector("#mdPrice").value || 0;
@@ -781,15 +790,21 @@ async function saveModel() {
   def.authoringMode=inferAuthoringMode(Object.assign({},def,{authoringMode:null}));
   def.definitionId = E.def.definitionId || E.def.id || def.key;
   def.id = def.definitionId;
+  const savingOverrides = modelParameterOverrides();
   if(canonical){
     var saveCompiled=compileKernelFeatureTree(def),saveRun,saveGeometryReused=false;
-    saveProgress("saveRebuilding",savingDoc);
+    showSaveProgress("saveRebuilding");
     try{
       if(!saveCompiled.ok)throw new Error(saveCompiled.issues[0]?.message || "Invalid feature history");
-      saveRun=exactSaveCache.get(savingDoc,saveCompiled);
+      const publicationHeads=parts=>{
+        const heads=parts.map(part=>cutTargetFeatureId(part,def));
+        if(heads.length && heads.every(Boolean))return [...new Set(heads)];
+      };
+      let saveParts=activeParts(def),meshHeads=publicationHeads(saveParts);
+      saveRun=exactSaveCache.get(savingDoc,saveCompiled,meshHeads);
       saveGeometryReused=!!saveRun;
-      if(saveGeometryReused)saveProgress("saveReusingGeometry",savingDoc);
-      saveRun=saveRun || await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{restoreMode:'mesh',onProgress:function(progress){if(E.def===savingDoc)flash(t("saveRebuilding")+" · "+(progress.name || progress.stage));}});
+      if(saveGeometryReused)showSaveProgress("saveReusingGeometry");
+      saveRun=saveRun || await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{restoreMode:'mesh',...(meshHeads && {meshHeads}),onProgress:function(progress){if(ownsSaveEdit())flash(t("saveRebuilding")+" · "+(progress.name || progress.stage));}});
       if(!saveRun.ok)throw new Error(saveRun.issues.find(function(issue){return issue.code==='regeneration-failed' || issue.severity==='error';})?.message || "The model could not rebuild");
       def.exactTopologyCache=captureExactTopology(def,saveCompiled.features,saveRun);
       var savedReferenceRepairs=applyDocumentTopologyRebindings(def,saveRun.topologyBindings);
@@ -799,79 +814,93 @@ async function saveModel() {
         releaseRegeneration(saveRun); saveRun=null;
         saveCompiled=compileKernelFeatureTree(def);
         if(!saveCompiled.ok)throw new Error(saveCompiled.issues[0]?.message || "Invalid repaired feature history");
-        saveRun=await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{restoreMode:'mesh'});
+        saveParts=activeParts(def);meshHeads=meshHeads && publicationHeads(saveParts);
+        saveRun=await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{restoreMode:'mesh',...(meshHeads && {meshHeads})});
         if(!saveRun.ok)throw new Error(saveRun.issues.find(function(issue){return issue.severity==='error';})?.message || "Repaired model could not rebuild");
         def.exactTopologyCache=captureExactTopology(def,saveCompiled.features,saveRun);
+      }
+      for(const head of meshHeads || []){
+        const body=saveRun.results.get(head);
+        if(body && !body.invalid && !body.approximate && (body.shape || (body.verifiedSerializedExact===true && body.workerMeshData?.positions?.length)))continue;
+        throw new Error(saveRun.issues.find(issue=>issue.feature===head)?.message || "Missing exact body mesh for "+head);
       }
       // Save already owns a validated exact run. Preserve its display result
       // with the record instead of depending on a separate background restore,
       // which may have been cancelled while the user continued authoring.
-      await publishExactBodies(activeParts(def),saveRun,def,async function(body){
+      await publishExactBodies(saveParts,saveRun,def,async function(body){
+        if(body.topologyOnly){
+          const result=[...saveRun.results].find(([,entry])=>entry===body);
+          throw new Error("Missing exact body mesh for "+(result?.[0] || "published body"));
+        }
         var mesh=body.verifiedSerializedExact===true ? cloneData(body.workerMeshData) : await shapeToMeshData(body,{deflection:.28,angle:.18});
         mesh.topology=cloneData(body.topology || []);
         mesh.bounds=meshDataBounds(mesh.positions);
         delete mesh.normals;delete mesh.colors;
         return mesh;
       });
-      exactSaveCache.put(savingDoc,saveCompiled,saveRun);
-    }catch(error){report(t("reportKickerSave"),t("saveRebuildFailed"),String(error.message || error));return;}
+      exactSaveCache.put(savingDoc,saveCompiled,saveRun,meshHeads);
+    }catch(error){reportSaveFailure("saveRebuildFailed",String(error.message || error));return;}
     finally{if(saveRun)releaseRegeneration(saveRun);}
   }
-  var validation = canonical ? rebuildParametricDocument(def,modelParameterOverrides()) : rebuildDefinition(def, modelParameterOverrides());
-  E.coreRun = validation;
+  const rebuild = canonical ? rebuildParametricDocument : rebuildDefinition;
+  var validation;
+  try { validation = rebuild(def,savingOverrides); }
+  catch (error) { reportSaveFailure("saveRebuildFailed",String(error.message || error)); return; }
   if (!validation.ok) {
+    const ownsEdit = ownsSaveEdit();
+    if (ownsEdit) E.coreRun = validation;
     var failures = validation.issues.filter(function (issue) { return issue.severity === "error"; });
-    report(t("reportKickerSave"), t("saveRebuildFailed"), failures.slice(0, 6).map(function (issue) { return "• " + (issue.message || issue.code); }));
-    refreshParts();
+    reportSaveFailure("saveRebuildFailed", failures.slice(0, 6).map(function (issue) { return "• " + (issue.message || issue.code); }));
+    if (ownsEdit) refreshParts();
     return;
   }
   var reboundAudit = canonical ? [] : applyTopologyRebindings(validation.topologyBindings);
   if (reboundAudit.length) {
     def.topologyBindings = (def.topologyBindings || []).concat(reboundAudit.map(function (entry) { return Object.assign({ savedAt: Date.now() }, entry); }));
-    validation = canonical ? rebuildParametricDocument(def,modelParameterOverrides()) : rebuildDefinition(def, modelParameterOverrides());
-    E.coreRun = validation;
+    validation = rebuild(def,savingOverrides);
   }
-  saveProgress("saveAttachments",savingDoc);
+  showSaveProgress("saveAttachments");
   try { def=await externalizeAttachments(def); }
   catch (error) {
-    report(t("reportKickerSave"), t("saveAttachmentFailed"), String(error.message || error));
+    reportSaveFailure("saveAttachmentFailed", String(error.message || error));
     return;
   }
   var savedAsCopy=false;
-  saveProgress("saveWritingLibrary",savingDoc);
+  showSaveProgress("saveWritingLibrary");
   if (!await saveLib(def,{expected:expectedRecord})) {
     if (!lastLibrarySaveConflict) {
-      report(t("reportKickerSave"), t("saveLibraryFailed"), lastLibrarySaveError ? String(lastLibrarySaveError.message || lastLibrarySaveError) : t("saveStorageFull"));
+      reportSaveFailure("saveLibraryFailed", lastLibrarySaveError ? String(lastLibrarySaveError.message || lastLibrarySaveError) : t("saveStorageFull"));
       return;
     }
     // A restored legacy draft may have no saved-record baseline. An edit in
     // another tab also leaves our baseline stale. In either case, preserve the
     // record already in the library and offer to save this live document under
     // a fresh key. The new-key write is itself optimistic (expected:null).
-    if (E.def !== savingDoc || currentHistoryNode() !== savingNode) return;
+    if (!ownsSaveEdit()) {
+      reportSaveFailure("saveLibraryFailed", t("saveLibraryConflict"));
+      return;
+    }
     if (!await askModelerDecision(root, {
       title:t("saveLibraryConflictTitle"), message:t("saveLibraryConflictOffer"),
       accept:t("saveConflictCopyAction"), cancel:t("keepEditingAction"),
     })) return;
+    if (!ownsSaveEdit()) return;
     var defaultCopyName=(def.name || t("newModel"))+" copy";
     var copyAnswer=await sheetForm(t("saveConflictCopyAction"),[{key:"name",label:t("name"),value:defaultCopyName}],t("saveCopyHint"));
     if (!copyAnswer || !copyAnswer.name) return;
-    if (E.def !== savingDoc || currentHistoryNode() !== savingNode) return;
+    if (!ownsSaveEdit()) return;
     var copy=forkConflictingModel(def,"cm_"+Date.now().toString(36)+"_"+uid(),copyAnswer.name);
     if (!await saveLib(copy,{expected:null})) {
-      report(t("reportKickerSave"),t("saveLibraryFailed"),lastLibrarySaveError ? String(lastLibrarySaveError.message || lastLibrarySaveError) : t(lastLibrarySaveConflict ? "saveCopyKeyConflict" : "saveStorageFull"));
+      reportSaveFailure("saveLibraryFailed",lastLibrarySaveError ? String(lastLibrarySaveError.message || lastLibrarySaveError) : t(lastLibrarySaveConflict ? "saveCopyKeyConflict" : "saveStorageFull"));
       return;
     }
     def=copy;
     savedAsCopy=true;
-    // A placed instance still belongs to the original definition. This save
-    // creates an independent library model and opens that copy in the editor.
-    savingItem=null;
   }
   const sameSession=partHistoryMarker===savingSession;
   const residentPart=E.contextEdit?.previousDef || E.def;
   if(sameSession){
-    if(savedAsCopy && residentPart===savingDoc && H.generation===savingGeneration && H.editRevision("part")===savingEdit){
+    if(savedAsCopy && ownsSaveEdit()){
       // A new library identity invalidates any restore queued for the original
       // record, even though this live object and its history node are unchanged.
       cancelExactModelRebuild();releaseExactRun();E.exactRestoring=false;
@@ -880,6 +909,7 @@ async function saveModel() {
       residentPart.definitionId=def.definitionId;
       residentPart.name=def.name;
       E.srcItem=null;
+      savingItem=null;
       if(E.docType==="part" && !E.contextEdit)root.querySelector("#mdName").value=def.name;
     }
     if(residentPart?.key===def.key){
@@ -888,13 +918,14 @@ async function saveModel() {
     }
   }
   registerCustomModel(def);
-  if (def.metadata && def.metadata.adapter === "cabinet" && savingItem) {
+  // A copy leaves placed instances linked to the original definition.
+  if (!savedAsCopy && def.metadata && def.metadata.adapter === "cabinet" && savingItem) {
     savingItem.w = def.w; savingItem.d = def.d; savingItem.h = def.h;
     savingItem.cab = cloneDomain(def.metadata.cabSpec);
     savingItem.parameterOverrides = Object.assign({}, savingItem.parameterOverrides, { width: def.w, depth: def.d, height: def.h });
   }
   var committed = commitDefinition(S, def);
-  if (savingItem || committed.affected.length) markPlannerDirty();
+  if ((!savedAsCopy && savingItem) || committed.affected.length) markPlannerDirty();
   refreshCatalogSelect();
   refreshLib();
   var sel = document.getElementById("furnsel");
@@ -911,7 +942,7 @@ async function saveModel() {
     item.d = item.parameterOverrides && fin(item.parameterOverrides.depth) ? item.parameterOverrides.depth : def.d;
     item.h = item.parameterOverrides && fin(item.parameterOverrides.height) ? item.parameterOverrides.height : def.h;
   });
-  if (savingItem && committed.affected.indexOf(savingItem) === -1 && S.items.indexOf(savingItem) !== -1) {
+  if (!savedAsCopy && savingItem && committed.affected.indexOf(savingItem) === -1 && S.items.indexOf(savingItem) !== -1) {
     savingItem.definitionId = def.id;
     savingItem.type = def.key;
   }
@@ -924,8 +955,7 @@ async function saveModel() {
      be done to a document nobody saved, throwing away its only backup. The
      history node is part of the check because an edit made DURING the save is
      genuinely not in the bytes that were written. */
-  if (E.def !== savingDoc || E.srcItem !== savingItem || currentHistoryNode() !== savingNode ||
-      H.generation !== savingGeneration || H.editRevision("part") !== savingEdit || E.docType !== "part") {
+  if (!ownsSaveEdit()) {
     if(sameSession)reconcileModelerDraft();
     flash("✓ " + tf("savedNamed", { name: def.name || def.key }));
     return;
@@ -934,6 +964,7 @@ async function saveModel() {
      the open document before declaring it clean, otherwise the status footer
      can say success while the tree keeps red diagnostics from an earlier
      failed Force Rebuild. */
+  E.coreRun = validation;
   if(canonical){
     E.exactDiagnosticRun=null;
     // The first pass repaired references on the saved clone; mirror those

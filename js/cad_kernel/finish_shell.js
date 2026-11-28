@@ -8,6 +8,7 @@ import { booleanBrep, booleanVolumePlausible, buildBoolean, exceedsExportToleran
 import { extractBrepTopology, makeBrepPrimitive, resolveBrepSubshape, solidContainsPoint } from "../cad_kernel/topology_primitives.js";
 import { shellFaceThicknesses } from "../core/planar_shell_overrides.js";
 import { shellMeridian } from "../core/shell_meridian.js";
+import { span, traceEnabled } from "../core/trace_spans.js";
 import {
   DEFAULT_EXPORT_TOLERANCE_CM, JUNCTION_FUZZY_CM, JUNCTION_SCALE, disposeAll,
   edgeDescriptor, faceDescriptor, loadCadKernel, normalizedVector, pointOf,
@@ -253,7 +254,7 @@ export async function shellBrep(brep, thickness, options = {}) {
     const maker = new oc.BRepOffsetAPI_MakeThickSolid(); owned.push(maker);
     const progress = new oc.Message_ProgressRange_1(); owned.push(progress);
     faces.forEach((face) => closingFaces.Append_1(face));
-    maker.MakeThickSolidByJoin(
+    span("kernel", "shell native offset", () => maker.MakeThickSolidByJoin(
       brep.shape,
       closingFaces,
       (options.direction === "outside" ? 1 : -1) * Math.max(1e-6, Number(thickness) || 0),
@@ -264,7 +265,7 @@ export async function shellBrep(brep, thickness, options = {}) {
       options.join === "intersection" ? oc.GeomAbs_JoinType.GeomAbs_Intersection : oc.GeomAbs_JoinType.GeomAbs_Arc,
       false,
       progress,
-    );
+    ));
     if (maker.HasErrors?.() || !maker.IsDone?.()) return await shellFallbacks(brep, faces, thickness, options);
     const shelled = maker.Shape(); owned.push(shelled);
     /* OpenCascade's join offset can return a solid that fails its own check —
@@ -288,7 +289,7 @@ export async function shellBrep(brep, thickness, options = {}) {
       };
       return solidContainsPoint(oc, brep.shape, probe) && solidContainsPoint(oc, shelled, probe);
     });
-    if (!shapeIsValid(oc, shelled) || openingStillSolid) {
+    if (!span("kernel", "shell native validity", () => shapeIsValid(oc, shelled)) || openingStillSolid) {
       try {
         return await shellFallbacks(brep, faces, thickness, options);
       } catch (error) {
@@ -417,7 +418,7 @@ async function shellFallbacks(brep, faces, thickness, options) {
   catch (error) {
     if (options.direction === "outside") throw error;
     let exactError;
-    try { return await shellByJunctionBisectors(brep, faces, thickness, options); }
+    try { return await span("kernel", "shell by junction bisectors", () => shellByJunctionBisectors(brep, faces, thickness, options)); }
     catch (junctionError) { exactError = junctionError; }
     /* The sampled-section cavity is not a true offset (its inside walls are
        lofted polygons), so it is only a last resort and says so. */
@@ -535,39 +536,7 @@ async function shellByJunctionBisectors(brep, removed, thickness, options = {}) 
   const isAxisPlane = (face) => { const a = keep(new oc.BRepAdaptor_Surface_2(face, true)); return a.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Plane && Math.abs(Math.abs(a.Plane().Axis().Direction().Z()) - 1) < 1e-9; };
   const planeZ = (face) => { const g = keep(new oc.GProp_GProps_1()); oc.BRepGProp.SurfaceProperties_1(face, g, false, false); return g.CentreOfMass().Z(); };
   const centroid = (shape) => { const g = keep(new oc.GProp_GProps_1()); oc.BRepGProp.VolumeProperties_1(shape, g, false, false, false); return pointOf(g.CentreOfMass()); };
-  const fuzzyFuse = (a, b) => {
-    const f = keep(new oc.BRepAlgoAPI_Fuse_1()), l = keep(new oc.TopTools_ListOfShape_1()), t = keep(new oc.TopTools_ListOfShape_1());
-    l.Append_1(a); t.Append_1(b); f.SetArguments(l); f.SetTools(t); f.SetNonDestructive(true); f.SetFuzzyValue(JUNCTION_FUZZY_CM * F);
-    f.Build(keep(new oc.Message_ProgressRange_1()));
-    if (f.HasErrors()) throw new Error("A junction shell could not fuse its cavity");
-    const shape = f.Shape(), va = Math.abs(volumeOf(a)), vb = Math.abs(volumeOf(b)), vs = Math.abs(volumeOf(shape));
-    if (!booleanVolumePlausible("union", va, vb, vs)) throw new Error("A junction shell cavity fuse lost material");
-    return shape;
-  };
-  const maxTolerance = (shape) => { const analysis = keep(new oc.ShapeAnalysis_ShapeTolerance()); return analysis.Tolerance(shape, 1, oc.TopAbs_ShapeEnum.TopAbs_SHAPE); };
-  /* The two sides of a junction meet along curves that are sometimes tangent:
-     a plain union then leaves a loose vertex, and a fuzzy fuse closes it.
-     Elsewhere the fuzzy fuse itself loosens a seam vertex that the plain union
-     keeps tight. Each union is done both ways and the tighter valid result is
-     kept, so neither is chosen blind. */
-  const tightUnion = async (label, a, b) => {
-    const candidates = [];
-    /* These cavity pieces already meet on their bisector surfaces. The generic
-       union helper's loose-overlap repair (a union after an extra subtraction)
-       intersects those coincident spline surfaces again and can run for many
-       minutes. Here the plain/fuzzy comparison is the repair, so build the
-       plain union once and keep the same material, validity and tolerance gates. */
-    try {
-      const plain = track({ oc, shape: buildBoolean(oc, "union", a, b), kind: "solid" });
-      if (!booleanVolumePlausible("union", Math.abs(volumeOf(a)), Math.abs(volumeOf(b)), Math.abs(volumeOf(plain.shape)))) throw new Error("A junction shell cavity fuse lost material");
-      if (shapeIsValid(oc, plain.shape)) candidates.push({ how: "plain", shape: plain.shape, tolerance: maxTolerance(plain.shape) });
-    } catch (_) {}
-    const plainTight = candidates.length && candidates[0].tolerance <= 2.5e-4 * F;
-    if (!plainTight) { try { const fuzzy = fuzzyFuse(a, b); if (shapeIsValid(oc, fuzzy)) candidates.push({ how: "fuzzy", shape: fuzzy, tolerance: maxTolerance(fuzzy) }); } catch (_) {} }
-    if (!candidates.length) throw new Error("A junction shell could not join its cavity pieces");
-    candidates.sort((x, y) => x.tolerance - y.tolerance);
-    return candidates[0].shape;
-  };
+  const tightUnion = junctionUnionBuilder(keep, oc, F, volumeOf, track);
   try {
     // 1. local frame: the openings face +z, everything 100x larger
     const opening = faceDescriptor(oc, removed[0]);
@@ -817,50 +786,109 @@ async function shellByJunctionBisectors(brep, removed, thickness, options = {}) 
       if (below) openZ.push(slice.lo);
       if (above) openZ.push(slice.hi);
       if (Math.abs(slice.hi - zOpen) < 1e-4 * F) openZ.push(zOpen);
-      let cavity = await offsetCavity(slice.shape, openZ);
+      let cavity = await span("kernel", "junction slice offset", () => offsetCavity(slice.shape, openZ));
       // A bisector that rises past a junction puts part of the upper slice's
       // space on the lower slice's side, so the lower slice's offset has to
       // continue up to it; one that dips does the same for the upper slice.
-      if (above && above.up > 1e-9) cavity = await tightUnion(`slice ${slice.index} + band above`, cavity, await bandCavity(slice, above.zc, above.zc, above.zc + above.up + bandPad));
-      if (below && below.down > 1e-9) cavity = await tightUnion(`slice ${slice.index} + band below`, cavity, await bandCavity(slice, below.zc, below.zc, below.zc - below.down - bandPad));
-      const cut = keep(new oc.BRepAlgoAPI_Splitter_1()), cargs = keep(new oc.TopTools_ListOfShape_1()), ctools = keep(new oc.TopTools_ListOfShape_1());
-      cargs.Append_1(cavity); [below, above].filter(Boolean).forEach((b) => ctools.Append_1(b.surface));
-      // non-destructive, so a bisector shared by two slices is not loosened by the first cut before the second
-      cut.SetArguments(cargs); cut.SetTools(ctools); cut.SetFuzzyValue(1e-5); cut.SetNonDestructive(true); cut.Build(keep(new oc.Message_ProgressRange_1()));
-      if (cut.HasErrors()) throw new Error("A junction shell could not split a slice cavity");
-      let largest = null, largestVolume = 0;
-      each(cut.Shape(), oc.TopAbs_ShapeEnum.TopAbs_SOLID, (sh) => { const v = volumeOf(sh); if (v > largestVolume) { largestVolume = v; largest = oc.TopoDS.Solid_1(sh); } });
-      if (!largest) throw new Error("A junction shell slice cavity vanished");
-      kept.push(largest);
+      if (above && above.up > 1e-9) cavity = await tightUnion("junction band join", `slice ${slice.index} + band above`, cavity,
+        await span("kernel", "junction band cavity", () => bandCavity(slice, above.zc, above.zc, above.zc + above.up + bandPad)));
+      if (below && below.down > 1e-9) cavity = await tightUnion("junction band join", `slice ${slice.index} + band below`, cavity,
+        await span("kernel", "junction band cavity", () => bandCavity(slice, below.zc, below.zc, below.zc - below.down - bandPad)));
+      kept.push(span("kernel", "junction cavity split", () => {
+        const cut = keep(new oc.BRepAlgoAPI_Splitter_1()), cargs = keep(new oc.TopTools_ListOfShape_1()), ctools = keep(new oc.TopTools_ListOfShape_1());
+        cargs.Append_1(cavity); [below, above].filter(Boolean).forEach((b) => ctools.Append_1(b.surface));
+        // non-destructive, so a bisector shared by two slices is not loosened by the first cut before the second
+        cut.SetArguments(cargs); cut.SetTools(ctools); cut.SetFuzzyValue(1e-5); cut.SetNonDestructive(true); cut.Build(keep(new oc.Message_ProgressRange_1()));
+        if (cut.HasErrors()) throw new Error("A junction shell could not split a slice cavity");
+        let largest = null, largestVolume = 0;
+        each(cut.Shape(), oc.TopAbs_ShapeEnum.TopAbs_SOLID, (sh) => { const v = volumeOf(sh); if (v > largestVolume) { largestVolume = v; largest = oc.TopoDS.Solid_1(sh); } });
+        if (!largest) throw new Error("A junction shell slice cavity vanished");
+        return largest;
+      }));
     }
 
     // 7. one cavity, out of the body, back to the caller's frame and size
     // join from the opening end down, one junction at a time
     let cavity = kept[kept.length - 1];
-    for (let i = kept.length - 2; i >= 0; i--) cavity = await tightUnion(`joined down to slice ${i}`, cavity, kept[i]);
-    const shelledL = track(await booleanBrep("subtract", { oc, shape: bodyL, kind: "solid" }, { oc, shape: cavity, kind: "solid" }));
+    for (let i = kept.length - 2; i >= 0; i--) cavity = await tightUnion("junction final join", `joined down to slice ${i}`, cavity, kept[i]);
+    const shelledL = track(await span("kernel", "junction cavity subtraction", () =>
+      booleanBrep("subtract", { oc, shape: bodyL, kind: "solid" }, { oc, shape: cavity, kind: "solid" })));
     const back = keep(new oc.gp_Trsf_1()); back.SetScale(point([0, 0, 0]), 1 / F);
     const fromLocal = keep(toLocal.Inverted());
     const shape = transformed(transformed(shelledL.shape, back), fromLocal);
-    const result = { oc, shape, kind: "solid", operation: "shell" };
-    const before = shapeBounds(oc, brep.shape, false), after = shapeBounds(oc, shape, false);
-    const grown = !before || !after || ["x", "y", "z"].some((k) => after.min[k] < before.min[k] - 1e-4 || after.max[k] > before.max[k] + 1e-4);
-    if (grown || !shapeIsValid(oc, shape) || !(volumeOf(shape) > 1e-9)) throw new Error("A junction shell produced an invalid solid");
-    let solids = 0; each(shape, oc.TopAbs_ShapeEnum.TopAbs_SOLID, () => solids++);
-    if (solids !== 1) throw new Error("A junction shell produced " + solids + " solids");
-    /* The export gate is not applied here. On HOUSING's real Boss-Loft1 the
-       offset of its nearly tangent seams is exact in position but carries
-       0.008 cm edge tolerances where the seams meet the caps; rejecting that
-       fell back to the sampled-section cavity, which came out at 330.8 cm³
-       instead of 156.35. The exact shell is kept and its looseness reported,
-       and exporting still checks the tolerance. */
-    const looseness = shapeMaxTolerance(oc, shape);
-    if (looseness > 1e-3) result.looseTolerance = looseness;
-    return result;
+    return span("kernel", "junction result validation", () => {
+      const result = { oc, shape, kind: "solid", operation: "shell" };
+      const before = shapeBounds(oc, brep.shape, false), after = shapeBounds(oc, shape, false);
+      const grown = !before || !after || ["x", "y", "z"].some((k) => after.min[k] < before.min[k] - 1e-4 || after.max[k] > before.max[k] + 1e-4);
+      if (grown || !shapeIsValid(oc, shape) || !(volumeOf(shape) > 1e-9)) throw new Error("A junction shell produced an invalid solid");
+      let solids = 0; each(shape, oc.TopAbs_ShapeEnum.TopAbs_SOLID, () => solids++);
+      if (solids !== 1) throw new Error("A junction shell produced " + solids + " solids");
+      /* The export gate is not applied here. On HOUSING's real Boss-Loft1 the
+         offset of its nearly tangent seams is exact in position but carries
+         0.008 cm edge tolerances where the seams meet the caps; rejecting that
+         fell back to the sampled-section cavity, which came out at 330.8 cm³
+         instead of 156.35. The exact shell is kept and its looseness reported,
+         and exporting still checks the tolerance. */
+      const looseness = shapeMaxTolerance(oc, shape);
+      if (looseness > 1e-3) result.looseTolerance = looseness;
+      return result;
+    });
   } finally {
     breps.forEach((b) => { try { disposeBrep(b); } catch (_) {} });
     disposeAll(owned);
   }
+}
+
+function junctionUnionBuilder(keep, oc, F, volumeOf, track) {
+  const volumeIsPlausible = (a, b, shape) => span("kernel", "junction join volume check", () =>
+    booleanVolumePlausible("union", Math.abs(volumeOf(a)), Math.abs(volumeOf(b)), Math.abs(volumeOf(shape))));
+  const maxTolerance = (shape) => {
+    const analysis = keep(new oc.ShapeAnalysis_ShapeTolerance());
+    return analysis.Tolerance(shape, 1, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  };
+  const fuzzyFuse = (a, b) => {
+    const f = keep(new oc.BRepAlgoAPI_Fuse_1()), l = keep(new oc.TopTools_ListOfShape_1()), t = keep(new oc.TopTools_ListOfShape_1());
+    l.Append_1(a); t.Append_1(b); f.SetArguments(l); f.SetTools(t); f.SetNonDestructive(true); f.SetFuzzyValue(JUNCTION_FUZZY_CM * F);
+    f.Build(keep(new oc.Message_ProgressRange_1()));
+    if (f.HasErrors()) throw new Error("A junction shell could not fuse its cavity");
+    const shape = f.Shape();
+    if (!volumeIsPlausible(a, b, shape)) throw new Error("A junction shell cavity fuse lost material");
+    return shape;
+  };
+  return async (phase, label, a, b) => {
+    const args = traceEnabled() ? { label, fuzzyFallback: false, chosen: null, chosenToleranceCm: null } : undefined;
+    return span("kernel", phase, () => {
+      const candidates = [];
+      const check = (how, shape) => {
+        if (span("kernel", "junction join validity check", () => shapeIsValid(oc, shape))) {
+          const tolerance = span("kernel", "junction join tolerance check", () => maxTolerance(shape));
+          candidates.push({ how, shape, tolerance });
+        }
+      };
+      // These pieces already meet on the bisector. Compare the plain union
+      // and the fuzzy fallback without the generic union's loose-overlap repair.
+      try {
+        span("kernel", "junction plain union", () => {
+          const plain = track({ oc, shape: buildBoolean(oc, "union", a, b), kind: "solid" });
+          if (!volumeIsPlausible(a, b, plain.shape)) throw new Error("A junction shell cavity fuse lost material");
+          check("plain", plain.shape);
+        });
+      } catch (_) {}
+      const plainTight = candidates.length && candidates[0].tolerance <= 2.5e-4 * F;
+      if (!plainTight) {
+        if (args) args.fuzzyFallback = true;
+        try { span("kernel", "junction fuzzy fuse", () => check("fuzzy", fuzzyFuse(a, b))); } catch (_) {}
+      }
+      if (!candidates.length) throw new Error("A junction shell could not join its cavity pieces");
+      candidates.sort((x, y) => x.tolerance - y.tolerance);
+      const chosen = candidates[0];
+      if (args) {
+        args.chosen = chosen.how;
+        args.chosenToleranceCm = chosen.tolerance / F;
+      }
+      return chosen.shape;
+    }, args);
+  };
 }
 
 
