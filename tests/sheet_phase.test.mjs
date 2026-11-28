@@ -11,6 +11,7 @@ import { detectRooms, roomsTopologyKey } from "../js/geometry.js";
 import { getLang, setLang } from "../js/i18n.js";
 import { effectivePhaseView, isRenovation } from "../js/phase_view.js";
 import { S } from "../js/state.js";
+import { resetAllUnitSettings, saveUnitSettings } from "../js/unit_settings.js";
 import { doorSwingPolys } from "../js/swing_clearance.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
@@ -248,7 +249,12 @@ test("sheet titles identify the renovation view in English and Hebrew", async ()
   }
 });
 
-test("non-renovation sheets match the exact pre-R5 SVG fixture", () => {
+test("non-renovation sheets match the exact pre-R5 SVG fixture", (t) => {
+  // Units auto-detect from the time zone and locale: a UTC/en-US CI runner
+  // picks imperial and draws a different sheet than the centimetre one the
+  // fixture was taken from. Pin the centimetre plan convention.
+  saveUnitSettings({ preset: "metric_arch" });
+  t.after(resetAllUnitSettings);
   for (const wall of S.walls) delete wall.phase;
   const fixtures = [
     ["il", "70fb627c104cf7571fac72ecaebfb6b6d796b8b20215df0624905b1ad1bf435c"],
