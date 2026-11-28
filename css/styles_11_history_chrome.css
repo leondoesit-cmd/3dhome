@@ -412,6 +412,46 @@
 #modeler button.md-tree-warn.md-tree-error { color: var(--danger); }
 #modeler button.md-tree-warn.md-tree-warning { color: var(--warn); }
 #modeler button.md-tree-warn.md-tree-inside { opacity: .72; }
+/* Quick measure (js/modeler/quick_measure_chip.js): what the picked faces or
+   edges measure, at the end of the status line; a click copies it. */
+#modeler .md-status .md-quick-measure {
+  margin-inline-start: 8px; padding: 1px 8px; border: 1px solid var(--border-color);
+  border-radius: 999px; background: var(--input-bg); color: var(--text-main);
+  font: inherit; font-variant-numeric: tabular-nums; cursor: copy;
+}
+#modeler .md-status .md-quick-measure:hover { border-color: var(--accent); }
+/* Instant3D step ladder (js/modeler/instant3d_step_label.js): the snap step
+   picked by moving sideways off a drag arrow, beside the pointer. */
+#modeler .md-instant3d-step {
+  position: absolute; z-index: 11; pointer-events: none; padding: 2px 8px;
+  border-radius: 999px; background: var(--bg-panel); color: var(--text-main);
+  border: 1px solid var(--accent); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+#modeler .md-instant3d-step[hidden] { display: none; }
+/* View cube (js/modeler/view_cube.js): top right of the 3D view, turned with
+   the camera; a face click looks straight at that side. */
+/* below the right panel's toggle, which owns the very corner */
+#modeler .md-view-cube { position: absolute; top: 48px; inset-inline-end: 10px; z-index: 4; width: 80px; height: 80px; }
+#modeler .md-view-cube[hidden] { display: none; }
+#modeler .md-view-cube svg { display: block; overflow: visible; }
+#modeler .md-view-cube [data-view-face] { cursor: pointer; }
+#modeler .md-view-cube-face { fill: var(--bg-panel); stroke: var(--border-color); stroke-width: 1; }
+#modeler .md-view-cube [data-view-face]:hover .md-view-cube-face { fill: var(--accent-soft); stroke: var(--accent); }
+/* View-effect pills (js/modeler/view_effect_pills.js): top centre of the 3D
+   view, below the centred switch that sits on its top edge, one per effect
+   that changes what you see, each with its off switch. */
+#modeler .md-effect-pills { position: absolute; top: 50px; left: 50%; transform: translateX(-50%); z-index: 4; display: flex; gap: 6px; }
+#modeler .md-effect-pills[hidden] { display: none; }
+#modeler .md-effect-pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 10px; border: 1px solid var(--accent); border-radius: 999px; background: var(--bg-panel); color: var(--text-main); font: 600 max(12px, var(--fs-floor, 0px)) system-ui, sans-serif; white-space: nowrap; }
+#modeler .md-effect-pill-x { min-width: 22px; min-height: 22px; border: 0; border-radius: 50%; background: transparent; color: var(--text-main); cursor: pointer; font: inherit; }
+#modeler .md-effect-pill-x:hover { background: var(--accent-soft); }
+/* Scale bar (js/modeler/scale_bar.js): bottom left of the 3D view, above the
+   selection-filter buttons that run along its bottom edge. */
+#modeler .md-scale-bar { position: absolute; bottom: 46px; inset-inline-start: 12px; z-index: 4; display: flex; flex-direction: column; gap: 2px; pointer-events: auto; color: var(--text-main); font: 600 max(11px, var(--fs-floor, 0px)) system-ui, sans-serif; }
+#modeler .md-scale-bar[hidden] { display: none; }
+#modeler .md-scale-bar-line { display: block; box-sizing: border-box; height: 6px; border: 2px solid currentColor; border-top: 0; }
+#modeler .md-scale-bar-label { font-variant-numeric: tabular-nums; }
+#modeler .md-view-cube-label { fill: var(--text-main); font: 600 12px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 
 /* ---- named dimensions & equations ----
    A dimension row is name + value, and the value field takes an expression as
@@ -1364,3 +1404,11 @@ body.fold-span .start-card {
 body.fold-span .start-actions:not(.start-secondary) { grid-template-columns: 1fr; }
 body.fold-span .start-actions.start-secondary button { min-height: 52px; padding: 10px 12px; justify-content: center; }
 body.fold-span .start-actions.start-secondary button span { display: none; }
+/* Planner grip mode (js/interaction/grip_modes.js): while dragging a selected
+   wall's end, the mode Tab picks (Stretch, Rotate, Move), beside the pointer. */
+.plan-grip-mode {
+  position: fixed; z-index: 40; pointer-events: none; padding: 2px 8px;
+  border-radius: 999px; border: 1px solid var(--accent); background: var(--bg-panel);
+  color: var(--text-main); font-size: 12px; white-space: nowrap;
+}
+.plan-grip-mode[hidden] { display: none; }

@@ -71,26 +71,38 @@ export function rebuildParametricDocument(source, overrides = {}, options = {}) 
   };
 }
 
-/* The core run cannot see a step the exact kernel failed to build. HOUSING's
-   Extrude / Boss 3 failed in OpenCascade while the status bar, reading only the
-   core run, said "Rebuild succeeded" over a stale mesh. Kernel failures become
-   error issues on their authoring feature (a lowered `id:tool` step reports on
-   `id`), so the tree row, the status bar and `lastRebuild` all say so. */
+// Background replies can update the same core run repeatedly. Keep its base
+// so a retry can replace kernel warnings, failures and timings.
+const coreRuns=new WeakMap();
+
 export function withKernelFailures(run, kernelRun) {
-  // The worker times every kernel step; the tree shows them by authoring feature.
+  if (!run) return run;
+  run = coreRuns.get(run) || run;
   const buildMs = authoringBuildTimes(kernelRun?.buildMs);
-  if (run && buildMs) run = { ...run, buildMs };
-  const failures = (kernelRun?.issues || []).filter((issue) => issue.code === "regeneration-failed" && issue.feature)
-    .map((issue) => ({ featureId: String(issue.feature).split(":")[0], severity: "error", code: "regeneration-failed", message: issue.message, source: "kernel" }))
-    .filter((issue, index, list) => list.findIndex((other) => other.featureId === issue.featureId) === index);
-  if (!run || !failures.length) return run;
-  const failed = new Set(failures.map((issue) => issue.featureId));
-  return {
+  const exactIssues = [], failed = new Set(), warned = new Set();
+  for (const issue of kernelRun?.issues || []) {
+    const step = issue.feature || issue.featureId;
+    const failure = issue.code === "regeneration-failed";
+    if (!step || (!failure && issue.severity !== "warning")) continue;
+    const featureId = String(step).split(":")[0];
+    if (failure ? failed.has(featureId) : exactIssues.some((other) => other.featureId === featureId && other.code === issue.code && other.message === issue.message)) continue;
+    (failure ? failed : warned).add(featureId);
+    exactIssues.push({ featureId, severity: failure ? "error" : "warning", code: issue.code, message: issue.message, source: "kernel" });
+  }
+  if (!buildMs && !exactIssues.length) return run;
+  const decorated = {
     ...run,
-    ok: false,
-    issues: [...(run.issues || []), ...failures],
-    status: (run.status || []).map((entry) => entry.state !== "suppressed" && failed.has(entry.targetId) ? { ...entry, state: "failed" } : entry),
+    ...(buildMs ? { buildMs } : {}),
+    ok: failed.size ? false : run.ok,
+    issues: [...(run.issues || []), ...exactIssues],
+    status: (run.status || []).map((entry) => {
+      if (entry.state === "suppressed" || entry.state === "failed") return entry;
+      if (failed.has(entry.targetId)) return { ...entry, state: "failed" };
+      return warned.has(entry.targetId) ? { ...entry, state: "warning" } : entry;
+    }),
   };
+  coreRuns.set(decorated,run);
+  return decorated;
 }
 
 export function publishRebuildStatus(document, run) {
@@ -98,19 +110,7 @@ export function publishRebuildStatus(document, run) {
   if (run.ok && document.metadata?.adapter === "cabinet" && run.document?.metadata?.generatedParameters && JSON.stringify(document.metadata.generatedParameters) !== JSON.stringify(run.document.metadata.generatedParameters)) {
     for (const key of ["parts", "features", "sketches", "history", "metadata", "w", "d", "h"]) document[key] = cloneDomain(run.document[key]);
   }
-  const byId = new Map((run.status || []).map((entry) => [entry.historyId, entry]));
-  (document.history || []).forEach((entry) => {
-    entry.status = byId.get(entry.id)?.state || "pending";
-  });
-  const issuesByTarget = new Map();
-  (run.issues || []).forEach((issue) => issueTargets(issue).forEach((targetId) => {
-    if (!issuesByTarget.has(targetId)) issuesByTarget.set(targetId, []);
-    issuesByTarget.get(targetId).push(cloneDomain(issue));
-  }));
-  (document.features || []).forEach((feature) => {
-    feature.diagnostics = issuesByTarget.get(feature.id) || [];
-    feature.state = feature.suppressed ? "suppressed" : feature.diagnostics.some((issue) => issue.severity === "error") ? "failed" : feature.diagnostics.length ? "warning" : "rebuilt";
-  });
+  const issuesByTarget = publishFeatureRebuildStatus(document, run);
   (document.sketches || []).forEach((sketch) => {
     const sketchIssues = issuesByTarget.get(sketch.id) || [];
     sketch.diagnostics = sketchIssues;
@@ -126,8 +126,25 @@ export function publishRebuildStatus(document, run) {
       ? (sketch.constraints || []).some((constraint) => !constraint.suppressed ? true : false) ? "partially-defined" : "under-defined"
       : "fully-defined";
   });
+  return document;
+}
+
+export function publishFeatureRebuildStatus(document, run) {
+  const byId = new Map((run.status || []).map((entry) => [entry.historyId, entry]));
+  (document.history || []).forEach((entry) => {
+    entry.status = byId.get(entry.id)?.state || "pending";
+  });
+  const issuesByTarget = new Map();
+  (run.issues || []).forEach((issue) => issueTargets(issue).forEach((targetId) => {
+    if (!issuesByTarget.has(targetId)) issuesByTarget.set(targetId, []);
+    issuesByTarget.get(targetId).push(cloneDomain(issue));
+  }));
+  (document.features || []).forEach((feature) => {
+    feature.diagnostics = issuesByTarget.get(feature.id) || [];
+    feature.state = feature.suppressed ? "suppressed" : feature.diagnostics.some((issue) => issue.severity === "error") ? "failed" : feature.diagnostics.length ? "warning" : "rebuilt";
+  });
   // Build times change on every rebuild, so they live here: lastRebuild is left
   // out of every signature and stamp (stableStringify) and of worker documents.
   document.lastRebuild = { ok: run.ok, signature: run.signature, issues: cloneDomain(run.issues), rebuiltAt: Date.now(), ...(run.buildMs ? { buildMs: { ...run.buildMs } } : {}) };
-  return document;
+  return issuesByTarget;
 }

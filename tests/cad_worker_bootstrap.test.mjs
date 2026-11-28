@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installCadWorkerBootstrap} from '../js/cad_worker.js';
 import {readFileSync} from 'node:fs';
+import {Worker} from 'node:worker_threads';
+import {createCadWorkerClient} from '../js/core/cad_worker_client.js';
 
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 function fixture(loader){const messages=[],scope={postMessage:value=>messages.push(value)};installCadWorkerBootstrap(scope,loader);return {messages,send:(id,request={kind:'regenerate'})=>scope.onmessage({data:{id,request}}),cancel:ids=>scope.onmessage({data:{cancel:ids}})};}
@@ -67,4 +69,48 @@ test('scoped cancel: the worker skips a cancelled queued job and aborts a runnin
   const settled=Object.fromEntries(f.messages.filter(m=>!m.progress).map(m=>[m.id,m.error?m.error.name:m.result]));
   assert.deepEqual(settled,{1:'AbortError',2:'AbortError',3:'kept done'});
   assert.deepEqual(seen,['slow','kept'],'the cancelled queued job never reaches the executor');
+});
+
+test('a warm OCC rebuild handles cancellation between features and leaves a queued save alive', {timeout:15000}, async t=>{
+  const bootstrap=new URL('../js/cad_worker.js',import.meta.url).href;
+  const cancelPosted=new Int32Array(new SharedArrayBuffer(4));
+  const thread=new Worker(`
+    const {parentPort,workerData}=require('node:worker_threads');
+    import(workerData.bootstrap).then(({installCadWorkerBootstrap})=>{
+      const scope={postMessage(message,transfer){
+        parentPort.postMessage(message,transfer);
+        // Model a native call that uses up the task slice after reporting progress.
+        if(message.id===2 && message.progress?.featureId==='box0' && message.progress.stage==='rebuild'){
+          const started=performance.now();
+          Atomics.wait(workerData.cancelPosted,0,0,3000);
+          Atomics.wait(workerData.cancelPosted,0,1,Math.max(0,25-(performance.now()-started)));
+        }
+      }};
+      installCadWorkerBootstrap(scope);
+      parentPort.on('message',data=>scope.onmessage({data}));
+    }).catch(error=>{throw error;});`,{eval:true,workerData:{bootstrap,cancelPosted}});
+  t.after(()=>thread.terminate());
+  const replies=[],visited=[];
+  let terminated=false;
+  const worker={postMessage:message=>thread.postMessage(message),terminate(){terminated=true;void thread.terminate();}};
+  thread.on('message',data=>{if(data.id===2){if(!data.progress)replies.push(data);if(data.progress?.stage==='rebuild')visited.push(data.progress.featureId);}worker.onmessage({data});});
+  thread.on('error',error=>worker.onerror({message:error.message}));
+  const client=createCadWorkerClient(()=>worker,{watchdogMs:500});
+  const document={features:Array.from({length:16},(_,i)=>({id:'box'+i,type:'box',params:{w:4,h:4,d:4}}))};
+  const request={kind:'regenerate',document,head:'box15',meshOnly:true};
+  assert.equal((await client.request(request)).ok,true);
+  const preview=client.request({...request,coalesceKey:'viewport:box15'},{scope:'preview',onProgress(value){
+    if(value.stage==='rebuild' && value.featureId==='box0'){
+      client.cancel('preview');
+      Atomics.store(cancelPosted,0,1);
+      Atomics.notify(cancelPosted,0);
+    }
+  }});
+  const cancelled=assert.rejects(preview,{name:'AbortError'});
+  const save=client.request({...request,head:'box0'},{scope:'save'});
+  await cancelled;
+  assert.equal((await save).ok,true);
+  assert.equal(replies[0]?.error?.name,'AbortError','the worker itself acknowledged cancellation');
+  assert.ok(visited.length<document.features.length,'the remaining cached steps were skipped');
+  assert.equal(terminated,false);
 });

@@ -11,8 +11,9 @@ import { captureExactTopology } from "../core/exact_topology_cache.js";
 import { KERNEL_BODY_KIND, isKernelBody, kernelBodyMeshData, kernelBodySpec, meshDataBounds } from "../core/kernel_body.js";
 import { compileKernelFeatureTree } from "../core/kernel_feature_adapter.js";
 import { ensureParametricDocument } from "../core/parametric_document.js";
+import { publishFeatureRebuildStatus, withKernelFailures } from "../core/parametric_rebuild.js";
 import { detectLocationUnitSystem } from "../unit_settings.js";
-import { inferOrthoSnap, onCurveTargets, pickSnap, sketchSnapTargets } from "../modeler_inference.js";
+import { inferExtensionSnap, inferLineDirectionSnap, inferOrthoSnap, inferWokenAlignment, liveWokenPoints, onCurveTargets, pickSnap, sketchSnapTargets, wakeSnapPoint } from "../modeler_inference.js";
 import { clearTopologyCache, holeLoop } from "../modeler_mesh_geometry.js";
 import { boxToExt, cloneData, cutFootprint, cutRangeForAxis, exactBrepForPart, exactCutIntersection, partBounds, partNeedsExactMesh, partSupportsExactMesh } from "../modeler_part_geometry.js";
 import { t, tf } from "../modeler_strings.js";
@@ -20,6 +21,7 @@ import { refreshParts } from "../modeler/component_mates.js";
 import { currentHistoryNode, frameRangeForBounds, partUV, planeAxis } from "../modeler/document_history.js";
 import { flash } from "./drawing_sheet_touch.js";
 import { cutTargetFeatureId } from "../modeler/feature_create.js";
+import { refreshModelHistoryPane } from "../modeler/feature_tree.js";
 import { refreshChangedPart, renderPreview } from "../modeler/library_panel.js";
 import { addPart, featureTypeLabel } from "../modeler/library_store.js";
 import { syncStatus } from "../modeler/sketch_entities.js";
@@ -113,12 +115,22 @@ function snapTargets(excludePart) {
   });
   return ts;
 }
-function snapPt(uv, excludePart, origin) {
+// The sketch's straight lines as {id, a, b} in sketch coordinates.
+function sketchLineSegments(sketch) {
+  var at = function (id) { return (sketch.points || []).find(function (p) { return p.id === id; }); };
+  return (sketch.entities || []).filter(function (e) { return e.type === "line"; }).map(function (e) {
+    var a = at(e.a), b = at(e.b);
+    return a && b ? { id: e.id, a: { u: a.x, v: a.y }, b: { u: b.x, v: b.y } } : null;
+  }).filter(Boolean);
+}
+function snapPt(uv, excludePart, origin, hardOrtho = false) {
   E._osnap = null;
   var raw = { u: snapV(uv.u), v: snapV(uv.v) };
+  var targets = [];
   if (E.osnap) {
+    targets = snapTargets(excludePart);
     // fixed spots plus the nearest point on each sketch circle under the pointer
-    var picked = pickSnap(uv, snapTargets(excludePart).concat(onCurveTargets(uv, ensureSketch(E.def), origin, E.scl)), {
+    var picked = pickSnap(uv, targets.concat(onCurveTargets(uv, ensureSketch(E.def), origin, E.scl)), {
       scale: E.scl, cycleIndex: E.inferenceIndex, suppress: E._suppressInference,
     });
     E.inferenceCandidates = picked.candidates || [];
@@ -126,15 +138,45 @@ function snapPt(uv, excludePart, origin) {
       E._osnap = picked.snap;
       raw = { u: picked.snap.u, v: picked.snap.v, pointId: picked.snap.pointId || null };
     }
+    wakeHoveredSnap(picked.snap, targets);
   }
-  if (origin && !E._osnap && !E._suppressInference) {
-    var ortho = inferOrthoSnap(raw, origin, E.scl, false);
+  if (origin && !E._osnap && (hardOrtho || !E._suppressInference)) {
+    var ortho = inferOrthoSnap(raw, origin, E.scl, false, hardOrtho);
     if (ortho.kind) {
       E._osnap = { u: ortho.point.u, v: ortho.point.v, k: ortho.kind };
       raw = { u: ortho.point.u, v: ortho.point.v };
+    } else if (!hardOrtho) {
+      // parallel / perpendicular to an existing sketch line (∥ / ⊥ at the marker)
+      var segments = sketchLineSegments(ensureSketch(E.def));
+      var direction = inferLineDirectionSnap(raw, origin, segments, E.scl, false);
+      // else onto the continuation of an existing line (⋯ at the marker)
+      if (!direction.kind) direction = inferExtensionSnap(raw, segments, E.scl, false);
+      if (direction.kind) {
+        E._osnap = { u: direction.point.u, v: direction.point.v, k: direction.kind, entityId: direction.entityId };
+        raw = { u: direction.point.u, v: direction.point.v };
+      }
+    }
+  }
+  // level or plumb with a hovered point (a dotted guide); keeps an H/V lock
+  if (E.osnap && !E._suppressInference && (!E._osnap || E._osnap.k === "h" || E._osnap.k === "v")) {
+    var lock = E._osnap ? E._osnap.k : null;
+    var aligned = inferWokenAlignment(raw, E.wokenLive || [], E.scl, lock);
+    if (aligned) {
+      E._osnap = { u: aligned.point.u, v: aligned.point.v, k: lock || "wake", guides: aligned.guides, beforeWake: raw };
+      raw = { u: aligned.point.u, v: aligned.point.v };
     }
   }
   return raw;
+}
+
+/* Hover wakes a snapped sketch point (see wakeSnapPoint); E.wokenLive is the
+   woken set that still exists, which snapPt aligns with and the sketch draws.
+   A different sketch starts with none. */
+function wakeHoveredSnap(snap, targets) {
+  var sketchId = E.def && E.def.activeSketch;
+  if (E.wokenSketchId !== sketchId) { E.wokenSnaps = []; E.wokenSketchId = sketchId; }
+  E.wokenSnaps = wakeSnapPoint(E.wokenSnaps, snap);
+  E.wokenLive = liveWokenPoints(E.wokenSnaps, targets);
 }
 
 function exactPreviewWasCancelled() {
@@ -156,8 +198,15 @@ async function exactDisplayBody(p, document = E.def, requestedHead = null, optio
   // stale results still follow the normal return/error and release contract.
   if(document===E.def && displayNode===currentHistoryNode() && displayEditRevision===E.massEditRevision && (!options.isCurrent || options.isCurrent())){
     if(run.ok!==false)document.exactTopologyCache=captureExactTopology(document,compiled.features,run);
-    if(run.ok===false)E.exactDiagnosticRun=captureExactDiagnostics(document,displayNode,displayEditRevision,run);
-    else if(E.exactDiagnosticRun?.kernelRun.issues.every(function(issue){return run.results.has(issue.feature);}))E.exactDiagnosticRun=null;
+    E.exactDiagnosticRun=captureExactDiagnostics(document,displayNode,displayEditRevision,run,E.exactDiagnosticRun);
+    if(E.coreRun){
+      var core=withKernelFailures(E.coreRun,E.exactDiagnosticRun?.kernelRun);
+      if(core!==E.coreRun){
+        E.coreRun=core;
+        publishFeatureRebuildStatus(document,core);
+        if(root){refreshParts();refreshModelHistoryPane();}
+      }
+    }
   }
   var brep=run.results.get(head);
   if(!brep?.shape && !(options.restoreMode==='mesh' && brep?.verifiedSerializedExact===true)){releaseRegeneration(run);throw new Error(run.issues.find(function(issue){return issue.code==='regeneration-failed';})?.message || "The displayed body could not be rebuilt");}

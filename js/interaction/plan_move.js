@@ -15,6 +15,7 @@ import { dragMEP } from "../interaction/mep_tools.js";
 import { roomOwnWalls, updateRoomGhost } from "../interaction/room_tools.js";
 import { pickErase, resolveLanding, splitIntersectionWalls, wallHalfAt } from "../interaction/wall_edit.js";
 import { snapPoint, snapWallPoint } from "../interaction/wall_snap.js";
+import { gripModeMove } from "../interaction/grip_modes.js";
 import { layerRank } from "../layers.js";
 import { hitMarker, markerItem, moveMarker } from "../markers.js";
 import { ensureMEP, routeResolve, wallPath } from "../mep.js";
@@ -107,6 +108,20 @@ function moveRoomItems(room, dx, dz) {
   }
 }
 
+function readPlanDragModifiers(e) {
+  /* Hold Alt to drag WITHOUT the dimension solver pulling back. Every
+     constraint system needs this escape hatch: when the drawing fights you,
+     suppressing one gesture has to be cheaper than finding and suppressing
+     the constraint, and far cheaper than deleting it and authoring it again.
+     Read per move rather than latched at pointerdown, so the key can be
+     taken and released mid-drag. */
+  S.conOverride = !!(e && e.altKey);
+  /* Hold Shift to flip ORTHO for this stretch of the gesture (snapPoint's
+     orthoActive), read per move for the same reason as Alt above. A replayed
+     move without key state (auto-pan) leaves it as the key listener set it. */
+  if (e && "shiftKey" in e) S.orthoHold = !!e.shiftKey;
+}
+
 // lifted out of initInteraction()
 function wirePlanMove() {
   wireOrthoHoldKeys();
@@ -151,17 +166,7 @@ function wirePlanMove() {
     }
     if (e.pointerType === "touch" && interactionLocals.pointers[e.pointerId])
       interactionLocals.pointers[e.pointerId] = { x: e.offsetX, y: e.offsetY };
-    /* Hold Alt to drag WITHOUT the dimension solver pulling back. Every
-       constraint system needs this escape hatch: when the drawing fights you,
-       suppressing one gesture has to be cheaper than finding and suppressing
-       the constraint, and far cheaper than deleting it and authoring it again.
-       Read per move rather than latched at pointerdown, so the key can be
-       taken and released mid-drag. */
-    S.conOverride = !!(e && e.altKey);
-    /* Hold Shift to flip ORTHO for this stretch of the gesture (snapPoint's
-       orthoActive), read per move for the same reason as Alt above. A replayed
-       move without key state (auto-pan) leaves it as the key listener set it. */
-    if (e && "shiftKey" in e) S.orthoHold = !!e.shiftKey;
+    readPlanDragModifiers(e);
     if (e && e.pointerType !== "touch" && fin(e.offsetX) && fin(e.offsetY))
       lastMovePtr = { x: e.offsetX, y: e.offsetY };
     (0, interactionLocals.trackLongPress)(e);
@@ -413,6 +418,7 @@ function wirePlanMove() {
       commitPending();
       var ni = S.nodeDrag.node;
       if (!S.nodes[ni]) return;
+      if (gripModeMove(e, px, pz)) return; // Rotate / Move grip modes (Tab)
       /* Which walls this gesture is allowed to reshape. Grabbing the end of the
          wall you already had selected edits THAT wall — everything else meeting
          the corner keeps its locked length and angle and lets go of the joint.
@@ -438,7 +444,10 @@ function wirePlanMove() {
       var p = resolveLanding(snapPoint(px, pz, connected));
       if (p.walls && p.walls.length) {
         var crossing = splitIntersectionWalls(p);
-        if (crossing != null) p = { x: p.x, z: p.z, node: crossing, wall: null };
+        if (crossing != null) {
+          S.nodeDrag.topologyChanged = true;
+          p = { x: p.x, z: p.z, node: crossing, wall: null };
+        }
       }
       if (p.node != null) {
         S.nodeDrag.landOn = null; // a corner-to-corner weld is not a wall landing
@@ -453,6 +462,7 @@ function wirePlanMove() {
         // their own corner back, so this weld can only touch the dragged ones.
         if (canWeld(p.node, ni, active)) {
           weldNodes(p.node, ni);
+          S.nodeDrag.topologyChanged = true;
           // a weld renumbers S.nodes, and the proxy's corner list is indices —
           // there is nothing to remap it to, so the gesture finishes unproxied
           dropDragProxy();

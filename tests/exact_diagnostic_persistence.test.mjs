@@ -6,6 +6,7 @@ import {publishRebuildStatus} from '../js/core/parametric_rebuild.js';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {captureExactTopology} from '../js/core/exact_topology_cache.js';
+import {sourceFunctionText} from './helpers/source_function.mjs';
 
 const healthy=()=>({ok:true,issues:[],status:[{targetId:'rib',historyId:'step4',state:'rebuilt'}]});
 const failure={ok:false,issues:[{code:'regeneration-failed',feature:'rib:tool',message:'Curved stopping surface failed'}]};
@@ -30,9 +31,22 @@ test('a successful exact run clears diagnostic ownership and retains no released
 });
 
 function displayFunction(context){
-  const source=modelerSource(),start=source.indexOf('async function exactDisplayBody('),end=source.indexOf('\nfunction queueExactMesh(',start);
-  runInNewContext(source.slice(start,end)+';this.display=exactDisplayBody;',context);return context.display;
+  runInNewContext(sourceFunctionText(modelerSource(),'exactDisplayBody')+';this.display=exactDisplayBody;',context);return context.display;
 }
+
+test('a partial viewport reply replaces visited diagnostics and retains other heads for the same edit',()=>{
+  const document={},node={};
+  const first=captureExactDiagnostics(document,node,2,{
+    ...failure,buildMs:{'rib:tool':12,rib:2,'other:tool':3,other:8},
+  });
+  const retry={ok:true,buildMs:{'rib:tool':11,rib:1},results:new Map([['rib',{}]])};
+  const anchor=captureExactDiagnostics(document,node,2,retry,first);
+  assert.deepEqual(anchor.kernelRun,{issues:[],buildMs:{'rib:tool':11,rib:1,'other:tool':3,other:8}});
+  const refreshed=applyCurrentExactDiagnostics(healthy(),anchor,document,node,2);
+  assert.equal(refreshed.ok,true);
+  assert.deepEqual(refreshed.buildMs,{rib:12,other:11});
+  assert.deepEqual(captureExactDiagnostics(document,node,3,retry,first).kernelRun.buildMs,retry.buildMs);
+});
 test('background body failure retains feature diagnostics before releasing native run, and a complete retry clears it',async()=>{
   const document={metadata:{authoringSystem:'parametric-v1'},features:[{id:'rib'}]},node={},E={def:document,massEditRevision:1};let released=0;
   const run={ok:false,issues:[{code:'regeneration-failed',feature:'rib',message:'Native stop failed'}],results:new Map()};

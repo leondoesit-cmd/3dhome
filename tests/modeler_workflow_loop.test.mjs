@@ -9,6 +9,8 @@
  * reach window.prompt(), which freezes the canvas holding the very geometry
  * the number is being typed for. */
 import { modelerSource } from "./helpers/modeler_source.mjs";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { stripComments } from "./source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -157,8 +159,8 @@ test("finishing a sketch offers rather than assumes, and is never refused", () =
 test("a handle release updates the ghost; only Enter or Apply commits", () => {
   /* Already true, and pinned so it stays true: creating history on every
      handle release is how a model fills with junk nobody meant to make. */
-  const drag = body("beginInstant3dDrag");
-  const up = drag.slice(drag.indexOf("function up()"));
+  const drag = sourceFunctionText(source, "beginInstant3dDrag");
+  const up = stripComments(sourceFunctionText(drag, "up"));
   assert.doesNotMatch(up, /pushUndo|refreshAll\(\)|createFeatureDefinition/);
   assert.match(up, /removeEventListener\("pointermove", move\)/);
   // A NEW feature moves the preview; an existing one writes its own params.

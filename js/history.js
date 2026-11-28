@@ -194,7 +194,7 @@ function snap() {
     smarthome: snapshotSmart(),
   }, texPack);
 }
-function apply(str, selection) {
+function apply(str, selection, restoreHistory) {
   var s;
   try {
     s = JSON.parse(str, texUnpack);
@@ -250,16 +250,21 @@ function apply(str, selection) {
      for the same reason — see cancelDraftGestures() in state.js. */
   cancelDraftGestures();
   S.dirty3D = true;
-  render2D();
-  fillProps();
-  // undo/redo restores whole layouts at once — those enclosures are not new
-  // discoveries and must not each pop a "name this room?" prompt
-  withoutRoomPrompts(refreshTree);
-  afterRestore.forEach(function (fn) {
-    try { fn(); } catch (err) { /* one bad listener must not eat the undo */ }
-  });
-  refreshMEPPanel();
-  if (typeof window.__renderSmartHome === "function") window.__renderSmartHome();
+  try {
+    render2D();
+    fillProps();
+    // undo/redo restores whole layouts at once — those enclosures are not new
+    // discoveries and must not each pop a "name this room?" prompt
+    withoutRoomPrompts(refreshTree);
+    afterRestore.forEach(function (fn) {
+      try { fn(); } catch (err) { /* one bad listener must not eat the undo */ }
+    });
+    refreshMEPPanel();
+    if (typeof window.__renderSmartHome === "function") window.__renderSmartHome();
+  } finally {
+    // A repaint can throw even after the saved model is back in place.
+    restoreHistory?.();
+  }
   return true;
 }
 
@@ -732,6 +737,9 @@ export function beginHistory() {
 // Arm without reading the model or changing the history tree. Drag begin is
 // deferred until commitPending (which callers invoke BEFORE changing geometry).
 let gestureCapture = null, gestureBegin = false;
+export function hasActiveHistoryOwner() {
+  return !!(activeTransaction || H.isPending() || gestureCapture || gestureBegin);
+}
 export function armHistoryGesture(capture) {
   const before = gestureSelection();
   gestureCapture = capture && (() => capture(before));
@@ -850,7 +858,8 @@ export function restoreHistorySession(saved) {
     texSeq=Math.max(texSeq,saved.pools.texSeq);floorSeq=Math.max(floorSeq,saved.pools.floorSeq);baselineSeq=Math.max(baselineSeq,saved.pools.baselineSeq);
   }
   rollingBackBaseline = true;
-  try { apply(saved.model, saved.selection); H.loadSession(saved.history, !("selection" in saved)); }
+  try {
+    return apply(saved.model, saved.selection, () => H.loadSession(saved.history, !("selection" in saved)));
+  }
   finally { rollingBackBaseline = false; }
-  return true;
 }

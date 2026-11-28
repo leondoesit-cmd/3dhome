@@ -9,6 +9,7 @@ import { inferAuthoringMode } from "../core/authoring_mode.js";
 import { coneSilhouette, projectCircularEdge, retargetConvertedCircle, retargetSilhouetteLine } from "../core/cone_silhouette.js";
 import { appendConvertedEdges, exactEdgeForSegment, previewConvertedEdge } from "../core/convert_entities.js";
 import { formatDocumentScreenScale } from "../core/document_length_units.js";
+import { syncQuickMeasureChip } from "./quick_measure_chip.js";
 import { faceFrameOrigin, realignFrame } from "../core/frame.js";
 import { syncHoleCutPlacement } from "../core/hole_geometry.js";
 import { isKernelBody, kernelBodySpec } from "../core/kernel_body.js";
@@ -269,6 +270,7 @@ function syncStatus() {
   if (st && !st.querySelector(".ps-ai-status")) st.insertAdjacentHTML("beforeend", aiStatusHTML());
   syncRetainedExactPreviewStatus();
   syncExactWorkerActivity();
+  syncQuickMeasureChip(st, E.topologySelection, { length: function (cm) { return modelLengthText(cm, 6) + " " + modelLengthUnit(); }, area: modelAreaText });
 }
 function syncRetainedExactPreviewStatus() {
   var st=root && root.querySelector("#mdStatus");
@@ -1042,33 +1044,44 @@ function openFaceBoundary() {
   if(!part){flash(t("faceBoundaryNeed"));return;}
   if(E.authoring?.phase!=="sketch"){chooseSketchReference(reference);sketch=ensureSketch(E.def);}
   reference=sketch.support || reference;
-  var frame=cloneData(sketch.frame),doc=E.def,busy=false;
+  var busy=false;
   openQuickForm({action:"faceboundary",icon:"ph-copy-simple",title:t("faceBoundary"),hint:t("faceBoundaryHint"),
     fields:[{key:"distance",label:t("faceBoundaryDistance"),type:"number",value:0,unit:"length"}],
     onApply:function(values,ownsForm){
       if(busy)return false;
-      busy=true;flash(t("faceBoundaryBuilding"));
-      var history=currentHistoryNode();
-      exactDisplayBody(part).then(function(display){
-        var brep=display.brep;
-        try{
-          // A form reopened under the same action name is not this request,
-          // and an edit made while the body built moved the sketch it targets.
-          if(!ownsForm())return;
-          if(E.def!==doc || activeSketch()!==sketch || currentHistoryNode()!==history){flash(t("faceBoundaryStale"));return;}
-          var loops=offsetFaceBoundary(brep,reference,frame,values.distance);
-          var made=appendToSketch(t("faceBoundary"),function(target){return appendBoundarySketch(target,loops,uid);});
-          if(!made)return;
-          sketch.boundaryCopies=sketch.boundaryCopies || [];
-          var sourceReference=cloneData(reference),bodyHead=cutTargetFeatureId(part);
-          if(bodyHead)sourceReference.ownerFeatureId=bodyHead;
-          sketch.boundaryCopies.push({source:sourceReference,distance:values.distance,entityIds:made.map(function(e){return e.id;}),associative:true});
-          markDrawnSelection(made);E.sel=E.ssel[E.ssel.length-1];
-          E.quickAction=null;closeFeaturePanel();refreshAll();flash(t("faceBoundaryDone"));
-        }finally{display.release();busy=false;}
-      }).catch(function(error){busy=false;if(ownsForm())flash(String(error.message||error));});
+      busy=true;
+      copyFaceBoundary(part,reference,sketch,values.distance,ownsForm).then(function(made){
+        busy=false;
+        if(made){E.quickAction=null;closeFeaturePanel();refreshAll();}
+      },function(error){busy=false;if(ownsForm())flash(String(error.message||error));});
       return false;
     },
+  });
+}
+/* Copy a planar face's outline into the open sketch at an offset, kept
+   associative (sketch.boundaryCopies). Resolves to the new entities, or null
+   when the request went stale; shared by Copy face boundary and Push/Pull. */
+function copyFaceBoundary(part,reference,sketch,distance,stillWanted) {
+  var frame=cloneData(sketch.frame),doc=E.def,history=currentHistoryNode();
+  flash(t("faceBoundaryBuilding"));
+  return exactDisplayBody(part).then(function(display){
+    var brep=display.brep;
+    try{
+      // A form reopened under the same action name is not this request,
+      // and an edit made while the body built moved the sketch it targets.
+      if(stillWanted && !stillWanted())return null;
+      if(E.def!==doc || activeSketch()!==sketch || currentHistoryNode()!==history){flash(t("faceBoundaryStale"));return null;}
+      var loops=offsetFaceBoundary(brep,reference,frame,distance);
+      var made=appendToSketch(t("faceBoundary"),function(target){return appendBoundarySketch(target,loops,uid);});
+      if(!made)return null;
+      sketch.boundaryCopies=sketch.boundaryCopies || [];
+      var sourceReference=cloneData(reference),bodyHead=cutTargetFeatureId(part);
+      if(bodyHead)sourceReference.ownerFeatureId=bodyHead;
+      sketch.boundaryCopies.push({source:sourceReference,distance:distance,entityIds:made.map(function(e){return e.id;}),associative:true});
+      markDrawnSelection(made);E.sel=E.ssel[E.ssel.length-1];
+      flash(t("faceBoundaryDone"));
+      return made;
+    }finally{display.release();}
   });
 }
 function liveSketchFilletValues() {
@@ -1288,7 +1301,7 @@ export {
   liveSketchFilletValues, markDrawnSelection, modelEdgeRelationTarget,
   modelRebuildPending, openCenterRectangle, openCenterSlot,
   openConvertEntities, openDimensionedCircle, openDimensionedPolygon,
-  openFaceBoundary, openSketchFillet, refreshConvertEntitiesHint,
+  copyFaceBoundary, openFaceBoundary, openSketchFillet, refreshConvertEntitiesHint,
   resolveIntersectionEdge, resolveSketch, selCircles, selConics, selEntities,
   selFilletCurves, selLines, selPoints, selectSketch, selectedModelEdges,
   selectedModelVertices, sizeSketch, sketchFilletSelectionReady,

@@ -33,22 +33,18 @@ export function pinnedRankPlan(J) {
     rowColumns[i] = nonzero;
   }
   function rank(tolerance, rankOfRest, keep = null) {
-    // An entry at or under tolerance x its row's largest entry is what the full
-    // elimination, which scales each row by that entry, treats as zero: the
-    // presolve treats it as zero too (a horizontal line's distance row carries
-    // ~1e-12 in y). A pin must stand well clear of the tolerance.
+    // Count structural nonzeros. Two individually small entries can combine
+    // during elimination to form a pivot above tolerance.
     const noise = tolerance > 0 ? tolerance : 0, minimum = Math.max(1e-6, noise * 1e3);
     const active = keep || Array.from({ length: rows }, (_, i) => i);
     if (!active.length || !columns) return active.length ? rankOfRest(active.map(i => J[i]), tolerance) : 0;
     const fallback = () => rankOfRest(keep ? active.map(r => J[r]) : J, tolerance);
     const inSet = new Uint8Array(rows), count = new Int32Array(rows), queue = [];
-    const significant = new Array(rows), byColumn = new Map();
     for (const i of active) {
       inSet[i] = 1;
-      const list = rowColumns[i].filter(j => Number.isFinite(J[i][j]) && Math.abs(J[i][j]) > noise * peak[i]);
-      if (list.length !== rowColumns[i].filter(j => !Number.isFinite(J[i][j])).length + list.length) return fallback();
-      significant[i] = list; count[i] = list.length;
-      for (const j of list) { if (!byColumn.has(j)) byColumn.set(j, []); byColumn.get(j).push(i); }
+      const list = rowColumns[i];
+      if (list.some(j => !Number.isFinite(J[i][j]))) return fallback();
+      count[i] = list.length;
       if (count[i] === 1 && Math.abs(J[i][list[0]]) > minimum * peak[i]) queue.push(i);
     }
     if (!queue.length) return fallback();
@@ -58,13 +54,13 @@ export function pinnedRankPlan(J) {
       const r = queue.pop();
       if (rowGone[r] || count[r] !== 1) continue;
       let c = -1;
-      for (const j of significant[r]) if (!columnGone[j]) { c = j; break; }
+      for (const j of rowColumns[r]) if (!columnGone[j]) { c = j; break; }
       if (c < 0 || !(Math.abs(J[r][c]) > minimum * peak[r])) continue;
       rowGone[r] = 1; columnGone[c] = 1; pinned += 1;
-      for (const i of byColumn.get(c) || []) {
+      for (const i of columnRows[c]) {
         if (!inSet[i] || rowGone[i]) continue;
         count[i] -= 1;
-        if (count[i] === 0) rowGone[i] = 1;          // nothing significant left: adds no rank
+        if (count[i] === 0) rowGone[i] = 1;
         else if (count[i] === 1) queue.push(i);
       }
     }
@@ -72,8 +68,7 @@ export function pinnedRankPlan(J) {
     for (let j = 0; j < columns; j++) if (!columnGone[j]) keptColumns.push(j);
     const rest = [];
     if (keptColumns.length) for (const i of active) if (!rowGone[i]) {
-      const keepSet = new Set(significant[i]);
-      const values = keptColumns.map(j => (keepSet.has(j) ? J[i][j] : 0));
+      const values = keptColumns.map(j => J[i][j]);
       // The full elimination scales a row by its largest entry. If that entry
       // sat in a removed column, the rest of the row would be scaled up and
       // what is under the tolerance could count as rank, so the exact identity

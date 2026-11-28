@@ -39,6 +39,8 @@ import { applyDimensionEditor, deleteDimensionEditor, editSketchFromHistory } fr
 import { initPreview, layout3DHost, setModelDisplay, setPanelCollapsed, setSectionState, setShowModelEdges } from "./view_modes.js";
 import { closeNoteEditor } from "./viewport_input.js";
 import { closeWelcome, goTourStep, syncCoach } from "./welcome_coach.js";
+import { applyCommandHelp } from "../command_help.js";
+import { registerCadCommands, ribbonLocator } from "./cad_command_registry.js";
 
 // lifted out of buildDOM()
 function wireRibbonToolsAndPanes() {
@@ -70,6 +72,9 @@ function wireRibbonToolsAndPanes() {
   root.querySelectorAll("[data-command]").forEach(function (b) {
     b.addEventListener("click", function () { runPickedCommand(b.getAttribute("data-command")); });
   });
+  root.querySelectorAll("[data-tool]").forEach(function (b) { applyCommandHelp(b, b.getAttribute("data-tool")); });
+  // every catalog command, with its ribbon place, in the capability registry
+  try { registerCadCommands(commandCatalog(), ribbonLocator(root)); } catch (error) { console.warn("CAD command registry", error); }
   root.querySelectorAll("[data-view]").forEach(function (b) {
     b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
   });

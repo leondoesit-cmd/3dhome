@@ -37,6 +37,25 @@ test('pinned rank handles empty, all-zero and fully pinned matrices', () => {
   assert.equal(pinnedRank([[2, 0, 0], [0, 0, 5], [1, 1, 0]], 1e-9, rankOf), 3);
 });
 
+test('sub-tolerance coefficients can combine to constrain a sketch point', () => {
+  const sketch = {
+    points: [{ id: 'a', x: 0, y: -7.5e-10 }, { id: 'b', x: 0, y: 7.5e-10 }, { id: 'c', x: 1, y: 0 }],
+    entities: [],
+    constraints: [
+      { id: 'fix-a', type: 'fixed', point: 'a', x: 0, y: -7.5e-10 },
+      { id: 'fix-b', type: 'fixed', point: 'b', x: 0, y: 7.5e-10 },
+      { id: 'dist-a', type: 'distance', a: 'a', b: 'c', value: 1 },
+      { id: 'dist-b', type: 'distance', a: 'b', b: 'c', value: 1 },
+    ],
+  };
+  const reference = solveSketch(structuredClone(sketch), { cluster: false });
+  const result = solveSketch(sketch);
+  assert.equal(reference.rank, 6);
+  assert.equal(result.rank, reference.rank);
+  assert.equal(result.degreesOfFreedom, 0);
+  assert.equal(result.status, 'fully-constrained');
+});
+
 // A grid of points, the origin corner fixed, rows horizontal, columns
 // vertical, every edge a distance: one connected component, fully defined.
 function gridSketch(n, { nudge = 0, extra = false } = {}) {
@@ -81,4 +100,70 @@ test('the presolve collapses a fully dimensioned grid instead of eliminating it 
   const presolved = time(() => pinnedRank(J, 1e-9, rankOf)), dense = time(() => rankOf(J, 1e-9));
   console.log(JSON.stringify({ variables: J[0].length, rows: J.length, denseMs: Math.round(dense * 10) / 10, presolvedMs: Math.round(presolved * 10) / 10 }));
   assert.ok(presolved < dense, 'the presolve is faster than the dense elimination it replaces');
+});
+
+test('a rank plan handles an empty selection and rows with no columns', async () => {
+  const { pinnedRankPlan } = await import('../js/core/rank_presolve.js');
+  const tolerance = 1e-9;
+  assert.equal(pinnedRankPlan([[1], [2]]).rank(tolerance, () => assert.fail('no rows to rank'), []), 0);
+  assert.equal(pinnedRankPlan([[], []]).rank(tolerance, (rows, tol) => {
+    assert.deepEqual(rows, [[]]);
+    assert.equal(tol, tolerance);
+    return rankOf(rows, tol);
+  }, [1]), 0);
+});
+
+test('a nonfinite coefficient delegates the selected rows in their original selection order', async () => {
+  const { pinnedRankPlan } = await import('../js/core/rank_presolve.js');
+  const plan = pinnedRankPlan([[9, 8], [2, 0], [0, Infinity]]);
+  const tolerance = 1e-9;
+  assert.equal(plan.rank(tolerance, (rows, tol) => {
+    assert.deepEqual(rows, [[0, Infinity], [2, 0]]);
+    assert.equal(tol, tolerance);
+    return 1;
+  }, [2, 1]), 1);
+});
+
+test('a singleton pins below the presolve tolerance threshold and falls back above it', async () => {
+  const { pinnedRankPlan } = await import('../js/core/rank_presolve.js');
+  const plan = pinnedRankPlan([[4]]);
+  const unexpectedFallback = () => assert.fail('the singleton already determines rank');
+  assert.equal(plan.rank(0, unexpectedFallback), 1);
+  assert.equal(plan.rank(0.0009995, unexpectedFallback), 1);
+  let calls = 0;
+  assert.equal(plan.rank(0.0011, (rows, tolerance) => {
+    calls++;
+    assert.deepEqual(rows, [[4]]);
+    return rankOf(rows, tolerance);
+  }), 1);
+  assert.equal(calls, 1);
+});
+
+test('a cascaded singleton at the presolve threshold falls back to the full matrix', () => {
+  const J = [[1, 0], [1, 1e-6]], tolerance = 1e-10;
+  let calls = 0;
+  assert.equal(pinnedRank(J, tolerance, (rows, tol) => {
+    calls++;
+    assert.deepEqual(rows, J);
+    return rankOf(rows, tol);
+  }), 2);
+  assert.equal(calls, 1);
+});
+
+test('the full elimination receives only remaining rows and columns in selection order', async () => {
+  const { pinnedRankPlan } = await import('../js/core/rank_presolve.js');
+  const plan = pinnedRankPlan([[0, 0, 1], [1, 2, 0], [2, 2, 0]]);
+  let calls = 0;
+  assert.equal(plan.rank(1e-9, (rows, tol) => {
+    calls++;
+    assert.deepEqual(rows, [[2, 2], [1, 2]]);
+    return rankOf(rows, tol);
+  }, [2, 0, 1]), 3);
+  assert.equal(calls, 1);
+});
+
+test('removing a row peak does not promote sub-tolerance coefficients to pivots', () => {
+  const J = [[1, 0, 0], [0.8, 1e-10, 2e-10]], tolerance = 1e-9;
+  assert.equal(rankOf(J, tolerance), 1);
+  assert.equal(pinnedRank(J, tolerance, rankOf), 1);
 });

@@ -19,16 +19,18 @@ const clock = typeof performance !== "undefined" && typeof performance.now === "
 let enabled = false;
 let spans = [];
 let dropped = 0;
+let recording = 0;
 
 export function traceEnabled() { return enabled; }
 
 export function setTraceEnabled(on) { enabled = !!on; return enabled; }
 
-export function resetTrace() { spans = []; dropped = 0; }
+export function resetTrace() { spans = []; dropped = 0; recording += 1; }
 
 export function traceSpans() { return spans.slice(); }
 
-function record(cat, name, start, end, args) {
+function record(session, cat, name, start, end, args) {
+  if (session !== recording) return;
   if (spans.length >= TRACE_SPAN_LIMIT) { dropped += 1; return; }
   const item = { cat, name: String(name), ts: start, dur: Math.max(0, end - start) };
   if (args) item.args = args;
@@ -39,17 +41,17 @@ function record(cat, name, start, end, args) {
 // thrown error pass through unchanged.
 export function span(cat, name, fn, args) {
   if (!enabled) return fn();
-  const start = clock();
+  const start = clock(), session = recording;
   let result;
   try { result = fn(); }
-  catch (error) { record(cat, name, start, clock(), args); throw error; }
+  catch (error) { record(session, cat, name, start, clock(), args); throw error; }
   if (result && typeof result.then === "function") {
     return result.then(
-      value => { record(cat, name, start, clock(), args); return value; },
-      error => { record(cat, name, start, clock(), args); throw error; },
+      value => { record(session, cat, name, start, clock(), args); return value; },
+      error => { record(session, cat, name, start, clock(), args); throw error; },
     );
   }
-  record(cat, name, start, clock(), args);
+  record(session, cat, name, start, clock(), args);
   return result;
 }
 
@@ -64,7 +66,7 @@ export function traced(cat, name, fn) {
 // the progress callback a rebuild emits as each feature starts). `end` is
 // idempotent, and a span opened while tracing was off records nothing.
 export function beginSpan(cat, name, args) {
-  return { cat, name, args, start: enabled ? clock() : null, open: true };
+  return { cat, name, args, start: enabled ? clock() : null, open: true, session: recording };
 }
 
 export function endSpan(token) {
@@ -72,7 +74,7 @@ export function endSpan(token) {
   token.open = false;
   if (token.start === null) return 0;
   const end = clock();
-  record(token.cat, token.name, token.start, end, token.args);
+  record(token.session, token.cat, token.name, token.start, end, token.args);
   return end - token.start;
 }
 

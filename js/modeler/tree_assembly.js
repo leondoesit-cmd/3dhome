@@ -36,7 +36,7 @@ import { helixFromSketch } from "../core/sketch_helix.js";
 import { restoreToolboxProjections } from "../core/toolbox_projection_restore.js";
 import { boundsHitBox, boxSelectMode } from "../modeler_chrome.js";
 import { evaluateFeatureNumber } from "../modeler_feature_form.js";
-import { constraintAlreadyPresent, inferLineRelations, inferTangentCircle } from "../modeler_inference.js";
+import { compatibleDirectionRelations, constraintAlreadyPresent, inferLineRelations, inferTangentCircle } from "../modeler_inference.js";
 import { cloneData, mirrorProjectionPart, resetClonedPartIdentity } from "../modeler_part_geometry.js";
 import { topologyReferenceFromEntry } from "../modeler_pick_geometry.js";
 import { t, tf } from "../modeler_strings.js";
@@ -420,11 +420,12 @@ function makeWallSegment(a, b, options) {
     var startPoint=sketchPoint(sketch,e.a),endPoint=sketchPoint(sketch,e.b);
     return { id: e.id, type:e.type, r: r, center: { u: c.x, v: c.y },startAngle:startPoint?Math.atan2(startPoint.y-c.y,startPoint.x-c.x):undefined,endAngle:endPoint?Math.atan2(endPoint.y-c.y,endPoint.x-c.x):undefined };
   }).filter(Boolean);
-  var tangent = inferTangentCircle({ a: a, b: b }, circles,{scale:E.scl,pixelTolerance:4}), inferred = [];
-  inferLineRelations(line, a, { u: b.u, v: b.v }, snap, {
+  var tangent = inferTangentCircle({ a: a, b: snap?.beforeWake || b }, circles,{scale:E.scl,pixelTolerance:4}), inferred = [];
+  var relations = inferLineRelations(line, a, { u: b.u, v: b.v }, snap, {
     // Closing an already determined chain needs no extra orientation relation.
     suppress: E._suppressInference || (existingPointIds.has(aid) && existingPointIds.has(bid) && solveSketch(sketch).status === "fully-constrained"), tangentCircleId: tangent && tangent.id,
-  }).forEach(function (constraint) {
+  });
+  compatibleDirectionRelations(sketch, relations).forEach(function (constraint) {
     if (constraintAlreadyPresent(sketch, constraint)) return;
     constraint.id = uid();
     sketch.constraints.push(constraint);

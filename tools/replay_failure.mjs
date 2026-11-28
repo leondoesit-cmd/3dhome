@@ -11,7 +11,7 @@
 // OpenCascade in WASM); the tool prints what failed then and what happens
 // now, and whether the kernel revisions recorded with it still match.
 import { readFileSync } from "node:fs";
-import { createCadWorkerExecutor } from "../js/core/cad_worker_runtime.js";
+import { cadWorkerFailureOutcome, createCadWorkerExecutor } from "../js/core/cad_worker_runtime.js";
 import { nativeOperationRevisions } from "../js/core/native_operation_revision.js";
 import { setTraceEnabled, resetTrace, summarizeSpans, traceSpans } from "../js/core/trace_spans.js";
 
@@ -31,8 +31,8 @@ export function revisionChanges(recorded = {}) {
 export async function replayDump(dump, execute = createCadWorkerExecutor({ bodyStore: { async get() { return null; }, async put() {}, async remove() {} } })) {
   try {
     const result = await execute(dump.request);
-    const failed = (result?.issues || []).filter(issue => issue.code === "regeneration-failed");
-    return { ok: !failed.length, issues: failed, result };
+    const failure = cadWorkerFailureOutcome(result);
+    return { ok: !failure, issues: failure?.issues || [], result };
   } catch (error) {
     return { ok: false, error: { name: error.name, kind: error.kind, message: String(error.message || error), largest: error.largest } };
   }

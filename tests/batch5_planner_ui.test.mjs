@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { hideGripChipFor } from "./helpers/grip_chip.mjs";
 
 const noop = () => {};
 function load(file, names, context) {
@@ -36,12 +37,17 @@ test("plan pointer moves measure once per frame and cancellation drops the touch
   const handlers = {}, locals = { pointers: { 7: {}, 8: {} }, cancelLongPress: noop, stopAutoPan: noop };
   let rects = 0, cancelledAll = 0;
   const moves = [], released = [], clock = frames(), S = { touchDrag: true };
+  const chip = { hidden: false };
+  const plan = {
+    addEventListener: (name, fn) => { handlers[name] = fn; }, classList: { remove: noop },
+    parentElement: { querySelector: selector => selector === ".plan-grip-mode" ? chip : null },
+    getBoundingClientRect() { rects++; return { left: 10, top: 0 }; },
+  };
   locals.autoPanFrom = noop;
   locals.planMove = e => moves.push(e.offsetX);
   const context = {
     ...clock, S, interactionLocals: locals, window: new EventTarget(), setPlannerInputView: noop,
-    plan: { addEventListener: (name, fn) => { handlers[name] = fn; }, classList: { remove: noop },
-      getBoundingClientRect() { rects++; return { left: 10, top: 0 }; } },
+    plan, hideGripChip: hideGripChipFor(plan),
     registerPlannerController: noop, syncElevationTools: noop, render2D: noop, dropDragProxy: noop,
     endSnapSession: noop, disarmHistoryGesture: noop, releaseTouchPrecisionTrial: (...args) => released.push(args),
     cancelTouchPrecisionTrial: () => { cancelledAll++; },
@@ -56,6 +62,7 @@ test("plan pointer moves measure once per frame and cancellation drops the touch
   clock.tick();
   assert.equal(rects, 1); assert.deepEqual(Object.keys(locals.pointers), ["8"]);
   assert.deepEqual(released, [[7, true]]); assert.equal(S.touchDrag, false);
+  assert.equal(chip.hidden, true);
   context.window.dispatchEvent(new Event("planner-cancel-gesture"));
   assert.equal(cancelledAll, 1); assert.deepEqual(Object.keys(locals.pointers), []);
 });

@@ -1,0 +1,30 @@
+/* Accessible status colours (Settings > General), after SolidCraft's
+   colour-vision modes. With <html data-palette="cvd"> the error, warning and
+   success tokens switch to Okabe-Ito hues (vermillion, orange, blue) that stay
+   apart under protanopia and deuteranopia; everything else keeps its theme.
+   Light and dark themes get their own shades so contrast holds.
+   tools/token_check.mjs checks both: contrast in every theme with this overlay,
+   and the three colours told apart under simulated colour-vision deficiency. */
+:root[data-palette="cvd"],
+:root[data-palette="cvd"][data-theme="light"],
+:root[data-palette="cvd"][data-theme="classic"],
+:root[data-palette="cvd"][data-theme="soft"] {
+  --danger: #8f2600;
+  --warn: #996b00;
+  --success: #005a9c;
+  --on-danger: #ffffff;
+  --on-warn: #ffffff;
+  --on-success: #ffffff;
+  --danger-soft: rgba(143, 38, 0, 0.12);
+}
+:root[data-palette="cvd"][data-theme="dark"],
+:root[data-palette="cvd"][data-theme="mid"],
+:root[data-palette="cvd"][data-theme="chrome"] {
+  --danger: #ff571a;
+  --warn: #f5b400;
+  --success: #56b4e9;
+  --on-danger: #0b0b0b;
+  --on-warn: #0b0b0b;
+  --on-success: #0b0b0b;
+  --danger-soft: rgba(255, 87, 26, 0.16);
+}

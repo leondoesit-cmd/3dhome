@@ -192,7 +192,7 @@ function faceBoundaryFixture() {
     closeFeaturePanel: () => { closed++; E.quickAction = null; }, refreshAll() {},
     currentHistoryNode: () => history,
   };
-  const api = load(["openFaceBoundary"], deps);
+  const api = load(["openFaceBoundary", "copyFaceBoundary"], deps);
   const land = index => bodies[index].resolve({ brep: {}, release: () => { released++; } });
   return {
     E, sketch, specs, appended, flashes, land, open: api.openFaceBoundary,

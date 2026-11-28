@@ -14,6 +14,40 @@ function fakeWorkers(options){
   },options);
   return {client,workers};
 }
+
+test('a native finish retry pumps cancellation before another kernel attempt',async()=>{
+  const execute=createCadWorkerExecutor(),controller=new AbortController();
+  const document={features:[{id:'base',type:'box',params:{w:2,h:2,d:2}}]};
+  const base=await execute({kind:'regenerate',document,head:'base'});
+  const edge=base.results[0][1].topology.find(item=>item.kind==='edge');
+  const amount=1280;
+  let searching=false;
+  const request={kind:'finish',document,head:'base',type:'fillet',params:{radius:amount},amount,targets:[edge]};
+  await assert.rejects(execute(request,event=>{
+    if(event.name==='fillet (largest that fits)'){
+      searching=true;
+      setTimeout(()=>controller.abort(),0);
+    }
+  },{
+    signal:controller.signal,
+    cancellationCheckpoint:()=>searching ? new Promise(resolve=>setTimeout(resolve,0)) : undefined,
+  }),{kind:'Cancelled'});
+  assert.equal(searching,true);
+});
+test('a retired worker messageerror leaves the replacement and its request alive', async () => {
+  const {client,workers}=fakeWorkers();
+  const original=client.request({kind:'regenerate'});
+  const cancelled=assert.rejects(original,{name:'AbortError'});
+  client.cancel();
+  await cancelled;
+  const request=client.request({kind:'regenerate'});
+  workers[0].onmessageerror();
+  const replacement=workers[1];
+  replacement.emit({id:replacement.messages[0].id,result:{ok:true}});
+  assert.deepEqual(await request,{ok:true});
+  assert.equal(replacement.terminated,undefined);
+  client.cancel();
+});
 test('CAD worker transport retains authoring recipes and exact naming hints without display payloads',()=>{
   const topology=[{kind:'face',persistentId:'solid:face:end',descriptor:{surface:'plane'}}];
   const source=createPartDocument();

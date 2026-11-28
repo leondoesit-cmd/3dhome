@@ -1,0 +1,210 @@
+{
+  "about": {
+    "scope": "Scan js/ui*.js and recursively scan js/ui/ and js/ui_*/. List only files and function scopes with at least one write. Qualified function names use the enclosing function and the callback's syntax, with an ordinal for repeated names.",
+    "writes": "Track S.walls, S.items, S.openings, S.nodes, S.markers, S.slabOpenings and S.annotations. Count each assignment target, update, delete or loop assignment and each push, splice, pop, shift or unshift call on those arrays or their members. Follow local initializer aliases, indexing, shallow array views, element callbacks, for-of and find/findLast/at. Treat S.sel.ref and elements of S.sel.refs as possible plan objects. Also count direct calls to the imported turnItem mutator with a tracked object. This is a syntax inventory with lexical scoping. Alias reassignments, destructured aliases, dynamic collection names and general interprocedural data flow are outside its coverage.",
+    "ratchet": "Run node tests/panel_command_writes.test.mjs --ratchet after reducing panel writes. It refuses to update if any file or function has gained writes."
+  },
+  "exclusions": [
+    {
+      "path": "js/commands/**",
+      "reason": "Sanctioned domain writers, including executor.js. Outside the panel scan."
+    },
+    {
+      "path": "js/history.js",
+      "reason": "Undo and redo restore the entire active document. Outside the panel scan."
+    },
+    {
+      "path": "js/ui.js",
+      "scope": "applyDataRequest",
+      "reason": "Deserializes and replaces the active document at load."
+    },
+    {
+      "path": "js/ui/file_actions.js",
+      "scope": "runFileAction",
+      "branch": {
+        "test": "act === \"reset\"",
+        "arm": "consequent"
+      },
+      "reason": "Resets the active document to the demo plan."
+    },
+    {
+      "path": "js/ui/init_ui.js",
+      "scope": "initUI > document.getElementById(importfile).addEventListener(change)[1] > rd.onload",
+      "reason": "Replaces the active document with an imported file."
+    },
+    {
+      "path": "js/ui_blueprint.js",
+      "scope": "openBlueprintModal > btnApply.onclick",
+      "reason": "Installs a recognized blueprint as the active plan."
+    },
+    {
+      "path": "js/ui_dxf_import.js",
+      "scope": "applyDxf",
+      "branch": {
+        "test": "replace",
+        "arm": "consequent"
+      },
+      "reason": "Replaces the active floor scene on DXF import. The append arm remains in scope."
+    },
+    {
+      "path": "js/ui_room_scan.js",
+      "scope": "openRoomScanModal > apply.onclick",
+      "branch": {
+        "test": "addBeside",
+        "arm": "alternate"
+      },
+      "reason": "Replaces the active floor scene on scan import. Furniture placement remains in scope."
+    }
+  ],
+  "files": {
+    "js/ui.js": {
+      "total": 5,
+      "functions": {
+        "replaceMarkerItem": 1,
+        "restorePlan": 1,
+        "restorePlan > st.nodes.forEach()[0]": 1,
+        "squareWall > bestSquare()[2]": 2
+      }
+    },
+    "js/ui/file_actions.js": {
+      "total": 1,
+      "functions": {
+        "runFileAction": 1
+      }
+    },
+    "js/ui/init_ui.js": {
+      "total": 1,
+      "functions": {
+        "initUI > texInput.addEventListener(change)[1] > reader.onload > img.onload": 1
+      }
+    },
+    "js/ui/inspector_wiring.js": {
+      "total": 23,
+      "functions": {
+        "wireDisplayAndPointInspector > bindLength(sv_d)[1]": 1,
+        "wireDisplayAndPointInspector > bindLength(sv_w)[1]": 1,
+        "wireDisplayAndPointInspector > bindLength(sv_x)[1]": 1,
+        "wireDisplayAndPointInspector > bindLength(sv_z)[1]": 1,
+        "wireDisplayAndPointInspector > bindNum(sv_rot)[1]": 1,
+        "wireDisplayAndPointInspector > mkName.addEventListener(input)[1]": 1,
+        "wireDisplayAndPointInspector > mkNote.addEventListener(input)[1]": 1,
+        "wireDisplayAndPointInspector > mkReq.addEventListener(input)[1]": 1,
+        "wireDisplayAndPointInspector > moveJoint": 2,
+        "wireDisplayAndPointInspector > svName.addEventListener(input)[1]": 1,
+        "wireWallColorAndLights > document.getElementById(o_col).addEventListener(input)[1]": 1,
+        "wireWallColorAndLights > document.getElementById(o_mat).addEventListener(change)[1]": 1,
+        "wireWallColorAndLights > document.getElementById(o_slide_dir).addEventListener(change)[1]": 1,
+        "wireWallColorAndLights > document.getElementById(o_swing_dir).addEventListener(change)[1]": 1,
+        "wireWallColorAndLights > document.getElementById(o_type_sel).addEventListener(change)[1]": 5,
+        "wireWallColorAndLights > document.querySelectorAll(#o_swing_grid [data-swing]).forEach()[0] > button.addEventListener(click)[1]": 1,
+        "wireWallColorAndLights > setDoorLeaf": 2
+      }
+    },
+    "js/ui/opening_actions.js": {
+      "total": 4,
+      "functions": {
+        "runOpeningAction": 2,
+        "runOpeningAction > oids.forEach()[0]": 2
+      }
+    },
+    "js/ui/selection_actions.js": {
+      "total": 6,
+      "functions": {
+        "runSelectionAction": 3,
+        "runSelectionAction > rotPicks.forEach()[0]": 1,
+        "runSelectionAction > S.sel.refs.forEach()[0]": 1,
+        "runSelectionAction > S.sel.refs.forEach()[0] #2": 1
+      }
+    },
+    "js/ui/wall_actions.js": {
+      "total": 8,
+      "functions": {
+        "runWallModifierAction > checkpoint()[1] #6": 8
+      }
+    },
+    "js/ui/wall_inputs.js": {
+      "total": 37,
+      "functions": {
+        "wireItemAndRoomInputs > bindFrame > bindLength()[1]": 1,
+        "wireItemAndRoomInputs > bindFrame > bindLength()[1] > forEach()[0]": 1,
+        "wireItemAndRoomInputs > bindLength(o_h)[1]": 1,
+        "wireItemAndRoomInputs > bindLength(o_m_b)[1]": 1,
+        "wireItemAndRoomInputs > bindLength(o_m_l)[1]": 2,
+        "wireItemAndRoomInputs > bindLength(o_m_r)[1]": 2,
+        "wireItemAndRoomInputs > bindLength(o_m_t)[1]": 1,
+        "wireItemAndRoomInputs > bindLength(o_sill)[1]": 1,
+        "wireItemAndRoomInputs > bindLength(o_w)[1]": 3,
+        "wireItemAndRoomInputs > document.getElementById(i_variant).addEventListener(change)[1]": 1,
+        "wireItemAndRoomInputs > syncPaired > firstOp.paired.forEach()[0]": 4,
+        "wireWalkTogglesAndWallInputs > bindLength(w_bulge)[1]": 6,
+        "wireWalkTogglesAndWallInputs > bindLength(w_h)[1]": 1,
+        "wireWalkTogglesAndWallInputs > bindLength(w_len)[1]": 3,
+        "wireWalkTogglesAndWallInputs > bindLength(w_split_h)[1]": 1,
+        "wireWalkTogglesAndWallInputs > bindLength(w_th)[1]": 1,
+        "wireWalkTogglesAndWallInputs > bindNum(w_ang)[1]": 4,
+        "wireWalkTogglesAndWallInputs > updateWallProfile": 3
+      }
+    },
+    "js/ui_dxf_import.js": {
+      "total": 3,
+      "functions": {
+        "applyDxf": 3
+      }
+    },
+    "js/ui_mep.js": {
+      "total": 6,
+      "functions": {
+        "fillMEP > lin.oninput": 1,
+        "fillMEP > numInput()[1]": 1,
+        "fillMEP > numInput()[1] #2": 1,
+        "fillMEP > numInput()[1] #3": 1,
+        "fillMEP > numInput()[1] #4": 1,
+        "fillMEP > optCheck()[2]": 1
+      }
+    },
+    "js/ui_prodsize.js": {
+      "total": 5,
+      "functions": {
+        "openProdSizeDialog > apply": 5
+      }
+    },
+    "js/ui_props/cons.js": {
+      "total": 1,
+      "functions": {
+        "fillProps": 1
+      }
+    },
+    "js/ui_props/wall_tabs.js": {
+      "total": 1,
+      "functions": {
+        "fillWallSection > host.querySelectorAll([data-datum]).forEach()[0] > el.addEventListener(click)[1]": 1
+      }
+    },
+    "js/ui_room_scan.js": {
+      "total": 1,
+      "functions": {
+        "openRoomScanModal > apply.onclick > forEach()[0]": 1
+      }
+    },
+    "js/ui_site.js": {
+      "total": 2,
+      "functions": {
+        "importFootprintWalls": 1,
+        "importFootprintWalls > ll.forEach()[0]": 1
+      }
+    },
+    "js/ui_textures.js": {
+      "total": 18,
+      "functions": {
+        "applyTextureToTarget": 15,
+        "applyTextureToTarget > S.walls.forEach()[0]": 3
+      }
+    },
+    "js/ui_tree.js": {
+      "total": 1,
+      "functions": {
+        "deleteItem": 1
+      }
+    }
+  }
+}

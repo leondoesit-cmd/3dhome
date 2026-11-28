@@ -6,13 +6,14 @@
 //   Unsupported   the operation cannot do this case at all
 //   TooLarge      the amount is too big for the geometry; `largest` fits
 //   NoRoom        nothing of this kind fits (no amount builds)
+//   SearchExhausted  the bounded size search found no fitting sample
 //   Numerical     the kernel lost precision
 //   InvalidResult the kernel answered with a broken solid
 //   Failed        anything else the kernel refused
 //   Cancelled     the request was superseded
 // Errors cross the worker boundary as plain {name, message, kind, largest}.
 
-export const KERNEL_ERROR_KINDS = Object.freeze(["Invalid", "Unsupported", "TooLarge", "NoRoom", "Numerical", "InvalidResult", "Failed", "Cancelled"]);
+export const KERNEL_ERROR_KINDS = Object.freeze(["Invalid", "Unsupported", "TooLarge", "NoRoom", "SearchExhausted", "Numerical", "InvalidResult", "Failed", "Cancelled"]);
 
 export class KernelError extends Error {
   constructor(kind, message, details = {}) {

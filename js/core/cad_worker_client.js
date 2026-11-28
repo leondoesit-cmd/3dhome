@@ -95,7 +95,7 @@ export function createCadWorkerClient(workerFactory,{idleMs=600000,watchdogMs=30
       const failure=new Error(event.message || 'Exact CAD worker failed');clearIdle();clearZombies();worker?.terminate();worker=null;
       for(const job of pending.values()){job.cleanup?.();job.reject(failure);}pending.clear();notify();
     };
-    worker.onmessageerror=()=>worker.onerror({message:'Exact CAD worker result could not be transferred'});
+    active.onmessageerror=()=>active.onerror({message:'Exact CAD worker result could not be transferred'});
     return worker;
   }
   function request(request,{scope='rebuild',signal,onProgress}={}) {

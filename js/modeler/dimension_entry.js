@@ -2,6 +2,7 @@
    js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
 import { lengthToDocument } from "../core/document_length_units.js";
+import { relativeEntryKey } from "./cursor_entry_extras.js";
 import { framePoint } from "../core/frame.js";
 import { parseSketchDimensionEntry } from "../core/sketch_dimension_entry.js";
 import { ensureSketchOriginPoint, pickIsOrigin, sketchOriginPoint, smartDimensionOriginWins } from "../core/sketch_origin.js";
@@ -137,7 +138,7 @@ function dynHasEntry() {
 // Keystrokes while a drawing tool is anchored. Returns true when consumed.
 function dynKey(e) {
   var fields = dynFields();
-  if (!fields) return false;
+  if (!fields || relativeEntryKey(e, E, fields, drawSketch, modelLengthUnit(), function (cm) { return String(lengthToDocument(cm, modelLengthUnit())); })) return !!fields;
   var start = function () {
     if (!E.dynInput || E.dynInput.tool !== E.tool) E.dynInput = { tool:E.tool, field:fields[0].k, values:{} };
     fields.forEach(function (f) { if (E.dynInput.values[f.k] == null) E.dynInput.values[f.k] = ""; });
@@ -340,16 +341,6 @@ function dynDrawHud(c, px, py) {
   c.restore();
 }
 
-function constrainWallPoint(point, origin, hardOrtho) {
-  if (!origin || !hardOrtho) return point;
-  var du = point.u - origin.u, dv = point.v - origin.v;
-  var length = Math.hypot(du, dv);
-  if (length < 0.001) return point;
-  var angle = Math.atan2(dv, du), step = Math.PI / 2;
-  var snapped = Math.round(angle / step) * step;
-  return { u: origin.u + Math.cos(snapped) * length, v: origin.v + Math.sin(snapped) * length };
-}
-
 var cancel2DPointerMoveGlobal = null;
 
 function wireSketch() {
@@ -504,8 +495,8 @@ function wireSketch() {
       }
     }
     if(exactPrecision)E._osnap=null;
-    var sp = exactPrecision ? uv : snapPt(uv, null, E.tool === "wall" && E.wallPts && E.wallPts.length ? E.wallPts[E.wallPts.length - 1] : null), su = sp.u, sv = sp.v;
     E._suppressInference = !!exactPrecision || e.ctrlKey || e.metaKey;
+    var sp = exactPrecision ? uv : snapPt(uv, null, (E.tool === "wall" || E.tool === "constr") ? E.wallPts?.at(-1) : null, e.shiftKey), su = sp.u, sv = sp.v;
     if (E.tool === "sketchpoint") {
       var active = ensureSketch(E.def);
       pushUndo("Sketch point");
@@ -536,7 +527,7 @@ function wireSketch() {
         E._mouse = { u: su, v: sv };
       } else {
         var last = E.wallPts[E.wallPts.length - 1];
-        var cp = E._osnap ? { u: su, v: sv, pointId: sp.pointId || null } : constrainWallPoint({ u: su, v: sv }, last, e.shiftKey);
+        var cp = sp;
         if (Math.hypot(cp.u - last.u, cp.v - last.v) >= 1e-6) {
           pushUndo(t("opDraw"));
           var madeLine = makeWallSegment(last, cp, {construction:E.tool === "constr"});
@@ -933,9 +924,7 @@ function wireSketch() {
     }
     // live snap feedback while sketching: cursor magnetizes to the target
     if (E.wallPts && E.wallPts.length) {
-      var wp = snapPt(uv, null, E.wallPts[E.wallPts.length - 1]);
-      var wl = E.wallPts[E.wallPts.length - 1];
-      E._mouse = E._osnap ? wp : constrainWallPoint(wp, wl, e.shiftKey);
+      E._mouse = snapPt(uv, null, E.wallPts[E.wallPts.length - 1], e.shiftKey);
       drawSketch();
     } else if (E.poly || (E.tool !== "select" && !E.drag)) {
       var mp = snapPt(uv);
@@ -1218,13 +1207,8 @@ function wireSketch() {
     apLast = now;
     E.ox -= dx * ramp * dt;
     E.oy -= dy * ramp * dt;
-    var uv = toUV(apPtr.x, apPtr.y), sp = snapPt(uv);
-    if (E.wallPts && E.wallPts.length) {
-      var origin = E.wallPts[E.wallPts.length - 1];
-      E._mouse = E._osnap ? sp : constrainWallPoint(sp, origin, apPtr.shiftKey);
-    } else {
-      E._mouse = E._osnap ? sp : uv;
-    }
+    var uv = toUV(apPtr.x, apPtr.y), origin = E.wallPts?.at(-1), sp = snapPt(uv, null, origin, apPtr.shiftKey);
+    E._mouse = origin || E._osnap ? sp : uv;
     drawSketch();
     syncStatus();
     apRAF = requestAnimationFrame(apStep);

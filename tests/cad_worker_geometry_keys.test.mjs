@@ -46,6 +46,21 @@ test('appending or selecting an unrelated active sketch retains named extrusion 
   for(const id of ['boss','shell'])assert.notEqual(keys(edited).get(id),before.get(id));
 });
 
+test('a parameter-linked later dimension enters the equation key without a saved value', () => {
+  const driver = {id:'driver', constraints:[{name:'LaterWidth', type:'distance', parameter:'a'}]};
+  const document = {
+    parameters:{a:{value:2}, b:{value:3}},
+    sketches:[{id:'profile', constraints:[{expr:'LaterWidth'}, {parameter:'a'}, {parameter:'b'}]}, driver],
+    features:[{id:'extrusion', type:'extrude', params:{sketchId:'profile', profileEntityIds:[1]}}],
+  };
+  const key = () => JSON.parse(cadWorkerGeometryKeys(document, document.features).get('extrusion'));
+  const first = key();
+  driver.constraints[0].parameter = 'b';
+  const edited = key();
+  assert.deepEqual(edited.parameters, first.parameters);
+  assert.notDeepEqual(edited, first);
+});
+
 test('legacy active and first-sketch fallback geometry remain native cache dependencies',()=>{
   for(const hasActive of [true,false]){
     const source={id:'legacy',points:[{id:1,x:0,y:0}],entities:[]};

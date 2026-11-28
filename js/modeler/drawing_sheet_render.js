@@ -3,6 +3,7 @@
    js/modeler/drawing_sheet.js. It shares the editor's state through live
    imports from ./drawing_sheet.js. */
 import { drawingMaterialName } from "../cad_appearances.js";
+import { drawWokenSnaps } from "./woken_snap_marks.js";
 import { assemblyHasExplodedOffsets } from "../cad_exploded_view.js";
 import { ensureSheetDoc, scaleLabel } from "../cad_sheet.js";
 import { ensureAssemblyDrawingDoc } from "../core/assembly_drawing_settings.js";
@@ -865,6 +866,7 @@ function drawSketch() {
     c.stroke();
     c.setLineDash([]);
   }
+  drawWokenSnaps(c, E, toPx); // hover-woken points and their dotted guide
   // OSNAP marker: □ endpoint, △ midpoint, ○ center, ◇ quadrant, ✛ origin
   if (E._osnap) {
     var sp = toPx(E._osnap.u, E._osnap.v), k = E._osnap.k;
@@ -877,9 +879,9 @@ function drawSketch() {
     else if (k === "q") { c.moveTo(sp.x, sp.y - 6); c.lineTo(sp.x + 6, sp.y); c.lineTo(sp.x, sp.y + 6); c.lineTo(sp.x - 6, sp.y); c.closePath(); }
     else { c.moveTo(sp.x - 7, sp.y); c.lineTo(sp.x + 7, sp.y); c.moveTo(sp.x, sp.y - 7); c.lineTo(sp.x, sp.y + 7); }
     c.stroke();
-    if (k === "h" || k === "v") {
+    if (k === "h" || k === "v" || k === "par" || k === "perp" || k === "ext") {
       c.fillStyle = "#c8a018"; c.font = "700 11px sans-serif";
-      c.fillText(k === "h" ? "H" : "V", sp.x + 8, sp.y - 8);
+      c.fillText(({ h: "H", v: "V", par: "∥", perp: "⊥", ext: "⋯" })[k], sp.x + 8, sp.y - 8);
     }
   }
   if (E.drag && E.drag.mode === "box") {

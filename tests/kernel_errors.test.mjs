@@ -68,6 +68,31 @@ test('a refused fillet or chamfer says the size that fits in the document unit',
   assert.equal(finishRefusal(tooLarge, 'shell', 'cm'), null);
 });
 
+test('an exhausted size search leaves room for a smaller fillet', async () => {
+  const { finishRefusal } = await import('../js/finish_refusal_text.js');
+  const execute = createCadWorkerExecutor();
+  const document = { features: [{ id: 'base', type: 'box', params: { w: 2, h: 2, d: 2 }, inputs: [] }] };
+  const base = await execute({ kind: 'regenerate', document });
+  const edge = base.results[0][1].topology.find(item => item.kind === 'edge');
+  const request = amount => ({ kind: 'finish', document, head: 'base', type: 'fillet', params: { radius: amount }, amount, targets: [edge] });
+  await assert.rejects(execute(request(1280)), error => {
+    const refusal = finishRefusal(fromWireError(wireError(error)), 'fillet', 'cm');
+    assert.equal(error.kind, 'SearchExhausted');
+    assert.match(refusal.caption, /No fitting radius found in the sizes tried/);
+    assert.equal(refusal.largest, null);
+    return true;
+  });
+  assert.ok((await execute(request(0.5))).body.bytes.byteLength > 0);
+});
+
+test('a stale finish edge is rejected as a typed Invalid selection', async () => {
+  const execute = createCadWorkerExecutor();
+  const document = { features: [{ id: 'base', type: 'box', params: { w: 2, h: 2, d: 2 }, inputs: [] }] };
+  const request = { kind: 'finish', document, head: 'base', type: 'fillet', params: { radius: 0.5 }, amount: 0.5,
+    targets: [{ kind: 'edge', persistentId: 'deleted-edge' }] };
+  await assert.rejects(execute(request), { name: 'KernelError', kind: 'Invalid', operation: 'fillet', requested: 0.5 });
+});
+
 test('a failed request is kept as a replayable dump and replays to the same refusal', async () => {
   const { dumpsFrom, replayDump, revisionChanges } = await import('../tools/replay_failure.mjs');
   const execute = createCadWorkerExecutor({ bodyStore: { async get() { return null; }, async put() {}, async remove() {} } });
@@ -84,4 +109,18 @@ test('a failed request is kept as a replayable dump and replays to the same refu
   const replay = await replayDump(saved[0]);
   assert.equal(replay.ok, false);
   assert.equal(replay.error.kind, 'TooLarge', 'the saved request reproduces the refusal headless');
+});
+
+test('failure dumps and replay retain parameter validation errors on failed rebuilds', async () => {
+  const { replayDump } = await import('../tools/replay_failure.mjs');
+  const execute = createCadWorkerExecutor();
+  const request = { kind: 'regenerate', document: { parameters: { width: { value: 1, min: 2 } },
+    features: [{ id: 'base', type: 'box', params: { w: 2, h: 2, d: 2 }, inputs: [] }] } };
+  const run = await execute(request);
+  assert.equal(run.ok, false);
+  const [dump] = execute.failureDumps();
+  assert.ok(dump?.outcome.issues.some(issue => issue.code === 'parameter-below-minimum'));
+  const replay = await replayDump(JSON.parse(JSON.stringify(dump)));
+  assert.equal(replay.ok, false);
+  assert.deepEqual(replay.issues, dump.outcome.issues);
 });

@@ -4,6 +4,7 @@
 import { documentDescription } from "./core/custom_properties.js";
 import {assemblyHasExplodedOffsets} from './cad_exploded_view.js';
 import { messagesText } from "./modeler/messages_log.js";
+import { pushPullFaceReady, pushPullLabel, pushPullText } from "./modeler/push_pull_text.js";
 
 export const KEY_VIEW = { 4: "top", 5: "front", 6: "side" };
 
@@ -155,6 +156,8 @@ export function buildCommandCatalog(ctx) {
     { id:"dynamicmirror", icon:"ph-flip-horizontal", label:"Dynamic mirror", group:t("cmdSketch"), terms:"live symmetric line centerline", available:function(){return partDoc() && E.authoring?.phase==="sketch";}, reason:needPart },
     { id:"finishsketch", icon:"ph-check", label:t("finishSketch"), group:t("cmdSketch"), terms:"exit plane done finish", available:function(){ return partDoc() && E.authoring && E.authoring.phase==="sketch"; }, reason:function(){ return t("cmdNeedOpenSketch"); } },
     { id:"extrude", icon:"ph-cube", label:t("opExtrude"), group:t("cmdFeatures"), available:function(){ return partDoc() && hasProfile(); }, reason:function(){ return hasProfile() ? needPart() : needSketch(); } },
+    { id:"pushpull", icon:"pushpull", label:pushPullLabel("pushpull"), group:t("cmdFeatures"), terms:"push pull press face extrude drag instant3d boss", available:function(){return partDoc()&&solids()&&pushPullFaceReady(E.topologySelection);}, reason:function(){ return !partDoc() ? t("cmdNeedPartDoc") : pushPullText("need"); } },
+    { id:"pushpullcut", icon:"pushpullcut", label:pushPullLabel("pushpullcut"), group:t("cmdFeatures"), terms:"push pull press face cut pocket drag instant3d", available:function(){return partDoc()&&solids()&&pushPullFaceReady(E.topologySelection);}, reason:function(){ return !partDoc() ? t("cmdNeedPartDoc") : pushPullText("need"); } },
     { id:"extrudecut", icon:"ph-scissors", label:t("extrudeCut"), group:t("cmdFeatures"), available:function(){return partDoc()&&hasProfile()&&solids();}, reason:function(){ return !partDoc() ? t("cmdNeedPartDoc") : !closed() ? t("cmdNeedClosedSketch") : t("cmdNeedSolid"); } },
     { id:"revolvefeature", icon:"ph-arrow-counter-clockwise", label:t("opRevolve"), group:t("cmdFeatures"), shortcut:"R", available:function(){ return partDoc() && revolvable(); }, reason:needSketch },
     { id:"revolvecutfeature", icon:"revolvecutfeature", label:t("opRevolveCut"), group:t("cmdFeatures"), terms:"revolve cut lathe groove subtract", available:function(){ return partDoc() && revolvable() && solids(); }, reason:function(){ return !partDoc() ? t("cmdNeedPartDoc") : !closed() ? t("cmdNeedClosedSketch") : t("cmdNeedSolid"); } },

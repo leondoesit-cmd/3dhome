@@ -173,21 +173,24 @@ test("a terrace of dimensioned rooms still solves in the time an edit has", () =
   assert.ok(ms < 8000, "ten solves of a 46 wall plan took " + ms + "ms of CPU");
 });
 
-test("a corner dropped on a wall is committed once, at the end of the gesture", async () => {
+test("a corner dropped on a wall is committed once, at the end of the gesture", () => {
   /* Splitting the host on every pointermove re-split what was left of it each
      frame: dragging one corner of a room along the wall beside it produced a
      chain of stubs, a pile of coincident corners and a shape that no longer
      closed. The live drag now only remembers the host. */
-  const { readFile } = await import("node:fs/promises");
-  const src = moduleSource("js/interaction.js");
+  const src = code(moduleSource("js/interaction.js"));
   // the pointermove handler lives in wirePlanMove; armDragProxy has a look-alike elsewhere
   const inits = sourceFunctionText(src, "wirePlanMove");
   const move = inits.slice(inits.indexOf('if (S.action === "node" && S.nodeDrag) {'));
   const live = move.slice(0, move.indexOf('S.action === "wall" && S.wallDrag'));
-  assert.doesNotMatch(live, /splitWallAt\(p\.wall/, "the live drag no longer splits");
+  assert.doesNotMatch(live, /\b(?:splitWallAt|landNodeOnWall|finishCornerDrag)\b/, "the live drag does not commit the landing");
   assert.match(live, /S\.nodeDrag\.landOn = p\.wall\.id/, "it remembers the host instead");
-  assert.match(src, /function landNodeOnWall\(ni, host, active\)/);
-  assert.match(src, /if \(S\.nodeDrag\.landOn != null\) \{/, "and the end of the drag commits it");
+  const landing = sourceFunctionText(src, "finishCornerDrag");
+  assert.match(landing, /if \(drag\.landOn != null\) \{[^}]*?interactionLocals\.landNodeOnWall\)\(index, host,/);
+  assert.match(landing, /drag\.landOn = null;/, "the commit consumes the pending landing");
+  assert.match(sourceFunctionText(src, "landNodeOnWall"), /splitWallAt\(host, pr\.s\)/);
+  const release = sourceFunctionText(src, "endAction");
+  assert.equal([...release.matchAll(/\bfinishCornerDrag\(\)/g)].length, 1, "release calls the landing helper once");
 });
 
 test("one drawn partition owns one undo snapshot", async () => {

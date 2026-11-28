@@ -3,6 +3,7 @@
    imports from ../cad_kernel.js. */
 import { compoundBrep, disposeBrep, joinedWarnings, validateBrepForExport } from "../cad_kernel/analysis.js";
 import { placeBrep, shellWithPlanarThicknesses, solidPieces } from "../cad_kernel/body_ops.js";
+import { captureKernelHistory, makerTrace } from "../cad_kernel/naming_history.js";
 import { booleanBrep, booleanVolumePlausible, buildBoolean, exceedsExportTolerance, makeBrepCone, makeBrepRevolve, selectedBrepSubshapes, shapeIsValid, shapeMaxTolerance, shapeSolidCount } from "../cad_kernel/solids.js";
 import { extractBrepTopology, makeBrepPrimitive, resolveBrepSubshape, solidContainsPoint } from "../cad_kernel/topology_primitives.js";
 import { shellFaceThicknesses } from "../core/planar_shell_overrides.js";
@@ -57,6 +58,9 @@ function indexFinishFaces(oc, faces, index, owned) {
 function finishEdgeSelection(brep, options, owned) {
   const edgeIds = options.edgePersistentIds || options.edges || [];
   const faceIds = options.facePersistentIds || options.faces || [];
+  if (options.explicitSelection && !edgeIds.length && !faceIds.length) {
+    throw new Error("The selected finish edges are no longer available");
+  }
   const restrict = options.propagation !== "feature" && !!(edgeIds.length || faceIds.length);
   const index = new Map();
   if (restrict) {
@@ -200,7 +204,8 @@ export async function chamferBrep(brep, distance, options = {}) {
       }
       throw new Error("OpenCascade chamfer failed");
     }
-    return { oc, shape: maker.Shape(), kind: "solid", operation: "chamfer" };
+    const shape = maker.Shape();
+    return { oc, shape, kind: "solid", operation: "chamfer", history: options.history ? captureKernelHistory(oc, makerTrace(maker), [brep], shape) : null };
   } finally {
     disposeAll(seenEdges); disposeAll(owned);
     explorer.delete(); progress.delete(); maker.delete();

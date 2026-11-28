@@ -30,12 +30,21 @@ test('themes inherit from the light block and follow var() references', () => {
 });
 
 test('a pair under its minimum is reported, translucent panels composited over the app', () => {
-  const rows = contrastIssues(css, [['--text-main', '--bg-panel', 4.5, 'text'], ['--accent', '--bg-app', 7, 'strict']]);
+  const rows = contrastIssues(css, [['--text-main', '--bg-panel', 4.5, 'text'], ['--accent', '--bg-app', 7, 'strict']], ['light', 'dark']);
   const row = (theme, fg) => rows.find(item => item.theme === theme && item.fg === fg);
   assert.equal(row('light', '--text-main').ok, true);
   assert.equal(row('dark', '--text-main').ok, true);
   assert.equal(row('light', '--accent').ok, false, '#8899ee on white is under 7:1');
   assert.ok(row('dark', '--accent').ratio > 1);
+});
+
+test('the contrast gate reports a missing Chrome theme even when the other themes can be measured', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const base = await readFile(new URL('../css/styles_01_base.css', import.meta.url), 'utf8');
+  const chrome = themeBlocks(base).find(block => block.names.includes('chrome'));
+  assert.ok(chrome);
+  const missingChrome = base.slice(0, chrome.start) + base.slice(chrome.end);
+  assert.throws(() => contrastIssues(missingChrome), /Missing theme blocks.*chrome/);
 });
 
 test('literal colours are counted outside theme blocks and comments only', () => {

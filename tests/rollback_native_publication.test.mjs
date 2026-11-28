@@ -41,7 +41,7 @@ test('actual disk rollback native mesh, bounds and cold proof describe only the 
   setHistoryRollback(cold,null);const full=compileKernelFeatureTree(cold);assert.ok(full.ok);assert.ok(full.features.some(f=>f.id===d.features[2].id));assert.equal(verifiedFinalTopology(cold,full.features).length,0,'disk proof cannot validate full pattern');
   const workerSource=fs.readFileSync(new URL('../js/core/cad_worker_runtime.js',import.meta.url),'utf8');
   const pack=new Function('metadata','shapeSolidCount','shapeToMeshData',sourceFunctionText(workerSource,'packBody')+';return packBody;')(()=>({}),shapeSolidCount,shapeToMeshData);
-  const payload=await pack(native.brep,true,false,true);assert.equal(payload.proof,'exact-native-mesh');assert.equal(payload.meshData.nativeSolidCount,1);
+  const payload=await pack(native.brep,true,true);assert.equal(payload.proof,'exact-native-mesh');assert.equal(payload.meshData.nativeSolidCount,1);
   native.brep.workerMeshData=payload.meshData;
   const queue=fn('queueExactMesh',{E,exactPreviewWasCancelled:()=>false,partSupportsExactMesh,exactBuildTimers:new Map(),syncStatus(){},isKernelBody:()=>false,clearTopologyCache(){},refreshChangedPart(){},
    exactDisplayBody:async()=>({brep:native.brep,release(){}}),cloneData:structuredClone,shapeToMeshData,meshDataBounds,refreshParts(){},renderPreview(){},root:null});

@@ -39,6 +39,18 @@ export function cadWorkerTransferList(result) {
   return [...buffers];
 }
 
+// Warm OCC calls can resolve through microtasks alone. Let the worker receive
+// cancel messages at native boundaries after a short slice of uninterrupted
+// work. Fast runs and nearby boundaries need no extra task or Promise.
+function createCancellationCheckpoint() {
+  const sliceMs=16;
+  let deadline=performance.now()+sliceMs;
+  return ()=>{
+    if(performance.now()<deadline)return;
+    return new Promise(resolve=>setTimeout(resolve,0)).then(()=>{deadline=performance.now()+sliceMs;});
+  };
+}
+
 export function installCadWorkerBootstrap(scope,loadRuntime=()=>import('./core/cad_worker_runtime.js'),loadTrace=()=>import('./core/trace_spans.js')) {
   let queue=Promise.resolve(),executorPromise=null,ready=false,compiledModule=null;
   const latestPreviews=new Map();
@@ -87,7 +99,10 @@ export function installCadWorkerBootstrap(scope,loadRuntime=()=>import('./core/c
         }
         if(previewKey)latestPreviews.delete(previewKey);
         running.set(id,controller);
-        const execute=await executor(progress,compiledModule),result=cadWorkerWireResult(await execute(request,progress,{signal:controller.signal}));
+        const execute=await executor(progress,compiledModule);
+        controller.signal.throwIfAborted();
+        const control={signal:controller.signal,cancellationCheckpoint:createCancellationCheckpoint()};
+        const result=cadWorkerWireResult(await execute(request,progress,control));
         scope.postMessage({id,result},cadWorkerTransferList(result));
       }catch(error){scope.postMessage({id,error:wireError(error)});}
       finally{running.delete(id);cancelledIds.delete(id);}

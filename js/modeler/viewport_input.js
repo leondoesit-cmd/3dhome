@@ -7,7 +7,8 @@ import { mateFrameSupports, mateFramesSupport, mateRequirementFor, topologyRefer
 import { getLang } from "../i18n.js";
 import { contextToolbarItems, cycleOverlappingHits, selectionFilterAllows, selectionMenuItems } from "../modeler_chrome.js";
 import { cadIcon } from "../modeler_icons.js";
-import { applyHandleDrag, distancePointToSegment2d, extrudeHandlePose, filletGrowDirection, filletHandlePose, instant3dDisplayValue, instant3dModelValue, instant3dValueLabel, patternHandlePose } from "../modeler_instant3d.js";
+import { applyHandleDrag, distancePointToSegment2d, dragStepFor, dragStepText, extrudeHandlePose, filletGrowDirection, filletHandlePose, instant3dDisplayValue, instant3dModelValue, instant3dValueLabel, moveBodyHandlePoses, patternHandlePose, sidewaysPixels, snapInstant3dParameter } from "../modeler_instant3d.js";
+import { hideInstant3dStepLabel, syncInstant3dStepLabel } from "../modeler/instant3d_step_label.js";
 import { NOTE_CATEGORIES, addMarkupToDef, addNoteToDef, applyBodyPaint, applyFacePaint, deleteNoteFromDef, sampleFaceAppearance, updateNoteInDef } from "../modeler_notes_paint.js";
 import { cloneData, normalizeTransform, partBounds } from "../modeler_part_geometry.js";
 import { dedupeFinishRefs, dedupeTopologyCandidates, pickPointer, pickScratch } from "../modeler_pick_geometry.js";
@@ -910,6 +911,20 @@ function screenDeltaAlongAxis(view, start, event, axisName) {
   return { x: axis.x * amount, y: axis.y * amount, z: axis.z * amount };
 }
 
+function projectInstant3dSegment(origin, tip, cam) {
+  // Clip in camera space before the perspective divide can flip a point behind the eye.
+  const a = origin.clone().applyMatrix4(cam.matrixWorldInverse);
+  const b = tip.clone().applyMatrix4(cam.matrixWorldInverse);
+  const nearZ = -cam.near, farZ = -cam.far;
+  if (Math.min(a.z, b.z) > nearZ || Math.max(a.z, b.z) < farZ) return null;
+  const clip = point => {
+    const z = Math.max(farZ, Math.min(nearZ, point.z));
+    return z === point.z ? point : a.clone().lerp(b, (z - a.z) / (b.z - a.z));
+  };
+  const start = clip(a), end = clip(b);
+  return [start.applyMatrix4(cam.projectionMatrix), end.applyMatrix4(cam.projectionMatrix)];
+}
+
 function hitInstant3d(event, view) {
   if(retainingExactPreview())return null;
   if (!view || !view.grp || !view.cam) return null;
@@ -941,8 +956,9 @@ function hitInstant3d(event, view) {
     if (!dir.length()) dir.set(0, 1, 0);
     dir.normalize();
     var tip = origin.clone().add(dir.multiplyScalar(pose.hitLength || (pose.length || 8) + 6));
-    var a = origin.clone().project(cam), b = tip.project(cam);
-    if (a.z < -1 || a.z > 1 || b.z < -1 || b.z > 1) return;
+    var segment = projectInstant3dSegment(origin, tip, cam);
+    if (!segment) return;
+    var [a, b] = segment;
     var ax = (a.x * 0.5 + 0.5) * rect.width, ay = (-a.y * 0.5 + 0.5) * rect.height;
     var bx = (b.x * 0.5 + 0.5) * rect.width, by = (-b.y * 0.5 + 0.5) * rect.height;
     var dist = distancePointToSegment2d(event.clientX - rect.left, event.clientY - rect.top, ax, ay, bx, by);
@@ -967,7 +983,11 @@ function instant3dValueChip(view) {
     chip.addEventListener("pointerdown",function(event){event.stopPropagation();});
     chip.addEventListener("input",function(){
       var pose=E._instant3dPose, value=chip.valueAsNumber;
-      if(pose && Number.isFinite(value) && chip.validity.valid)syncFeatureFormValue(pose.key,instant3dModelValue(value,pose.key,modelLengthUnit()));
+      if(!pose || !Number.isFinite(value) || !chip.validity.valid)return;
+      var modelValue=instant3dModelValue(value,pose.key,modelLengthUnit());
+      var drag=pose.type==="moveBody" && moveBodyHandleDrags.get(view);
+      if(drag)drag.setValue(modelValue);
+      else syncFeatureFormValue(pose.key,modelValue);
     });
     chip.addEventListener("keydown",function(event){
       event.stopPropagation();
@@ -1043,13 +1063,48 @@ function syncInstant3dValue(view) {
   chip.hidden = false;
 }
 
+const moveBodyHandleDrags = new WeakMap();
+
+function moveBodyPreviewPart() {
+  return E.authoring?.previewParts?.find(part=>part.id==="preview:moveBody");
+}
+
+function positionMoveBodyPreview(view,live,preview,params) {
+  const dx=Number(params.dx)||0,dy=Number(params.dy)||0,dz=Number(params.dz)||0;
+  for(const group of [live,view?.roomGrp]){
+    for(const child of group?.children || []){
+      const {cadPartRoot,instant3d,moveBodyCenter}=child.userData;
+      if(cadPartRoot===preview.id){
+        child.position.set(dx,dy,dz);
+        child.updateMatrix();
+        child.visible=!params.copy || !!(dx || dy || dz);
+      }else if(moveBodyCenter){
+        const origin=instant3d.origin;
+        origin.x=moveBodyCenter.x+dx;origin.y=moveBodyCenter.y+dy;origin.z=moveBodyCenter.z+dz;
+        child.position.set(origin.x,origin.y,origin.z);
+        instant3d.value=Number(params[instant3d.key])||0;
+      }
+    }
+  }
+}
+
 function addInstant3dHandles(grp) {
   var authoring = instant3dAuthoringState();
+  var previousPose = E._instant3dPose;
   E._instant3dPose = null;
   if (!authoring || !grp) return;
   var type = authoring.type, params = authoring.params || {};
   var pose = null;
-  if (type === "extrude" || type === "extrudeCut" || type === "hole") {
+  if(type==="moveBody" && authoring.preview){
+    const preview=moveBodyPreviewPart();
+    if(!preview)return;
+    const drag=E.pv && moveBodyHandleDrags.get(E.pv);
+    const poses=moveBodyHandlePoses(partBounds(preview),params);
+    for(const axisPose of poses)addInstant3dArrow(grp,axisPose);
+    E._instant3dPose=poses.find(pose=>pose.key===previousPose?.key) || poses[0];
+    positionMoveBodyPreview(E.pv,grp,preview,drag?.isCurrent()?drag.params:params);
+    return;
+  } else if (type === "extrude" || type === "extrudeCut" || type === "hole") {
     /* Only ever hang the arrow on something real: the live preview body, or —
        when an existing feature is being edited — the solid it built. Falling
        back to whatever solid happened to be selected put the handle on an
@@ -1081,21 +1136,26 @@ function addInstant3dHandles(grp) {
     if (rev) pose = { type: "revolve", key: "angle", origin: partBounds(rev) && { x: 0, y: partBounds(rev).y1, z: 0 } || { x: 0, y: 10, z: 0 }, direction: { x: 0, y: 1, z: 0 }, length: 12, value: params.angle };
   }
   if (!pose) return;
+  addInstant3dArrow(grp,pose);
+  E._instant3dPose = pose;
+}
+
+function addInstant3dArrow(grp,pose) {
   var dir = new THREE.Vector3(pose.direction.x, pose.direction.y, pose.direction.z);
   if (!dir.length()) dir.set(0, 1, 0);
   dir.normalize();
-  /* Sized in pixels, not in model units. The old arrow took its length from the
-     parameter and its thickness from the camera distance, so a deep extrude or
-     a small part turned it into a hairline nobody could hit — miss it and the
-     view orbited instead, which is what "the arrow does nothing" looked like. */
+  /* The shaft and head total 100 px at the viewport scale. Scale the whole
+     Move Body arrow down when its body-based length is smaller. */
   var perPixel = instant3dScale(E.pv);
+  if (pose.type === "moveBody") perPixel = Math.min(perPixel, pose.length / 100);
   var shaftRadius = 2.4 * perPixel;
   var headRadius = 7 * perPixel;
   var headLength = 18 * perPixel;
   var pickRadius = 15 * perPixel;
   pose.length = 82 * perPixel;
   pose.hitLength = pose.length + headLength;
-  var material = new THREE.MeshBasicMaterial({ color: 0x3d8bfd, depthTest: false, transparent: true, opacity: 0.94 });
+  var color = pose.type==="moveBody" ? {dx:0xf56565,dy:0x44c776,dz:0x3d8bfd}[pose.key] : 0x3d8bfd;
+  var material = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.94 });
   var shaft = new THREE.Mesh(new THREE.CylinderGeometry(shaftRadius, shaftRadius, pose.length, 12), material);
   var head = new THREE.Mesh(new THREE.ConeGeometry(headRadius, headLength, 16), material.clone());
   var pick = new THREE.Mesh(
@@ -1110,9 +1170,9 @@ function addInstant3dHandles(grp) {
   head.position.copy(dir.clone().multiplyScalar(pose.length + headLength / 2));
   pick.position.copy(dir.clone().multiplyScalar(pose.hitLength / 2));
   group.add(shaft); group.add(head); group.add(pick);
-  E._instant3dPose = pose;
   group.position.set(pose.origin.x, pose.origin.y, pose.origin.z);
   group.userData.instant3d = pose;
+  if(pose.type==="moveBody")group.userData.moveBodyCenter={...pose.origin};
   shaft.userData.instant3d = pose;
   head.userData.instant3d = pose;
   pick.userData.instant3d = pose;
@@ -1138,8 +1198,15 @@ function instant3dFormControl(key) {
   return root && root.querySelector('#mdQuickSettings input[data-parameter="' + key + '"],#mdQuickSettings select[data-parameter="' + key + '"]');
 }
 
-function syncFeatureFormValue(key, value) {
+function syncFeatureFormValue(key, value, direction) {
   var input = instant3dFormControl(key);
+  var authoring = instant3dAuthoringState();
+  if (!authoring) return;
+  if (direction != null) {
+    var directionInput = instant3dFormControl("direction");
+    if (directionInput) directionInput.value = direction;
+    else authoring.params.direction = direction;
+  }
   if (input) {
     var next = String(Number(instant3dDisplayValue(value,key,modelLengthUnit()).toPrecision(12)));
     if (input.type === "checkbox") input.checked = !!value;
@@ -1147,11 +1214,51 @@ function syncFeatureFormValue(key, value) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     return;
   }
-  var authoring = instant3dAuthoringState();
-  if (!authoring) return;
   authoring.params[key] = value;
   if (authoring.preview) queueNewFeaturePreview(E.authoring.featureType, E.authoring.featurePreviewState, E.authoring.featurePreviewBadge);
   else if (authoring.feature) { syncLiveFeatureEdit(authoring.feature); }
+}
+
+/* The arrow's direction on screen (y down): its base and tip projected, so
+   perspective is right even when the arrow points nearly at the camera. The
+   step ladder reads sideways pointer travel against it. */
+function arrowScreenDirection(view, pose) {
+  if (!view || !view.cam || !pose || !pose.origin || !pose.direction) return { x: 0, y: 0 };
+  view.cam.updateMatrixWorld();
+  var s = instantScratch();
+  var base = s.anchor.set(pose.origin.x, pose.origin.y, pose.origin.z).project(view.cam), bx = base.x, by = base.y;
+  var dir = s.dir.set(pose.direction.x, pose.direction.y, pose.direction.z);
+  if (!dir.length()) return { x: 0, y: 0 };
+  var tip = s.anchor.set(pose.origin.x, pose.origin.y, pose.origin.z).addScaledVector(dir.normalize(), pose.length || 8).project(view.cam);
+  var canvas = view.rr && view.rr.domElement, w = canvas ? canvas.clientWidth : 1, h = canvas ? canvas.clientHeight : 1;
+  return { x: (tip.x - bx) * w / 2, y: -(tip.y - by) * h / 2 };
+}
+
+function beginMoveBodyHandleDrag(view,pose) {
+  const form=E.authoring?.featurePreviewState,preview=moveBodyPreviewPart(),doc=E.def;
+  if(!form || !preview || !view.liveGrp?.children.some(child=>child.userData.cadPartRoot===preview.id))return null;
+  const original=form.params,params={...original},key=pose.key;
+  const initial=Number(original[key])||0;
+  params[key]=initial;
+  const isCurrent=()=>E.def===doc && E.authoring?.featurePreviewState===form && form.params===original && moveBodyPreviewPart()===preview;
+  const drag={params,isCurrent,setValue(value){
+    if(!isCurrent())return;
+    params[key]=value;
+    positionMoveBodyPreview(view,view.liveGrp,preview,params);
+    view.render();
+  },finish(commit){
+    moveBodyHandleDrags.delete(view);
+    if(!isCurrent() || params[key]===initial)return;
+    if(commit)syncFeatureFormValue(key,params[key]);
+    else {
+      positionMoveBodyPreview(view,view.liveGrp,preview,original);
+      view.render();
+    }
+  }};
+  moveBodyHandleDrags.set(view,drag);
+  E._instant3dPose=pose;
+  view.render();
+  return drag;
 }
 
 function beginInstant3dDrag(event, view) {
@@ -1170,9 +1277,12 @@ function beginInstant3dDrag(event, view) {
   var pose = hitInstant3d(event, view);
   var authoring = instant3dAuthoringState();
   if (!pose || !authoring) return false;
+  var moveBody = authoring.type==="moveBody" ? beginMoveBodyHandleDrag(view,pose) : null;
+  if(authoring.type==="moveBody" && !moveBody)return false;
   event.preventDefault();
   if (view && view.rr && view.rr.domElement) view.rr.domElement.style.cursor = "grabbing";
-  var start = { x: event.clientX, y: event.clientY, params: Object.assign({}, authoring.params), pose: pose };
+  var start = { x: event.clientX, y: event.clientY, params: Object.assign({}, authoring.params),
+    pose: moveBody ? {...pose,origin:{...pose.origin}} : pose };
   function typeValue(ev) {
     var chip=instant3dValueChip(view);
     if(!chip || document.activeElement===chip || ev.ctrlKey || ev.metaKey || ev.altKey || !/^[0-9.\-]$/.test(ev.key))return;
@@ -1182,16 +1292,23 @@ function beginInstant3dDrag(event, view) {
   }
   function move(ev) {
     if(document.activeElement===instant3dValueChip(view))return;
-    var world = screenDeltaToWorld(view, start, ev);
+    var key = start.pose.key, units = modelLengthUnit();
+    var world = moveBody ? screenDeltaAlongAxis(view,start,ev,key.slice(1)) : screenDeltaToWorld(view,start,ev);
     var next = applyHandleDrag(authoring.type, start.params, world, start.pose.direction);
-    syncFeatureFormValue(start.pose.key, next[start.pose.key]);
+    var step = dragStepFor(sidewaysPixels(arrowScreenDirection(view, start.pose), ev.clientX - start.x, ev.clientY - start.y), key, units);
+    next[key] = snapInstant3dParameter(authoring.type, key, next[key], step, units);
+    syncInstant3dStepLabel(view, ev, dragStepText(step, key, units));
+    if(moveBody){moveBody.setValue(next[key]);return;}
+    syncFeatureFormValue(key, next[key], key === "depth" ? next.direction : undefined);
   }
-  function up() {
+  function up(ev) {
+    hideInstant3dStepLabel(view);
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);
     window.removeEventListener("keydown", typeValue, true);
     if (view && view.rr && view.rr.domElement) view.rr.domElement.style.cursor = "";
+    if(moveBody)moveBody.finish(ev?.type!=="pointercancel");
   }
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);

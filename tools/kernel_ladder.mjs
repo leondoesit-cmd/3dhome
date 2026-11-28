@@ -34,14 +34,20 @@ async function ladderCases() {
   return [...oracle, ...models];
 }
 
-async function timeCase(item, runs) {
+export async function timeCase(item, runs) {
   let best = Infinity, ok = true, message = "";
   for (let i = 0; i < runs; i++) {
     const execute = createCadWorkerExecutor({ bodyStore: store() });
     const start = performance.now();
     try {
       const result = await execute(structuredClone(item.request));
-      if (!result.ok) { ok = false; message = (result.issues || []).map(issue => issue.message).join("; "); }
+      const payload = result.results?.find(([id]) => id === item.request.head)?.[1];
+      if (!result.ok || payload?.proof !== "exact-native-mesh" || !payload.meshData?.positions?.length) {
+        ok = false;
+        const issues = (result.issues || []).map(issue => issue.message);
+        if (result.ok) issues.unshift("Missing exact mesh for requested head " + item.request.head);
+        message = issues.join("; ") || "Rebuild failed";
+      }
     } catch (error) { ok = false; message = String(error.message || error); }
     best = Math.min(best, performance.now() - start);
   }

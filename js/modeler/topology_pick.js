@@ -418,6 +418,7 @@ function resolveTopologyPick(event, view, options) {
     if (prefer === "vertex") {
       topologyReferencePicked = nearestVertexReference(part, event, view, pickPixels) || null;
     }
+    if (part && !pickComponent && topologyReferencePicked) topologyReferencePicked.partId = part.id;
     /* Everything above was measured in the struck part's own space. A part
        inside a sub-assembly is restated on the sub-assembly here, once. */
     if (pickPath && pickPath.length) {

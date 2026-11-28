@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { stripComments } from "./source.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
+import { hideGripChipFor } from "./helpers/grip_chip.mjs";
 import { createContext, runInContext } from "node:vm";
 import { parse } from "../vendor/acorn/acorn.mjs";
 import { readFileSync } from "node:fs";
@@ -118,10 +119,11 @@ function plannerCancellation(context, document, noop) {
   document.getElementById = node;
   document.createElement = node;
   document.documentElement = { dataset: {} };
+  const plan = node();
   Object.assign(context, {
     cancelPlannerGesture, cancelDraftGestures, CustomEvent, createHistory,
     interactionLocals: { pointers: {}, cancelLongPress: noop, stopAutoPan: noop },
-    plan: node(), throttledPlanMove: { cancel: noop },
+    plan, hideGripChip: hideGripChipFor(plan), throttledPlanMove: { cancel: noop },
     dragId: null, dragGrab: null, activeTransaction: null,
     texUnpack: (key, value) => value, blueprintUnpack: noop, afterRestore: [], FURN: {},
     ensureMEP: () => ({}), withoutRoomPrompts: call => call(),

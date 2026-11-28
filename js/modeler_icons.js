@@ -94,6 +94,27 @@ export const CAD_ICONS = {
     );
   },
 
+  // Push/Pull: a slab whose picked top face moves, with a two-way arrow
+  pushpull: function () {
+    return (
+      p("M3 14 L10 17.5 L17 14 L17 11 L10 14.5 L3 11 Z", 0.18, 1.3) +
+      l("M10 14.5 L10 17.5", 1.2) +
+      p("M3 11 L10 7.5 L17 11 L10 14.5 Z", 0.45, 1.3) +
+      colorPath("M10 10.5 L10 1.5 M8 3.5 L10 1.5 L12 3.5 M8 8.5 L10 10.5 L12 8.5", "none", "#e89a24", 1.5)
+    );
+  },
+
+  // Push/Pull cut: the picked face sunk into the slab, pushed by a down arrow
+  pushpullcut: function () {
+    return (
+      p("M3 14 L10 17.5 L17 14 L17 9 L10 12.5 L3 9 Z", 0.18, 1.3) +
+      l("M10 12.5 L10 17.5", 1.2) +
+      p("M6 10 L10 8 L14 10 L10 12 Z", 0.45, 1.1) +
+      l("M3 9 L10 5.5 L17 9", 1.2) +
+      colorPath("M10 1 L10 8 M7.8 5.8 L10 8 L12.2 5.8", "none", "#d0342c", 1.5)
+    );
+  },
+
   // Revolved Boss/Base: revolved cylindrical solid with dashed centerline and circular revolve arrow
   revolvefeature: function () {
     return (

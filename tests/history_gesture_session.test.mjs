@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { moduleSource } from "./helpers/module_source.mjs";
+import { hideGripChipFor } from "./helpers/grip_chip.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -108,7 +109,8 @@ test('actual pointerDown arms without snapshots and pointercancel restores the f
   const down = sourceFunctionText(interaction, 'pointerDown');
   const end = sourceFunctionText(interaction, 'endAction');
   const interactionLocals = { gestureSession: null, spacePan: false, cancelLongPress: noop, stopAutoPan: noop };
-  Object.assign(r.context, { plan: { classList: { add: noop } }, interactionLocals, setPickSlop: noop,
+  const plan = { classList: { add: noop } };
+  Object.assign(r.context, { plan, hideGripChip: hideGripChipFor(plan), interactionLocals, setPickSlop: noop,
     beginSnapSession: noop, inputBounds: () => ({ left: 0, top: 0 }), isElevation: () => true,
     elevationHit: () => ({ kind: 'marker', ref: { id: 10 } }), select: value => { r.S.sel = value; },
     canDrag: () => true, dropDragProxy: noop, endSnapSession: noop });

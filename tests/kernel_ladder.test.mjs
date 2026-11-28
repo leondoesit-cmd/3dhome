@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { slowdown } from '../tools/kernel_ladder.mjs';
+import { slowdown, timeCase } from '../tools/kernel_ladder.mjs';
 import { benchModels } from '../tools/bench_edit.mjs';
 
 test('a ladder case is flagged only when over 2x AND over 0.25 s slower', () => {
@@ -17,6 +17,15 @@ test('every benchmark model gives a request the ladder can build', () => {
     assert.equal(model.request.kind, 'regenerate');
     assert.ok(model.request.document.features.length > 0 && model.request.head, model.name);
   }
+});
+
+test('the ladder requires the requested head to contain an exact mesh', async () => {
+  const document = { features: [{ id: 'body', type: 'box', params: { w: 2, h: 2, d: 2 }, inputs: [] }] };
+  const request = { kind: 'regenerate', document, meshOnly: true };
+  assert.equal((await timeCase({ request: { ...request, head: 'body' } }, 1)).ok, true);
+  const stale = await timeCase({ request: { ...request, head: 'deleted' } }, 1);
+  assert.equal(stale.ok, false);
+  assert.match(stale.message, /Missing exact mesh for requested head deleted/);
 });
 
 test('the golden file names every ladder case it was blessed with', async () => {

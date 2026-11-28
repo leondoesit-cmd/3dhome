@@ -23,25 +23,29 @@ test('explicit numeric target preserves off-canvas projection and ignores drag l
 
 test('native precision event carries numeric intent and ordinary touch remains snap eligible',()=>{
   const previous=globalThis.PointerEvent;
-  globalThis.PointerEvent=class {constructor(type,values){Object.assign(this,values);this.type=type;}};
+  globalThis.PointerEvent=class {constructor(type,values){this.shiftKey=false;Object.assign(this,values);this.type=type;}};
   try {
     const events=[];
     const canvas={getBoundingClientRect:()=>({left:10,top:20}),dispatchEvent:e=>events.push(e)};
     dispatchPrecisionCommit(canvas,{x:-30,y:150,exactModel:{x:0,y:3}});
     const expression=modeler.match(/var sp = exactPrecision \? uv : (snapPt\([^;]+?\)), su = sp\.u/)?.[1];
     assert.ok(expression,'native sketch down retains normal snap branch');
-    let snaps=0;
-    const choose=Function('exactPrecision','uv','snapPt','E','return exactPrecision ? uv : '+expression);
+    const shifts=[];
+    const snap=(_uv,_kind,_from,shift)=>{shifts.push(shift);return{u:.3,v:3};};
+    const choose=Function('exactPrecision','uv','snapPt','E','e','return exactPrecision ? uv : '+expression);
     for(const event of events){
       const exact=precisionModelPoint(event);
       assert.deepEqual(exact,{x:0,y:3});
-      assert.deepEqual(choose(exact,{u:exact.x,v:exact.y},()=>{snaps++;return{u:.3,v:3};},{tool:'select'}),{u:0,v:3});
+      assert.deepEqual(choose(exact,{u:exact.x,v:exact.y},snap,{tool:'select'},event),{u:0,v:3});
     }
-    assert.equal(snaps,0);
+    assert.deepEqual(shifts,[]);
     events.length=0;dispatchPrecisionCommit(canvas,{x:40,y:50});
     assert.equal(precisionModelPoint(events[0]),null);
-    assert.deepEqual(choose(null,{u:0,v:3},()=>{snaps++;return{u:.3,v:3};},{tool:'select'}),{u:.3,v:3});
-    assert.equal(snaps,1);
+    assert.deepEqual(choose(null,{u:0,v:3},snap,{tool:'select'},events[0]),{u:.3,v:3});
+    assert.deepEqual(shifts,[false]);
+    const shifted=new PointerEvent('pointerdown',{shiftKey:true});
+    assert.deepEqual(choose(null,{u:0,v:3},snap,{tool:'select'},shifted),{u:.3,v:3});
+    assert.deepEqual(shifts,[false,true]);
   } finally {globalThis.PointerEvent=previous;}
 });
 

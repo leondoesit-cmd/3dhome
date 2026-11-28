@@ -1,13 +1,14 @@
 /* The planner's walk-mode toggles and wall, item and room property inputs,
    lifted out of initUI, split out of js/ui/init_ui.js. It shares the editor's
    state through live imports from ../ui.js. */
+import { executeCommand, itemMoveCommand } from "../commands/index.js";
 import { hangStraightRunOnFace, setWallReference, setWallThicknessPreservingClear, snapshotNodes } from "../constraint_engine.js";
 import { applyItemDimension, requestItemDimension } from "../core/project.js";
 import { parseLen } from "../display_units.js";
 import { ceilingHeight } from "../elevation.js";
 import { FURN, clearVSpanCache } from "../furniture.js";
 import { roomByKey, setWallEnd, wallClearLength, wallDimSide, wallGeom } from "../geometry.js";
-import { beginHistory, cancelPending, commitPending, pushHistory } from "../history.js";
+import { beginHistory, cancelPending, captureHistorySession, commitPending, currentHistoryId, pushHistory, restoreHistorySession } from "../history.js";
 import { t } from "../i18n.js";
 import { applyCabinetDimension, requestCabinetDimension } from "../parametric_cabinet.js";
 import { setStrength } from "../physics_facade.js";
@@ -336,6 +337,47 @@ function wireWalkTogglesAndWallInputs() {
   }, null, "change");
 }
 
+function bindInspectorRotation(id, otherId) {
+  document.getElementById(id).addEventListener("input", function () {
+    const angle = parseFloat(this.value);
+    if (Number.isNaN(angle) || S.sel?.kind !== "item") return;
+    const item = S.sel.ref;
+    const oldRotation = item.rot;
+    const result = executeCommand(itemMoveCommand, { itemId: item.id, rot: ((angle % 360) + 360) % 360 }, {
+      domain: "planner",
+      state: S,
+      version: { current: currentHistoryId },
+      history: {
+        current: currentHistoryId,
+        // Focus opens the undo step. Each input gets a rollback checkpoint,
+        // while later slider ticks continue the same focused edit.
+        begin: () => captureHistorySession(),
+        commit: () => commitPending(),
+        abort(checkpoint) {
+          if (!restoreHistorySession(checkpoint)) throw new Error("Could not restore the inspector edit");
+        },
+      },
+      services: {
+        canPlaceItem: target => !refLocked(target),
+        commitItemPlacement(target, placement) {
+          // Inspector rotation preserves the existing support and marker links.
+          turnItem(target, placement.rotation);
+          settleKept(target);
+          return { ok: true };
+        },
+      },
+    });
+    if (!result.ok) {
+      flash(t("f_placeFail"), "error");
+      this.value = oldRotation;
+      return;
+    }
+    document.getElementById(otherId).value = item.rot;
+    touchItem3D(item, "move");
+    render2D();
+  });
+}
+
 // lifted out of initUI()
 function wireItemAndRoomInputs(runAction) {
   function showSmartProposal(it, dimension, result, input) {
@@ -408,19 +450,8 @@ function wireItemAndRoomInputs(runAction) {
   bindSmartDimension("i_w", "width");
   bindSmartDimension("i_d", "depth");
   bindSmartDimension("i_h", "height");
-  // rotation is pure transform -> nothing is regenerated at all
-  bindNum("i_rot", function (v) {
-    if (S.sel.kind === "item") {
-      turnItem(S.sel.ref, ((v % 360) + 360) % 360); settleKept(S.sel.ref);
-      document.getElementById("i_rot_range").value = S.sel.ref.rot;
-    }
-  }, "move");
-  bindNum("i_rot_range", function (v) {
-    if (S.sel.kind === "item") {
-      turnItem(S.sel.ref, ((v % 360) + 360) % 360); settleKept(S.sel.ref);
-      document.getElementById("i_rot").value = S.sel.ref.rot;
-    }
-  }, "move");
+  bindInspectorRotation("i_rot", "i_rot_range");
+  bindInspectorRotation("i_rot_range", "i_rot");
   // style/finish variant of the selected piece
   document.getElementById("i_variant").addEventListener("change", function () {
     if (!S.sel || S.sel.kind !== "item" || refLocked(S.sel.ref)) return;

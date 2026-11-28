@@ -3,7 +3,7 @@
    through live imports from ../modeler.js. */
 import { booleanBrep, boundsMayOverlap, brepConnectedGroups, chamferBrep, disposeBrep, domeBrep, draftBrep, filletBrep, placeBrep, shapeToMeshData, shellBrep, unifyBrepFaces } from "../cad_kernel.js";
 import { planarMateFaceChoices } from "../cad_mate_reference_choices.js";
-import { cadWorkerAvailable, cancelCadWorkerWork, finishInCadWorker, topologyInCadWorker } from "../core/cad_worker_client.js";
+import { cadWorkerAvailable, finishInCadWorker, topologyInCadWorker } from "../core/cad_worker_client.js";
 import { lengthFromDocument, lengthToDocument } from "../core/document_length_units.js";
 import { parallelStraightEdges } from "../core/edge_selection.js";
 import { verifiedExactTopology } from "../core/exact_topology_cache.js";
@@ -18,6 +18,7 @@ import { compileKernelFeatureTree } from "../core/kernel_feature_adapter.js";
 import { historyEntryRolled } from "../core/parametric_document.js";
 import { circularPatternStepDegrees, patternPlacementTransform } from "../core/pattern_geometry.js";
 import { growSelection, invertSelection, selectConnected, selectLoop, selectTangentChain, shrinkSelection } from "../core/topology_selection.js";
+import { getLang } from "../i18n.js";
 import { createTopologyRegistry, edgeLiesOnFace, edgesBoundingFace, resolveFinishTargetIds, resolveTopologyReference } from "../core/topology.js";
 import { selectionFilterAllows } from "../modeler_chrome.js";
 import { featureControlValue } from "../modeler_feature_form.js";
@@ -40,7 +41,7 @@ import { flash, showPickList } from "./drawing_sheet_touch.js";
 import { btn, el } from "../modeler/editor_dom.js";
 import { clearFeaturePreview, cutTargetFeatureId, extrudePreviewParts, featureField, selectedFeatureIds, selectedRevolve, selectedSketchIds, selectedThreadStart } from "../modeler/feature_create.js";
 import { cancelFeatureParameterEdit, dependencyReferenceId, syncLiveFeatureEdit } from "../modeler/feature_tree.js";
-import { refreshChangedPart, refreshLivePreview, renderPreview } from "../modeler/library_panel.js";
+import { refreshChangedPart, refreshLivePreview, renderPreview, updatePreview } from "../modeler/library_panel.js";
 import { activeParts, featureTypeLabel, savedExactTopologyForPart, topologyEntriesForPart } from "../modeler/library_store.js";
 import { selectedSolid } from "../modeler/part_commands.js";
 import { exactDisplayBody } from "../modeler/prefs_snap.js";
@@ -649,9 +650,10 @@ function approximateFinishPreviewParts(type,state,source) {
   });
 }
 
-/* Exact finish previews are debounced so dragging a radius scrubber does not
-   queue a kernel build for every pointer event.  The source body remains
-   untouched and the latest token alone is allowed to replace the preview. */
+function finishPreviewUsesWorker(type) {
+  return isCanonicalAuthoring() && ["fillet","chamfer","shell","dome","draft"].includes(type) && cadWorkerAvailable();
+}
+
 async function exactFinishPreviewBody(preview,type,onProgress) {
   /* Draft belongs here too: on a merged body its faces (HOUSING's Shell1 rim
      and wall) exist only on the rebuilt display body, never on the analytic
@@ -659,7 +661,7 @@ async function exactFinishPreviewBody(preview,type,onProgress) {
      and OK stayed disabled. */
   if(!isCanonicalAuthoring() || !["fillet","chamfer","shell","dome","draft"].includes(type))return exactBrepForPart(preview);
   var operation=preview.exactOperations[preview.exactOperations.length-1];
-  if(cadWorkerAvailable())return finishInCadWorker(E.def,cutTargetFeatureId(preview,E.def),type,operation,{onProgress,coalesceKey:'finish:'+preview.id});
+  if(finishPreviewUsesWorker(type))return finishInCadWorker(E.def,cutTargetFeatureId(preview,E.def),type,operation,{onProgress,coalesceKey:'finish:interactive-preview'});
   var display=await exactDisplayBody(preview);
   try{
     var registry=createTopologyRegistry(display.brep.topology || []);
@@ -680,51 +682,105 @@ async function exactFinishPreviewBody(preview,type,onProgress) {
   }finally{display.release();}
 }
 
-function queueExactFeaturePreview(preview,type,liveBadge) {
-  // Scoped: drops the superseded finish job and keeps the worker and its cache.
-  cancelCadWorkerWork('finish');
+const finishPreviewRequests = new WeakMap();
+const finishPreviewSessions = new WeakMap();
+const finishPreviewText = {
+  catchingUp: ["התצוגה מתעדכנת", "Catching up…"],
+  moveTranslation: ["תצוגת הזזה בתלת־ממד", "3D translation preview"],
+};
+
+function finishPreviewCaption(key) {
+  return finishPreviewText[key][getLang() === "he" ? 0 : 1];
+}
+
+function sameFinishPreviewTarget(a,b) {
+  return a && b && a.document===b.document && a.form===b.form && a.type===b.type
+    && a.head===b.head && a.sourceId===b.sourceId && a.targets===b.targets && a.historySignature===b.historySignature;
+}
+
+function showFinishCatchUp(liveBadge) {
+  if(!liveBadge)return;
+  liveBadge.title="";
+  liveBadge.style.display="flex";
+  liveBadge.classList.add("on");
+  liveBadge.classList.remove("approx","pulse");
+  liveBadge.setAttribute("data-preview-state","catching-up");
+  liveBadge.innerHTML='<i class="ph ph-spinner-gap"></i> '+finishPreviewCaption("catchingUp");
+}
+
+function queueExactFeaturePreview(preview,type,liveBadge,previous) {
   var token=(E._featurePreviewToken || 0)+1;E._featurePreviewToken=token;
-  var sourceDocument=E.def,sourceHistorySignature=finishPreviewHistorySignature();
-  if(E._featureExactPreviewTimer)clearTimeout(E._featureExactPreviewTimer);
+  var operation=preview.exactOperations.at(-1);
+  var request={token,document:E.def,form:E.authoring.featurePreviewState,type,sourceId:preview.id,
+    head:cutTargetFeatureId(preview,E.def),targets:JSON.stringify(operation.targets),historySignature:finishPreviewHistorySignature()};
+  var session=finishPreviewSessions.get(request.form);
+  if(!session){
+    session={publishedToken:0,active:null};
+    finishPreviewSessions.set(request.form,session);
+  }
+  finishPreviewRequests.set(preview,request);
+  if(E._featureExactPreviewTimer){clearTimeout(E._featureExactPreviewTimer);E._featureExactPreviewTimer=0;}
   /* Two different claims: with an approximation on screen the badge must not
      say the views are synced or exact — it says the picture is approximate. */
   E.authoring.finishPreviewStatus="pending";
   syncContextActions();
-  var approximate=!!(E.authoring && E.authoring.approxFinishPreview);
-  if(liveBadge){liveBadge.classList.add("on");liveBadge.classList.toggle("approx",approximate);liveBadge.setAttribute("data-preview-state",approximate?"approximate":"calculating");
+  var previousRequest=previous && finishPreviewRequests.get(previous);
+  if(previousRequest?.displayed && sameFinishPreviewTarget(previousRequest,request)){
+    delete previous.verifiedProof;
+    adoptExactFinishPreview(previous);
+    showFinishCatchUp(liveBadge);
+  }else if(liveBadge){
+    var approximate=!!E.authoring.approxFinishPreview;
+    liveBadge.style.removeProperty("display");
+    liveBadge.title="";liveBadge.classList.remove("pulse");liveBadge.classList.add("on");liveBadge.classList.toggle("approx",approximate);liveBadge.setAttribute("data-preview-state",approximate?"approximate":"calculating");
     liveBadge.innerHTML=approximate?'<i class="ph ph-scribble-loop"></i> '+t("liveApproxPreview"):'<i class="ph ph-spinner-gap"></i> '+t("liveExactCalc")+" "+type+"…";}
-  E._featureExactPreviewTimer=setTimeout(async function(){
+  function latestRequest(){
+    var latest=finishPreviewRequests.get(E.authoring?.pendingExactPreview);
+    return latest?.token===E._featurePreviewToken && request.document===E.def && request.form===E.authoring?.featurePreviewState
+      && sameFinishPreviewTarget(request,latest) ? latest : null;
+  }
+  async function run(buildBody=exactFinishPreviewBody){
     E._featureExactPreviewTimer=0;var brep=null;
     try{
-      brep=await exactFinishPreviewBody(preview,type,function(progress){
-        if(token!==E._featurePreviewToken || !liveBadge)return;
+      brep=await buildBody(preview,type,function(progress){
+        if(latestRequest()!==request || E._featurePreviewFrame || !liveBadge || liveBadge.getAttribute("data-preview-state")==="catching-up")return;
         liveBadge.textContent="Computing exact "+type+" · "+(progress.name || progress.stage);
       });
       if(brep.approximate || brep.invalid)throw new Error(brep.approximate || "The exact finish is invalid");
+      if(!latestRequest() || session.publishedToken>=token)return;
       var meshData=await shapeToMeshData(brep,{deflection:.24,angle:.16});
       meshData.topology=cloneData(brep.topology || []);
-      if(token!==E._featurePreviewToken || !E.authoring || !finishPreviewIsLive(preview))return;
+      var latest=latestRequest();
+      if(!latest || request.historySignature!==finishPreviewHistorySignature())return;
+      if(session.publishedToken>=token)return;
+      var isLatest=latest===request && !E._featurePreviewFrame;
+      if(!isLatest && E.authoring.finishPreviewStatus!=="pending")return;
       preview.meshData=meshData;preview.exactError=null;
-      preview.verifiedProof={document:sourceDocument,type,sourceId:preview.id,token,
-        historySignature:sourceHistorySignature,params:cloneData(preview.exactOperations.at(-1)?.params),
-        targets:cloneData(preview.exactOperations.at(-1)?.targets)};
-      E.authoring.finishPreviewStatus="ready";
-      syncContextActions();
+      if(isLatest){
+        preview.verifiedProof={document:request.document,type,sourceId:preview.id,token,
+          historySignature:request.historySignature,params:cloneData(operation.params),targets:cloneData(operation.targets)};
+        E.authoring.finishPreviewStatus="ready";
+        syncContextActions();
+      }
+      request.displayed=true;
+      session.publishedToken=token;
       adoptExactFinishPreview(preview);   // the approximation has served its purpose
+      if(!isLatest)showFinishCatchUp(liveBadge);
+      else if(liveBadge){liveBadge.title="";liveBadge.style.removeProperty("display");liveBadge.classList.remove("approx");liveBadge.setAttribute("data-preview-state","exact");liveBadge.innerHTML='<i class="ph ph-broadcast"></i> '+t("liveExactReady");liveBadge.classList.add("pulse");setTimeout(function(){liveBadge.classList.remove("pulse");},180);}
       refreshLivePreview();renderPreview();
-      if(liveBadge){liveBadge.title="";liveBadge.classList.remove("approx");liveBadge.setAttribute("data-preview-state","exact");liveBadge.innerHTML='<i class="ph ph-broadcast"></i> '+t("liveExactReady");liveBadge.classList.add("pulse");setTimeout(function(){liveBadge.classList.remove("pulse");},180);}
     }catch(error){
-      if(token!==E._featurePreviewToken)return;
+      if(latestRequest()!==request || E._featurePreviewFrame || request.historySignature!==finishPreviewHistorySignature())return;
       /* The kernel refused this radius/thickness. Keeping the approximation up
          would show a body that cannot be built, so it goes and the untouched
          source comes back — today's behaviour — with the reason in the badge. */
-      if(E.authoring && E.authoring.approxFinishPreview){adoptExactFinishPreview(preview);refreshLivePreview();renderPreview();}
+      session.publishedToken=token;
       E.authoring.finishPreviewStatus="error";
       syncContextActions();
       preview.exactError=String(error && error.message || error);
       console.warn("exact feature preview failed:",preview.exactError);
       if(liveBadge){
         var message=preview.exactError;
+        liveBadge.style.removeProperty("display");
         // A size the kernel refused names the size that fits (K1 TooLarge / NoRoom).
         var refusal=finishRefusal(error,type,modelLengthUnit());
         var caption=refusal?refusal.caption:/no resolved edges/i.test(message)?t("previewNoResolvedEdges"):/fillet failed/i.test(message)?t("previewFilletConflict"):/chamfer failed/i.test(message)?t("previewChamferConflict"):type==="shell"?"Shell could not be built · check thickness and opening faces":t("previewUnavailable");
@@ -733,8 +789,37 @@ function queueExactFeaturePreview(preview,type,liveBadge) {
         if(type==='shell' || (type==='fillet' && (activeFilletParams()?.fullRound || /valid closed solid/.test(message))))liveBadge.appendChild(document.createTextNode(' · '+message));
         liveBadge.title=message;   // the caption is a guess; keep the real reason reachable
       }
+      adoptExactFinishPreview(preview);refreshLivePreview();renderPreview();
     }finally{if(brep)disposeBrep(brep);}
-  },90);
+  }
+  function submitWorker(){
+    if(latestRequest()!==request || E._featurePreviewFrame)return;
+    var active={next:null,waiting:false};
+    session.active=active;
+    void run(async function(part,kind,onProgress){
+      try{
+        return await exactFinishPreviewBody(part,kind,function(progress){
+          active.waiting=progress.stage==="queued";
+          onProgress(progress);
+          if(active.waiting && session.active===active)active.next?.();
+        });
+      }
+      finally{
+        if(session.active===active){
+          session.active=null;
+          active.next?.();
+        }
+      }
+    });
+  }
+  // Let a confirmed queued job be coalesced by the worker. While a job is
+  // running (or waiting for acknowledgement), buffer just the latest input:
+  // a synchronous native call cannot hear superseding messages.
+  if(finishPreviewUsesWorker(type)){
+    var active=session.active;
+    if(active && !active.waiting)active.next=submitWorker;
+    else submitWorker();
+  }else E._featureExactPreviewTimer=setTimeout(run,90);
 }
 
 function syncMergedPatternPreview(seed,params,instances,liveBadge) {
@@ -883,10 +968,24 @@ function clonePartForLivePreview(seed) {
 }
 
 function syncNewFeaturePreview(type,state,liveBadge) {
-  var previews=[];
+  var previews=[],previous=E.authoring.previewParts?.[0];
+  var previousReplacement=E.authoring.previewReplacesPartId;
   E.authoring.previewReplacesPartId=null;
   E.authoring.patternOverlap=false;
-  if(type==="hole"){
+  if(type==="moveBody"){
+    var moveSource=selectedSolid();
+    state.moveBodySource=moveSource;
+    state.moveBodySourceMesh=moveSource?.meshData;
+    var movable=partSupportsExactMesh(moveSource);
+    if(movable){
+      previews.push({...moveSource,id:"preview:moveBody",featureId:"preview:moveBody",previewOnly:true});
+      if(!state.params.copy)E.authoring.previewReplacesPartId=moveSource.id;
+    }
+    if(liveBadge){
+      liveBadge.classList.toggle("on",movable);
+      liveBadge.textContent=movable?finishPreviewCaption("moveTranslation"):t(moveSource?"moveBodyFail":"quickNeedPart");
+    }
+  } else if(type==="hole"){
     var holeTarget=selectedSolid(),holeSketch=ensureSketch(E.def),holeProfile=closedSketchProfile(),holePreviewParams={...state.params};
     if(!holePreviewParams.layout || holePreviewParams.layout==="sketch"){
       var previewPositionIds=holePositionPointIds(holeSketch);
@@ -924,6 +1023,18 @@ function syncNewFeaturePreview(type,state,liveBadge) {
     var source=selectedSolid();if(source){var plane=state.references && state.references.plane || "plane:right",copy=mirrorProjectionPart(clonePartForLivePreview(source),plane);if(copy){copy.previewOnly=true;copy.id="preview:mirror";copy.featureId=copy.id;copy.opacity=.52;previews.push(copy);}}
   } else if(FINISH_FEATURES.includes(type)){
     var finish=exactFinishPreviewPart(type,state);
+    E.authoring.pendingExactPreview=finish;
+    E.authoring.approxFinishPreview=null;
+    if(!finish){
+      E.authoring.finishPreviewStatus=null;
+      if(liveBadge){
+        liveBadge.title="";
+        liveBadge.style.removeProperty("display");
+        liveBadge.classList.remove("on","approx","pulse");
+        liveBadge.removeAttribute("data-preview-state");
+        liveBadge.textContent=t("livePreviewReady");
+      }
+    }
     if(finish){
       E.authoring.previewReplacesPartId=finish.id;
       /* Approximate first, exact when it lands.  Only one of the two is ever in
@@ -931,7 +1042,6 @@ function syncNewFeaturePreview(type,state,liveBadge) {
          sharp body underneath, and an approximation is no different. */
       var approximate=approximateFinishPreviewParts(type,state,finish);
       E.authoring.approxFinishPreview=approximate.length?approximate:null;
-      E.authoring.pendingExactPreview=finish;
       if(approximate.length)previews.push.apply(previews,approximate);
       else previews.push(finish);
     }
@@ -939,7 +1049,10 @@ function syncNewFeaturePreview(type,state,liveBadge) {
   if(type==="thread" && liveBadge){liveBadge.classList.toggle("on",!!selectedThreadStart());liveBadge.textContent=selectedThreadStart()?"✓ "+t("selectedLabel")+" · "+t("opThread"):t("threadNeed");}
   if(!FINISH_FEATURES.includes(type)){E.authoring.approxFinishPreview=null;E.authoring.pendingExactPreview=null;}
   E.authoring.previewParts=previews;
-  if(finish)queueExactFeaturePreview(finish,type,liveBadge || E.authoring.featurePreviewBadge);
+  // A full view build can omit the replaced source. Bring it back for Copy or
+  // when the user selects another body while this form stays open.
+  if(type==="moveBody" && previousReplacement && previousReplacement!==E.authoring.previewReplacesPartId)updatePreview();
+  if(finish)queueExactFeaturePreview(finish,type,liveBadge || E.authoring.featurePreviewBadge,previous);
   if(type==="pattern") { syncMergedPatternPreview(seed,state.params,patternInstances,liveBadge || E.authoring.featurePreviewBadge); syncPatternOverlapBadge(liveBadge || E.authoring.featurePreviewBadge); }
 }
 
@@ -990,7 +1103,7 @@ function queueNewFeaturePreview(type,state,liveBadge) {
     // here would claim the views are synced while the copies are still unfused
     // A rejected revolve has no ghost and its badge explains the invalid axis.
     if((type==="revolve" || type==="revolveCut") && !E.authoring.previewParts.length)return;
-    if(liveBadge && type!=="thread" && !E.authoring.patternOverlap && !FINISH_FEATURES.includes(type) && !(E.authoring && E.authoring.mergedPatternPreview)){liveBadge.classList.add("on");liveBadge.innerHTML='<i class="ph ph-broadcast"></i> '+t("liveViewsSynced");}});
+    if(liveBadge && type!=="thread" && type!=="moveBody" && !E.authoring.patternOverlap && !FINISH_FEATURES.includes(type) && !(E.authoring && E.authoring.mergedPatternPreview)){liveBadge.classList.add("on");liveBadge.innerHTML='<i class="ph ph-broadcast"></i> '+t("liveViewsSynced");}});
 }
 
 function finishSelectionMessage(type) {
@@ -1023,7 +1136,14 @@ function syncActiveFeatureSelectionFeedback() {
   note.classList.toggle("is-collecting",FINISH_FEATURES.includes(type)||collectingEndFace());
   note.setAttribute("data-collector-kind",(FACE_DRIVEN_OPERATIONS.has(type)||collectingEndFace())?"face":"edge");
   renderFinishEdgeList();
-  if(type==="pattern"){
+  if(type==="moveBody"){
+    var moveState=E.authoring.featurePreviewState,moveSource=selectedSolid();
+    if(moveState && "moveBodySource" in moveState &&
+       (moveState.moveBodySource!==moveSource || moveState.moveBodySourceMesh!==moveSource?.meshData)){
+      syncNewFeaturePreview(type,moveState,E.authoring.featurePreviewBadge);
+      refreshLivePreview();
+    }
+  }else if(type==="pattern"){
     var selected=selectedSolid(),selectionId=selected && selected.id || null;
     if(E.authoring._patternPreviewSelectionId!==selectionId){E.authoring._patternPreviewSelectionId=selectionId;syncNewFeaturePreview(type,E.authoring.featurePreviewState || {params:featureDefaults("pattern"),references:{}},E.authoring.featurePreviewBadge);refreshLivePreview();drawSketch();}
   }

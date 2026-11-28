@@ -73,6 +73,7 @@ test("clicking and moving one generated unit leaves its set in place, explicit s
   env.resolveFloorItemDrag = use("resolveFloorItemDrag", drag, env);
   env.groupWallMove = use("groupWallMove", drag, env);
   const planMove = read("interaction/plan_move.js");
+  env.readPlanDragModifiers = use("readPlanDragModifiers", planMove, env);
   env.movePlanItemGroup = use("movePlanItemGroup", planMove, env);
   use("wirePlanMove", planMove, env)();
   const pick = use("runSelectPass", pointer, env);

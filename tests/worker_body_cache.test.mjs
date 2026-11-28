@@ -104,3 +104,51 @@ test('an extrusion is kept only with its resolved parameters and never when its 
  assert.deepEqual(workerCacheRecord({id:'r',type:'revolve',params:{}},run,document),{});
  assert.equal(workerCacheRecord({id:'p',type:'linearPattern'},run,document),null);
 });
+
+test('a rollback rebuild updates a warm extrusion when a later sketch dimension changes', async () => {
+  const circle = (id, constraint) => ({
+    id, plane:'top', points:[{id:id + '-centre', x:0, y:0}],
+    entities:[{id:id + '-circle', type:'circle', c:id + '-centre', r:2}],
+    constraints:[{id:id + '-fixed', type:'fixed', point:id + '-centre', x:0, y:0},
+      {id:id + '-radius', type:'radius', entity:id + '-circle', value:2, ...constraint}],
+  });
+  const profile = circle('profile', {expr:'DerivedRadius'});
+  const driver = circle('driver', {name:'DriverRadius'});
+  const document = {
+    sketches:[profile, driver],
+    variables:[{name:'DerivedRadius', expr:'DriverRadius * 1'}],
+    features:[
+      {id:'body', type:'extrude', inputs:['profile'], params:{sketchId:'profile', profileEntityIds:['profile-circle'], axis:'z', from:0, to:1}},
+      {id:'later', type:'sketch', inputs:['driver'], params:{sketchId:'driver'}},
+    ],
+  };
+  const execute = createCadWorkerExecutor();
+  const request = {kind:'regenerate', document, head:'body', meshOnly:true, massProperties:true};
+  const volume = async worker => {
+    const run = await worker(structuredClone(request));
+    assert.equal(run.ok, true, JSON.stringify(run.issues));
+    return run.results[0][1].massProperties.volume;
+  };
+  assert.ok(Math.abs(await volume(execute) - 4 * Math.PI) < 1e-5);
+  assert.equal(execute.cacheStats().liveBodies, 1);
+  driver.constraints[1].value = 3;
+  const cold = await volume(createCadWorkerExecutor());
+  assert.ok(Math.abs(cold - 9 * Math.PI) < 1e-5);
+  assert.ok(Math.abs(await volume(execute) - cold) < 1e-7);
+});
+
+test('the live cache is bounded immediately after one oversized rebuild', async () => {
+  const execute = createCadWorkerExecutor();
+  const features = Array.from({length:1025}, (_, index) => ({
+    id:'box-' + index, type:'box', params:{x:index * 2, w:1, h:1, d:1}, inputs:[],
+  }));
+  const head = features[0].id;
+  // Keep the first result available for packaging even when insertion evicts it.
+  const run = await execute({kind:'regenerate', document:{features}, meshOnly:true}, event => {
+    if (event.stage === 'transfer' && event.featureId === head) assert.equal(execute.cacheStats().liveBodies, 1024);
+  });
+  assert.equal(run.ok, true);
+  assert.equal(run.results.length, 1025);
+  assert.ok(run.results.every(([,payload]) => payload.proof === 'exact-native-mesh' && payload.meshData.positions.length));
+  assert.equal(execute.cacheStats().liveBodies, 1024);
+});

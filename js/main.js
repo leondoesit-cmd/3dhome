@@ -1,5 +1,6 @@
 import { initSurvey } from "./ui_survey.js";
 import { initPlanner3D, syncPlannerViewport } from "./planner_3d.js";
+import { registerPlannerActions } from "./ui/action_registry.js";
 // Entry point: wires the modules together and boots the app.
 import { S, throttle } from "./state.js";
 import { onBeforeSolve, onAfterSolve } from "./wall_constraints.js";
@@ -84,6 +85,7 @@ import { modelThumb, thumbAsync, hasThumb, clearThumbCache, loadThumbCache } fro
 import { escapeHTML } from "./safe.js";
 import { primeGpuTier } from "./material_tier.js";
 import { installTraceConsole } from "./core/trace_console.js";
+import { applyStoredStatusPalette } from "./color_vision.js";
 
 /* Wire the plan-level constraint layers into every solve, here rather than
    inside wall_constraints.js: both of those modules read wallCons(), so
@@ -356,6 +358,8 @@ rebuildProject(S, FURN);
    Friends/players already tolerate a scene that has not been created yet. */
 initInteraction();
 initUI();
+// every planner action, with its button label, in the capability registry (A2)
+try { registerPlannerActions(document); } catch (error) { console.warn("planner action registry", error); }
 initToolSearch();
 initProRibbon();
 initModeler();
@@ -783,6 +787,7 @@ function hideCtxMenu() {
 }
 window.__hideCtxMenu = hideCtxMenu;
 installTraceConsole(window);
+applyStoredStatusPalette();
 function ctxItems() {
   // Build the action list from what is currently selected.
   var sel = S.sel;

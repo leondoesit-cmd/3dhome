@@ -22,7 +22,8 @@ import { reseatKeptItems } from "../item_keep_edit.js";
 import { rotStep } from "../item_orient.js";
 import { markerItem, moveMarker, releaseIfMoved } from "../markers.js";
 import { cancelRoute, ensureMEP } from "../mep.js";
-import { broadcastPlanOp } from "../plan_sync.js";
+import { broadcastPlanOp, syncStructureIfChanged } from "../plan_sync.js";
+import { finishGripDrag, gripModeKey, hideGripChip, publishGripNodes } from "../interaction/grip_modes.js";
 import { plan, render2D } from "../plan2d.js";
 import { inputBounds, inputIs3D, inputScale, registerPlannerController, setPlannerInputView, toBasePx, wx, wz } from "../planner_input.js";
 import { carryChildren, inLockedStack, refreshSupport, releaseLockedRiders } from "../stack.js";
@@ -46,7 +47,7 @@ export function escapePlanDraft() {
   /* Esc in the middle of a drag that has already changed the plan puts it all
      back, the same rollback a cancelled pointer gets (endAction): the piece
      returns and anything it carried or left behind is re-linked as before. */
-  if (S.action && S.action !== "pan" && interactionLocals.gestureSession) {
+  if (S.action && S.action !== "pan" && (interactionLocals.gestureSession || (S.action === "node" && S.nodeDrag))) {
     window.dispatchEvent(new CustomEvent("planner-cancel-gesture"));
     return;
   }
@@ -93,6 +94,30 @@ function finishPlanItemDrag(sel, released) {
 }
 
 // lifted out of initInteraction()
+function finishCornerDrag() {
+  if (S.action !== "node" || !S.nodeDrag) return;
+  const drag = S.nodeDrag;
+  // The corner was left resting on a wall: make that a real joint, once.
+  if (drag.landOn != null) {
+    const host = wallById(drag.landOn), index = drag.node, count = S.nodes.length;
+    const active = S.walls.filter((w) => (w.a === index || w.b === index) && (!drag.wall || drag.wall === w.id));
+    drag.node = (0, interactionLocals.landNodeOnWall)(index, host, active.map((w) => w.id));
+    drag.topologyChanged ||= drag.node !== index || S.nodes.length !== count;
+    drag.landOn = null;
+    if (!drag.wall) select({ kind: "node", ref: drag.node });
+  }
+  // Hold the dimensions of the walls this gesture deliberately reshaped.
+  S.walls.forEach(function (w) {
+    if ((w.a === drag.node || w.b === drag.node) && (!drag.wall || drag.wall === w.id)) {
+      captureLock(w);
+      captureClear(w);
+    }
+  });
+  const far = finishGripDrag();
+  fillProps();
+  return far;
+}
+
 function wireLongPressAndPointerUp() {
   const throttledPlanMove=throttle(function (e) {
     const r=plan.getBoundingClientRect();
@@ -322,34 +347,7 @@ function wireLongPressAndPointerUp() {
       rehomeDraggedRoom(S.wallDrag, edgeKey);
       connectFusedWalls(edgeFused);
     }
-    /* A corner drag is a deliberate re-dimensioning of the walls it moved, so
-       those walls now HOLD what the user just drew — otherwise the very next
-       edit elsewhere would snap them back to their pre-drag size. */
-    if (S.action === "node" && S.nodeDrag) {
-      // the corner was left resting on a wall: make that a real joint, once
-      if (S.nodeDrag.landOn != null) {
-        var host = wallById(S.nodeDrag.landOn),
-          hn = S.nodeDrag.node,
-          hostActive = [];
-        S.walls.forEach(function (w) {
-          if (w.a !== hn && w.b !== hn) return;
-          if (!S.nodeDrag.wall || S.nodeDrag.wall === w.id) hostActive.push(w.id);
-        });
-        var landed = (0, interactionLocals.landNodeOnWall)(hn, host, hostActive);
-        S.nodeDrag.node = landed;
-        S.nodeDrag.landOn = null;
-        if (!S.nodeDrag.wall) select({ kind: "node", ref: landed });
-      }
-      var dn = S.nodeDrag.node;
-      S.walls.forEach(function (w) {
-        if (w.a !== dn && w.b !== dn) return;
-        if (!S.nodeDrag.wall || S.nodeDrag.wall === w.id) {
-          captureLock(w);
-          captureClear(w); // ...including the interior span it now reads
-        }
-      });
-      fillProps(); // the inspector's "held at" readout is one of these numbers
-    }
+    const farGripNode = finishCornerDrag();
     /* Same rule one step out for a wall that was dragged bodily: the walls it
        stretched on the way now hold what the user just drew, and so does the
        wall itself (its own numbers did not change, but re-reading them costs
@@ -375,17 +373,13 @@ function wireLongPressAndPointerUp() {
     } else if (S.action === "slabvoid" && S.sel && S.sel.kind === "slabvoid") {
       broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
       fillProps();
-    } else if (S.action === "node" && S.nodeDrag && S.nodes[S.nodeDrag.node]) {
-      var bn = S.nodes[S.nodeDrag.node];
-      // `n` guards the index: no op syncs wall creation, so a peer whose node
-      // array has grown must resync rather than move a different corner
-      broadcastPlanOp({ type: "nodeMove", index: S.nodeDrag.node, n: S.nodes.length, x: bn.x, z: bn.z });
     }
     /* The gesture is over, so the sub-graph shortcut and the Alt override both
        expire here and the WHOLE dimension set gets the last word. A drag that
        suppressed the solver therefore ends with the plan obeying its
        dimensions again — the override buys a gesture, never a drawing that
        silently disagrees with what it says. */
+    const nodeCountBeforeSettle = S.nodes.length;
     if (S.action === "node" || S.action === "wall" || S.action === "room") {
       S.conOverride = false;
       var settle = solveWallCons();
@@ -395,6 +389,9 @@ function wireLongPressAndPointerUp() {
       if (reseatHeldItems() + reseatKeptItems().length) S.dirty3D = true; // held, then kept (js/item_keep_edit.js)
       if (settle.unresolved) flash(t("wc_unresolved", { n: settle.unresolved }), "error");
     }
+    const nodeDrag = S.action === "node" ? S.nodeDrag : null;
+    const syncNodeStructure = nodeDrag && (S.jointsReleased > 0 || nodeDrag.topologyChanged || S.nodes.length !== nodeCountBeforeSettle);
+    if (nodeDrag && !syncNodeStructure) publishGripNodes(nodeDrag, farGripNode);
     S.conOverride = false;
     if (S.jointsReleased) {
       flash(t("f_jointReleased", { n: S.jointsReleased }));
@@ -416,6 +413,7 @@ function wireLongPressAndPointerUp() {
     var dragUsedSnap = S.action === "marker" || S.action === "node";
     cancelPending();
     S.action = null;
+    if (syncNodeStructure) syncStructureIfChanged();
     plan.classList.remove("is-panning");
     interactionLocals.eraseSeen = null;
     interactionLocals.erasePushed = false;
@@ -437,6 +435,7 @@ function wireLongPressAndPointerUp() {
       render2D();
     }
     } finally {
+      hideGripChip();
       disarmHistoryGesture();
       interactionLocals.gestureSession = null;
     }
@@ -593,6 +592,7 @@ function wirePlanListeners() {
       return;
     }
     if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if (gripModeKey(e)) return; // Tab cycles a wall-end drag's grip mode
     // Walk/drive modes own the keyboard (WASD, V, G, T…). Without this, keys
     // like Delete or 1-5 kept editing the plan behind the first-person view.
     if (isWalk() && inputIs3D() && /^(Key[WASD]|Arrow)/.test(e.code)) return;

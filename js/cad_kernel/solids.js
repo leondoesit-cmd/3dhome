@@ -5,6 +5,7 @@ import { compoundBrep, disposeBrep, unifyBrepFaces } from "../cad_kernel/analysi
 import { solidPieces } from "../cad_kernel/body_ops.js";
 import { edgeIsFinishTarget, edgeOnAnyFace, finishEdgeBucket, finishEdgeSelection, shapeHasSolid, shapeVolume } from "../cad_kernel/finish_shell.js";
 import { draftPrismWalls, enlargeFaceForSplit, makeBrepPrimitive, profileWire, resolveBrepSubshape, solidContainsPoint } from "../cad_kernel/topology_primitives.js";
+import { captureKernelHistory, composeTraces, makerTrace } from "../cad_kernel/naming_history.js";
 import { cylinderAxis } from "../core/cylinder_axis.js";
 import { UP_TO_FACE_MISSED, extrusionAxisVector } from "../core/extrude_extent.js";
 import { repairFilletCornerPatches } from "../core/fillet_corner_repair.js";
@@ -14,7 +15,7 @@ import { pathFrames, segmentProfilePoints, sweepFrameAt } from "../core/profile_
 import { assertRevolveProfileFrame, assertSketchAxisProfile, axisMeridian, revolveInterval, revolvePoint } from "../core/revolve_geometry.js";
 import { fitProfileCircle } from "../core/topology.js";
 import {
-  disposeAll, loadCadKernel, loopPoints, loopSegments, opaqueBreps,
+  disposeAll, loadCadKernel, loopPoints, loopSegments, opaqueBreps, pointOf,
   shapeBounds, world,
 } from "../cad_kernel.js";
 
@@ -510,6 +511,14 @@ export async function makeBrepHelicalPipe(spec) {
 }
 
 function buildBoolean(oc, operation, leftShape, rightShape) {
+  const built = booleanMaker(oc, operation, leftShape, rightShape);
+  built.release();
+  return built.shape;
+}
+
+/* The boolean with its algorithm still alive, for its history; the caller
+   calls release() (the shape stays the caller's). */
+function booleanMaker(oc, operation, leftShape, rightShape) {
   const progress = new oc.Message_ProgressRange_1();
   const argumentList = new oc.TopTools_ListOfShape_1(), toolList = new oc.TopTools_ListOfShape_1();
   let algorithm;
@@ -528,7 +537,9 @@ function buildBoolean(oc, operation, leftShape, rightShape) {
     algorithm.SetNonDestructive(true);
     algorithm.Build(progress);
     if (algorithm.HasErrors?.()) throw new Error("OpenCascade boolean failed");
-    return algorithm.Shape();
+    const kept = algorithm;
+    algorithm = null;
+    return { shape: kept.Shape(), maker: kept, release() { kept.delete?.(); } };
   } finally {
     algorithm?.delete?.(); progress.delete(); argumentList.delete(); toolList.delete();
   }
@@ -545,11 +556,15 @@ function exceedsExportTolerance(actual, limit) {
   return !Number.isFinite(actual) || actual - limit > roundingAllowance;
 }
 
-export async function booleanBrep(operation, left, right) {
+/* options.history: read OpenCascade's history for naming (feature rebuilds
+   only; cad_kernel/naming_history.js). */
+export async function booleanBrep(operation, left, right, options = {}) {
   if (!left?.shape || !right?.shape) throw new Error("Boolean operands must be BREP shapes");
   const oc = left.oc || right.oc || await loadCadKernel();
   opaqueBreps.get(right)?.materialize();
-  let shape = buildBoolean(oc, operation, left.shape, right.shape);
+  const first = booleanMaker(oc, operation, left.shape, right.shape);
+  let shape = first.shape, history;
+  try { if (options.history) history = captureKernelHistory(oc, makerTrace(first.maker), [left, right], shape); } finally { first.release(); }
   try {
     const vl = Math.abs(shapeVolume(oc, left.shape)), vr = Math.abs(shapeVolume(oc, right.shape)), vs = Math.abs(shapeVolume(oc, shape));
     if (vl > 1e-9 && vr > 1e-9 && !booleanVolumePlausible(operation, vl, vr, vs)) {
@@ -564,20 +579,23 @@ export async function booleanBrep(operation, left, right) {
       const looseness = shapeMaxTolerance(oc, shape), inputs = Math.max(shapeMaxTolerance(oc, left.shape), shapeMaxTolerance(oc, right.shape));
       if (looseness > 1e-3 && looseness > 10 * inputs) {
         try {
-          const outside = buildBoolean(oc, "subtract", right.shape, left.shape);
+          const outside = booleanMaker(oc, "subtract", right.shape, left.shape);
           try {
-            let joined = buildBoolean(oc, "union", left.shape, outside);
+            const fuse = booleanMaker(oc, "union", left.shape, outside.shape);
+            let joined = fuse.shape;
             try {
               const vj = Math.abs(shapeVolume(oc, joined));
               if (booleanVolumePlausible("union", vl, vr, vj) && shapeIsValid(oc, joined) && shapeMaxTolerance(oc, joined) < looseness) {
                 shape.delete(); shape = joined; joined = null;
+                // right's faces reach the result through the cut, then the fuse
+                if (options.history) history = captureKernelHistory(oc, [makerTrace(fuse.maker), composeTraces(makerTrace(outside.maker), makerTrace(fuse.maker))], [left, right], shape);
               }
-            } finally { joined?.delete(); }
-          } finally { outside.delete?.(); }
+            } finally { joined?.delete(); fuse.release(); }
+          } finally { outside.shape.delete?.(); outside.release(); }
         } catch (_) { /* keep the first result */ }
       }
     }
-    return { oc, shape, kind: "solid", operation };
+    return { oc, shape, kind: "solid", operation, history };
   } catch (error) { shape.delete(); throw error; }
 }
 
@@ -633,6 +651,80 @@ function filletEdgeRadius(edge, overrides, base, options = {}) {
   if (!options.variableRadius) return { start, end: start };
   const declared = (match && match.endRadius) || (Number(options.endRadius) > 0 ? Number(options.endRadius) : null);
   return { start, end: Math.max(1e-6, declared || start) };
+}
+
+function filletContourStart(brep, edge, radius) {
+  const oc = brep.oc, owned = [];
+  try {
+    const maker = new oc.BRepFilletAPI_MakeFillet(brep.shape, oc.ChFi3d_FilletShape.ChFi3d_Rational);
+    owned.push(maker);
+    maker.Add_2(radius, edge);
+    const vertex = maker.FirstVertex(maker.Contour(edge)); owned.push(vertex);
+    const point = oc.BRep_Tool.Pnt(vertex); owned.push(point);
+    return pointOf(point);
+  } finally { disposeAll(owned); }
+}
+
+function matchingCurveParameters(oc, curve, point) {
+  const first = curve.FirstParameter(), last = curve.LastParameter();
+  const owned = [];
+  try {
+    const ends = [first, last].filter((parameter) => {
+      const endpoint = curve.Value(parameter); owned.push(endpoint);
+      return endpoint.Distance(point) < 1e-5;
+    });
+    if (ends.length) return ends;
+    const extrema = new oc.Extrema_ExtPC_2(point, curve, first, last, 1e-8); owned.push(extrema);
+    const parameters = [];
+    for (let i = 1; extrema.IsDone() && i <= extrema.NbExt(); i++) {
+      if (extrema.SquareDistance(i) >= 1e-10) continue;
+      const match = extrema.Point(i); owned.push(match);
+      parameters.push(match.Parameter());
+    }
+    return parameters;
+  } finally { disposeAll(owned); }
+}
+
+export function splitFilletRadius(parent, id, source, children, params, override) {
+  const start = Math.max(1e-6, Number(override?.radius) > 0 ? Number(override.radius) : Number(params.radius) || 0);
+  const end = Number(override?.endRadius) > 0 ? Number(override.endRadius) : Number(params.endRadius) > 0 ? Number(params.endRadius) : start;
+  if (!params.variableRadius || Math.abs(start - end) < 1e-9) {
+    return children.map((id) => ({ id, radius: start, endRadius: start }));
+  }
+  const edge = resolveBrepSubshape(parent, id, "edge");
+  if (!edge) throw new Error("The parent edge for the fillet radius law is unavailable");
+  const oc = source.oc, owned = [];
+  const unavailable = () => new Error("The fillet radius law could not be mapped to a surviving edge span");
+  try {
+    const curve = new oc.BRepAdaptor_Curve_2(edge); owned.push(curve);
+    const first = curve.FirstParameter(), last = curve.LastParameter();
+    const a = curve.Value(first), b = curve.Value(last); owned.push(a, b);
+    const anchor = override?.startPoint || filletContourStart(parent, edge, start);
+    if (![anchor.x, anchor.y, anchor.z].every(Number.isFinite)) throw unavailable();
+    const from = new oc.gp_Pnt_3(anchor.x, anchor.y, anchor.z); owned.push(from);
+    const da = from.Distance(a), db = from.Distance(b);
+    if (Math.min(da, db) > 1e-4 || (override?.startPoint && Math.abs(da - db) < 1e-7)) throw unavailable();
+    const length = (adaptor, u, v) => oc.GCPnts_AbscissaPoint.Length_5(adaptor, Math.min(u, v), Math.max(u, v));
+    const total = length(curve, first, last), origin = da <= db ? first : last;
+    if (!(total > 0)) throw unavailable();
+    const radiusAt = (parameter) => parameter === origin ? start : start + (end - start) * length(curve, origin, parameter) / total;
+    return children.map((id) => {
+      const piece = new oc.BRepAdaptor_Curve_2(resolveBrepSubshape(source, id, "edge")); owned.push(piece);
+      const u = piece.FirstParameter(), v = piece.LastParameter();
+      const p = piece.Value(u), q = piece.Value(v), mid = piece.Value((u + v) / 2); owned.push(p, q, mid);
+      const middle = matchingCurveParameters(oc, curve, mid);
+      const span = length(piece, u, v);
+      for (const x of matchingCurveParameters(oc, curve, p)) {
+        for (const y of matchingCurveParameters(oc, curve, q)) {
+          if (!middle.some((m) => m > Math.min(x, y) && m < Math.max(x, y))) continue;
+          if (Math.abs(length(curve, x, y) - span) > Math.max(1e-5, span * 1e-6)) continue;
+          const forward = origin === first ? x < y : x > y;
+          return { id, radius: radiusAt(forward ? x : y), endRadius: radiusAt(forward ? y : x), startPoint: pointOf(forward ? p : q) };
+        }
+      }
+      throw unavailable();
+    });
+  } finally { disposeAll(owned); }
 }
 
 // Apply a real 3D fillet to a BREP result.  The lightweight editor used to
@@ -811,8 +903,10 @@ export async function filletBrep(brep, radius, options = {}) {
       }
     } finally {props.delete();}
     const repaired = repairFilletCornerPatches(oc, shape);
+    // a repaired shape has new faces and edges the maker never saw
     if (repaired) { shape.delete(); shape = repaired; }
-    return { oc, shape, kind: "solid", operation: "fillet" };
+    const history = repaired || !options.history ? null : captureKernelHistory(oc, makerTrace(maker), [brep], shape);
+    return { oc, shape, kind: "solid", operation: "fillet", history };
   } finally {
     disposeAll(seenEdges); disposeAll(owned);
     explorer.delete(); progress.delete(); maker.delete();

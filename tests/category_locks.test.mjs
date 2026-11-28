@@ -84,7 +84,7 @@ test("arrow nudges and keyboard rotation refuse group-locked items before taking
     plan: { addEventListener: noop },
     window: { addEventListener: (_, handler) => { keydown = handler; } },
     document: { activeElement: { tagName: "BODY" } },
-    isWalk: () => false, isElevation: () => false, hudKeydown: () => false,
+    isWalk: () => false, isElevation: () => false, hudKeydown: () => false, gripModeKey: () => false,
     pushHistory: () => snapshots++, rotStep: () => 15,
     releaseIfMoved: noop, fillProps: noop, render2D: noop,
   })();

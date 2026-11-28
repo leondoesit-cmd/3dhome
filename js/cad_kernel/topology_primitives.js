@@ -3,6 +3,7 @@
    through live imports from ../cad_kernel.js. */
 import { restoreProfileCurve } from "../cad_profile_serialization.js";
 import { cylinderAxis } from "../core/cylinder_axis.js";
+import { applyHistoryNames, legacyIdMap } from "../core/history_names.js";
 import { createTopologyRegistry, planarFaceNameAgrees, resolveTopologyReference, topologyDescriptorSignature } from "../core/topology.js";
 import {
   clearBrepTopology, disposeAll, edgeCurveClassAgrees, edgeDescriptor,
@@ -39,13 +40,50 @@ export function extractBrepTopology(brep, options = {}) {
   collect("face", oc.TopAbs_ShapeEnum.TopAbs_FACE, (shape) => oc.TopoDS.Face_1(shape), faceDescriptor);
   collect("edge", oc.TopAbs_ShapeEnum.TopAbs_EDGE, (shape) => oc.TopoDS.Edge_1(shape), edgeDescriptor);
 
-  const unmatched = new Set(raw);
   const expected = Array.isArray(options.expectedTopology) ? options.expectedTopology : [];
+  const gone = new Set(Object.values(options.history?.deleted || {}).flat());
+  const splits = (options.history?.edge || []).filter(({ pieces }) => pieces.length > 1);
+  const splitParents = new Set(splits.map(({ parent }) => parent));
+  const splitOrdinals = new Set(splits.flatMap(({ pieces }) => pieces));
+  const reserved = new Map();
+  if (gone.size || splits.length) {
+    // Replay the pre-history match before excluding deleted names and split
+    // pieces. Its generated IDs still refer to these exact native subshapes.
+    const legacy = raw.map((item) => ({ ...item }));
+    const unmatched = bindExpectedTopology(legacy, expected, featureId, options.threshold);
+    assignGeneratedTopology(legacy, unmatched, featureId, new Map());
+    legacy.forEach((item, index) => {
+      if (item.persistentId.startsWith(featureId + ":" + item.kind + ":generated:") && /:\d+$/.test(item.persistentId)) {
+        reserved.set(item.persistentId, raw[index]);
+      }
+    });
+  }
+  const splitItems = raw.filter((item) => item.kind === "edge" && splitOrdinals.has(item.transportOrdinal));
+  const unmatched = bindExpectedTopology(raw, expected, featureId, options.threshold, {
+    gone, splitParents, splitItems, reserved,
+  });
+  const used = assignGeneratedTopology(raw, unmatched, featureId, reserved);
+  applyHistoryNames(raw, unmatched, options.history, used);
+  reserved.forEach((item, id) => {
+    if (item.persistentId !== id) item.legacyPersistentId = id;
+  });
+  brep.topology = raw.map(({ shape, ...item }) => item);
+  brep.subshapes = new Map(raw.map((item) => [item.persistentId, { kind: item.kind, shape: item.shape, descriptor: item.descriptor }]));
+  brep.legacyIds = legacyIdMap(brep.topology);
+  return { topology: brep.topology, subshapes: brep.subshapes };
+}
+
+function bindExpectedTopology(raw, expected, featureId, threshold, history = {}) {
+  const unmatched = new Set(raw);
+  history.splitItems?.forEach((item) => unmatched.delete(item));
   const boundNames = new Set();
   expected.forEach((reference) => {
     // Exact history hints precede analytic names. A repeated name must not
     // consume another subshape and overwrite the first binding in the map.
-    if (boundNames.has(reference.persistentId)) return;
+    // Nor may a name whose subshape this operation deleted (a chamfered edge)
+    // land on some other subshape by geometry.
+    const id = reference.persistentId;
+    if (boundNames.has(id) || history.gone?.has(id) || history.splitParents?.has(id)) return;
     // a plane name binds only to a face in the same plane facing the same way
     const candidates = Array.from(unmatched).filter((item) => item.kind === reference.kind
       && (item.kind !== "face" || planarFaceNameAgrees(reference, item))
@@ -54,30 +92,49 @@ export function extractBrepTopology(brep, options = {}) {
       // earlier saved profile-line name from consuming the offset edge that a
       // later historical circle reference needs.
       && edgeCurveClassAgrees(reference,item));
-    const resolved = resolveTopologyReference(reference, createTopologyRegistry(candidates), { threshold: options.threshold || 0.8, ambiguityTolerance: 0.01 });
+    const resolved = resolveTopologyReference(reference, createTopologyRegistry(candidates), { threshold: threshold || 0.8, ambiguityTolerance: 0.01 });
     const item = resolved.status === "missing" || resolved.status === "ambiguous" || !resolved.topology
       ? resolveHistoricalKernelReference(reference,expected,raw,unmatched)
       : resolved.topology;
-    if(!item)return;
+    if (!item || (history.reserved?.has(id) && history.reserved.get(id) !== item)) return;
     boundNames.add(reference.persistentId);
     item.persistentId = reference.persistentId;
     item.semantic = reference.semantic;
     item.ownerFeatureId = reference.ownerFeatureId || featureId;
     item.signature = topologyDescriptorSignature({ ...item.descriptor, semantic: item.semantic });
+    // a cached history name keeps its parent link and its old ordinal
+    if (reference.aliasOf) item.aliasOf = reference.aliasOf;
+    if (reference.aliasAncestors) item.aliasAncestors = reference.aliasAncestors;
+    if (reference.legacyPersistentId) item.legacyPersistentId = reference.legacyPersistentId;
     unmatched.delete(item);
   });
-  const groups = new Map(),usedIds=new Set(raw.filter(item=>!unmatched.has(item)).map(item=>item.persistentId));
+  history.splitItems?.forEach((item) => unmatched.add(item));
+  return unmatched;
+}
+
+function assignGeneratedTopology(raw, unmatched, featureId, reserved) {
+  const groups = new Map();
+  const usedIds = new Set(raw.filter((item) => !unmatched.has(item)).map((item) => item.persistentId));
+  const legacyByItem = new Map([...reserved].map(([id, item]) => [item, id]));
   Array.from(unmatched).sort((a, b) => a.kind.localeCompare(b.kind) || a.signature.localeCompare(b.signature)).forEach((item) => {
     const key = item.kind + ":" + (item.descriptor.surface || item.descriptor.curve || "other");
-    let ordinal = (groups.get(key) || 0) + 1,persistentId=stableKernelId(featureId,item.kind,item.descriptor,ordinal);
-    while(usedIds.has(persistentId)){ordinal++;persistentId=stableKernelId(featureId,item.kind,item.descriptor,ordinal);}
-    groups.set(key, ordinal);
-    item.persistentId = persistentId;usedIds.add(persistentId);
+    let ordinal = (groups.get(key) || 0) + 1;
+    let persistentId = legacyByItem.get(item);
+    if (persistentId) {
+      ordinal = Number(persistentId.split(":").at(-1));
+    } else {
+      persistentId = stableKernelId(featureId, item.kind, item.descriptor, ordinal);
+      while (usedIds.has(persistentId) || reserved.has(persistentId)) {
+        persistentId = stableKernelId(featureId, item.kind, item.descriptor, ++ordinal);
+      }
+      groups.set(key, ordinal);
+    }
+    item.persistentId = persistentId;
+    usedIds.add(persistentId);
     item.semantic = "generated-" + ordinal;
   });
-  brep.topology = raw.map(({ shape, ...item }) => item);
-  brep.subshapes = new Map(raw.map((item) => [item.persistentId, { kind: item.kind, shape: item.shape, descriptor: item.descriptor }]));
-  return { topology: brep.topology, subshapes: brep.subshapes };
+  reserved.forEach((_, id) => usedIds.add(id));
+  return usedIds;
 }
 
 // This path is only for the topology shipped with these exact serialized BREP
@@ -126,12 +183,14 @@ export function hydrateSerializedBrepTopology(brep,expected,options={}){
     clearBrepTopology(brep);
     brep.topology=topology;
     brep.subshapes=subshapes;
+    brep.legacyIds=legacyIdMap(topology);
     return {topology:brep.topology,subshapes:brep.subshapes,upgraded};
   }catch(error){collected.forEach(shape=>shape.delete());throw error;}
 }
 
 export function resolveBrepSubshape(brep, persistentId, kind) {
-  const entry = brep?.subshapes?.get(persistentId);
+  // a name an earlier build gave by ordinal finds the subshape history renamed
+  const entry = brep?.subshapes?.get(persistentId) || brep?.subshapes?.get(brep.legacyIds?.get(persistentId));
   return entry && (!kind || entry.kind === kind) ? entry.shape : null;
 }
 

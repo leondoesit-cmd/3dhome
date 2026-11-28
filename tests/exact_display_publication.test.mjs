@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import {createExactPublicationDraft} from '../js/core/exact_publication_draft.js';
 import {applyCurrentExactDiagnostics,captureExactDiagnostics} from '../js/core/exact_diagnostics.js';
 import {captureExactTopology} from '../js/core/exact_topology_cache.js';
-import {publishRebuildStatus,withKernelFailures} from '../js/core/parametric_rebuild.js';
+import {publishFeatureRebuildStatus,publishRebuildStatus,withKernelFailures} from '../js/core/parametric_rebuild.js';
+import {buildTreeModel,findTreeNode} from '../js/core/tree_model.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
 import {modelerSource} from './helpers/modeler_source.mjs';
 import {sourceFunctionText} from './helpers/source_function.mjs';
@@ -31,7 +32,7 @@ function rig() {
   const jobs=[],released=[],disposed=[],counts={status:0,refresh:0,warnings:0,transfers:0};
   const noop=()=>{};
   const context={E,createExactPublicationDraft,captureExactDiagnostics,captureExactTopology,withKernelFailures,
-    publishRebuildStatus,meshDataBounds,cloneData:structuredClone,
+    publishFeatureRebuildStatus,publishRebuildStatus,meshDataBounds,cloneData:structuredClone,
     currentHistoryNode:()=>node,cutTargetFeatureId:p=>p.featureId,
     compileKernelFeatureTree:d=>({ok:true,document:{...d},features:d.features}),
     regenerateFeatures(document,options){const job=Promise.withResolvers();jobs.push({...job,document,options});return job.promise;},
@@ -42,7 +43,7 @@ function rig() {
     syncStatus:()=>counts.status++,refreshChangedPart:()=>counts.refresh++,
     shapeToMeshData:async()=>{counts.transfers++;return {positions:[0,0,0,1,0,0,0,1,1]};},
     clearTopologyCache:noop,syncCommandManager:noop,flash:noop,t:key=>key,root:null,
-    refreshParts:noop,renderPreview:noop,modelParameterOverrides:()=>({}),
+    refreshParts:noop,refreshModelHistoryPane:noop,renderPreview:noop,modelParameterOverrides:()=>({}),
     rebuildParametricDocument(draft){
       // Exercise the real cabinet status publication that replaces body objects.
       const generated=structuredClone(draft);
@@ -144,12 +145,15 @@ for(const change of ['document','history','revision','caller'])for(const failed 
     const diagnostics=f.E.exactDiagnosticRun=captureExactDiagnostics(f.doc,f.context.currentHistoryNode(),1,
       exactRun('retained failure',{failed:true,body:false}));
     const topology=f.doc.exactTopologyCache=captureExactTopology(f.doc,f.doc.features,exactRun('retained topology'));
+    const core=f.E.coreRun=healthy();
     const pending=f.context.exactDisplayBody(f.part,f.doc,null,{isCurrent:()=>current});
     if(change==='document')f.E.def={};
     if(change==='history')f.setNode({});
     if(change==='revision')f.E.massEditRevision++;
     if(change==='caller')current=false;
     const run=exactRun('late result',{failed,body:!failed,native:true});
+    run.buildMs={base:42};
+    if(!failed)run.issues=[{feature:'base',severity:'warning',code:'loose-shell-tolerance',message:'stale warning'}];
     f.jobs[0].resolve(run);
     if(failed)await assert.rejects(pending,/late result/);
     else{
@@ -160,9 +164,58 @@ for(const change of ['document','history','revision','caller'])for(const failed 
     }
     assert.equal(f.E.exactDiagnosticRun,diagnostics);
     assert.equal(f.doc.exactTopologyCache,topology);
+    assert.equal(f.E.coreRun,core);
+    assert.equal(f.doc.lastRebuild,undefined);
     assert.deepEqual(f.released,[run]);
   });
 }
+
+const looseShell={feature:'base',severity:'warning',code:'loose-shell-tolerance',message:'Edges are loose'};
+function featureRow(document){
+  return findTreeNode(buildTreeModel(document).nodes,'feature:base');
+}
+
+test('a current viewport mesh publishes timings and warnings immediately, and a clean retry clears the warning',async()=>{
+  const f=rig();
+  f.E.coreRun=healthy();
+  let treeRefreshes=0,historyRefreshes=0;
+  Object.assign(f.context,{root:{},refreshParts:()=>treeRefreshes++,refreshModelHistoryPane:()=>historyRefreshes++});
+  f.context.queueExactMesh(f.part);
+  const viewport=exactRun('loose shell');
+  viewport.buildMs={base:42};viewport.issues=[looseShell];
+  f.jobs[0].resolve(viewport);
+  await flush();
+  assert.equal(f.doc.lastRebuild.ok,true);
+  assert.deepEqual(f.doc.lastRebuild.buildMs,{base:42});
+  assert.equal(f.doc.history[0].status,'warning');
+  assert.equal(featureRow(f.doc).severity,'warning');
+  assert.equal(featureRow(f.doc).buildMs,42);
+  assert.equal(treeRefreshes,1);
+  assert.equal(historyRefreshes,1);
+  assert.deepEqual(f.released,[viewport]);
+  const refreshed=applyCurrentExactDiagnostics(healthy(),f.E.exactDiagnosticRun,f.doc,f.context.currentHistoryNode(),1);
+  assert.deepEqual(refreshed.buildMs,{base:42});
+  assert.equal(refreshed.issues[0].code,'loose-shell-tolerance');
+
+  f.context.queueExactMesh(f.part);
+  const retry=exactRun('clean shell');retry.buildMs={base:17};
+  f.jobs[1].resolve(retry);
+  await flush();
+  assert.equal(featureRow(f.doc).severity,null);
+  assert.equal(featureRow(f.doc).buildMs,17);
+  assert.equal(f.doc.history[0].status,'rebuilt');
+  assert.deepEqual(f.doc.lastRebuild.issues,[]);
+});
+
+test('full rebuild publication keeps the same worker warning and build time',async()=>{
+  const f=rig(),pending=f.context.regenerateExactModelNow(true);
+  const run=exactRun('loose shell');run.buildMs={base:42};run.issues=[looseShell];
+  f.jobs[0].resolve(run);
+  assert.equal(await pending,run);
+  assert.equal(f.doc.lastRebuild.ok,true);
+  assert.equal(featureRow(f.doc).severity,'warning');
+  assert.equal(featureRow(f.doc).buildMs,42);
+});
 
 test('current queues publish failures, then clear them and publish verified topology on retry',async()=>{
   const f=rig();

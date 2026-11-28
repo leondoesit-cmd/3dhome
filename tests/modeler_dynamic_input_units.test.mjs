@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { lengthFromDocument, lengthToDocument } from '../js/core/document_length_units.js';
 import { parseSketchDimensionEntry } from '../js/core/sketch_dimension_entry.js';
+import { relativeEntryKey } from '../js/modeler/cursor_entry_extras.js';
 
 const source = modelerSource();
 function functionSource(name) {
@@ -26,7 +27,7 @@ function harness(unit, tool, values, live = {}) {
     cw: 800, ch: 600,
   };
   const context = {
-    E, fin: Number.isFinite, lengthFromDocument, lengthToDocument, parseSketchDimensionEntry,
+    E, fin: Number.isFinite, lengthFromDocument, lengthToDocument, parseSketchDimensionEntry, relativeEntryKey,
     modelLengthUnit: () => unit,
     dynLive: () => live,
     t: key => key,

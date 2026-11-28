@@ -381,7 +381,7 @@ test("undoing a table nudge restores its lamp's support link", () => {
     plan: { addEventListener: noop },
     window: { addEventListener: (_, fn) => { keydown = fn; } },
     document: { activeElement: { tagName: "BODY" } },
-    isWalk: () => false, isElevation: () => false, hudKeydown: () => false,
+    isWalk: () => false, isElevation: () => false, hudKeydown: () => false, gripModeKey: () => false,
     pushHistory: () => history.push("Nudge"), releaseIfMoved: noop, fillProps: noop, render2D: noop,
   })();
   keydown({ key: "ArrowRight", preventDefault: noop });

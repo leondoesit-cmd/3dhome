@@ -286,6 +286,7 @@ import {
 import {
   dedupeFinishRefs, topologyReferenceFromEntry,
 } from "./modeler_pick_geometry.js";
+import { CHECK_PARAMETERS_TOOL, checkFeatureParameters } from "./modeler/agent_check_parameters.js";
 import { closeTour, startTour } from "./modeler/sketch_guide.js";
 import { tourMaterial } from "./modeler/standard_parts.js";
 import { cancel2DPointerMoveGlobal, onKey } from "./modeler/dimension_entry.js";
@@ -2332,6 +2333,7 @@ registerEditorAgent("model", {
     "Model editor rules:",
     "- A global variable changes with propose_variable: its name from the live document and a new expression, with units (\"430mm\", \"height/2\").",
     "- Features, sketches and edits need their forms: propose_command with the exact command label and, in values, what to enter.",
+    "- Before proposing a feature change, check_parameters can try the values on a copy and report volume, size and bodies (with your expectations checked).",
   ],
   state: function () {
     if (!E.open || !E.def) return { open: false };
@@ -2345,7 +2347,8 @@ registerEditorAgent("model", {
     };
   },
   tools: [{ type: "function", function: { name: "propose_variable", description: "Propose a new expression for an existing global variable.", parameters: {
-    type: "object", required: ["name", "expr"], properties: { name: { type: "string" }, expr: { type: "string" } }, additionalProperties: false } } }],
+    type: "object", required: ["name", "expr"], properties: { name: { type: "string" }, expr: { type: "string" } }, additionalProperties: false } } }, CHECK_PARAMETERS_TOOL],
+  readTools: ["check_parameters"], read: function (name, args, options) { return checkFeatureParameters(args, options); },
   preview: function (name, args) {
     if (name !== "propose_variable") return { ok: false, reason: "UNKNOWN_TOOL" };
     if (!E.open || !E.def) return { ok: false, reason: "NO_MODEL_OPEN" };

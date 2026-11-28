@@ -5,7 +5,7 @@ import { framePoint } from "../core/frame.js";
 import { sketchGeometryBounds } from "../core/sketch_view_fit.js";
 import { fmtLen } from "../display_units.js";
 import { createEditorView } from "../editor_view.js";
-import { applyMouseGesture, previewMouseGesture } from "../modeler/command_manager.js";
+import { applyMouseGesture, previewMouseGesture, toggleIsolate } from "../modeler/command_manager.js";
 import { activeSketchFrame, invalidateSketchProjection, sameSketchContext, standardPlaneFrame } from "../modeler/document_history.js";
 import { syncViewButtons } from "../modeler/document_save.js";
 import { drawSketch } from "./drawing_sheet_render.js";
@@ -16,6 +16,10 @@ import { assemblyBounds, defBounds, renderedParts } from "../modeler/library_sto
 import { hoverAssemblyTopology, syncNotesAndMarkups } from "../modeler/notes_markups.js";
 import { sizeSketch, syncHint } from "../modeler/sketch_entities.js";
 import { refreshDecorationScale } from "../modeler/viewport_decorations.js";
+import { syncViewCube } from "./view_cube.js";
+import { syncScaleBar } from "./scale_bar.js";
+import { syncViewEffectPills } from "./view_effect_pills.js";
+import { modelLengthUnit, setView } from "../modeler/sketch_workflow.js";
 import { beginInstant3dDrag, hitInstant3d, instant3dAuthoringState, pickAssemblyComponent, showSelectThrough, syncInstant3dValue } from "../modeler/viewport_input.js";
 import { refreshDecorations } from "../modeler/viewport_state.js";
 import { ensureSketch, ensureSketchDoc } from "../sketch_solver.js";
@@ -69,6 +73,9 @@ function initPreview() {
       syncInstant3dValue(view);
       syncNotesAndMarkups(view);
       refreshDecorationScale();
+      syncViewCube(view, { visible: E.mode === "3d", setView: setView });
+      syncScaleBar(view, { visible: E.mode === "3d", unit: modelLengthUnit() });
+      syncViewEffectPills(view, E, { section: function () { setSectionState({ enabled: false }); }, transparent: function () { setModelDisplay("solid", true); }, isolate: toggleIsolate }, { visible: E.mode === "3d" });
       /* The sketch is a 2D canvas projected through this camera. Repaint after
          every orbit/zoom render or the solid moves while its drawing stays in
          the old screen position. Both layers remain visible and aligned. */

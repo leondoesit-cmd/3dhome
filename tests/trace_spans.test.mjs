@@ -94,6 +94,20 @@ test('traceControl start/dump/stop drives one recording session', () => {
   assert.equal(traceEnabled(), false);
 });
 
+test('starting a new recording excludes in-flight spans from the previous recording', async () => {
+  traceControl({ op: 'start' });
+  let resolve;
+  const pending = span('kernel', 'previous async', () => new Promise(done => { resolve = done; }));
+  const token = beginSpan('feature', 'previous open');
+  traceControl({ op: 'start' });
+  span('kernel', 'current', () => {});
+  resolve(7);
+  assert.equal(await pending, 7);
+  endSpan(token);
+  assert.deepEqual(traceControl({ op: 'dump', trace: true }).trace.traceEvents.map(event => event.name), ['current']);
+  setTraceEnabled(false);
+});
+
 test('the worker answers trace requests behind queued work without loading the kernel runtime', async () => {
   const messages = [], scope = { postMessage: value => messages.push(value) };
   let runtimeLoads = 0;

@@ -5,6 +5,7 @@
 import { S, uid, WALL_T, WALL_H } from "./state.js";
 import { t, getLang } from "./i18n.js";
 import { pushHistory } from "./history.js";
+import { buildStatusPaletteSetting } from "./color_vision.js";
 import { render2D, fitView } from "./plan2d.js";
 import { flash, openModal } from "./ui.js";
 import { buildIconSettingsPane, initIconSettings } from "./icon_settings.js";
@@ -420,7 +421,7 @@ export function openSettings(initialPane) {
   var mapHint = el("span", "t", t("settings_map_hint"));
   mapHint.style.cssText = "font-size:max(10px, var(--fs-floor, 0px)); opacity:0.75;";
 
-  [keyLbl, keyRow, keyHint, mapLbl, mapSel, mapHint].forEach(function (n) {
+  [keyLbl, keyRow, keyHint, mapLbl, mapSel, mapHint].concat(buildStatusPaletteSetting()).forEach(function (n) {
     generalPane.appendChild(n);
   });
 

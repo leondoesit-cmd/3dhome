@@ -2,6 +2,7 @@
    and active-command handling, split out of js/modeler.js. It shares the
    editor's state through live imports from ../modeler.js. */
 import { assemblyHasExplodedOffsets } from "../cad_exploded_view.js";
+import { applyCommandHelp } from "../command_help.js";
 import { cancelCadWorkerWork } from "../core/cad_worker_client.js";
 import { isUpToFace } from "../core/extrude_extent.js";
 import { featureBrowseNodes } from "../core/feature_browse.js";
@@ -47,6 +48,7 @@ import { hidePickCycle } from "../modeler/viewport_input.js";
 import { analyzeSketchChains } from "../sketch_profiles.js";
 import { ensureSketch, explainSketchConflict } from "../sketch_solver.js";
 import { uid } from "../state.js";
+import { pushPullLabel } from "./push_pull_text.js";
 import {
   COMMAND_TOOLTIP, CONSTRAINT_DEFS, E, H, motionPlaybackCancel,
   openParametricFeature, refreshAll, refreshSelection, root,
@@ -220,6 +222,7 @@ function syncCommandManager() {
     if (why) b.title = why;
     else if (COMMAND_TOOLTIP[id]) b.title = COMMAND_TOOLTIP[id]();
     else if (def) b.title = def.label + (def.shortcut ? " · " + def.shortcut : "");
+    applyCommandHelp(b, id);
   });
   syncExplodeCommandState();
 }
@@ -477,7 +480,7 @@ function chromeCommandLabel(id) {
     selectgrow: "selectGrowCmd", selectshrink: "selectShrinkCmd",
     selectsave: "nameSelection", selectrecall: "selectionSets",
   };
-  return t(keys[id] || id);
+  return keys[id] ? t(keys[id]) : pushPullLabel(id) || t(id);
 }
 
 function fillActionHost(host, items, close) {

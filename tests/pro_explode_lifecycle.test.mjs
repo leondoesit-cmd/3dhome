@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {sourceFunctionText} from './helpers/source_function.mjs';
+import {applyCommandHelp} from '../js/command_help.js';
 
 const source=readFileSync(new URL('../js/pro_ribbon.js',import.meta.url),'utf8');
 function fixture(){
@@ -33,7 +34,7 @@ test('ordinary modeler command refresh publishes explode state before the Pro As
   f.command.setAttribute('data-command','explode');f.command.setAttribute('aria-label','Exploded view');delete f.command.attributes['aria-pressed'];
   const first=f.api.toolButton(tool);f.buttons=[first];
   const E={docType:'assembly',assembly:{components:[{id:'base'},{id:'bolt'}]}};
-  const bindings={E,assemblyHasExplodedOffsets,t:key=>key,syncRelationCommands:()=>{},commandCatalog:()=>[{id:'explode',label:'Exploded view'}],
+  const bindings={E,assemblyHasExplodedOffsets,applyCommandHelp,t:key=>key,syncRelationCommands:()=>{},commandCatalog:()=>[{id:'explode',label:'Exploded view'}],
     isCanonicalAuthoring:()=>false,FEATURE_COMMAND:{},COMMAND_TOOLTIP:{},root:{ownerDocument:f.document,querySelector:()=>null,querySelectorAll:()=>[f.command]}};
   const modeler=modelerSource();
   const refresh=new Function(...Object.keys(bindings),sourceFunctionText(modeler,'syncExplodeCommandState')+sourceFunctionText(modeler,'syncCommandManager')+';return syncCommandManager;')(...Object.values(bindings));

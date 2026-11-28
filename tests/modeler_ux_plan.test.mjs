@@ -43,7 +43,7 @@ test('typing during a handle drag owns the value and release removes its keyboar
   const listeners=new Map(),document={activeElement:null};let edits=0;
   const chip={focus(){document.activeElement=chip;},dispatchEvent(){edits++;}};
   const ctx={E:{docType:'part',tool:'select'},document,Event:class {},window:{addEventListener(k,fn){listeners.set(k,fn);},removeEventListener(k){listeners.delete(k);}},
-    hitInstant3d(){return {key:'depth',direction:{x:1}};},instant3dAuthoringState(){return {type:'extrude',params:{depth:10}};},instant3dValueChip(){return chip;},screenDeltaToWorld(){throw Error('drag must not overwrite typing');}};
+    hitInstant3d(){return {key:'depth',direction:{x:1}};},instant3dAuthoringState(){return {type:'extrude',params:{depth:10}};},instant3dValueChip(){return chip;},screenDeltaToWorld(){throw Error('drag must not overwrite typing');},hideInstant3dStepLabel(){}};
   runInNewContext(withSetters(sourceFunctionText(source,'beginInstant3dDrag')),ctx);
   const view={rr:{domElement:{style:{}}}};
   assert.equal(ctx.beginInstant3dDrag({preventDefault(){},clientX:0,clientY:0},view),true);

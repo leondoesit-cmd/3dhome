@@ -596,10 +596,22 @@ function modelAreaText(cm2) {
 function faceSketchAttachment(reference, exact) {
   var support=reference || (E.topologySelection || []).find(function(item){return item.kind==="face";});
   if (!support) return null;
-  if(!exact && isCanonicalAuthoring() && E.brepRun){
-    var supportPart=(E.def?.parts || []).find(function(part){return part.featureId===support.ownerFeatureId || part.id===support.partId;});
-    var supportHead=cutTargetFeatureId(supportPart),supportResult=E.brepRun.results.get(supportHead);
-    if(supportResult && supportResult.topology){
+  if(!exact && isCanonicalAuthoring()){
+    var parts=E.def?.parts || [];
+    var supportPart=parts.find(function(part){return part.id===support.partId;}) ||
+      parts.find(function(part){return part.featureId===support.ownerFeatureId;});
+    var supportHead=cutTargetFeatureId(supportPart),supportResult=E.brepRun && E.brepRun.results.get(supportHead);
+    /* The exact rebuild has not reported this body yet (a face picked just
+       after OK). Keep the pick, but as the canonical reference to the
+       displayed body that a finished rebuild stores: core rebuild only reads
+       a support whose type is topology-reference, and the raw pick made the
+       next OK fail with missing-sketch-reference. */
+    if(!(supportResult && supportResult.topology) && support.persistentId && supportHead){
+      var pendingDescriptor=cloneData(support.descriptor || {});delete pendingDescriptor.semantic;
+      support=support.type==="topology-reference" ? {...support, ownerFeatureId:supportHead} :
+        topologyReferenceFromEntry({ownerFeatureId:supportHead,kind:support.kind,persistentId:support.persistentId,descriptor:pendingDescriptor,memberPersistentIds:support.memberPersistentIds});
+    }
+    else if(supportResult && supportResult.topology){
       var supportDescriptor=cloneData(support.descriptor || {});delete supportDescriptor.semantic;
       var supportResolution=resolveTopologyReference({kind:"face",descriptor:supportDescriptor},createTopologyRegistry(supportResult.topology),{threshold:.05});
       if(supportResolution.topology){

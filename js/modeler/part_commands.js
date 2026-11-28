@@ -60,6 +60,7 @@ import {
   requestDocumentType, root,
 } from "../modeler.js";
 import { openMessagesPanel } from "./messages_log.js";
+import { openPushPull } from "./push_pull.js";
 
 function runCommand(id) {
   if (!id) return;
@@ -135,6 +136,7 @@ function runCommand(id) {
   else if (id === "finishsketch") finishSketchWorkflow();
   else if (id === "extrude") openParametricFeature("extrude");
   else if (id === "extrudecut") openParametricFeature("extrudeCut");
+  else if (id === "pushpull" || id === "pushpullcut") openPushPull(id);
   else if (id === "revolvefeature") openParametricFeature("revolve");
   else if (id === "revolvecutfeature") openParametricFeature("revolveCut");
   else if (id === "sweepcutfeature") openParametricFeature("sweepCut");
