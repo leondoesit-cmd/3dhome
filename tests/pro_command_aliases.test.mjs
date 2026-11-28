@@ -1,15 +1,16 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {proTools,proLabel} from '../js/pro_catalog.js';
 import {sourceFunctionText} from './helpers/source_function.mjs';
 
+const [runCommandSource] = modelerFunctionTexts(["runCommand"]);
+
 const source=readFileSync(new URL('../js/pro_ribbon.js',import.meta.url),'utf8');
 test('Cmd resolves canonical Custom properties, legacy caption and Hebrew to the actual modeler command',()=>{
   let opened=0,closed=0;
-  const modeler=modelerSource();
-  const runCommand=new Function('commandUnavailableReason','DIRECT_COMMAND_TOOLS','openCustomProperties','closeCommandSearch',sourceFunctionText(modeler,'runCommand')+';return runCommand;')
+  const runCommand=new Function('commandUnavailableReason','DIRECT_COMMAND_TOOLS','openCustomProperties','closeCommandSearch',runCommandSource+';return runCommand;')
     (()=>null,{},()=>opened++,()=>closed++);
   const api=new Function('proTools','proLabel','L','runProBinding','syncActive',
     ['editorToolNames','editorToolNamed','suggestTools'].map(name=>sourceFunctionText(source,name)).join('\n')+';return {editorToolNamed,suggestTools};')

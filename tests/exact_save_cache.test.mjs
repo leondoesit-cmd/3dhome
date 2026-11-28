@@ -1,10 +1,11 @@
 import {createExactPublicationDraft} from '../js/core/exact_publication_draft.js';
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createExactSaveCache} from '../js/core/exact_save_cache.js';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+
+const [regenerateExactModelNowSource] = modelerFunctionTexts(["regenerateExactModelNow"]);
 
 function fixture(){
   const document={parts:[{id:'body',density:7.85,color:'#aaa'}],sketches:[{id:'profile',plane:'top',points:[{id:'p',x:1,y:2}],entities:[],constraints:[]}],references:[{id:'plane:top',type:'plane',normal:{x:0,y:1,z:0}}],parameters:{depth:{value:2}}};
@@ -98,8 +99,7 @@ function viewportFixture(afterPublish=()=>{}) {
     exactBuildTimers:new Map(),clearTopologyCache:noop,refreshChangedParts:noop,refreshParts:noop,invalidateDrawing:noop,
     exactRunStamp:()=> 'current-proof',exactSaveCache:cache,syncAuthoringWorkflow:noop,
     rebuildFailureMessage:()=> 'failed',console:{error:noop}};
-  const source=modelerSource();
-  const rebuild=new Function(...Object.keys(bindings),sourceFunctionText(source,'regenerateExactModelNow')+';return regenerateExactModelNow;')(...Object.values(bindings));
+  const rebuild=new Function(...Object.keys(bindings),regenerateExactModelNowSource+';return regenerateExactModelNow;')(...Object.values(bindings));
   return {...proof,E,cache,rebuild};
 }
 

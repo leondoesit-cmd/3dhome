@@ -1,15 +1,26 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+import { withSetters } from "./helpers/source_function.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {evaluateMassProperties} from '../js/cad_mass_properties.js';
 
+const [
+  massEvaluationChangedSource,
+  syncMassPropertiesEvaluationSource,
+  showMassPropertiesSource,
+  pushUndoSource,
+] = modelerFunctionTexts([
+  "massEvaluationChanged",
+  "syncMassPropertiesEvaluation",
+  "showMassProperties",
+  "pushUndo",
+]);
+
 function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}
 const result=y=>({volumeCm3:2,massKg:.0146,density:7.3,accuracy:'exact',centerOfMass:{x:4.223753,y,z:0},bodies:[]});
 function fixture(){
-  const source=modelerSource();
-  const massCard=withSetters(['var massDisplayUnits = "si";','var massCoordinateSystemId = "";',...['massEvaluationChanged','syncMassPropertiesEvaluation','showMassProperties'].map(name=>sourceFunctionText(source,name))].join('\n'));
+  const massCard=withSetters(['var massDisplayUnits = "si";','var massCoordinateSystemId = "";',...[massEvaluationChangedSource, syncMassPropertiesEvaluationSource, showMassPropertiesSource]].join('\n'));
   let node=1;const E={def:{parts:[{id:'rib-body'}]},docType:'part',evalCard:null},jobs=[],painted=[],historyCalls=[];
   const body={isConnected:true,rows:[],children:[],appendChild(item){this.children.push(item);},set textContent(value){this.rows=[];this.children=[];this.text=value;}};
   const context={E,Map,Math,Number,H:{push(...args){historyCalls.push(args);}},scheduleModelerDraft(){},currentHistoryNode:()=>node,
@@ -20,7 +31,7 @@ function fixture(){
     evalRow:(_body,label,value)=>{body.rows.push({label,value});painted.push({label,value});},
     evaluateMassProperties:snapshot=>{const pending=deferred();jobs.push({...pending,snapshot});return pending.promise;}};
   runInNewContext(massCard+'\nthis.show=showMassProperties;this.sync=syncMassPropertiesEvaluation;',context);
-  runInNewContext(sourceFunctionText(source,'pushUndo')+'\nthis.push=pushUndo;',context);
+  runInNewContext(pushUndoSource+'\nthis.push=pushUndo;',context);
   return {context,E,body,jobs,painted,historyCalls,setNode:value=>{node=value;}};
 }
 

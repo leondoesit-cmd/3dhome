@@ -7,15 +7,18 @@ import { compileKernelFeatureTree } from '../js/core/kernel_feature_adapter.js';
 import { historyEntryRolled } from '../js/core/parametric_document.js';
 import { leavesInputStanding } from '../js/core/rebuild.js';
 import { benchModels } from '../tools/bench_edit.mjs';
-import { modelerSource } from './helpers/modeler_source.mjs';
-import { sourceFunctionText, withSetters } from './helpers/source_function.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
+import { withSetters } from './helpers/source_function.mjs';
 
-const source = modelerSource();
-const saveSource = sourceFunctionText(source, 'saveModel')
+const [saveModelSource, resolverSource, publicationSource, overridesSource] = modelerFunctionTexts([
+  'saveModel',
+  'cutTargetFeatureId',
+  'publishExactBodies',
+  'modelParameterOverrides',
+]);
+
+const saveSource = saveModelSource
   .replace('import("../ui_props.js")', 'Promise.resolve({fillProps(){}})');
-const resolverSource = sourceFunctionText(source, 'cutTargetFeatureId');
-const publicationSource = sourceFunctionText(source, 'publishExactBodies');
-const overridesSource = sourceFunctionText(source, 'modelParameterOverrides');
 
 const base = { id: 'base', type: 'box', params: { w: 2, h: 2, d: 2 }, inputs: [] };
 const finish = { id: 'finish', type: 'fillet', params: { radius: 0.2 }, inputs: ['base'] };

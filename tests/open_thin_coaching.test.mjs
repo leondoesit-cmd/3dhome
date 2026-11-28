@@ -1,14 +1,22 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {thinExtrudeSketchReadiness} from '../js/modeler_thin_extrude_profiles.js';
 import {analyzeSketchChains,analyzeSketchProfiles} from '../js/sketch_profiles.js';
 import {ribSketchReady} from '../js/core/rib_profile.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 
-const source=modelerSource();
-const load=(name,bindings)=>new Function(...Object.keys(bindings),sourceFunctionText(source,name)+';return '+name+';')(...Object.values(bindings));
+const modelerDeclarationNames = [
+  "sketchOpenPathReadiness",
+  "sketchProfilePresentation",
+  "coachSuggestion",
+  "syncExtrudeButton",
+  "syncSketchOpenPathFeedback",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
+const load=(name,bindings)=>new Function(...Object.keys(bindings),modelerDeclarations.get(name)+';return '+name+';')(...Object.values(bindings));
 const sketch=()=>({id:'guide',points:[{id:'a',x:0,y:0},{id:'b',x:3,y:0}],entities:[{id:'line',type:'line',a:'a',b:'b'}],constraints:[]});
 const thin={thinFeature:true,thickness:.38,thinMode:'reverse'};
 function context(s=sketch()){

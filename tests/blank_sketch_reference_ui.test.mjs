@@ -1,14 +1,24 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {sketchStartMode,shouldResumeSketchSession,shouldSkipReferencePicker} from '../js/modeler_workflow.js';
 import {createPartDocument,recordSketchInHistory} from '../js/core/parametric_document.js';
 import {ensureSketch,addSketch} from '../js/sketch_solver.js';
 
-const source=modelerSource();
-function load(name,context){return new Function(...Object.keys(context),sourceFunctionText(source,name)+';return '+name+';')(...Object.values(context));}
+const modelerDeclarationNames = [
+  "chooseSketchReference",
+  "showReferencePicker",
+  "beginSketchWorkflow",
+  "cancelReferenceSelection",
+  "syncFacePrompt",
+  "beginFacePick",
+  "cancelFacePick",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
+function load(name,context){return new Function(...Object.keys(context),modelerDeclarations.get(name)+';return '+name+';')(...Object.values(context));}
 test('explicit New sketch on a blank part picks Right before recording exactly one sketch, with cancellation leaving geometry/history unchanged',()=>{
  const def=createPartDocument({name:'Blank plane choice'}),E={docType:'part',mode:'3d',def,authoring:{phase:'model'},topologySelection:[],sketchNormalTo:false};
  const picker={hidden:true},options={innerHTML:'',children:[],appendChild(button){this.children.push(button);}};

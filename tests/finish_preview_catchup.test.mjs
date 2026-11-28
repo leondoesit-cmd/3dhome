@@ -3,15 +3,37 @@ import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
 import { installCadWorkerBootstrap } from "../js/cad_worker.js";
 import { createCadWorkerClient } from "../js/core/cad_worker_client.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 
-const source = modelerSource();
+const [
+  finishPreviewCaptionSource,
+  exactFinishPreviewBodySource,
+  queueExactFeaturePreviewSource,
+  finishPreviewUsesWorkerSource,
+  showFinishCatchUpSource,
+  sameFinishPreviewTargetSource,
+  finishPreviewHistorySignatureSource,
+  adoptExactFinishPreviewSource,
+  finishPreviewIsLiveSource,
+  clearFeaturePreviewSource,
+] = modelerFunctionTexts([
+  "finishPreviewCaption",
+  "exactFinishPreviewBody",
+  "queueExactFeaturePreview",
+  "finishPreviewUsesWorker",
+  "showFinishCatchUp",
+  "sameFinishPreviewTarget",
+  "finishPreviewHistorySignature",
+  "adoptExactFinishPreview",
+  "finishPreviewIsLive",
+  "clearFeaturePreview",
+]);
+
 
 test("the catching-up caption selects Hebrew only for Hebrew and falls back to English", () => {
   const captions = { catchingUp: ["התצוגה מתעדכנת", "Catching up…"] };
   const makeCaption = new Function("getLang", "finishPreviewText",
-    sourceFunctionText(source, "finishPreviewCaption") + "\nreturn finishPreviewCaption;");
+    finishPreviewCaptionSource + "\nreturn finishPreviewCaption;");
   for (const [lang, expected] of [["he", captions.catchingUp[0]], ["en", "Catching up…"], ["fr", "Catching up…"]]) {
     assert.equal(makeCaption(() => lang, captions)("catchingUp"), expected);
   }
@@ -104,10 +126,7 @@ function finishFixture({ failedRadii = [], delayedMeshes = new Map() } = {}) {
     finishRefusal: () => null, modelLengthUnit: () => "cm", activeFilletParams: () => null,
     cancelAnimationFrame() {}, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
   };
-  const names = ["exactFinishPreviewBody", "queueExactFeaturePreview", "finishPreviewUsesWorker",
-    "showFinishCatchUp", "sameFinishPreviewTarget", "finishPreviewHistorySignature",
-    "adoptExactFinishPreview", "finishPreviewIsLive", "clearFeaturePreview"];
-  const functions = names.map(name => sourceFunctionText(source, name));
+  const functions = [exactFinishPreviewBodySource, queueExactFeaturePreviewSource, finishPreviewUsesWorkerSource, showFinishCatchUpSource, sameFinishPreviewTargetSource, finishPreviewHistorySignatureSource, adoptExactFinishPreviewSource, finishPreviewIsLiveSource, clearFeaturePreviewSource];
   const { queueExactFeaturePreview, clearFeaturePreview } = new Function(...Object.keys(bindings),
     functions.join("\n") + "\nreturn {queueExactFeaturePreview,clearFeaturePreview};")(...Object.values(bindings));
   function request(radius, target = "edge") {

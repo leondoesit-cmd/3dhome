@@ -1,19 +1,23 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {framePoint,frameFromPlane} from '../js/core/frame.js';
 import {analyzeSketchProfiles,analyzeSketchChains} from '../js/sketch_profiles.js';
 import {surfaceSketchWorldPolyline,surfacePoint} from '../js/core/surface_uv.js';
 import {isHoleWizardSketch} from '../js/core/hole_wizard_sketches.js';
 
-const source=modelerSource();
-const consumed=new Function(sourceFunctionText(source,'consumedSketchIds')+';return consumedSketchIds;')();
-const standard=new Function('fin',sourceFunctionText(source,'standardPlaneFrame')+';return standardPlaneFrame;')(Number.isFinite);
+const [
+  consumedSketchIdsSource,
+  standardPlaneFrameSource,
+  documentSketchOverlaysSource,
+] = modelerFunctionTexts(["consumedSketchIds", "standardPlaneFrame", "documentSketchOverlays"]);
+
+const consumed=new Function(consumedSketchIdsSource+';return consumedSketchIds;')();
+const standard=new Function('fin',standardPlaneFrameSource+';return standardPlaneFrame;')(Number.isFinite);
 function overlays(def,extra={}) {
   const E={docType:'part',mode:'3d',modelPlaneActive:false,...extra};
-  const run=new Function('E','ensureSketch','consumedSketchIds','ensureSketchDoc','standardPlaneFrame','framePoint','analyzeSketchProfiles','analyzeSketchChains','surfaceSketchWorldPolyline','isHoleWizardSketch',sourceFunctionText(source,'documentSketchOverlays')+';return documentSketchOverlays;')(E,d=>d.sketches.find(s=>s.id===d.activeSketch),consumed,d=>d.sketches,standard,framePoint,analyzeSketchProfiles,analyzeSketchChains,surfaceSketchWorldPolyline,isHoleWizardSketch);
+  const run=new Function('E','ensureSketch','consumedSketchIds','ensureSketchDoc','standardPlaneFrame','framePoint','analyzeSketchProfiles','analyzeSketchChains','surfaceSketchWorldPolyline','isHoleWizardSketch',documentSketchOverlaysSource+';return documentSketchOverlays;')(E,d=>d.sketches.find(s=>s.id===d.activeSketch),consumed,d=>d.sketches,standard,framePoint,analyzeSketchProfiles,analyzeSketchChains,surfaceSketchWorldPolyline,isHoleWizardSketch);
   return run(def);
 }
 function line(id,plane='front',offset=0) {

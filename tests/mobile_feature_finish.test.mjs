@@ -1,15 +1,15 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
-const source=modelerSource();
+
+const [btnSource, finishActiveCommandSource] = modelerFunctionTexts(["btn", "finishActiveCommand"]);
 function fixture(callback){
  const actions={hidden:true};let listener,clicks=0;
  const button={disabled:false,addEventListener(type,fn){listener=fn;},click(){clicks++;},closest:()=>actions};
- const btn=new Function('el',sourceFunctionText(source,'btn')+';return btn;')(()=>button);
+ const btn=new Function('el',btnSource+';return btn;')(()=>button);
  btn('Apply',callback,'md-quick-apply');
- const finish=new Function('root','confirmationCornerState','currentCornerInput','dynHasEntry','dynCommit',sourceFunctionText(source,'finishActiveCommand')+';return finishActiveCommand;')({querySelector:()=>button},()=>({mode:'feature'}),()=>({}),()=>false,()=>false);
+ const finish=new Function('root','confirmationCornerState','currentCornerInput','dynHasEntry','dynCommit',finishActiveCommandSource+';return finishActiveCommand;')({querySelector:()=>button},()=>({mode:'feature'}),()=>({}),()=>false,()=>false);
  return {button,actions,finish,click:()=>listener.call(button),clicks:()=>clicks};
 }
 test('mobile Finish invokes hidden native Apply directly, preserving its validation and failure state',async()=>{

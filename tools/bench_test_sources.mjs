@@ -104,7 +104,7 @@ function staticLookups(file) {
   const names = new Set();
   const direct = new Set();
   const unresolved = [];
-  if (!/\b(?:modelerSource|modelerFunctionText)\b/.test(source)) return { names, direct, unresolved };
+  if (!/\b(?:modelerSource|modelerFunctionTexts?)\b/.test(source)) return { names, direct, unresolved };
   const calls = [];
   const bindings = new Map();
   walk(parseSource(source), [], (node, ancestors) => {
@@ -116,6 +116,13 @@ function staticLookups(file) {
     if (node.type === 'CallExpression' && node.callee.type === 'Identifier') calls.push([node, ancestors.slice()]);
   });
   for (const [call, ancestors] of calls) {
+    // Batched form: modelerFunctionTexts(["a", "b"]).
+    if (call.callee.name === 'modelerFunctionTexts') {
+      const list = literalArray(constInitializer(call.arguments[0], ancestors, bindings));
+      if (!list.length) unresolved.push(file + ':' + (source.slice(0, call.start).split('\n').length));
+      list.forEach(name => names.add(name));
+      continue;
+    }
     const indexed = call.callee.name === 'modelerFunctionText';
     if (!indexed && call.callee.name !== 'sourceFunctionText') continue;
     const [first, second] = call.arguments;

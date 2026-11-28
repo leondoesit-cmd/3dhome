@@ -8,8 +8,9 @@ import { effectivePhaseView, isRenovation, PHASE_VIEWS, phaseHiddenWalls, phaseW
 import { S } from "../js/state.js";
 import { addUserLayer, assignUserLayer } from "../js/user_layers.js";
 import { setWallPhase } from "../js/wall_types.js";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
-import { moduleSource } from "./helpers/module_source.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
+
+const [drawCachedRoomsSource] = moduleFunctionTexts("js/plan2d.js", ["drawCachedRooms"]);
 
 const phases = ["existing", "demolition", "new"];
 
@@ -111,8 +112,7 @@ test("room bitmap cache hits refresh wall and item visibility without repainting
     roomLayer: {}, set_roomLayer(value) { env.roomLayer = value; },
     document: { createElement: () => canvas }, paintRooms() { paints++; },
   };
-  const src = moduleSource("js/plan2d.js");
-  const draw = runInNewContext("(" + sourceFunctionText(src, "drawCachedRooms") + ")", env);
+  const draw = runInNewContext("(" + drawCachedRoomsSource + ")", env);
   assert.equal(draw().rooms.length, 1);
   S.phaseView = "existing";
   assignUserLayer([item], layer.id);

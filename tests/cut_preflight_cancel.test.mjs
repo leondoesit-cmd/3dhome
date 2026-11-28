@@ -1,10 +1,11 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
-const source=modelerSource();
-const wrapper=withSetters("var pendingCutController=null;\n"+sourceFunctionText(source,"applyCut"));
+import { withSetters } from "./helpers/source_function.mjs";
+
+const [applyCutSource] = modelerFunctionTexts(["applyCut"]);
+const wrapper=withSetters("var pendingCutController=null;\n"+applyCutSource);
 test('pending exact cut keeps Cancel interactive and rejects duplicate acceptance',async()=>{
   let resolve,observedSignal;const E={},attributes=new Map(),root={inert:false,setAttribute:(k,v)=>attributes.set(k,v),removeAttribute:k=>attributes.delete(k)};
   const api=new Function('E','root','AbortController','applyCutChecked',wrapper+';return {apply:applyCut,abort:()=>pendingCutController.abort()};')(

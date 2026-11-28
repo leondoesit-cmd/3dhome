@@ -1,12 +1,16 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText, withSetters} from './helpers/source_function.mjs';
+import {withSetters} from './helpers/source_function.mjs';
 import {createDrawingController} from '../js/modeler_drawing.js';
 import {createSheetDoc,ensureSheetDoc} from '../js/cad_sheet.js';
 import {tessellateParts} from '../js/core/part_tessellate.js';
+
+const modelerDeclarationNames = ["newModel", "openModeler"];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
 
 function rig(options={}){
  let owner={name:'Draft witness',parts:options.parts || [],drawing:createSheetDoc({views:options.views || []})};
@@ -92,7 +96,6 @@ test('ordinary same-document normalization preserves draft and contact ownership
 });
 
 test('New and library Open reset the drawing session only after discard is accepted',async()=>{
- const source=modelerSource();
  for(const operation of ['newModel','openModeler'])for(const gesture of ['draft','pinch']){
   const r=rig(),c=r.c;c.setTool('sheetpolyline');
   if(gesture==='draft')pick(c,1,80,200);
@@ -114,7 +117,7 @@ test('New and library Open reset the drawing session only after discard is accep
   };
   for(const name of ['closeEvalCard','markDocumentClean','reconcileModelerDraft','syncHead','refreshAll','setTab',
    'cancelExactModelRebuild','dismissModelerDecision','syncModelerChrome','releaseExactRun'])bindings[name]=()=>{};
-  const run=vm.runInNewContext(withSetters(`(${sourceFunctionText(source,operation)})`),bindings);
+  const run=vm.runInNewContext(withSetters(`(${modelerDeclarations.get(operation)})`),bindings);
   const args=operation==='openModeler'?[null,{name:'Library drawing',parts:[],drawing:createSheetDoc({views:[]})},null]:[];
   await run(...args);
   assert.equal(r.owner,previous,operation+' rejected replacement keeps the document');

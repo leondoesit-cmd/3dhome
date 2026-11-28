@@ -1,18 +1,18 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {defaultTopologyMateAlignment} from '../js/cad_mate_reference_choices.js';
 import {solveTopologyMates,topologyReference} from '../js/cad_mates.js';
 import {validLimitMateBounds} from '../js/cad_mate_model.js';
 
-const source=modelerSource();
+const [openMatePropertyManagerSource, addTopologyMateSource] = modelerFunctionTexts(["openMatePropertyManager", "addTopologyMate"]);
+
 const point=(x=0,y=0,z=0)=>({x,y,z});
 const plane=(component,id,origin,normal)=>topologyReference(component,'face',id,{surface:'plane',origin,normal});
 function manager(canAngle,add){
  let form;
- const open=new Function('E','setDocumentType','setTab','flash','t','MATE_PALETTE','mateTypeFits','assemblyPickedRefs','componentLabel','openQuickForm','addTopologyMate','root',sourceFunctionText(source,'openMatePropertyManager')+';return openMatePropertyManager;')
+ const open=new Function('E','setDocumentType','setTab','flash','t','MATE_PALETTE','mateTypeFits','assemblyPickedRefs','componentLabel','openQuickForm','addTopologyMate','root',openMatePropertyManagerSource+';return openMatePropertyManager;')
   ({assembly:{}},()=>{},()=>{},()=>{},key=>key,[['lock','','Lock'],['angle','','Angle']],type=>({ok:type==='lock'||canAngle}),()=>({a:{componentId:'base'},b:{componentId:'jaw'}}),id=>id,spec=>{
    form=spec;return Object.fromEntries(spec.fields.map(field=>[field.key,{value:field.value,addEventListener(){},closest(){return{classList:{toggle(){}}};}}]));
   },add,{querySelector:()=>null});
@@ -28,7 +28,7 @@ test('Parallel planes shortcut appears only for native angle-compatible picks an
   mateHolderById:id=>assembly.components.find(component=>component.id===id),mateAlignmentForLockedOrientation:()=>null,componentFreedom:()=>null,
   pushUndo:()=>undos++,uid:()=>++serial,defaultTopologyMateAlignment,clampMateAngle:value=>Math.max(0,Math.min(180,Number(value)||0)),
   solveAssembly:()=>{result=solveTopologyMates(assembly);},refreshAll:()=>{}};
- const add=new Function(...Object.keys(context),sourceFunctionText(source,'addTopologyMate')+';return addTopologyMate;')(...Object.values(context));
+ const add=new Function(...Object.keys(context),addTopologyMateSource+';return addTopologyMate;')(...Object.values(context));
  const form=manager(true,add),choice=form.fields.find(field=>field.key==='type').choices.find(choice=>choice.value==='parallel');
  assert.equal(choice.label,'parallelPlanesMate');assert.equal(form.onApply({type:'parallel',angle:45}),true);
  assert.equal(undos,1);assert.equal(result.ok,true);assert.equal(result.degreesOfFreedom,4,'orientation fixes two rotations but leaves translation and axial roll');

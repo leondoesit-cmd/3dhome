@@ -1,11 +1,12 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {projectSolid} from '../js/core/hidden_line.js';
 import {springPreviewMesh} from '../js/core/flexible_spring.js';
 import {tessellatePart} from '../js/core/part_tessellate.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+
+const [assemblyDrawingDocumentSource] = modelerFunctionTexts(["assemblyDrawingDocument"]);
 const positions=[0,0,0,1,0,0,0,1,0,1,0,0,1,1,1,0,1,0];
 const same=[{persistentId:'smooth-wall',triangleStart:0,triangleCount:2}];
 const count=(faceRanges,p=positions)=>projectSolid([{positions:p,faceRanges}],'front',{circles:false}).visible.length;
@@ -22,8 +23,7 @@ test('a same-native-face front/back fold still produces its silhouette edge',()=
 test('verified native face identity survives part tessellation and assembly drawing bake',()=>{
   const meshData={positions,faceRanges:same},part={id:'spring',meshData};
   const body=tessellatePart(part);assert.equal(body.faceRanges,same);assert.equal(count(body.faceRanges,body.positions),4);
-  const source=modelerSource();
-  assert.match(sourceFunctionText(source,'assemblyDrawingDocument'),/faceRanges: cloneData(part.meshData.faceRanges || [])/);
+  assert.match(assemblyDrawingDocumentSource,/faceRanges: cloneData(part.meshData.faceRanges || [])/);
   assert.deepEqual(meshData,{positions,faceRanges:same},'projection does not alter native mesh or face identities');
 });
 

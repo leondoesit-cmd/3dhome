@@ -1,4 +1,4 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -61,18 +61,18 @@ test('ordinary controller refuses configured-row topology tools and excludes Mod
  assert.match(messages.at(-1),/geometry only/);assert.equal(drawing.state.draft,null);
  assert.equal(drawing.insertModelItems(),0);assert.equal(doc.dims.length,0);assert.equal(doc.notes.length,0);assert.equal(undo,0);
 });
-import {sourceFunctionText} from './helpers/source_function.mjs';
 test('actual modeler export preflight waits, invalidates only after success and rejects changed history',async()=>{
- const text=modelerSource();
  const doc=fresh();doc.drawing={views:[{id:'v',configurationId:doc.configurations[1].id}],dims:[]};
  const E={docType:'part',def:doc};let history=1,resolve,invalidations=0;
  const cache={prepare:async(owner,views,{assertCurrent})=>{assertCurrent();await new Promise(r=>resolve=r);assertCurrent();}};
- const preflight=new Function('E','nativeDrawingOwner','currentHistoryNode','configuredViewId','configuredNativeCache','drawingSheet',sourceFunctionText(text,'prepareConfiguredDrawingExport')+';return prepareConfiguredDrawingExport;')(E,()=>E.def,()=>history,configuredViewId,cache,()=>({invalidate:()=>invalidations++}));
+ const preflight=new Function('E','nativeDrawingOwner','currentHistoryNode','configuredViewId','configuredNativeCache','drawingSheet',prepareConfiguredDrawingExportSource+';return prepareConfiguredDrawingExport;')(E,()=>E.def,()=>history,configuredViewId,cache,()=>({invalidate:()=>invalidations++}));
  let p=preflight();assert.equal(invalidations,0);resolve();await p;assert.equal(invalidations,1);
  p=preflight();history++;resolve();await assert.rejects(p,/changed/);assert.equal(invalidations,1);
  doc.drawing.dims=[{refs:[{pid:'active-body:edge'}]}];await assert.rejects(preflight(),/per-view topology/);
 });
 import {configuredBodyAppearance} from '../js/core/native_configured_drawing.js';
+
+const [prepareConfiguredDrawingExportSource] = modelerFunctionTexts(["prepareConfiguredDrawingExport"]);
 test('live engineering appearance is preserved without rebuilding or editing derived geometry',()=>{
  const doc=fresh(),key=nativeConfiguredKey(doc,doc.configurations[1].id),body={id:'native',positions:[0,0,0]};
  doc.parts=[{featureId:doc.features.find(f=>f.type==='sweep').id,color:'#000000',density:1.13,materialCatalogId:'NBR-770'}];

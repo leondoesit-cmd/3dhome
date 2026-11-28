@@ -1,13 +1,14 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+import { withSetters } from "./helpers/source_function.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {captureDrawingPreset,applyDrawingFormat,drawingFromTemplate,saveDrawingPreset,loadDrawingPresets} from '../js/core/drawing_presets.js';
 import {createSheetDoc,buildSheetScene,sceneToSvg,ensureSheetDoc} from '../js/cad_sheet.js';
+
+const [newModelSource, drawingPresetActionSource] = modelerFunctionTexts(["newModel", "drawingPresetAction"]);
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jr5sAAAAASUVORK5CYII=';
-const source=modelerSource();
 function fixture(){const d=createSheetDoc({size:'A4',units:'in',scale:[2,1],title:{company:'Example School',author:'Student',tolerance:'±.005 in',mass:'PART MASS',title:'PART DESCRIPTION'}});
  d.images=[{id:'logo',dataUrl:png,x:20,y:20,w:25,h:10}];d.primitives=[{id:'border-line',type:'line',points:[{x:20,y:30},{x:45,y:30}]}];
  d.notes=[{id:'general',x:20,y:40,text:'GENERAL TOLERANCE'},{id:'part-note',x:20,y:50,text:'PART NOTE',leader:{viewId:d.views[0].id,u:0,v:0}}];
@@ -50,7 +51,7 @@ test('persistent local presets cold-load independent snapshots and failed quota 
 });
 
 test('actual New model lifecycle creates independent template document and respects unsaved-document guard',async()=>{
- const code=sourceFunctionText(source,'newModel');
+ const code=newModelSource;
  const original={key:'source',parts:[{id:'native-body'}],drawing:fixture()},before=JSON.stringify(original);let allow=false,seed=0,mode;
  const context={E:{def:original,docType:'part'},confirmDiscardDocument:async()=>allow,closeEvalCard(){},reconcileModelerDraft(){},newDef:()=>({key:'new',parts:[]}),
   drawingFromTemplate,H:{clear:()=>({seed(){seed++;}})},markDocumentClean(){},syncHead(){},refreshAll(){},setTab(){},setMode:value=>mode=value};
@@ -60,7 +61,7 @@ test('actual New model lifecycle creates independent template document and respe
 });
 
 test('actual format action commits one undo and preserves native model/property links; stale dialog fails closed',async()=>{
- const code=sourceFunctionText(source,'drawingPresetAction');
+ const code=drawingPresetActionSource;
  const map=new Map(),storage={getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v)},preset=capture(fixture());saveDrawingPreset(storage,preset);
  const original={key:'source',parts:[{id:'native',meshData:{positions:[0,0,0]}}],features:[{id:'boss'}],customProperties:{Description:'SOURCE PART'},drawing:fixture()},cad=JSON.stringify({...original,drawing:undefined});
  const messages=[];let history=1,undos=0,finish;

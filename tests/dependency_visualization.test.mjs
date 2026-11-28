@@ -1,9 +1,11 @@
 import { stylesSource } from "./helpers/styles_source.mjs";
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {assemblyDependencyGraph,partDependencyGraph,dependencyVisualization,occurrenceDependencyId as occurrence,mateDependencyId as mate} from '../js/core/dependency_visualization.js';
 import {dependencyTreeIndex,dependencyTreeAnchor,renderDependencyPresentation} from '../js/modeler_dependency_ui.js';
 import {sourceFunctionText} from './helpers/source_function.mjs';
+
+const [assemblyTreeHandlersSource] = modelerFunctionTexts(["assemblyTreeHandlers"]);
 const assembly={components:[{id:'left',name:'Left',asm:{components:[{id:7,name:'Pin'},{id:8,name:'Plate'}],topologyMates:[{id:3,type:'coincident',a:{componentId:7,persistentId:'face:1',kind:'face'},b:{componentId:8,persistentId:'face:2',kind:'face'}}]}},{id:'right',name:'Right',asm:{components:[{id:7,name:'Pin'}]}}],mates:[{id:3,type:'distance',a:'left',b:'right'}],topologyMates:[{id:3,type:'concentric',a:{componentId:'left',persistentId:'7/edge:1',kind:'edge'},b:{componentId:'right',persistentId:'7/face:1',kind:'face'}}]};
 test('assembly mate and occurrence hover use exact nested paths, distinct mate kinds and no source mutation',()=>{
  const before=JSON.stringify(assembly),g=assemblyDependencyGraph(assembly),focus=mate([],'topology',3),s=dependencyVisualization(g,focus);
@@ -44,8 +46,8 @@ test('production mouse and keyboard hover send mate identity separately from rig
  events.mouseleave[0]();assert.equal(calls.at(-1)[0],null);events.focusin.forEach(fn=>fn());assert.equal(calls.at(-1)[1],node);events.focusout[0]({relatedTarget:null});assert.equal(calls.at(-1)[0],null);
 });
 test('actual assembly handler consumes occurrence/mate dependency identity rather than rigid selection target',()=>{
- const source=modelerSource(),calls=[];
- const handlers=new Function('setDependencyHighlight',sourceFunctionText(source,'assemblyTreeHandlers')+';return assemblyTreeHandlers;')(id=>calls.push(id))({});
+ const calls=[];
+ const handlers=new Function('setDependencyHighlight',assemblyTreeHandlersSource+';return assemblyTreeHandlers;')(id=>calls.push(id))({});
  handlers.onHover('left',{dependencyId:mate([],'topology',3)});assert.equal(calls.at(-1),mate([],'topology',3));
  handlers.onHover('left',{dependencyId:occurrence(['left',7])});assert.equal(calls.at(-1),occurrence(['left',7]));handlers.onHover(null);assert.equal(calls.at(-1),null);
 });

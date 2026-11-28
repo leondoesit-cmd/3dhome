@@ -1,13 +1,23 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {solveSketch} from '../js/sketch_solver.js';
 import {addDimensionedCircle} from '../js/sketch_dimensioned_circle.js';
 import {lengthFromDocument,lengthToDocument} from '../js/core/document_length_units.js';
 
-const source=modelerSource();
+const [
+  setSketchCenterCoordinateSource,
+  numRowSource,
+  numLengthRowSource,
+  setEntityDimensionSource,
+] = modelerFunctionTexts([
+  "setSketchCenterCoordinate",
+  "numRow",
+  "numLengthRow",
+  "setEntityDimension",
+]);
+
 function fixture({fixCenter=true,linked=false}={}) {
   let serial=0,discarded=0;
   const sketch={plane:'right',offset:1.6,points:[],entities:[],constraints:[]};
@@ -19,7 +29,7 @@ function fixture({fixCenter=true,linked=false}={}) {
   }
   solveSketch(sketch);
   const set=new Function('E','ensureSketch','fin','cloneData','resolveSketch','H','flash',
-    sourceFunctionText(source,'setSketchCenterCoordinate')+';return setSketchCenterCoordinate;')(
+    setSketchCenterCoordinateSource+';return setSketchCenterCoordinate;')(
       {def:sketch},def=>def,Number.isFinite,value=>JSON.parse(JSON.stringify(value)),
       ()=>!['conflicting','over-constrained'].includes(solveSketch(sketch).status),
       {discard:()=>discarded++},message=>messages.push(message));
@@ -75,7 +85,7 @@ function coordinateFixture(sketch) {
   const messages=[];
   let discarded=0;
   const set=new Function('E','ensureSketch','fin','cloneData','resolveSketch','H','flash',
-    sourceFunctionText(source,'setSketchCenterCoordinate')+';return setSketchCenterCoordinate;')(
+    setSketchCenterCoordinateSource+';return setSketchCenterCoordinate;')(
       {def:sketch},def=>def,Number.isFinite,value=>JSON.parse(JSON.stringify(value)),
       ()=>!['conflicting','over-constrained'].includes(solveSketch(sketch).status),
       {discard:()=>discarded++},message=>messages.push(message));
@@ -131,7 +141,7 @@ function propertyRows(f){
   const bindings={el:element,fin:Number.isFinite,pushUndo:()=>undos.push(JSON.parse(JSON.stringify(f.sketch))),refreshAll:()=>refreshes++,t:key=>key,
     modelLengthUnit:()=> 'mm',lengthToDocument,lengthFromDocument,E:{def:f.sketch},ensureSketch:def=>def,uid:()=> 'new-radius',
     resolveSketch:()=>!['conflicting','over-constrained'].includes(solveSketch(f.sketch).status),detachDrivenSketchDimension:()=>{}};
-  const api=new Function(...Object.keys(bindings),'var propGen=0;'+sourceFunctionText(source,'numRow')+sourceFunctionText(source,'numLengthRow')+sourceFunctionText(source,'setEntityDimension')+';return {numLengthRow,setEntityDimension};')(...Object.values(bindings));
+  const api=new Function(...Object.keys(bindings),'var propGen=0;'+numRowSource+numLengthRowSource+setEntityDimensionSource+';return {numLengthRow,setEntityDimension};')(...Object.values(bindings));
   const host=element('div');
   return {undos,get refreshes(){return refreshes;},coordinate:axis=>api.numLengthRow(host,'Center '+axis.toUpperCase(),()=>f.center[axis],value=>f.set(f.center,axis,value),.1),
     radius:()=>api.numLengthRow(host,'R',()=>f.circle.r,value=>api.setEntityDimension(f.circle,'radius',Math.max(1e-6,value)),.1)};

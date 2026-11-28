@@ -1,19 +1,23 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {captureLockPose} from '../js/cad_mates.js';
-const source=modelerSource();
+
+const [
+  lockMateComponentPairSource,
+  addTopologyMateSource,
+  addInspectorTopologyMateSource,
+] = modelerFunctionTexts(["lockMateComponentPair", "addTopologyMate", "addInspectorTopologyMate"]);
 function fixture(){
  const components=['base','cover','screw'].map((id,i)=>({id,grounded:i===0,transform:{x:i,y:0,z:0,rx:0,ry:0,rz:0}}));
  const E={assembly:{components,topologyMates:[]},componentSel:components.slice(0,2),topologySelection:[],quickAction:'mate',collectingFeature:true};
  const host={innerHTML:'disabled Add Mate form',hidden:false};let history=0,closed=0,contextSync=0;const messages=[];
  const context={E,t:key=>key,flash:message=>messages.push(message),assemblyPickedRefs:()=>null,mateHolderById:id=>components.find(component=>component.id===id),pushUndo:()=>history++,uid:()=> 'mate'+history,captureLockPose,solveAssembly(){},refreshAll(){},
   root:{querySelector:()=>host},closeFeaturePanel:options=>{assert.equal(options.assemblyPoseOnly,true);E.collectingFeature=false;host.hidden=true;closed++;},syncContextActions:()=>contextSync++};
- context.lockMateComponentPair=new Function(...Object.keys(context),sourceFunctionText(source,'lockMateComponentPair')+';return lockMateComponentPair;')(...Object.values(context));
- context.addTopologyMate=new Function(...Object.keys(context),sourceFunctionText(source,'addTopologyMate')+';return addTopologyMate;')(...Object.values(context));
- const add=new Function(...Object.keys(context),sourceFunctionText(source,'addInspectorTopologyMate')+';return addInspectorTopologyMate;')(...Object.values(context));
+ context.lockMateComponentPair=new Function(...Object.keys(context),lockMateComponentPairSource+';return lockMateComponentPair;')(...Object.values(context));
+ context.addTopologyMate=new Function(...Object.keys(context),addTopologyMateSource+';return addTopologyMate;')(...Object.values(context));
+ const add=new Function(...Object.keys(context),addInspectorTopologyMateSource+';return addInspectorTopologyMate;')(...Object.values(context));
  return {E,host,components,add,messages,get history(){return history;},get closed(){return closed;},get contextSync(){return contextSync;}};
 }
 test('successful inspector Lock closes the stale Add Mate form and next component pair creates its own lock',()=>{

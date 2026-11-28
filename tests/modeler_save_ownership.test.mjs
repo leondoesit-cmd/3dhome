@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { modelerSource } from './helpers/modeler_source.mjs';
-import { sourceFunctionText, withSetters } from './helpers/source_function.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
+import { withSetters } from './helpers/source_function.mjs';
 
-const source = modelerSource();
-const saveSource = sourceFunctionText(source, 'saveModel')
+const [saveModelSource, overridesSource] = modelerFunctionTexts(['saveModel', 'modelParameterOverrides']);
+
+const saveSource = saveModelSource
   .replace('import("../ui_props.js")', 'Promise.resolve({fillProps(){}})');
-const overridesSource = sourceFunctionText(source, 'modelParameterOverrides');
 
 function saveFixture({
   exactOK = true, validationOK = true, attachmentStore = async doc => doc,

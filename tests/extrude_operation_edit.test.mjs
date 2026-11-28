@@ -1,4 +1,4 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -7,7 +7,8 @@ import {setExtrudeFeatureOperation} from '../js/core/extrude_operation_edit.js';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js';
 import {shapeMassProperties} from '../js/cad_kernel.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+
+const [openFeatureEditorSource] = modelerFunctionTexts(["openFeatureEditor"]);
 
 const square=(a,b)=>[{u:a,v:a},{u:b,v:a},{u:b,v:b},{u:a,v:b}];
 function fixture(){
@@ -57,7 +58,7 @@ test('standalone/new-body/invalid-parameter conversions reject without any docum
  assert.throws(()=>setExtrudeFeatureOperation(document,'shared','subtract'),/existing target body/);assert.equal(JSON.stringify(document),before);
 });
 test('existing feature editor applies a changed Boolean only on Update and rebuilds from changed type',()=>{
- const source=modelerSource(),body=sourceFunctionText(source,'openFeatureEditor');
+ const body=openFeatureEditorSource;
  assert.match(body,/editOperationSelect=featureField\(host,[\s\S]*fcFldOperation/);
  assert.match(body,/setExtrudeFeatureOperation\(E\.def,feature\.id,editOperation/);
  assert.match(body,/before\.type!==feature\.type/);

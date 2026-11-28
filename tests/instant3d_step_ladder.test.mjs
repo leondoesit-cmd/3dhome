@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applyHandleDrag, dragStepFor, dragStepText, instant3dDisplayValue, sidewaysPixels, snapDragValue, snapInstant3dParameter } from "../js/modeler_instant3d.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+
+const [syncFeatureFormValueSource] = modelerFunctionTexts(["syncFeatureFormValue"]);
 
 test("sideways offset is signed to the arrow's right-hand side", () => {
   // An arrow pointing up the screen: right of it is +x.
@@ -54,7 +55,7 @@ test("dragging through zero publishes depth and direction in one form update", (
     instant3dFormControl: key => fields[key], instant3dAuthoringState: () => ({ params: {} }),
     instant3dDisplayValue, modelLengthUnit: () => "cm",
   };
-  const sync = new Function(...Object.keys(deps), `${sourceFunctionText(modelerSource(), "syncFeatureFormValue")}\nreturn syncFeatureFormValue;`)(...Object.values(deps));
+  const sync = new Function(...Object.keys(deps), `${syncFeatureFormValueSource}\nreturn syncFeatureFormValue;`)(...Object.values(deps));
   const next = applyHandleDrag("extrude", { depth: 2, direction: "forward" }, { x: 0, y: -3, z: 0 });
   sync("depth", next.depth, next.direction);
   assert.deepEqual(updates, [{ depth: 1, direction: "reverse" }]);

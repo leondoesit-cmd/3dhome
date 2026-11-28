@@ -1,9 +1,19 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import vm from 'node:vm';
 import {featureBrowseNodes,featureTreeContext} from '../js/core/feature_browse.js';
 import {buildTreeModel} from '../js/core/tree_model.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
-const source=modelerSource();
+
+const [
+  partBelongsToFeatureSource,
+  partsForFeatureSource,
+  selectTreeNodeSource,
+  syncFeatureNavigatorSource,
+] = modelerFunctionTexts([
+  "partBelongsToFeature",
+  "partsForFeature",
+  "selectTreeNode",
+  "syncFeatureNavigator",
+]);
 function doc(){return {metadata:{authoringSystem:'parametric-v1'},references:[],sketches:[{id:'s',name:'Top circle',referenceId:'plane:top',entities:[]}],
  features:[{id:'a',name:'Shaft <custom>',type:'extrude',params:{depth:.8},references:{sketches:['s']}},{id:'b',name:'Socket',type:'extrudeCut',params:{depth:.4},inputs:['a']}],
  history:[{id:'hs',kind:'sketch',targetId:'s'},{id:'ha',kind:'feature',targetId:'a'},{id:'hb',kind:'feature',targetId:'b'}],
@@ -26,7 +36,7 @@ function harness(){
  const currentTreeModel=()=>buildTreeModel(E.def,{authoringSystem:'parametric-v1',rollbackIndex:E.def.rollbackIndex,featureDetail:context(E.def),selection:{features:E.authoring.featureSelection,sketches:E.authoring.sketchSelection}});
  const ctx={E,root:{querySelector:key=>key==='#mdFeatureNav'?strip:formOpen?make('div'):null},getLang:()=> 'en',currentTreeModel,featureBrowseNodes,
   btn:(text,click)=>{const b=make('button');b.textContent=text;b.click=click;return b;},el:make,cadIcon:()=>'<svg/>',refreshAll(){refreshed++;},showModelerSheet(key){assert.equal(key,'tree');expanded++;}};
- vm.runInNewContext([sourceFunctionText(source,'partBelongsToFeature'),sourceFunctionText(source,'partsForFeature'),sourceFunctionText(source,'selectTreeNode'),sourceFunctionText(source,'syncFeatureNavigator')].join('\n'),ctx);
+ vm.runInNewContext([partBelongsToFeatureSource,partsForFeatureSource,selectTreeNodeSource,syncFeatureNavigatorSource].join('\n'),ctx);
  return {E,strip,ctx,get refreshed(){return refreshed;},get expanded(){return expanded;},set formOpen(value){formOpen=value;}};
 }
 test('native feature selector highlights the owning cut body and expands original tree without changing history',()=>{

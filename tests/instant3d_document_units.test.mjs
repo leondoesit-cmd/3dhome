@@ -1,4 +1,4 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -6,8 +6,20 @@ import {
   instant3dValueLabel, sidewaysPixels, snapInstant3dParameter,
 } from '../js/modeler_instant3d.js';
 import {featureControlValue} from '../js/modeler_feature_form.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
-const source=modelerSource();
+
+const [
+  instant3dAuthoringStateSource,
+  syncFeatureFormValueSource,
+  instant3dValueChipSource,
+  beginInstant3dDragSource,
+  syncInstant3dValueSource,
+] = modelerFunctionTexts([
+  "instant3dAuthoringState",
+  "syncFeatureFormValue",
+  "instant3dValueChip",
+  "beginInstant3dDrag",
+  "syncInstant3dValue",
+]);
 for(const [unit,display] of [['mm',6],['cm',.6],['in',.6/2.54]])test('Instant3D depth display and model roundtrip in '+unit,()=>{
   assert.ok(Math.abs(instant3dDisplayValue(.6,'depth',unit)-display)<1e-12);
   assert.ok(Math.abs(instant3dModelValue(display,'depth',unit)-.6)<1e-12);
@@ -43,7 +55,7 @@ test('actual chip typing and handle drag publish document values to the numeric 
   const functions = ['instant3dAuthoringState', 'syncFeatureFormValue', 'instant3dValueChip', 'beginInstant3dDrag'];
   const { syncFeatureFormValue, instant3dValueChip, beginInstant3dDrag } = new Function(
     ...Object.keys(bindings),
-    functions.map(name => sourceFunctionText(source, name)).join('\n') + '\nreturn {' + functions.join(', ') + '};',
+    [instant3dAuthoringStateSource, syncFeatureFormValueSource, instant3dValueChipSource, beginInstant3dDragSource].join('\n') + '\nreturn {' + functions.join(', ') + '};',
   )(...Object.values(bindings));
   const expectUpdate = (count, display, depth, direction) => {
     assert.equal(updates.length, count);
@@ -72,7 +84,7 @@ test('actual chip renderer shows6mm for0.6cm, clean caption and matching bounds 
   const pose={key:'depth',value:.6,direction:{x:0,y:1,z:0},origin:{x:0,y:0,z:0}},E={_instant3dPose:pose};
   const document={activeElement:null},control={min:'0.00001',max:'',dataset:{parameterLabel:'Depth'}};
   function vector(){return {x:0,y:0,z:0,set(){return this;},length(){return 1;},normalize(){return this;},addScaledVector(){return this;},project(){return this;}};}
-  const sync=new Function('E','document','syncFilletEndpoints','instant3dValueChip','instant3dAuthoringState','instantScratch','modelLengthUnit','instant3dFormControl','instant3dDisplayValue','instant3dValueLabel','featureTypeLabel',sourceFunctionText(source,'syncInstant3dValue')+';return syncInstant3dValue;')(E,document,()=>{},()=>chip,()=>({type:'extrude'}),()=>({dir:vector(),anchor:vector()}),()=> 'mm',()=>control,instant3dDisplayValue,instant3dValueLabel,()=> 'Extrude / Boss');
+  const sync=new Function('E','document','syncFilletEndpoints','instant3dValueChip','instant3dAuthoringState','instantScratch','modelLengthUnit','instant3dFormControl','instant3dDisplayValue','instant3dValueLabel','featureTypeLabel',syncInstant3dValueSource+';return syncInstant3dValue;')(E,document,()=>{},()=>chip,()=>({type:'extrude'}),()=>({dir:vector(),anchor:vector()}),()=> 'mm',()=>control,instant3dDisplayValue,instant3dValueLabel,()=> 'Extrude / Boss');
   const view={cam:{updateMatrixWorld(){}},rr:{domElement:{offsetLeft:0,offsetTop:0,clientWidth:100,clientHeight:100}}};
   sync(view);assert.equal(chip.value,'6');assert.equal(chip.attributes['aria-label'],'Extrude / Boss · Depth (mm)');assert.equal(chip.min,control.min);
   document.activeElement=chip;chip.value='6.123456789';sync(view);assert.equal(chip.value,'6.123456789');

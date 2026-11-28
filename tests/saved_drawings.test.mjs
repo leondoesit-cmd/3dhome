@@ -1,6 +1,7 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { S, fin, hexStr, uid } from "../js/state.js";
@@ -26,6 +27,8 @@ import { mergeBaselineArchives, newDocumentKey, normalizeBaselines, normalizeRed
 import {
   addDrawing, drawingById, drawingDiffers, drawingOptions, MAX_DRAWINGS, normalizeDrawings, removeDrawing, updateDrawing,
 } from "../js/saved_drawings.js";
+
+const uiFunctionSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest"]);
 
 const initialWorkspace = structuredClone(S.workspace);
 const choice = { floorId: "floor-1", phase: "demolition", furniture: false, standard: "il", paper: "A3", scale: "50" };
@@ -125,9 +128,7 @@ function sceneCodec() {
     updatePlanGizmo: noop, refreshMEPPanel: noop, syncEnvUI: noop, refreshTree: noop,
     select: noop, fitView: noop, render2D: noop, frameView: noop, applyEnv: noop,
   };
-  const source = moduleSource("js/ui.js");
-  const declarations = ["sceneObject", "serialize", "applyData", "applyDataRequest"]
-    .map((name) => sourceFunctionText(source, name)).join("\n");
+  const declarations = uiFunctionSources.join("\n");
   return new Function(...Object.keys(context), `var applyRequestGeneration = 0;\n${declarations}\nreturn { serialize, applyData };`)
     (...Object.values(context));
 }

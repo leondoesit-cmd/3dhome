@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRelativeEntry, relativeEntryKey } from '../js/modeler/cursor_entry_extras.js';
-import { modelerSource } from './helpers/modeler_source.mjs';
-import { sourceFunctionText } from './helpers/source_function.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 
 const near = (a, b) => Math.abs(a - b) < 1e-9;
 
@@ -57,6 +56,6 @@ test('an incomplete entry keeps typing on Enter, letters never reach tool shortc
 });
 
 test('the drawing tools ask the relative entry first, before their own keys', () => {
-  const dynKey = sourceFunctionText(modelerSource(), 'dynKey');
+  const [dynKey] = modelerFunctionTexts(['dynKey']);
   assert.match(dynKey, /var fields = dynFields\(\);\s*if \(!fields \|\| relativeEntryKey\(e, E, fields, drawSketch, modelLengthUnit\(\)/);
 });

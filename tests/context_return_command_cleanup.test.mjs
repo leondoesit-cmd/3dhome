@@ -1,9 +1,9 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {createNestedComponentEdit,nestedComponentOccurrence,nestedEditStillCurrent,commitNestedComponentEdit} from '../js/core/nested_component_edit.js';
 import {createHistory} from '../js/edit_history.js';
-const source=modelerSource();
+
+const modelerFunctionSources = modelerFunctionTexts(['clearContextPartInteraction','finishContextPart','cancelContextPart']);
 function fixture(){
  const original={features:[{id:'pattern',params:{countX:3}}],parts:[{id:'body'}]},component={id:1,def:structuredClone(original),transform:{x:1,y:2,z:3}},assembly={key:'independent',components:[component],topologyMates:[{id:'mate'}]};
  const edit=createNestedComponentEdit(assembly,[1]);edit.previousDef={name:'previous'};const working=edit.working;delete edit.working;working.features[0].params.countX=2;
@@ -12,7 +12,7 @@ function fixture(){
  const H=createHistory({get:()=>JSON.stringify(E.assembly),set:s=>E.assembly=JSON.parse(s)}).seed(),oldSeed=H.seed;H.seed=function(){seedCommands.push({action:E.quickAction,type:E.authoring.featureType,tool:E.tool});return oldSeed.call(H);};
  const ctx={E,root:{querySelector:()=>host},H,nestedComponentOccurrence,nestedEditStillCurrent,commitNestedComponentEdit,currentHistoryNode:()=>current,
   flash(){},isCanonicalAuthoring:()=>true,activeParts:d=>d.parts,regenerateExactModel:async()=>({ok:native}),pushUndo:label=>H.push(label),setDocumentType:type=>E.docType=type,solveAssembly(){},refreshAll(){},fitPreview(){},scheduleModelerDraft(){}};
- const api=new Function(...Object.keys(ctx),['clearContextPartInteraction','finishContextPart','cancelContextPart'].map(n=>sourceFunctionText(source,n)).join('\n')+';return {finishContextPart,cancelContextPart};')(...Object.values(ctx));
+ const api=new Function(...Object.keys(ctx),modelerFunctionSources.join('\n')+';return {finishContextPart,cancelContextPart};')(...Object.values(ctx));
  return {E,host,H,api,seedCommands,original,edit,setNative:v=>native=v,setHistory:v=>current=v};
 }
 test('successful Finish and assembly Undo retain chosen geometry without a residual feature command',async()=>{

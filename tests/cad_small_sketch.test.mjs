@@ -1,11 +1,9 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {compatibleDirectionRelations,inferLineRelations,constraintAlreadyPresent} from '../js/modeler_inference.js';
 import {pruneImpliedRelations} from '../js/sketch_solver.js';
-const source=modelerSource();
-const lineBuilder=sourceFunctionText(source,'makeWallSegment');
+const [lineBuilder]=modelerFunctionTexts(["makeWallSegment"]);
 test('typed small CAD lines preserve their intended endpoint instead of a stale origin snap',()=>{
  const sketch={points:[],entities:[],constraints:[]};let next=0;
  const uid=()=>String(++next),point=(doc,p)=>{if(p.pointId)return p.pointId;const id=uid();doc.points.push({id,x:p.u,y:p.v});return id;};

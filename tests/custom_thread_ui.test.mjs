@@ -1,5 +1,4 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,9 +11,18 @@ import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js'
 import {topologyReferenceFromEntry} from '../js/modeler_pick_geometry.js';
 import {applyDocumentTopologyRebindings,createTopologyRegistry,resolveFeatureTopologyReferences} from '../js/core/topology.js';
 
-const source = modelerSource();
+const modelerDeclarationNames = [
+  "createThreadFeature",
+  "selectedCylindricalFace",
+  "selectedThreadStart",
+  "syncNewFeaturePreview",
+  "renderFeatureParameterForm",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 function fn(...names) {
-  return names.map(name => sourceFunctionText(source, name)).join('\n');
+  return names.map(name => modelerDeclarations.get(name)).join('\n');
 }
 const custom = {threadPreset:'custom', side:'internal', mode:'cosmetic', diameterMm:8, pitchMm:4, length:1.2,
   origin:{x:-.6,y:0,z:0}, axis:{x:1,y:0,z:0}};

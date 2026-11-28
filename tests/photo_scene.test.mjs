@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import * as THREE from "../vendor/three/three.webgpu.js";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 
-const view = moduleSource("js/view3d.js");
+const view3dFunctionSources = moduleFunctionTexts("js/view3d.js", ["readPhotoPixels", "visitPhotoObjects", "extractPTScene"]);
+
 const pbr = moduleSource("js/pbr_material.js");
 function photo(dyn, document) {
   const camera = new THREE.PerspectiveCamera();
@@ -18,7 +20,7 @@ function photo(dyn, document) {
   };
   return Function(...Object.keys(runtime), [
     sourceFunctionText(pbr, "photoSurface"),
-    ...["readPhotoPixels", "visitPhotoObjects", "extractPTScene"].map(n => sourceFunctionText(view, n)),
+    ...view3dFunctionSources,
     "return extractPTScene();",
   ].join("\n"))(...Object.values(runtime));
 }

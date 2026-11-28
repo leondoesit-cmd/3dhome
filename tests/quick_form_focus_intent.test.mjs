@@ -1,8 +1,9 @@
 import {registerQuickForm} from '../js/modeler_quick_form.js';
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';import {featureField} from '../js/modeler_feature_form.js';
-const source=modelerSource();
+import {featureField} from '../js/modeler_feature_form.js';
+
+const [openQuickFormSource] = modelerFunctionTexts(["openQuickForm"]);
 function fixture(){
  const frames=[],buttons=[],document={activeElement:null,body:{classList:{contains:()=>false}}};
  function node(tag,cls='',text=''){return {tagName:tag.toUpperCase(),className:cls,textContent:text,dataset:{},children:[],listeners:{},attrs:{},value:'',hidden:false,selected:0,focused:0,
@@ -11,7 +12,7 @@ function fixture(){
  const host=node('div'),E={authoring:{}},ctx={registerQuickForm,E,root:{querySelector:()=>host},motionPlaybackCancel:null,el:node,t:x=>x,namedButton:x=>x,
   featureField:(body,f,value)=>featureField(body,f,value,{el:node,units:{length:'mm'}}),modelLengthUnit:()=> 'mm',
   btn:(label,callback,cls)=>{const b=node('button',cls);b.callback=callback;buttons.push(b);return b;},document,requestAnimationFrame:fn=>frames.push(fn),syncCommandManager(){},validateFeatureInputs:()=>true,closeFeaturePanel(){},refreshAll(){}};
- const open=new Function(...Object.keys(ctx),sourceFunctionText(source,'openQuickForm')+';return openQuickForm;')(...Object.values(ctx));
+ const open=new Function(...Object.keys(ctx),openQuickFormSource+';return openQuickForm;')(...Object.values(ctx));
  const fields=[{key:'x0',label:'Point 1 X (paper mm)',type:'text',value:'176.76'},{key:'y0',label:'Point 1 Y (paper mm)',type:'text',value:'42.5'}];
  return {document,E,frames,buttons,open,fields,flush(){while(frames.length)frames.shift()();}};
 }

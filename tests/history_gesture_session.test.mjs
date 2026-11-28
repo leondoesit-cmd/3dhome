@@ -1,7 +1,6 @@
 import test from 'node:test';
-import { moduleSource } from "./helpers/module_source.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { hideGripChipFor } from "./helpers/grip_chip.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -11,6 +10,8 @@ import { historyPoolRoots, retainHistoryPool } from '../js/core/history_pool_roo
 import { exportSpatialProject, importSpatialProject } from '../js/core/spatial_project.js';
 import { ensureParametricProject, exportParametricProject, importParametricProject } from '../js/core/project.js';
 import { normalizeBlueprintReference } from '../js/blueprint_trace.js';
+
+const [pointerDownSource, endActionSource] = moduleFunctionTexts("js/interaction.js", ["pointerDown", "endAction"]);
 
 const source = readFileSync(new URL('../js/history.js', import.meta.url), 'utf8');
 function rig(code = source) {
@@ -105,9 +106,8 @@ test('checkpoint selection resolves every planner object and keeps primitive nod
 
 test('actual pointerDown arms without snapshots and pointercancel restores the first mutation', () => {
   const r = rig(), noop = () => {};
-  const interaction = moduleSource("js/interaction.js");
-  const down = sourceFunctionText(interaction, 'pointerDown');
-  const end = sourceFunctionText(interaction, 'endAction');
+  const down = pointerDownSource;
+  const end = endActionSource;
   const interactionLocals = { gestureSession: null, spacePan: false, cancelLongPress: noop, stopAutoPan: noop };
   const plan = { classList: { add: noop } };
   Object.assign(r.context, { plan, hideGripChip: hideGripChipFor(plan), interactionLocals, setPickSlop: noop,

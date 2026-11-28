@@ -6,12 +6,11 @@ import {createDrawingController} from '../js/modeler_drawing.js';
 import {createSheetDoc} from '../js/cad_sheet.js';
 import {tessellateParts} from '../js/core/part_tessellate.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
-import {modelerSource} from './helpers/modeler_source.mjs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 
 const names = ['queueExactMesh','publishExactBodies','regenerateExactModelNow',
   'refreshChangedPart','refreshChangedParts','refreshChangedPartPreviews','invalidateDrawing'];
-const production = names.map(name=>sourceFunctionText(modelerSource(),name)).join('\n');
+const production = modelerFunctionTexts(names).join('\n');
 const flush = ()=>new Promise(setImmediate);
 
 function rig() {

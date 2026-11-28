@@ -11,11 +11,27 @@ import {
 } from "../js/stack.js";
 import { S } from "../js/state.js";
 import { refLocked } from "../js/user_layers.js";
-import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 
-const interaction = moduleSource("js/interaction.js");
-const readEdit = (name, env) => runInNewContext(`(${sourceFunctionText(interaction, name)})`, env);
+const interactionDeclarationNames = [
+  "applyResolvedItemTranslation",
+  "armDragProxy",
+  "moveItemTo",
+  "moveRoomItems",
+  "rotateRoom",
+  "normalizedRotation",
+  "supportChanges",
+  "commitItemPlacement",
+  "afterPlacementCommandBatch",
+  "broadcastItemDrag",
+  "drag3DItemElev",
+  "wirePlanListeners",
+];
+const interactionDeclarationTexts = moduleFunctionTexts("js/interaction.js", interactionDeclarationNames);
+const interactionDeclarations = new Map(interactionDeclarationNames.map((name, index) => [name, interactionDeclarationTexts[index]]));
+const [applySmartChoiceSource, replaceMarkerItemSource] = moduleFunctionTexts("js/ui.js", ["applySmartChoice", "replaceMarkerItem"]);
+
+const readEdit = (name, env) => runInNewContext(`(${interactionDeclarations.get(name)})`, env);
 const noop = () => {};
 
 function fixture() {
@@ -312,7 +328,7 @@ test("a rejected resize proposal keeps the stack and an accepted choice can be u
     get: () => JSON.stringify(S.items),
     set: snapshot => { S.items = JSON.parse(snapshot); },
   }).seed();
-  const applyChoice = runInNewContext(`(${sourceFunctionText(moduleSource("js/ui.js"), "applySmartChoice")})`, {
+  const applyChoice = runInNewContext(`(${applySmartChoiceSource})`, {
     S, refLocked, releaseLockedRiders, finishSmartDimension: noop,
     beginHistory: () => history.begin(), cancelPending: () => history.cancel(), commitPending: () => history.commit(),
     applyCabinetDimension(_state, item, result) {
@@ -346,7 +362,7 @@ test("failed marker replacement restores the old item and its stack", () => {
   const snapshot = () => JSON.stringify({ items: S.items, markers: S.markers });
   const before = snapshot();
   const history = createHistory({ get: snapshot, set: saved => Object.assign(S, JSON.parse(saved)) }).seed();
-  const replace = runInNewContext(`(${sourceFunctionText(moduleSource("js/ui.js"), "replaceMarkerItem")})`, {
+  const replace = runInNewContext(`(${replaceMarkerItemSource})`, {
     S, FURN: { chair: {} }, fin: Number.isFinite, cancelPending: noop,
     releaseLockedRiders, orphanChildren, select: sel => { S.sel = sel; },
     beginHistoryTransaction: () => history.begin(),

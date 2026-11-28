@@ -1,17 +1,25 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {flattenAssembly} from '../js/core/assembly_structure.js';
 import {interferenceDocument} from '../js/core/worker_interference.js';
 import {buildCommandCatalog} from '../js/modeler_commands.js';
-const source=modelerSource();
+
+const [
+  assemblyPrintRequestsSource,
+  exportAssemblyPrintDocumentSource,
+  openPrintSetupFormSource,
+] = modelerFunctionTexts([
+  "assemblyPrintRequests",
+  "exportAssemblyPrintDocument",
+  "openPrintSetupForm",
+]);
 function handlers(E,worker){
  const downloads=[],messages=[];let undo=0;
  const context={E,flattenAssembly,componentDef:c=>c.def,activeParts:d=>d.parts.filter(p=>!p.suppressed),hasSingleToolboxKernelRecipe:()=>false,interferenceDocument,rejectFlexibleSpringPreview:()=>false,cloneData:structuredClone,assemblyPrintInCadWorker:worker,pushUndo:()=>undo++,downloadBytes:(...args)=>downloads.push(args),flash:m=>messages.push(m)};
- context.assemblyPrintRequests=new Function(...Object.keys(context),sourceFunctionText(source,'assemblyPrintRequests')+';return assemblyPrintRequests;')(...Object.values(context));
- const apply=new Function(...Object.keys(context),sourceFunctionText(source,'exportAssemblyPrintDocument')+';return exportAssemblyPrintDocument;')(...Object.values(context));
+ context.assemblyPrintRequests=new Function(...Object.keys(context),assemblyPrintRequestsSource+';return assemblyPrintRequests;')(...Object.values(context));
+ const apply=new Function(...Object.keys(context),exportAssemblyPrintDocumentSource+';return exportAssemblyPrintDocument;')(...Object.values(context));
  return {apply,requests:context.assemblyPrintRequests,downloads,messages,get undo(){return undo;}};
 }
 function assembly(){const def={metadata:{authoringSystem:'parametric-v1'},parts:[{id:'body',meshData:{positions:[1,2,3]}}],features:[{id:'solid'}]};return {name:'Print tray',components:[{id:1,name:'Group',kind:'assembly',transform:{ry:90,x:3},asm:{components:[{id:2,name:'Leaf',def,transform:{x:2}}]}},{id:3,name:'Second',def:structuredClone(def),transform:{x:-4}},{id:4,name:'Hidden',visible:false,def:{}}],topologyMates:[{id:'unchanged'}]};}
@@ -45,7 +53,7 @@ test('assembly Print setup actual handler rejects small beds atomically and pers
  const E={docType:'assembly',assembly:assembly()},before=JSON.stringify(E.assembly);let form,undo=0;
  const requests=()=>[{id:'one',document:{features:[{id:'solid'}]},placement:{x:E.assembly.components[1].transform.x}}];
  const context={E,rejectFlexibleSpringPreview:()=>false,assemblyPrintRequests:requests,assemblyPrintInCadWorker:async()=>({bodies:2,orientations:{top:{widthMm:100,depthMm:40,heightMm:20},front:{widthMm:100,depthMm:20,heightMm:40},right:{widthMm:40,depthMm:20,heightMm:100}}}),flash:()=>{},el:()=>({}),openQuickForm:spec=>{form=spec;return null;},pushUndo:()=>undo++,cloneData:structuredClone};
- const open=new Function(...Object.keys(context),sourceFunctionText(source,'openPrintSetupForm')+';return openPrintSetupForm;')(...Object.values(context));
+ const open=new Function(...Object.keys(context),openPrintSetupFormSource+';return openPrintSetupForm;')(...Object.values(context));
  await open();assert.match(form.hint,/2 exact visible components/);
  assert.equal(form.onApply({basePlane:'top',bedWidthMm:99,bedDepthMm:40,bedHeightMm:20}),false);assert.equal(undo,0);assert.equal(JSON.stringify(E.assembly),before);
  const settings={basePlane:'top',bedWidthMm:100,bedDepthMm:40,bedHeightMm:20};assert.equal(form.onApply(settings),true);assert.equal(undo,1);

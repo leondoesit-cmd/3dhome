@@ -1,14 +1,16 @@
 import {registerQuickForm} from '../js/modeler_quick_form.js';
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {featureField,featureControlValue,validateFeatureInputs} from '../js/modeler_feature_form.js';
 import {addDimensionedCircle} from '../js/sketch_dimensioned_circle.js';
 import {solveSketch} from '../js/sketch_solver.js';
 
-const source=modelerSource();
+const modelerDeclarationNames = ["openQuickForm", "openDimensionedCircle"];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 function node(tag,cls='',text=''){
  return {tagName:tag.toUpperCase(),className:cls,textContent:text,dataset:{},children:[],listeners:{},attrs:{},classList:{add(){},remove(){}},value:'',validity:'',
   appendChild(child){this.children.push(child);child.parent=this;},setAttribute(key,value){this.attrs[key]=value;},removeAttribute(key){delete this.attrs[key];},
@@ -21,7 +23,7 @@ function fixture(){
  const context={registerQuickForm,E,root:{querySelector:()=>host},motionPlaybackCancel:null,modelLengthUnit:()=> 'mm',featureField:(host,field,value)=>featureField(host,field,value,{el:node,units:{length:'mm'}}),featureControlValue,validateFeatureInputs,el:node,
   t:key=>key,namedButton:button=>button,btn:(label,callback,cls)=>{const button=node('button',cls,label);button.click=callback;buttons.push(button);return button;},requestAnimationFrame:callback=>frames.push(callback),syncCommandManager(){},document:{body:{classList:{contains:()=>false}}},closeFeaturePanel(){},refreshAll(){},fin:Number.isFinite,flash(){},setTool(){},
   appendToSketch:(name,apply)=>apply(sketch),addDimensionedCircle,uid:()=>++serial,markDrawnSelection:made=>E.ssel=made};
- const load=name=>new Function(...Object.keys(context),sourceFunctionText(source,name)+';return '+name+';')(...Object.values(context));
+ const load=name=>new Function(...Object.keys(context),modelerDeclarations.get(name)+';return '+name+';')(...Object.values(context));
  const quick=load('openQuickForm');let inputs;
  context.openQuickForm=spec=>{inputs=quick(spec);};load('openDimensionedCircle')();
  return {sketch,E,frames,inputs,apply:()=>buttons.find(button=>button.className==='md-quick-apply').click()};

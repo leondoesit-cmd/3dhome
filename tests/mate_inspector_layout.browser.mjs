@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {modelerSource} from './helpers/modeler_source.mjs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 import {stylesFiles} from './helpers/styles_source.mjs';
 import {openPage,findChrome} from '../tools/browser_harness.mjs';
 
-const chrome=await findChrome(),source=modelerSource();
+const [mateRowSource] = modelerFunctionTexts(['mateRow']);
+
+const chrome=await findChrome();
 test('long component names and Screw/directed-hinge controls fit narrow Mates inspectors',chrome?{timeout:120000}:{skip:'Chrome unavailable'},async()=>{
  const page=await openPage({width:2560,height:1296,mobile:false,touch:false});
  try{
@@ -24,7 +25,7 @@ test('long component names and Screw/directed-hinge controls fit narrow Mates in
     }
     item.appendChild(btn('Replace references with selection',()=>{},'md-mate-align'));
    }
-  },sourceFunctionText(source,'mateRow'),stylesFiles());
+  },mateRowSource,stylesFiles());
   for(const width of [232,280,400]){
    const result=await page.eval(async width=>{
     const panel=document.querySelector('.md-right');panel.style.width=width+'px';await new Promise(requestAnimationFrame);

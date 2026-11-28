@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { S } from "../js/state.js";
 import { wallGeom, wallPointAt, wallProject } from "../js/geometry.js";
 import { wallCurveGeom } from "../js/wall_curves.js";
@@ -13,6 +12,9 @@ import { rebaseStructure, syncStructureIfChanged } from "../js/plan_sync.js";
 import { scanReconciliation } from "../js/survey_alignment.js";
 import { conResiduals, planDof } from "../js/wall_dof.js";
 import { insetScan } from "../js/room_scan.js";
+
+const [drawCachedRoomsSource] = moduleFunctionTexts("js/plan2d.js", ["drawCachedRooms"]);
+const [openingDragStationSource] = moduleFunctionTexts("js/interaction.js", ["openingDragStation"]);
 
 test("rectangular room bitmap paints in the rotated screen frame and blits once at DPR", () => {
   const rotated = { a: 0, b: 2, c: -2, d: 0, e: 600, f: -200 };
@@ -30,7 +32,7 @@ test("rectangular room bitmap paints in the rotated screen frame and blits once 
     planStyle: () => "", userLayerKey: () => "", hiddenSets: () => ({}),
     document: { createElement: () => canvas }, paintRooms: () => painted.push(raster.transform),
   });
-  vm.runInContext(sourceFunctionText(moduleSource("js/plan2d.js"), "drawCachedRooms"), env);
+  vm.runInContext(drawCachedRoomsSource, env);
   env.drawCachedRooms();
   env.drawCachedRooms();
   assert.deepEqual(painted, [[rotated]]);
@@ -87,7 +89,7 @@ test("opening drag preserves the grabbed arc station and straight wall overrun",
   const w = {id:1,a:0,b:1,bulge:1};
   S.walls = [w];
   const env = vm.createContext({wallProject});
-  vm.runInContext(sourceFunctionText(moduleSource("js/interaction.js"), "openingDragStation"), env);
+  vm.runInContext(openingDragStationSource, env);
   const g = wallGeom(w), press = wallPointAt(w, 20), move = wallPointAt(w, 60);
   const grab = env.openingDragStation(w, press.x, press.z, g) - 15;
   assert.ok(Math.abs(env.openingDragStation(w, move.x, move.z, g) - grab - 55) < 1e-8);

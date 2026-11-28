@@ -1,16 +1,28 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {historyEntryRolled,createPartDocument,createFeatureDefinition} from '../js/core/parametric_document.js';
 import {leavesInputStanding} from '../js/core/rebuild.js';
 import {featureField} from '../js/modeler_feature_form.js';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js';
 import {shapeMassProperties} from '../js/cad_kernel.js';
-const source=modelerSource();
-const dependencyReferenceId=new Function(sourceFunctionText(source,'dependencyReferenceId')+';return dependencyReferenceId;')();
+
+const [
+  dependencyReferenceIdSource,
+  cutTargetFeatureIdSource,
+  finishBodyTargetChoicesSource,
+  finishBodyForTreeSelectionSource,
+  addFinishBodyTargetControlSource,
+] = modelerFunctionTexts([
+  "dependencyReferenceId",
+  "cutTargetFeatureId",
+  "finishBodyTargetChoices",
+  "finishBodyForTreeSelection",
+  "addFinishBodyTargetControl",
+]);
+const dependencyReferenceId=new Function(dependencyReferenceIdSource+';return dependencyReferenceId;')();
 function el(tag,cls='',text=''){
  const node={tagName:tag.toUpperCase(),children:[],dataset:{},listeners:{},classList:{add(){},remove(){}},textContent:text,
   appendChild(child){this.children.push(child);return child;},setAttribute(){},addEventListener(type,handler){this.listeners[type]=handler;}};
@@ -25,7 +37,7 @@ function harness(document,tree=[]){
   partSupportsExactMesh:part=>part.kind==='ext',selectedSolid:()=>E.sel,selectedFeatureIds:()=>E.authoring.featureSelection,
   FINISH_FEATURES:['fillet','chamfer','shell','dome','draft','thicken'],featureField:(host,definition,value)=>featureField(host,definition,value,{el}),
   el,t:key=>key,syncActiveFeatureSelectionFeedback(){},queueNewFeaturePreview(){previews++;},refreshLivePreview(){}};
- const api=new Function(...Object.keys(args),names.map(name=>sourceFunctionText(source,name)).join('\n')+';return {'+names.join(',')+'};')(...Object.values(args));
+ const api=new Function(...Object.keys(args),[cutTargetFeatureIdSource, finishBodyTargetChoicesSource, finishBodyForTreeSelectionSource, addFinishBodyTargetControlSource].join('\n')+';return {'+names.join(',')+'};')(...Object.values(args));
  return {E,api,get previews(){return previews;}};
 }
 const square=(a,b)=>[{u:a,v:a},{u:b,v:a},{u:b,v:b},{u:a,v:b}];

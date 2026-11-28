@@ -7,11 +7,10 @@ import {captureExactTopology} from '../js/core/exact_topology_cache.js';
 import {publishFeatureRebuildStatus,publishRebuildStatus,withKernelFailures} from '../js/core/parametric_rebuild.js';
 import {buildTreeModel,findTreeNode} from '../js/core/tree_model.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
-import {modelerSource} from './helpers/modeler_source.mjs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 
 const names=['exactDisplayBody','queueExactMesh','publishExactBodies','regenerateExactModelNow','rebuildFailureMessage'];
-const production=names.map(name=>sourceFunctionText(modelerSource(),name)).join('\n');
+const production=modelerFunctionTexts(names).join('\n');
 const flush=()=>new Promise(setImmediate);
 const healthy=()=>({ok:true,issues:[],status:[{historyId:'step',targetId:'base',state:'rebuilt'}]});
 

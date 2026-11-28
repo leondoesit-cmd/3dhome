@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sketchPromptOwner } from "../js/modeler/sketch_prompt.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import { stylesSource } from "./helpers/styles_source.mjs";
+
+const [syncCoachSource, sketchPromptSpeakerSource, syncHintSource] = modelerFunctionTexts(["syncCoach", "sketchPromptSpeaker", "syncHint"]);
 
 test("outside a sketch the coach and the hint do not compete", () => {
   assert.equal(sketchPromptOwner({ sketchStep: false, tool: "srect", coachShown: true }), "both");
@@ -23,14 +24,13 @@ test("in a sketch with no tool armed the coach's next step speaks, unless the co
 });
 
 test("syncCoach and syncHint both follow the one owner", () => {
-  const source = modelerSource();
-  const coach = sourceFunctionText(source, "syncCoach");
+  const coach = syncCoachSource;
   assert.match(coach, /var speaker = sketchPromptSpeaker\(\);/);
   assert.match(coach, /var show = coachAvailable\(\) && speaker !== "hint";/);
-  const speaker = sourceFunctionText(source, "sketchPromptSpeaker");
+  const speaker = sketchPromptSpeakerSource;
   assert.match(speaker, /currentWorkflowStep\(\) === "sketch"/);
   assert.match(speaker, /!E\.facePick/);
-  const hint = sourceFunctionText(source, "syncHint");
+  const hint = syncHintSource;
   assert.match(hint, /hint\.classList\.toggle\("md-hint-yield", speaker === "coach"\);/);
   assert.match(hint, /if \(speaker !== E\._sketchPromptSpeaker\) syncCoach\(\);/);
   // the yield comes after the flash check, so a flash keeps the element

@@ -1,10 +1,10 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 
-const source=modelerSource();
+const [fitPreviewSource] = modelerFunctionTexts(["fitPreview"]);
+
 const bounds={x0:7,x1:11,y0:2,y1:8.62,z0:-2.8,z1:2.8};
 function fixture({fixedFrame=null,sketchBox=null}={}){
   const target={set(x,y,z){Object.assign(this,{x,y,z});}};
@@ -14,7 +14,7 @@ function fixture({fixedFrame=null,sketchBox=null}={}){
       {x:target.x,y:target.y+(bounds.y0+bounds.y1)/2,z:target.z};}};
   const E={pv:view,def:{},docType:'part'};
   const fit=new Function('E','activeSketchWorldBounds','renderedParts','defBounds',
-    sourceFunctionText(source,'fitPreview')+';return fitPreview;')(E,()=>sketchBox,()=>[{}],()=>bounds);
+    fitPreviewSource+';return fitPreview;')(E,()=>sketchBox,()=>[{}],()=>bounds);
   return {view,fit};
 }
 

@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 
 test("welding checks nearby corners in original pair order without scanning distant corners", () => {
   // Straddle grid boundaries on both axes, include the exact cutoff, and
@@ -19,7 +18,7 @@ test("welding checks nearby corners in original pair order without scanning dist
       expected.push([i, j]);
   }
   const checked = [], welded = [];
-  const source = sourceFunctionText(moduleSource("js/interaction.js"), "weldCoincidentNodes");
+  const [source] = moduleFunctionTexts("js/interaction.js", ["weldCoincidentNodes"]);
   Function("S", "usedNodes", "canWeld", "weldNodes", source + "\nweldCoincidentNodes();")(
     { nodes }, () => Object.fromEntries(idx.map(i => [i, true])),
     (i, j) => { checked.push([i, j]); return checked.length % 2 === 1; },

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import * as THREE from '../vendor/three/three.core.js';
-import {modelerSource} from './helpers/modeler_source.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 import {sourceFunctionText} from './helpers/source_function.mjs';
 import {stableStringify} from '../js/core/dependency_graph.js';
 import {meshSmoothFaces} from '../js/core/mesh_projection.js';
@@ -11,6 +11,8 @@ import {createCadWorkerExecutor,cadWorkerGeometryKeys} from '../js/core/cad_work
 import {cadWorkerTransferList,cadWorkerWireResult} from '../js/cad_worker.js';
 import {captureExactTopology,verifiedExactTopology} from '../js/core/exact_topology_cache.js';
 import {importStep} from '../js/cad_kernel.js';
+
+const [importStepDocumentSource] = modelerFunctionTexts(['importStepDocument']);
 
 test('dependency signatures compare values across shared object and array references', () => {
   const a = {x: 1}, b = {x: 2}, list = [a, b];
@@ -68,7 +70,7 @@ test('rejected STEP regeneration preserves the open definition and native run',a
       assert.equal(candidate.parts.length,2);return failedRun;
     },releaseExactRun(){throw Error('prior run released');},releaseRegeneration:run=>released.push(run),
     rebuildFailureMessage:()=> 'staged regeneration failed'};
-  const fn=Function(...Object.keys(deps),sourceFunctionText(modelerSource(),'importStepDocument')+'; return importStepDocument')(...Object.values(deps));
+  const fn=Function(...Object.keys(deps),importStepDocumentSource+'; return importStepDocument')(...Object.values(deps));
   fn(); await change();
   assert.equal(E.def,def);assert.deepEqual(E.def.parts,[{id:'original'}]);
   assert.equal(E.brepRun,oldRun);assert.deepEqual(released,[failedRun]);

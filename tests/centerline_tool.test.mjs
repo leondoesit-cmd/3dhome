@@ -1,12 +1,11 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { compatibleDirectionRelations } from "../js/modeler_inference.js";
 import { sketchRegions } from "../js/sketch_regions.js";
 import { toggleConstruction } from "../js/sketch_trim.js";
 
-const lineBuilder = sourceFunctionText(modelerSource(), "makeWallSegment");
+const [lineBuilder] = modelerFunctionTexts(["makeWallSegment"]);
 
 function sketchLineBuilder(sketch) {
   let next = 0;

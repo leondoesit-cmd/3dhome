@@ -1,11 +1,12 @@
 import { stylesSource } from "./helpers/styles_source.mjs";
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {sourceFunctionText} from './helpers/source_function.mjs';
 
-const modeler=modelerSource();
+const [dependencyRoleSource, applyDependencyTreeClassesSource] = modelerFunctionTexts(["dependencyRole", "applyDependencyTreeClasses"]);
+
 const tree=fs.readFileSync(new URL('../js/modeler_tree.js',import.meta.url),'utf8');
 const css=stylesSource();
 const rowClasses=new Function(sourceFunctionText(tree,'rowClasses')+';return rowClasses;')();
@@ -22,7 +23,7 @@ function fixture(){
     return {dataset:{historyTarget:id},classes,classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}};
   });
   const root={querySelectorAll:()=>rows};
-  const apply=new Function('E','root',sourceFunctionText(modeler,'dependencyRole')+sourceFunctionText(modeler,'applyDependencyTreeClasses')+';return applyDependencyTreeClasses;')(E,root);
+  const apply=new Function('E','root',dependencyRoleSource+applyDependencyTreeClassesSource+';return applyDependencyTreeClasses;')(E,root);
   return {E,rows,apply};
 }
 test('production unified dependency rows receive distinct visible roles and clear without authored mutation',()=>{

@@ -1,17 +1,17 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {formatDocumentLength} from '../js/core/document_length_units.js';
 import {createPartDocument,createFeatureDefinition} from '../js/core/parametric_document.js';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 
-const source=modelerSource();
+const [featureExtrusionExtentTextSource, renderFeatureParameterFormSource] = modelerFunctionTexts(["featureExtrusionExtentText", "renderFeatureParameterForm"]);
+
 function fixture(){
  const def=createPartDocument({name:'Offset readout'}),sketch={id:'front',plane:'front',offset:1.2,points:[{id:'a',x:0,y:0},{id:'b',x:1,y:0},{id:'c',x:1,y:1},{id:'d',x:0,y:1}],entities:[['a','b'],['b','c'],['c','d'],['d','a']].map(([a,b],i)=>({id:'e'+i,type:'line',a,b})),constraints:[]};def.sketches.push(sketch);
  const context={E:{def},ensureSketch:()=>sketch,planeAxis:plane=>plane==='front'?'z':plane==='top'?'y':'x',modelLengthUnit:()=> 'mm',formatDocumentLength,t:key=>key,tf:(key,values)=>key+JSON.stringify(values)};
- const text=new Function(...Object.keys(context),sourceFunctionText(source,'featureExtrusionExtentText')+';return featureExtrusionExtentText;')(...Object.values(context));
+ const text=new Function(...Object.keys(context),featureExtrusionExtentTextSource+';return featureExtrusionExtentText;')(...Object.values(context));
  return {def,sketch,context,text};
 }
 test('offset-plane readout exposes double offset and agrees with compiled blind and reversed/mid-plane extents',()=>{
@@ -37,7 +37,7 @@ test('shared creation/edit parameter form updates its extent output while keepin
  for(const id of [undefined,'existing-feature']){
   const f=fixture(),row={children:[],appendChild(node){this.children.push(node);}},state={id,references:{sketches:['front']},params:{offset:1.2,depth:.62,endCondition:'blind'}};
   let live,received;const context={...f.context,featureExtrusionExtentText:f.text,renderFeatureParameterFormCore:(host,type,s,callback)=>{live=callback;return [{field:{key:'offset'},input:{closest:()=>row}}];},featureReferenceOptions(){},FEATURE_PATTERN_SEED_TYPES:[],el:(tag,cls,text)=>({textContent:text,attrs:{},setAttribute(key,value){this.attrs[key]=value;}})};
-  const render=new Function(...Object.keys(context),sourceFunctionText(source,'renderFeatureParameterForm')+';return renderFeatureParameterForm;')(...Object.values(context));
+  const render=new Function(...Object.keys(context),renderFeatureParameterFormSource+';return renderFeatureParameterForm;')(...Object.values(context));
   render({},'extrudeCut',state,next=>received=next);assert.equal(row.children.length,2);const output=row.children[1];assert.equal(output.attrs['aria-live'],'polite');assert.ok(output.textContent.includes('"start":"24 mm"'));
   const next={params:{...state.params,offset:0},references:{}};live(next);assert.equal(received,next);assert.ok(output.textContent.includes('"start":"12 mm"'));assert.equal(state.params.offset,1.2);
   live({params:{...next.params,endCondition:'up-to-face'},references:{}});assert.equal(output.textContent,'');

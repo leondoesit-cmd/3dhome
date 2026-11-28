@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { inferExtensionSnap, inferLineDirectionSnap, inferLineRelations, inferOrthoSnap, inferWokenAlignment, liveWokenPoints, wakeSnapPoint } from "../js/modeler_inference.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+
+const [snapPtSource] = modelerFunctionTexts(["snapPt"]);
 
 test("snapped points wake, newest last, four at most, no repeats", () => {
   let woken = [];
@@ -51,7 +52,7 @@ function sketchSnapFixture(wokenLive, picked) {
     inferOrthoSnap, inferLineDirectionSnap, inferExtensionSnap, inferWokenAlignment,
     sketchLineSegments: () => [{ id: 'diagonal', a: { u: 0, v: 3 }, b: { u: 5, v: 8 } }],
   };
-  const snap = new Function(...Object.keys(deps), `${sourceFunctionText(modelerSource(), "snapPt")}\nreturn snapPt;`)(...Object.values(deps));
+  const snap = new Function(...Object.keys(deps), `${snapPtSource}\nreturn snapPt;`)(...Object.values(deps));
   return { E, snap };
 }
 

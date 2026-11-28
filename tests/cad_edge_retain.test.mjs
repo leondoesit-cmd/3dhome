@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import * as THREE from "../vendor/three/three.core.js";
 import * as retain from "../js/modeler/edge_retain.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
 
 const {
@@ -77,13 +77,12 @@ test("draw order: a kept line must already be newer than any body it could blend
 
 /* ---- the real refreshDecorations / addTopologyPickEdges on vendored three ---- */
 
-const source = modelerSource();
 const functionNames = [
   "refreshDecorations", "isEntryAffectedByHover", "addTopologyPickEdges", "restyleTopologyPickEdges",
   "addPickEdgeGlow", "pickEdgeMesh", "pickEdgeColors",
 ];
 const code = withSetters([
-  ...functionNames.map(name => sourceFunctionText(source, name)),
+  ...modelerFunctionTexts(functionNames),
   sourceFunctionText(readFileSync(new URL("../js/primitives.js", import.meta.url), "utf8"), "clearGroup"),
   sourceFunctionText(readFileSync(new URL("../js/modeler_mesh_geometry.js", import.meta.url), "utf8"), "hexNum"),
 ].join("\n"));

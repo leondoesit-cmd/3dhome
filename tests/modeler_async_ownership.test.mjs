@@ -1,13 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+import { withSetters } from "./helpers/source_function.mjs";
 
-const source = modelerSource();
+const modelerDeclarationNames = [
+  "requestDocumentType",
+  "documentOwnership",
+  "documentStillOwned",
+  "openImportedBundle",
+  "openFaceBoundary",
+  "copyFaceBoundary",
+  "libraryUpdateSource",
+  "assemblyHoldsComponent",
+  "updateComponentFromLibrary",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 
 // Runs the named modeler functions against the given stand-ins and returns them.
 function load(names, deps, prelude = "") {
-  const body = prelude + withSetters(names.map(name => sourceFunctionText(source, name)).join("\n")) +
+  const body = prelude + withSetters(names.map(name => modelerDeclarations.get(name)).join("\n")) +
     ";return {" + names.join(",") + "};";
   return new Function(...Object.keys(deps), body)(...Object.values(deps));
 }

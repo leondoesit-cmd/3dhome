@@ -1,19 +1,37 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {createExactPublicationDraft} from '../js/core/exact_publication_draft.js';
 import {createExactRebuildQueue} from '../js/core/exact_rebuild_queue.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 
-const source=modelerSource();
+const [
+  displayedCoreIssuesSource,
+  modelRebuildPendingSource,
+  rebuildStatusCaptionSource,
+  syncStatusLineSource,
+  regenerateExactModelNowSource,
+  publishExactBodiesSource,
+  queueExactMeshSource,
+  syncCoachSource,
+] = modelerFunctionTexts([
+  "displayedCoreIssues",
+  "modelRebuildPending",
+  "rebuildStatusCaption",
+  "syncStatusLine",
+  "regenerateExactModelNow",
+  "publishExactBodies",
+  "queueExactMesh",
+  "syncCoach",
+]);
+
 function fixture(){
  const part={id:1},st={},E={docType:'part',mode:'3d',def:{parts:[part]},coreRun:{issues:[],bodies:[{}]}};
  const bindings={E,root:{querySelector:()=>st},t:key=>key,activeParts:def=>def.parts,
   inferAuthoringMode:()=> 'parametric',nativeSolidSummary:()=>({known:true,count:1}),hasSingleToolboxKernelRecipe:()=>false,
   topologyStatusCaption:()=>'',documentDirty:()=>true};
  const names=['displayedCoreIssues','modelRebuildPending','rebuildStatusCaption','syncStatusLine'];
- const api=new Function(...Object.keys(bindings),names.map(name=>sourceFunctionText(source,name)).join('\n')+';return {'+names.join(',')+'};')(...Object.values(bindings));
+ const api=new Function(...Object.keys(bindings),[displayedCoreIssuesSource, modelRebuildPendingSource, rebuildStatusCaptionSource, syncStatusLineSource].join('\n')+';return {'+names.join(',')+'};')(...Object.values(bindings));
  return {E,part,st,api};
 }
 test('support edit retains old healthy core run but cannot report success or its solid counts while exact restore is pending',()=>{
@@ -32,8 +50,7 @@ test('native busy and per-part mesh builds mask previous success, then failures 
 });
 // Execute the production functions with deferred worker/mesh results so status
 // and ownership can be checked on either side of their awaits.
-const production=['regenerateExactModelNow','publishExactBodies','queueExactMesh']
- .map(name=>sourceFunctionText(source,name)).join('\n');
+const production=[regenerateExactModelNowSource, publishExactBodiesSource, queueExactMeshSource].join('\n');
 function exactFixture(){
  const f=fixture(),{E,part}=f,work=Promise.withResolvers();
  const commandStates=[],statuses=[],released=[],messages=[],errors=[];
@@ -194,7 +211,7 @@ test('same coach button changes both accessible and visible action from finish s
  const bindings={root:{querySelector:id=>nodes[id]},E,clearCoachTarget(){},coachSuggestion:()=>suggestion,t:key=>key,
   isCanonicalAuthoring:()=>true,currentWorkflowStep:()=> 'history',syncEmptyStart(){},syncModelerMobile(){},
   coachAvailable:()=>true,sketchPromptSpeaker:()=> 'both'};
- const sync=new Function(...Object.keys(bindings),sourceFunctionText(source,'syncCoach')+';return syncCoach;')(...Object.values(bindings));
+ const sync=new Function(...Object.keys(bindings),syncCoachSource+';return syncCoach;')(...Object.values(bindings));
  sync();const button=nodes['#mdCoachGo'];assert.equal(button['aria-label'],'Finish sketch');assert.match(button.innerHTML,/Finish sketch/);
  suggestion={icon:'ph-save',text:'save',act:'Save to library',run:()=> 'save'};sync();
  assert.equal(button['aria-label'],'Save to library');assert.match(button.innerHTML,/Save to library/);assert.doesNotMatch(button.innerHTML,/Finish sketch/);

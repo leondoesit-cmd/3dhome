@@ -3,8 +3,27 @@ import assert from "node:assert/strict";
 import * as THREE from "../vendor/three/three.core.js";
 import { applyHandleDrag, distancePointToSegment2d, dragStepFor, dragStepText, instant3dDisplayValue, moveBodyHandlePoses,
   sidewaysPixels, snapInstant3dParameter } from "../js/modeler_instant3d.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+
+const [
+  addInstant3dArrowSource,
+  hitInstant3dSource,
+  projectInstant3dSegmentSource,
+  beginInstant3dDragSource,
+  beginMoveBodyHandleDragSource,
+  moveBodyPreviewPartSource,
+  positionMoveBodyPreviewSource,
+  syncFeatureFormValueSource,
+] = modelerFunctionTexts([
+  "addInstant3dArrow",
+  "hitInstant3d",
+  "projectInstant3dSegment",
+  "beginInstant3dDrag",
+  "beginMoveBodyHandleDrag",
+  "moveBodyPreviewPart",
+  "positionMoveBodyPreview",
+  "syncFeatureFormValue",
+]);
 
 const bounds = { x0: -6, x1: 10, y0: 2, y1: 6, z0: -10, z1: 6 };
 const center = { x: 2, y: 4, z: -2 };
@@ -22,7 +41,7 @@ test("Move Body offers three signed translation handles at the bounds centre", (
 
 test("Move Body poses and rendered arrows are sized to the body and viewport", () => {
   const addArrow = new Function("THREE", "E", "instant3dScale",
-    sourceFunctionText(modelerSource(), "addInstant3dArrow") + "\nreturn addInstant3dArrow;");
+    addInstant3dArrowSource + "\nreturn addInstant3dArrow;");
   const small = { x0: 0, x1: 4, y0: 0, y1: 2, z0: 0, z1: 3 };
   const large = { x0: -2, x1: 3, y0: -50, y1: 50, z0: 0, z1: 5 };
   for (const [body, length, perPixel, drawnLength] of [
@@ -41,8 +60,7 @@ test("Move Body poses and rendered arrows are sized to the body and viewport", (
 });
 
 test("Instant3D fallback picks the visible shaft when the tip crosses the near or far plane", () => {
-  const names = ["hitInstant3d", "projectInstant3dSegment"];
-  const functions = names.map(name => sourceFunctionText(modelerSource(), name)).join("\n");
+  const functions = [hitInstant3dSource, projectInstant3dSegmentSource].join("\n");
   const pickScratch = () => ({ params: { Line: {} }, setFromCamera() {}, intersectObjects: () => [] });
   const hitInstant3d = new Function("THREE", "retainingExactPreview", "pickScratch", "pickPointer",
     "distancePointToSegment2d", functions + "\nreturn hitInstant3d;")(
@@ -84,7 +102,7 @@ test("Move Body projects signed motion onto only the axis being dragged", () => 
 });
 
 function dragFixture(options = {}) {
-  const source = modelerSource(), listeners = new Map(), updates = [], steps = [];
+  const listeners = new Map(), updates = [], steps = [];
   const preview = { id: "preview:moveBody" };
   const form = { params: { ...offsets, ...options } };
   const E = { def: {}, authoring: { featureType: "moveBody", featurePreviewState: form, previewParts: [preview] } };
@@ -117,9 +135,7 @@ function dragFixture(options = {}) {
     queueNewFeaturePreview: () => assert.fail("a drag queued a preview rebuild"),
     applyHandleDrag, dragStepFor, dragStepText, instant3dDisplayValue, sidewaysPixels, snapInstant3dParameter,
   };
-  const names = ["beginInstant3dDrag", "beginMoveBodyHandleDrag", "moveBodyPreviewPart",
-    "positionMoveBodyPreview", "syncFeatureFormValue"];
-  const functions = names.map(name => sourceFunctionText(source, name)).join("\n");
+  const functions = [beginInstant3dDragSource, beginMoveBodyHandleDragSource, moveBodyPreviewPartSource, positionMoveBodyPreviewSource, syncFeatureFormValueSource].join("\n");
   const api = new Function(...Object.keys(bindings),
     functions + "\nreturn {beginInstant3dDrag,positionMoveBodyPreview};")(...Object.values(bindings));
   api.positionMoveBodyPreview(view, liveGrp, preview, form.params);

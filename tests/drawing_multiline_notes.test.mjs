@@ -1,11 +1,12 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {featureField} from '../js/modeler_feature_form.js';
 import {createDrawingController} from '../js/modeler_drawing.js';
 import {ensureSheetDoc} from '../js/cad_sheet.js';
+
+const [sheetFormSource] = modelerFunctionTexts(["sheetForm"]);
 function element(tag,cls='',text=''){
  let value='';return {tagName:tag.toUpperCase(),className:cls,textContent:text,dataset:{},children:[],attrs:{},classList:{add(){},remove(){}},
  get value(){return value;},set value(next){value=String(next);if(tag==='input')value=value.replace(/[\r\n]/g,'');},
@@ -19,9 +20,9 @@ function table(){
  return {def,controller,host,history,fields:()=>fields,answer:next=>answer=next};
 }
 test('actual sheet form passes multiline Note text through a textarea without input newline sanitation',async()=>{
- const source=modelerSource();let spec;
+ let spec;
  const text='FRONT\nTOP\nLEFT & RIGHT',root={classList:{add(){},remove(){}}};
- const form=new Function('root','openQuickForm','t',sourceFunctionText(source,'sheetForm')+';return sheetForm;')(root,next=>{spec=next;return {};},k=>k);
+ const form=new Function('root','openQuickForm','t',sheetFormSource+';return sheetForm;')(root,next=>{spec=next;return {};},k=>k);
  const promise=form('Note',[{key:'text',label:'Note text',type:'textarea',value:text}]);
  assert.equal(spec.fields[0].type,'textarea');const node=featureField(element('div'),spec.fields[0],text,{el:element});
  assert.equal(node.tagName,'TEXTAREA');assert.equal(node.value,text);assert.equal(node.attrs['aria-label'],'Note text');

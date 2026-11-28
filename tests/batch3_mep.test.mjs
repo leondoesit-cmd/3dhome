@@ -8,8 +8,7 @@ import { registerMEPProfile } from "../js/mep_profile.js";
 import { addNode, deleteMEP, ensureMEP, nodePos, snapMEPPoint, runCrossesOpening,
   deviceSurfacePosition, computeMEPStatus } from "../js/mep.js";
 import { drawRun } from "../js/mep/drawing.js";
-import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 
 function room() {
   S.nodes = [{x: 0, z: 0}, {x: 500, z: 0}, {x: 500, z: 400}, {x: 0, z: 400}];
@@ -106,7 +105,7 @@ test("faint plan pills and MEP floor runs multiply inherited canvas opacity", ()
   const ctx = new Proxy({globalAlpha: 0.25, save() { stack.push(this.globalAlpha); },
     restore() { this.globalAlpha = stack.pop(); }, stroke() { alphas.push(this.globalAlpha); },
   }, {get: (ctx, key) => key in ctx ? ctx[key] : noop});
-  const pill = sourceFunctionText(moduleSource("js/plan2d.js"), "planPill");
+  const [pill] = moduleFunctionTexts("js/plan2d.js", ["planPill"]);
   Function("pc", pill + ";planPill(1, 1, 10, 10, '#000', false)")(ctx);
   assert.deepEqual(alphas, [0.25 * 0.4]);
   assert.equal(ctx.globalAlpha, 0.25);

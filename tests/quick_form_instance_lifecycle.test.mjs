@@ -1,8 +1,20 @@
 import {registerQuickForm} from '../js/modeler_quick_form.js';
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
-const source=modelerSource();
+
+const [
+  openQuickFormSource,
+  sheetFormSource,
+  confirmDiscardDocumentSource,
+  leavingQuickFormSource,
+  requestDocumentTypeSource,
+] = modelerFunctionTexts([
+  "openQuickForm",
+  "sheetForm",
+  "confirmDiscardDocument",
+  "leavingQuickForm",
+  "requestDocumentType",
+]);
 function fixture(){
  const element=()=>({children:[],hidden:false,value:'',classList:{add(){},remove(){},contains:()=>false},appendChild(x){this.children.push(x);},setAttribute(){},focus(){},select(){},addEventListener(){}});
  const host=element(),buttons=[],fields=[],closed=[],E={authoring:{},docType:'assembly',mode:'3d'},calls={refresh:0,valid:true};
@@ -12,7 +24,7 @@ function fixture(){
   btn:(label,callback,cls)=>{const b=element();b.callback=callback;b.cls=cls;buttons.push(b);return b;},
   requestAnimationFrame:fn=>fn(),syncCommandManager(){},document:{body:element()},validateFeatureInputs:()=>calls.valid,
   closeFeaturePanel:options=>{closed.push(options);host.hidden=true;},refreshAll:()=>calls.refresh++};
- Object.assign(ctx,new Function(...Object.keys(ctx),['openQuickForm','sheetForm'].map(n=>sourceFunctionText(source,n)).join('\n')+';return {openQuickForm,sheetForm};')(...Object.values(ctx)));
+ Object.assign(ctx,new Function(...Object.keys(ctx),[openQuickFormSource, sheetFormSource].join('\n')+';return {openQuickForm,sheetForm};')(...Object.values(ctx)));
  return {ctx,E,host,buttons,fields,calls,closed,apply:()=>buttons.filter(b=>b.cls==='md-quick-apply').at(-1).callback(),cancel:()=>buttons.filter(b=>b.cls==='md-quick-cancel').at(-1).callback()};
 }
 test('actual chained sheetForm Apply keeps the new same-action editor open and accepts its values',async()=>{
@@ -73,7 +85,7 @@ function navigation(f){
   hasResidentEdits:()=>false,askModelerDecision:async()=>{calls.prompts++;return false;},
   setDocumentType:type=>{calls.switches++;f.E.docType=type;}};
  const api=new Function(...Object.keys(deps),'let documentTypeRequest=0,contextFinish=null;'+
-  ['confirmDiscardDocument','leavingQuickForm','requestDocumentType'].map(n=>sourceFunctionText(source,n)).join('\n')+
+  [confirmDiscardDocumentSource, leavingQuickFormSource, requestDocumentTypeSource].join('\n')+
   ';return {requestDocumentType,confirmDiscardDocument};')(...Object.values(deps));
  return {...api,calls};
 }

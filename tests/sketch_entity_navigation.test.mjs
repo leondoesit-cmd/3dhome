@@ -1,8 +1,7 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {sketchEntityStep,sketchEntitySwipe,selectedSketchNavigationEntity,sketchNavigationTarget} from '../js/core/sketch_entity_navigation.js';
 
 test('entity browsing wraps and starts predictably without a selection',()=>{
@@ -36,13 +35,14 @@ test('completed feature action does not hide actual face-sketch navigator',()=>{
   let formOpen=false;
   const root={querySelector:selector=>selector==='#mdEntityNav'?strip:formOpen?node():null};
   const bindings={E,root,getLang:()=> 'en',selEntities:()=>[],el:node,btn:node,sketchEntityStep,sketchEntitySwipe,selectedSketchNavigationEntity,sketchNavigationTarget};
-  const source=modelerSource();
-  const sync=new Function(...Object.keys(bindings),sourceFunctionText(source,'syncSketchEntityNavigator')+';return syncSketchEntityNavigator;')(...Object.values(bindings));
+  const sync=new Function(...Object.keys(bindings),syncSketchEntityNavigatorSource+';return syncSketchEntityNavigator;')(...Object.values(bindings));
   sync();assert.equal(strip.hidden,false);
   formOpen=true;sync();assert.equal(strip.hidden,true);
 });
 
 import {solveSketch} from '../js/sketch_solver.js';
+
+const [syncSketchEntityNavigatorSource, openSketchPointCoordinatesSource] = modelerFunctionTexts(["syncSketchEntityNavigator", "openSketchPointCoordinates"]);
 test('native Next selects standalone point record, enables Parameters and applies exact coordinates through existing solver',()=>{
  const point={id:'p',x:1,y:2},entity={id:'point-entity',type:'point',p:'p',name:'Hole position'},sketch={id:'s',points:[point],entities:[entity],constraints:[]};
  const E={def:{activeSketch:'s',sketches:[sketch]},ssel:[],docType:'part',mode:'2d',tool:'select',authoring:{phase:'sketch'}};
@@ -52,8 +52,7 @@ test('native Next selects standalone point record, enables Parameters and applie
  const root={querySelector:s=>s==='#mdEntityNav'?strip:null};
  const bindings={E,root,getLang:()=> 'en',el:()=>make(),btn:(text,run)=>make(text,run),sketchEntityStep,sketchEntitySwipe,selectedSketchNavigationEntity,sketchNavigationTarget,
   selectSketch:p=>E.ssel=[p],refreshSelection:()=>sync(),ensureSketch:()=>sketch,openQuickForm:f=>form=f,surfaceUVGuide:()=>'',cloneData:v=>JSON.parse(JSON.stringify(v)),pushUndo:()=>history++,uid:()=> 'fixed-p',resolveSketch:()=>{solveSketch(sketch);return true;},refreshAll:()=>refreshes++};
- const src=modelerSource();
- const sync=new Function(...Object.keys(bindings),sourceFunctionText(src,'openSketchPointCoordinates')+sourceFunctionText(src,'syncSketchEntityNavigator')+';return syncSketchEntityNavigator;')(...Object.values(bindings));
+ const sync=new Function(...Object.keys(bindings),openSketchPointCoordinatesSource+syncSketchEntityNavigatorSource+';return syncSketchEntityNavigator;')(...Object.values(bindings));
  sync();strip.children.find(n=>n['aria-label']==='Next sketch entity').run();
  assert.equal(E.ssel[0],point);assert.ok(strip.children.some(n=>n.textContent==='Hole position · 1 / 1'));
  const parameters=strip.children.find(n=>n['aria-label']==='Selected entity parameters');assert.equal(parameters.disabled,false);parameters.run();

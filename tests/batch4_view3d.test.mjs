@@ -2,10 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import * as THREE from "../vendor/three/three.core.js";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
 
-const src = moduleSource("js/view3d.js");
+const view3dDeclarationNames = [
+  "setupSkyAndWalkControls",
+  "setOrbitCamera",
+  "buildStraightWall",
+  "addWallFraming",
+  "framingColor",
+  "disposeStorey",
+  "addSampledRailing",
+  "addRailSegment",
+  "warmFadePipelines",
+  "warmKey",
+];
+const view3dDeclarationTexts = moduleFunctionTexts("js/view3d.js", view3dDeclarationNames);
+const view3dDeclarations = new Map(view3dDeclarationNames.map((name, index) => [name, view3dDeclarationTexts[index]]));
+
 const noop = () => {};
 
 test("inspector sight lines keep both ordinary and custom obstructions after a move", () => {
@@ -27,7 +42,7 @@ test("inspector sight lines keep both ordinary and custom obstructions after a m
   assert.deepEqual(new Set(ctx.previewOccluders()), new Set([custom]));
 });
 function harness(names, context) {
-  const code = names.map(n => sourceFunctionText(src, n)).join("\n");
+  const code = names.map(n => view3dDeclarations.get(n)).join("\n");
   vm.runInNewContext(withSetters(code), context);
   return context;
 }

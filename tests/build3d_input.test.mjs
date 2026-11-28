@@ -3,8 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { S } from "../js/state.js";
-import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { dispatchPlannerInput, registerPlannerController } from "../js/planner_input.js";
 import {
   aimCounts, chainState, dragPlanPoint, dragSamplePlan, groundSampleOk, isCabinetItem, itemDragGrabY,
@@ -35,7 +34,7 @@ test("a finger on a drawing tool keeps the mouse event type (no 2D loupe) but ge
   const mouse = dispatched("wall", "mouse");
   assert.equal(mouse.coarse, false);
   // wiring Node cannot run (pointerDown needs the DOM): the flag sizes the pick slop
-  const down = sourceFunctionText(moduleSource("js/interaction.js"), "pointerDown");
+  const [down] = moduleFunctionTexts("js/interaction.js", ["pointerDown"]);
   assert.match(down, /setPickSlop\(e\.coarse \? "touch" : e\.pointerType\)/);
 });
 

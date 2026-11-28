@@ -1,8 +1,7 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {formSubassembly} from '../js/core/assembly_form_subassembly.js';
 import {flattenAssembly} from '../js/core/assembly_structure.js';
 import {generateBOM} from '../js/cad_interference.js';
@@ -11,13 +10,26 @@ import {buildDrawingScene} from '../js/cad_drawings.js';
 import {sceneToSvg} from '../js/cad_sheet.js';
 import {documentDescription,assemblyPartNumber,setDocumentProperty} from '../js/core/custom_properties.js';
 import {assemblyHasExplodedOffsets,defaultExplodeLayout,createExplodedView,addExplodeStep,applyExplodedView,explodeTargets,explodedOccurrenceOffset} from '../js/cad_exploded_view.js';
-const source=modelerSource();
+
+const [
+  openFormSubassemblySource,
+  assemblyDrawingBOMRowsSource,
+  createDefaultExplodedViewSource,
+  assemblyDrawingDocumentSource,
+  assemblyBomPropertiesSource,
+] = modelerFunctionTexts([
+  "openFormSubassembly",
+  "assemblyDrawingBOMRows",
+  "createDefaultExplodedView",
+  "assemblyDrawingDocument",
+  "assemblyBomProperties",
+]);
 const bundle=JSON.parse(readFileSync(new URL('../artifacts/planchard/AP-assembly-free-home-browser-2026-10-08.mforge',import.meta.url)));
 function fixture(){
  const assembly=structuredClone(bundle.assemblies[0]),E={docType:'assembly',assembly,componentSel:assembly.components.slice(0,6),topologySelection:[]};
  let form,undo=0,accepted,refresh;const messages=[];
  const context={E,t:key=>key,flash:message=>messages.push(message),openQuickForm:spec=>{form=spec;},uid:()=> 'column-group',formSubassembly,pushUndo:()=>undo++,acceptRackPinionSolve:result=>{accepted=result;},refreshAll:options=>{refresh=options;}};
- const open=new Function(...Object.keys(context),sourceFunctionText(source,'openFormSubassembly')+';return openFormSubassembly;')(...Object.values(context));
+ const open=new Function(...Object.keys(context),openFormSubassemblySource+';return openFormSubassembly;')(...Object.values(context));
  return {E,assembly,open,messages,get form(){return form;},get undo(){return undo;},get accepted(){return accepted;},get refresh(){return refresh;}};
 }
 test('actual Form subassembly name dialog groups six browser-authored column parts with one undo and preserved world geometry',()=>{
@@ -44,10 +56,10 @@ test('grouped browser AP drawing BOM keeps eight leaf definitions while automati
  const f=fixture();f.open();f.form.onApply({name:'Column'});
  const context={E:f.E,flattenAssembly,generateBOM,assemblyDrawingBOM,assemblyHasExplodedOffsets,defaultExplodeLayout,createExplodedView,addExplodeStep,applyExplodedView,explodeTargets,
   occurrenceWorldBounds:(component,placement)=>({x0:placement.origin.x-1,x1:placement.origin.x+1,y0:placement.origin.y-1,y1:placement.origin.y+1,z0:placement.origin.z-1,z1:placement.origin.z+1}),pushUndo(){},t:key=>key,refreshAll(){},fitPreview(){},flash(){},openExplodedPlayback(){}};
- const bom=new Function(...Object.keys(context),sourceFunctionText(source,'assemblyDrawingBOMRows')+';return assemblyDrawingBOMRows;')(...Object.values(context));
+ const bom=new Function(...Object.keys(context),assemblyDrawingBOMRowsSource+';return assemblyDrawingBOMRows;')(...Object.values(context));
  const rows=bom();assert.equal(rows.length,8);assert.equal(rows.reduce((sum,row)=>sum+row.quantity,0),11);assert.equal(rows.find(row=>row.name.includes('AP03 Hex screw')).quantity,4);assert.equal(rows.some(row=>row.name==='Column'),false);
  const before=flattenAssembly(f.assembly).map(leaf=>structuredClone(leaf.placement));
- const explode=new Function(...Object.keys(context),sourceFunctionText(source,'createDefaultExplodedView')+';return createDefaultExplodedView;')(...Object.values(context));
+ const explode=new Function(...Object.keys(context),createDefaultExplodedViewSource+';return createDefaultExplodedView;')(...Object.values(context));
  explode();const view=f.assembly.explodedViews[0];assert.equal(view.steps.length,10);
  const targets=new Set(view.steps.flatMap(step=>step.components));assert.ok(targets.has('column-group/4797'));assert.ok(targets.has('column-group/4801'));assert.ok(targets.has('4806'));assert.equal(targets.has('column-group'),false);
  assert.deepEqual(flattenAssembly(f.assembly).map(leaf=>leaf.placement),before,'explosion must preserve physical world poses');
@@ -61,7 +73,7 @@ test('cold indented scope produces the book nine-row hierarchy and eleven correc
  for(const id of [4798,4799,4800,4801])assert.equal(bom.itemByPath.get(occurrenceBOMKey(['column-group',id])),'1.3');
  const context={E,flattenAssembly,assemblyDrawingBOM,occurrenceBOMKey,explodedOccurrenceOffset,componentDef:component=>component.def,activeParts:def=>def.parts||[],cloneData:structuredClone,t:key=>key,
   occurrenceWorldBounds:(_component,placement)=>({x0:placement.origin.x-1,x1:placement.origin.x+1,y0:placement.origin.y-1,y1:placement.origin.y+1,z0:placement.origin.z-1,z1:placement.origin.z+1})};
- const drawing=new Function(...Object.keys(context),sourceFunctionText(source,'assemblyDrawingDocument')+';return assemblyDrawingDocument;')(...Object.values(context))();
+ const drawing=new Function(...Object.keys(context),assemblyDrawingDocumentSource+';return assemblyDrawingDocument;')(...Object.values(context))();
  assert.deepEqual(drawing.balloons.map(row=>row.item),expected);assert.equal(drawing.targets.length,11);
  const scene=buildDrawingScene(drawing.def,{size:'ANSI_C',views:['iso'],overallDimensions:false,balloons:drawing.balloons,balloonTargets:drawing.targets});
  const labels=scene.items.filter(item=>item.type==='text'&&item.balloon).map(item=>item.text).sort();
@@ -86,7 +98,7 @@ test('group occurrence metadata commits preserve retained placement UI, geometry
  const E={mode:'3d',sheetToken:42,sheet:{invalidateLayout(){invalidations++;}}};
  const context={E,el:()=>node(),documentDescription,assemblyPartNumber,setDocumentProperty,pushUndo:()=>snapshots.push(structuredClone(component.customProperties||{})),syncDirty:()=>dirty++,
   drawSketch(){throw Error('3D metadata must not redraw');},refreshSelection(){throw Error('Metadata must not run whole UI/inspector refresh');},refreshAll(){throw Error('Metadata must not rebuild');},updatePreview(){throw Error('Metadata must not rebuild meshes');}};
- const render=new Function(...Object.keys(context),sourceFunctionText(source,'assemblyBomProperties')+';return assemblyBomProperties;')(...Object.values(context));
+ const render=new Function(...Object.keys(context),assemblyBomPropertiesSource+';return assemblyBomProperties;')(...Object.values(context));
  render(host,component);const inputs=host.children.map(row=>row.children[1]),retainedRows=host.children.slice();
  inputs[0].value='AP-FRAME';inputs[0].events.blur();inputs[0].events.change();inputs[1].value='AP-FRAME-01';inputs[1].events.blur();
  assert.equal(documentDescription(component),'AP-FRAME');assert.equal(assemblyPartNumber(component,component.asm),'AP-FRAME-01');

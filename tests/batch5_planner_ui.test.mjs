@@ -1,14 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { hideGripChipFor } from "./helpers/grip_chip.mjs";
 
+const interactionSources = moduleFunctionTexts("js/interaction.js", ["wireLongPressAndPointerUp"]);
+const uiSources = moduleFunctionTexts("js/ui.js", ["wireKeyboardShortcuts"]);
+
 const noop = () => {};
 function load(file, names, context) {
   const source = moduleSource("js/" + file + ".js");
-  vm.runInNewContext(names.map(name => sourceFunctionText(source, name)).join("\n"), context);
+  return loadSources(names.map(name => sourceFunctionText(source, name)), context);
+}
+function loadSources(sources, context) {
+  vm.runInNewContext(sources.join("\n"), context);
   return context;
 }
 function frames() {
@@ -53,7 +60,7 @@ test("plan pointer moves measure once per frame and cancellation drops the touch
     cancelTouchPrecisionTrial: () => { cancelledAll++; },
   };
   load("state", ["throttle"], context);
-  load("interaction", ["wireLongPressAndPointerUp"], context).wireLongPressAndPointerUp();
+  loadSources(interactionSources, context).wireLongPressAndPointerUp();
   handlers.pointermove({clientX: 13}); handlers.pointermove({clientX: 19});
   clock.tick();
   assert.deepEqual(moves, [9]); assert.equal(rects, 1);
@@ -70,7 +77,7 @@ test("plan pointer moves measure once per frame and cancellation drops the touch
 test("CAD owns the C accelerator until the planner is active", () => {
   const actions = [], document = new EventTarget();
   let editor = "model";
-  const c = load("ui", ["wireKeyboardShortcuts"], { document, activeEditor: () => editor,
+  const c = loadSources(uiSources, { document, activeEditor: () => editor,
     isWalk: () => false, lavaModule: null, runAction: action => actions.push(action) });
   c.wireKeyboardShortcuts();
   const key = () => document.dispatchEvent(Object.assign(new Event("keydown", {cancelable: true}), {key: "C"}));

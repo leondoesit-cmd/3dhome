@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerQuickForm } from "../js/modeler_quick_form.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+import { withSetters } from "./helpers/source_function.mjs";
 
-const source = modelerSource();
+const modelerFunctionSources = modelerFunctionTexts(["documentOwnership", "documentStillOwned", "confirmDiscardDocument", "openImportedBundle", "requestCloseModeler", "leavingQuickForm"]);
+
 function deferred() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -41,7 +42,7 @@ function fixture() {
     "requestCloseModeler", "leavingQuickForm"];
   const api = new Function(...Object.keys(deps),
     "let assemblyOpenBaseline, partHistoryMarker, libraryOpenBaseline;\n" +
-    withSetters(names.map(name => sourceFunctionText(source, name)).join("\n")) +
+    withSetters(modelerFunctionSources.join("\n")) +
     ";return {" + names.join(",") + "};")(...Object.values(deps));
   function form(readDraft) {
     const field = { type: "text", value: "Initial" }, fields = [field];

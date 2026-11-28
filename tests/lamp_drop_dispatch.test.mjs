@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { hideGripChipFor } from "./helpers/grip_chip.mjs";
 
 // Run the planner controller's actual release branch. The DOM, history and
 // network callbacks are sinks here. A true dirty3D makes the animation loop
 // retire the structure, even when the transform queue has already drained.
-const pointerRelease = ["finishCornerDrag", "endAction"]
-  .map(name => sourceFunctionText(moduleSource("js/interaction.js"), name)).join("\n");
-const finishDrop = sourceFunctionText(moduleSource("js/view3d.js"), "finishItemDrop3D");
+const pointerRelease = moduleFunctionTexts("js/interaction.js", ["finishCornerDrag", "endAction"]).join("\n");
+const [finishDrop] = moduleFunctionTexts("js/view3d.js", ["finishItemDrop3D"]);
 function release({ movedBoundary, hidden, physics, alreadyDirty = false, fixture = true } = {}) {
   const lamp = { id: 1, type: "floorLamp" };
   const S = { action: "item", sel: { kind: "item", ref: lamp }, items: [lamp], nodes: [], dirty3D: alreadyDirty };

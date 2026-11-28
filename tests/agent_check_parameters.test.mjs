@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { evaluateMassProperties } from "../js/cad_mass_properties.js";
 import { FEATURE_CATALOG } from "../js/core/feature_catalog.js";
 import { checkExpectations, expectationIssues, parameterIssues, summarizeBodies } from "../js/core/param_check.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+
+const checkParameterSources = modelerFunctionTexts(["findFeature", "measure", "checkFeatureParameters"]);
 
 function checkFixture(measureHeadsInCadWorker) {
   const E = { open: true, docType: "part", def: {
@@ -19,8 +20,7 @@ function checkFixture(measureHeadsInCadWorker) {
     checkExpectations, expectationIssues, parameterIssues, summarizeBodies,
     cloneData: structuredClone, activeParts: doc => doc.parts, cutTargetFeatureId: part => part.featureId,
   };
-  const functions = ["findFeature", "measure", "checkFeatureParameters"].map(name => sourceFunctionText(modelerSource(), name));
-  const check = new Function(...Object.keys(deps), ["let parameterCheckRun = 0;", ...functions, "return checkFeatureParameters;"].join("\n"))(...Object.values(deps));
+  const check = new Function(...Object.keys(deps), ["let parameterCheckRun = 0;", ...checkParameterSources, "return checkFeatureParameters;"].join("\n"))(...Object.values(deps));
   return { check, E };
 }
 

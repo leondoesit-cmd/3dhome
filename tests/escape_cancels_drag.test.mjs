@@ -1,10 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
-import { moduleSource } from "./helpers/module_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 
-const src = sourceFunctionText(moduleSource("js/interaction.js"), "escapePlanDraft");
+const [src] = moduleFunctionTexts("js/interaction.js", ["escapePlanDraft"]);
 
 function sandbox(S, gestureSession) {
   const events = [], calls = [];

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { S, fin, hexStr, uid } from "../js/state.js";
@@ -27,6 +28,8 @@ import { normalizeSurvey, normalizeSurveyFeatures } from "../js/survey.js";
 import { normalizeNavigationProfile } from "../js/navigation_profile.js";
 import { normalizePlanningGuide } from "../js/planning_guide.js";
 import { mergeBaselineArchives, newDocumentKey, normalizeBaselines, normalizeRedesign } from "../js/redesign.js";
+
+const plannerSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest"]);
 
 const noop = () => {};
 const document = { body: { dataset: {} }, getElementById: () => null };
@@ -59,13 +62,17 @@ async function loadHistory() {
 }
 
 // Run the browser entry points with the real planner data modules and no renderer.
-function runFunctions(path, names, context, result, prelude = "") {
+function runFunctions(path, names, context, result) {
   const source = moduleSource(path);
-  const declarations = names.map((name) => sourceFunctionText(source, name)).join("\n");
+  return runDeclarations(names.map((name) => sourceFunctionText(source, name)), context, result);
+}
+
+function runDeclarations(sources, context, result, prelude = "") {
+  const declarations = sources.join("\n");
   return new Function(...Object.keys(context), `${prelude}\n${declarations}\nreturn ${result};`)(...Object.values(context));
 }
 
-const scene = runFunctions("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest"], {
+const scene = runDeclarations(plannerSources, {
   S, FURN, fin, hexStr, uid, document, window, CLEAR_RULE, loadClears, ensureWallTypes, keptOnLoad,
   exportSpatialProject, exportParametricProject, importParametricProject, rebuildProject,
   normalizeMarkers, normalizeSlabOpenings, normalizeStacks, normalizeSurvey, normalizeSurveyFeatures,

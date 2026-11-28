@@ -1,13 +1,13 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+
+const modelerFunctionSources = modelerFunctionTexts(['massEvaluationChanged','syncMassPropertiesEvaluation','showMassProperties']);
 
 test('assembly Mass Properties opens native aggregate values and invalidates when the assembly changes',async()=>{
-  const source=modelerSource();
-  const massCard=['var massDisplayUnits = "si";','var massCoordinateSystemId = "";',...['massEvaluationChanged','syncMassPropertiesEvaluation','showMassProperties'].map(name=>sourceFunctionText(source,name))].join('\n');
+  const massCard=['var massDisplayUnits = "si";','var massCoordinateSystemId = "";',...modelerFunctionSources].join('\n');
   let history=1,calls=0;
   const E={docType:'assembly',def:{parts:[]},assembly:{key:'assembly',components:[{id:'one'}]},evalCard:null};
   const body={isConnected:true,rows:[],children:[],appendChild(item){this.children.push(item);},set textContent(value){this.rows=[];this.children=[];this.text=value;}};

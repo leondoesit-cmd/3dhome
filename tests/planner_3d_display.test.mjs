@@ -12,8 +12,11 @@ import { XRAY_EDGE_ANGLE, addXrayEdges, isXrayMaterial } from "../js/view3d/xray
 import { northIndicatorDeg, northText, showFlatNorth } from "../js/plan_north.js";
 import { dimLabelShift } from "../js/plan2d/stamp_slots.js";
 import { pageTitle } from "../js/view_modes.js";
-import { moduleSource } from "./helpers/module_source.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
+
+const [mepXraySource, buildWallSource, reusableWallKeySource] = moduleFunctionTexts("js/view3d.js", ["mepXray", "buildWall", "reusableWallKey"]);
+const [drawDimChainsSource, drawChainSource] = moduleFunctionTexts("js/plan2d.js", ["drawDimChains", "drawChain"]);
 
 async function inLang(lang, fn) {
   const prev = globalThis.document;
@@ -64,7 +67,7 @@ test("the popover's Walls switch and the Services panel share S.mep.xray.walls",
 });
 
 test("see-through walls hold whatever the services layer shows; floor and ceiling still follow it", () => {
-  const fn = sourceFunctionText(moduleSource("js/view3d.js"), "mepXray");
+  const fn = mepXraySource;
   assert.match(fn, /if \(part === "walls"\) return wallXrayOn\(S\);[\s\S]*isLayerVisible\("mep"\)/);
   const ui = readFileSync(new URL("../js/build3d_ui.js", import.meta.url), "utf8");
   const setWalls = sourceFunctionText(ui, "setWalls");
@@ -112,10 +115,9 @@ test("x-ray walls get crease lines; opaque parts and glass do not", () => {
 });
 
 test("every wall built while x-ray is on goes through the edge pass", () => {
-  const src = moduleSource("js/view3d.js");
-  assert.match(sourceFunctionText(src, "buildWall"), /mepXray\("walls"\)[\s\S]*addXrayEdges\(THREE, root\.children\[i\]\)/);
+  assert.match(buildWallSource, /mepXray\("walls"\)[\s\S]*addXrayEdges\(THREE, root\.children\[i\]\)/);
   // the reusable-wall cache already keys on the x-ray flag
-  assert.match(sourceFunctionText(src, "reusableWallKey"), /xray: mepXray\('walls'\)/);
+  assert.match(reusableWallKeySource, /xray: mepXray\('walls'\)/);
 });
 
 test("the Plan view's north arrow turns with the site north and the plan rotation", () => {
@@ -149,9 +151,8 @@ test("a chain number slides along its line off an MEP badge, or stays faint", ()
 });
 
 test("the dimension chains ask for the badges once per paint and place every number through them", () => {
-  const src = moduleSource("js/plan2d.js");
-  assert.match(sourceFunctionText(src, "drawDimChains"), /mepStampObstacles\(\)/);
-  const draw = sourceFunctionText(src, "drawChain");
+  assert.match(drawDimChainsSource, /mepStampObstacles\(\)/);
+  const draw = drawChainSource;
   assert.equal((draw.match(/chainLabelPlace\(/g) || []).length, 2);
 });
 

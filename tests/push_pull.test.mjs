@@ -5,8 +5,11 @@ import { contextMenuItems } from "../js/modeler_chrome.js";
 import { appendBoundarySketch } from "../js/cad_face_offset.js";
 import { extrudeHandlePose } from "../js/modeler_instant3d.js";
 import { featureDefaults } from "../js/core/feature_catalog.js";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
+
+const [openPushPullSource] = modelerFunctionTexts(["openPushPull"]);
 
 const plane = { kind: "face", descriptor: { surface: "plane" } };
 
@@ -81,8 +84,7 @@ function pushPullFixture() {
     openParametricFeature: (type, params) => { state.opened = { type, params: { ...featureDefaults(type), ...params } }; },
     setTimeout: callback => { state.resume = () => { state.pending = false; callback(); }; },
   };
-  const source = moduleSource("js/modeler.js");
-  const openPushPull = new Function(...Object.keys(deps), `${sourceFunctionText(source, "openPushPull")}\nreturn openPushPull;`)(...Object.values(deps));
+  const openPushPull = new Function(...Object.keys(deps), `${openPushPullSource}\nreturn openPushPull;`)(...Object.values(deps));
   return { E, a, b, state, openPushPull };
 }
 

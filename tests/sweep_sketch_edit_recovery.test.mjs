@@ -1,13 +1,12 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { sourceFunctionText } from './helpers/source_function.mjs';
 import { isKernelBody, kernelBodySpec } from '../js/core/kernel_body.js';
 import { resolveSketchSources, savedLoftSources, sweepSourceRecord } from '../js/core/swept_sources.js';
 import { resolveProfilePoints } from '../js/sketch_solver.js';
 
-const syncSource = sourceFunctionText(modelerSource(), 'syncSweptSourceParts');
+const [syncSource] = modelerFunctionTexts(["syncSweptSourceParts"]);
 
 for (const mode of ['sketch', 'circular']) for (const target of ['kernel', 'merges3d', 'cuts3d']) {
 test(`${mode} sweep in ${target} retains its preview while disconnected and recovers when reconnected`, () => {

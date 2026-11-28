@@ -1,4 +1,4 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,9 +11,12 @@ import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js'
 import {shapeToMeshData,shapeSolidCount} from '../js/cad_kernel.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
 import {partSupportsExactMesh} from '../js/modeler_part_geometry.js';
-const source=modelerSource();
+
+const modelerDeclarationNames = ["syncPreviewFromHistory", "cutTargetFeatureId", "exactDisplayBody", "queueExactMesh"];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
 const fixture=JSON.parse(fs.readFileSync(new URL('./fixtures/ch4_rollback_native_source.json',import.meta.url),'utf8')).document;
-const fn=(name,context)=>new Function(...Object.keys(context),sourceFunctionText(source,name)+';return '+name)(...Object.values(context));
+const fn=(name,context)=>new Function(...Object.keys(context),modelerDeclarations.get(name)+';return '+name)(...Object.values(context));
 function historyHost(document){
  const E={def:document},queued=[];
  const sync=fn('syncPreviewFromHistory',{E,isCanonicalAuthoring:()=>true,applyHistoryToPreviewParts,isKernelBody:()=>false,

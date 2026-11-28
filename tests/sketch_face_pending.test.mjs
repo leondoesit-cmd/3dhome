@@ -6,9 +6,10 @@ import { compileKernelFeatureTree } from "../js/core/kernel_feature_adapter.js";
 import { regenerateFeatures, releaseRegeneration } from "../js/cad_feature_tree.js";
 import { shapeMassProperties } from "../js/cad_kernel.js";
 import { topologyReferenceFromEntry } from "../js/modeler_pick_geometry.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import { sketchFacePendingFixture } from "./helpers/sketch_face_pending_fixture.mjs";
+
+const [faceSketchAttachmentSource] = modelerFunctionTexts(["faceSketchAttachment"]);
 
 test("the pending-pick fixture cuts a blind pocket into the front cap", async () => {
   const { bossSketch, bossDepth, pocketSketch, pocketParams } = structuredClone(sketchFacePendingFixture);
@@ -42,7 +43,7 @@ test("both raw and typed pending face picks attach to the displayed body head", 
     cloneData: structuredClone, topologyReferenceFromEntry, faceFrameOrigin: d => d.origin,
     frameFromPlane: (origin, normal) => ({ origin, normal }),
   };
-  const attach = new Function(...Object.keys(deps), `${sourceFunctionText(modelerSource(), "faceSketchAttachment")}\nreturn faceSketchAttachment;`)(...Object.values(deps));
+  const attach = new Function(...Object.keys(deps), `${faceSketchAttachmentSource}\nreturn faceSketchAttachment;`)(...Object.values(deps));
   const descriptor = { surface: "plane", origin: { x: 0, y: 0, z: 2 }, normal: { x: 0, y: 0, z: 1 } };
   const typed = { ...createTopologyReference("box", "face", "box:face:front", descriptor), partId: part.id };
   const raw = { ...typed };

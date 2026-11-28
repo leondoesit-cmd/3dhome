@@ -1,20 +1,22 @@
 import test from 'node:test';
-import { moduleSource } from "./helpers/module_source.mjs";
+import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from '../vendor/three/three.core.js';
-import { sourceFunctionText } from './helpers/source_function.mjs';
 import { itemMeshSignature } from '../js/view3d/item_signature.js';
 import { itemUserVis } from '../js/user_layers.js';
 
-const source = moduleSource("js/view3d.js");
+const view3dDeclarationNames = ["itemSig", "syncItems", "applyItemOps", "placeItem", "syncUserGhost"];
+const view3dDeclarationTexts = moduleFunctionTexts("js/view3d.js", view3dDeclarationNames);
+const view3dDeclarations = new Map(view3dDeclarationNames.map((name, index) => [name, view3dDeclarationTexts[index]]));
+
 test('item signatures retain canonical definition dependencies and nested geometry at full precision', () => {
   const definition = { revision: 1, features: [{ x: 1, z: 2 }] };
   const item = { id: 'cab', definitionId: 'def', x: 4, z: 5, rot: 8, custom: { x: 2, z: 3 } };
   const context = { S: { parametric: { definitions: { def: definition } } }, catalogRev: 0,
     itemMeshSignature, FURN: {}, isPhysicsEnabled: () => false };
-  vm.createContext(context); vm.runInContext(sourceFunctionText(source, 'itemSig'), context);
+  vm.createContext(context); vm.runInContext(view3dDeclarations.get('itemSig'), context);
   const original = context.itemSig(item);
   item.x++; item.z++; item.rot++; assert.equal(context.itemSig(item), original);
   item.custom.x += 1e-10; assert.notEqual(context.itemSig(item), original); item.custom.x = 2;
@@ -36,7 +38,7 @@ test('warm reconcile serializes each shared canonical definition once and sees e
     },
   };
   vm.createContext(context);
-  for (const f of ['syncItems', 'itemSig']) vm.runInContext(sourceFunctionText(source, f), context);
+  for (const f of ['syncItems', 'itemSig']) vm.runInContext(view3dDeclarations.get(f), context);
   const shown = { items: {} };
   context.syncItems(shown);
   reads = builds = 0;
@@ -70,7 +72,7 @@ function fixture() {
     schedulePrewarm() { context.prewarms = (context.prewarms || 0) + 1; },
     shadowsDirty: false, needsRender: false,
     set_needsRender(value) { return context.needsRender = value; } };
-  vm.createContext(context); vm.runInContext(sourceFunctionText(source, 'applyItemOps'), context);
+  vm.createContext(context); vm.runInContext(view3dDeclarations.get('applyItemOps'), context);
   return { context, item, group, work };
 }
 test('unchanged item build requests retain geometry and update the live placement/reference', () => {
@@ -131,7 +133,7 @@ test('ghosted furniture remains ghosted after a runtime update', () => {
 
 test('cutting a ceiling fitting preserves its bulb and its shadow geometry', () => {
   let cut = 150;
-  const place = vm.runInNewContext('(' + sourceFunctionText(source, 'placeItem') + ')', {
+  const place = vm.runInNewContext('(' + view3dDeclarations.get('placeItem') + ')', {
     FURN: { pendant: { lamp: true } }, SHADOW_ONLY_LAYER: 5,
     cutH: () => cut, elevOffset: () => 0, itemVSpan: () => ({lo: 190, hi: 250})
   });
@@ -182,7 +184,7 @@ test('moving and mounting a fixture retains mesh, material and bulb identities a
   };
   vm.createContext(ctx);
   for (const f of ['applyItemOps', 'syncItems', 'syncUserGhost', 'placeItem', 'itemSig']) {
-    vm.runInContext(sourceFunctionText(source, f), ctx);
+    vm.runInContext(view3dDeclarations.get(f), ctx);
   }
   const visible = { items: {} };
   ctx.syncItems(visible);

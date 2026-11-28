@@ -84,6 +84,10 @@ function assertionSource(expr, bindings, file) {
   }
   if (expr.callee.property?.name === "slice") return assertionSource(expr.callee.object, bindings, file);
   if (name === "modelerSource") return { rel: MODULE + "js/modeler.js" };
+  if (name === "modelerFunctionText" && typeof first?.value === "string")
+    return { rel: MODULE + "js/modeler.js", fn: first.value };
+  if (name === "moduleFunctionText" && typeof first?.value === "string" && typeof second?.value === "string")
+    return { rel: MODULE + first.value, fn: second.value };
   if (name === "stylesSource") return { rel: STYLES };
   if (name === "readI18nSource") return { rel: I18N };
   if (name === "moduleSource" && typeof first?.value === "string") return { rel: MODULE + first.value };
@@ -96,6 +100,18 @@ function assertionSource(expr, bindings, file) {
   return null;
 }
 
+// const [a, b] = modelerFunctionTexts(["a", "b"]) or moduleFunctionTexts("js/x.js", [...]):
+// one { rel, fn } per destructured element, so their assertions stay checked.
+function batchedLookup(expr) {
+  if (expr?.type === "AwaitExpression") expr = expr.argument;
+  if (expr?.type !== "CallExpression") return [];
+  const [first, second] = expr.arguments, name = expr.callee.name;
+  const list = name === "modelerFunctionTexts" ? first : name === "moduleFunctionTexts" ? second : null;
+  const rel = name === "modelerFunctionTexts" ? "js/modeler.js" : first?.value;
+  if (list?.type !== "ArrayExpression" || typeof rel !== "string") return [];
+  return list.elements.map(item => typeof item?.value === "string" ? { rel: MODULE + rel, fn: item.value } : null);
+}
+
 export async function inspectTest(file, text) {
   const assertions = [];
   function visit(node, bindings) {
@@ -106,6 +122,11 @@ export async function inspectTest(file, text) {
     }
     if (node.type === "VariableDeclarator" && node.id.name)
       bindings.set(node.id.name, assertionSource(node.init, bindings, file));
+    if (node.type === "VariableDeclarator" && node.id.type === "ArrayPattern")
+      batchedLookup(node.init).forEach((target, i) => {
+        const name = node.id.elements[i]?.name;
+        if (name) bindings.set(name, target);
+      });
     if (node.type === "CallExpression" && node.callee.object?.name === "assert" && node.callee.property?.name === "match") {
       const target = assertionSource(node.arguments[0], bindings, file);
       if (target) assertions.push({ target, pattern: node.arguments[1], line: node.loc.start.line });

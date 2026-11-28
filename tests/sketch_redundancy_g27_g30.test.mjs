@@ -1,5 +1,4 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -80,7 +79,7 @@ test("a relation that collapses a line is caught, not reported as solved (G30)",
 
 test("the Line tool drops its inferred Vertical when the line joins two vertical centerlines' ends (G27)", async () => {
   const { inferLineRelations, compatibleDirectionRelations, constraintAlreadyPresent } = await import("../js/modeler_inference.js");
-  const lineBuilder = sourceFunctionText(modelerSource(), "makeWallSegment");
+  const [lineBuilder] = modelerFunctionTexts(["makeWallSegment"]);
   const s = threadSection();
   s.entities = s.entities.filter((e) => e.id !== "L8");
   let next = 0;

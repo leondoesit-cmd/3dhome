@@ -1,9 +1,11 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {sourceFunctionText} from './helpers/source_function.mjs';
 import {applyCommandHelp} from '../js/command_help.js';
+
+const [syncExplodeCommandStateSource, syncCommandManagerSource] = modelerFunctionTexts(["syncExplodeCommandState", "syncCommandManager"]);
 
 const source=readFileSync(new URL('../js/pro_ribbon.js',import.meta.url),'utf8');
 function fixture(){
@@ -36,8 +38,7 @@ test('ordinary modeler command refresh publishes explode state before the Pro As
   const E={docType:'assembly',assembly:{components:[{id:'base'},{id:'bolt'}]}};
   const bindings={E,assemblyHasExplodedOffsets,applyCommandHelp,t:key=>key,syncRelationCommands:()=>{},commandCatalog:()=>[{id:'explode',label:'Exploded view'}],
     isCanonicalAuthoring:()=>false,FEATURE_COMMAND:{},COMMAND_TOOLTIP:{},root:{ownerDocument:f.document,querySelector:()=>null,querySelectorAll:()=>[f.command]}};
-  const modeler=modelerSource();
-  const refresh=new Function(...Object.keys(bindings),sourceFunctionText(modeler,'syncExplodeCommandState')+sourceFunctionText(modeler,'syncCommandManager')+';return syncCommandManager;')(...Object.values(bindings));
+  const refresh=new Function(...Object.keys(bindings),syncExplodeCommandStateSource+syncCommandManagerSource+';return syncCommandManager;')(...Object.values(bindings));
   refresh();assert.equal(f.command.getAttribute('aria-label'),'explodeAssembly');assert.equal(first.span.textContent,'explodeAssembly');
   let recreated=f.api.toolButton(tool);assert.equal(recreated.span.textContent,'explodeAssembly');assert.equal(recreated.getAttribute('aria-pressed'),'false');
   E.assembly.components[1].explodedOffset={x:5,y:0,z:0};refresh();

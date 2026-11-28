@@ -2,8 +2,7 @@ import {createExactPublicationDraft} from '../js/core/exact_publication_draft.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { modelerSource } from './helpers/modeler_source.mjs';
-import { sourceFunctionText } from './helpers/source_function.mjs';
+import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 import { publishRebuildStatus } from '../js/core/parametric_rebuild.js';
 import { createDrawingController } from '../js/modeler_drawing.js';
 import { synchronizeExtrusionProjections } from '../js/core/extrusion_projection.js';
@@ -12,7 +11,7 @@ import { tessellateParts } from '../js/core/part_tessellate.js';
 
 const names = ['refreshChangedPart', 'refreshChangedParts','refreshChangedPartPreviews','refreshSavedPartMeshes',
   'publishExactBodies','regenerateExactModelNow','invalidateDrawing'];
-const production = names.map(name => sourceFunctionText(modelerSource(), name)).join('\n');
+const production = modelerFunctionTexts(names).join('\n');
 function rig() {
   const parts = Array.from({length:20}, (_, i) => ({id:'p'+i, kind:'box',x0:i*2,x1:i*2+1,y0:0,y1:1,z0:0,z1:1}));
   const saved = parts.map((p,i) => ({...p,meshData:tessellateParts([{...p,z1:2+i/10}])[0]}));

@@ -1,11 +1,11 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { sourceFunctionText } from './helpers/source_function.mjs';
 
-const source = modelerSource();
+const modelerFunctionSources = modelerFunctionTexts(['refreshAll', 'refreshSelection', 'buildAssembly']);
+
 function refreshFixture() {
   const work = { solves: 0, builds: 0, selections: 0, supportSyncs: 0, historySyncs: 0 }, E = { mode: '3d', docType: 'assembly', assembly: { components: [] } };
   const context = { E, root: null, assemblySolveFresh: false, assemblyPreviewSolved: false, coreRunFresh: false, histPanel: null,
@@ -17,7 +17,7 @@ function refreshFixture() {
     'syncFacePrompt', 'syncExtrudeButton', 'syncActiveFeatureSelectionFeedback', 'syncMassPropertiesEvaluation',
     'syncAuthoringWorkflow', 'syncContextActions', 'updateTourProgress', 'syncModelerMobile']) context[name] = () => {};
   vm.createContext(context);
-  vm.runInContext(['refreshAll', 'refreshSelection', 'buildAssembly'].map(name => sourceFunctionText(source, name)).join('\n'), context);
+  vm.runInContext(modelerFunctionSources.join('\n'), context);
   return { context, work };
 }
 

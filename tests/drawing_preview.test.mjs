@@ -1,14 +1,22 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {buildDrawingScene} from '../js/cad_drawings.js';
 import {sceneToSvg} from '../js/cad_sheet.js';
 
-const source=modelerSource();
+const modelerDeclarationNames = [
+  "drawingSvgContent",
+  "drawingSvgFilename",
+  "showDrawingPreview",
+  "exportDrawingSvg",
+  "showAssemblyDrawingSettings",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 function node(tag,text='') {return {tag,textContent:text,style:{},children:[],events:{},appendChild(x){this.children.push(x);},append(...x){this.children.push(...x);},setAttribute(k,v){this[k]=v;},querySelector:()=>null,addEventListener(k,fn){this.events[k]=fn;},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();},remove(){this.removed=true;},click(){this.clicked=true;}};}
-const compile=(name,context)=>Function(...Object.keys(context),'return ('+sourceFunctionText(source,name)+')')(...Object.values(context));
+const compile=(name,context)=>Function(...Object.keys(context),'return ('+modelerDeclarations.get(name)+')')(...Object.values(context));
 
 test('preview displays and downloads the same sheet SVG as native assembly export',async()=>{
   const E={docType:'assembly',assembly:{name:'Fixture assembly',drawingSettings:{size:'Letter',units:'mm',scale:'fit',notes:'VERIFY ROTATION',mass:'3.811 kg'}}};

@@ -1,4 +1,4 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyCurrentExactDiagnostics,captureExactDiagnostics} from '../js/core/exact_diagnostics.js';
@@ -6,7 +6,8 @@ import {publishRebuildStatus} from '../js/core/parametric_rebuild.js';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {captureExactTopology} from '../js/core/exact_topology_cache.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+
+const [exactDisplayBodySource] = modelerFunctionTexts(["exactDisplayBody"]);
 
 const healthy=()=>({ok:true,issues:[],status:[{targetId:'rib',historyId:'step4',state:'rebuilt'}]});
 const failure={ok:false,issues:[{code:'regeneration-failed',feature:'rib:tool',message:'Curved stopping surface failed'}]};
@@ -31,7 +32,7 @@ test('a successful exact run clears diagnostic ownership and retains no released
 });
 
 function displayFunction(context){
-  runInNewContext(sourceFunctionText(modelerSource(),'exactDisplayBody')+';this.display=exactDisplayBody;',context);return context.display;
+  runInNewContext(exactDisplayBodySource+';this.display=exactDisplayBody;',context);return context.display;
 }
 
 test('a partial viewport reply replaces visited diagnostics and retains other heads for the same edit',()=>{

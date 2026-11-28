@@ -1,18 +1,26 @@
 import {createReferenceResolver,trackLibraryOccurrence} from '../js/core/library_occurrence.js';
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {compactDocumentTopologySnapshots,compactAssemblyTopologySnapshots} from '../js/core/project_topology_budget.js';
 import {subassemblyComponent} from '../js/core/assembly_structure.js';
 
-const source=modelerSource();
+const [
+  assemblyWorkflowStateSource,
+  assemblyTreeHandlersSource,
+  insertAssemblyComponentSource,
+] = modelerFunctionTexts([
+  "assemblyWorkflowState",
+  "assemblyTreeHandlers",
+  "insertAssemblyComponent",
+]);
+
 
 test('assembly workflow checks library presence without traversing saved geometry',()=>{
   const unused={key:'saved'};
   Object.defineProperty(unused,'parts',{get(){throw new Error('workflow presence must not read saved geometry');},enumerable:true});
-  const state=new Function('E','modelLibraryCache','loadLib','assemblyMateCount','brokenMateCount','documentDirty','resolveAssemblyWorkflow','countLabel','t',sourceFunctionText(source,'assemblyWorkflowState')+';return assemblyWorkflowState;')(
+  const state=new Function('E','modelLibraryCache','loadLib','assemblyMateCount','brokenMateCount','documentDirty','resolveAssemblyWorkflow','countLabel','t',assemblyWorkflowStateSource+';return assemblyWorkflowState;')(
     {assembly:{components:[]}},[unused],()=>{throw new Error('whole library copy');},()=>0,()=>0,()=>false,input=>({phase:input.hasLibrary?'insert':'empty'}),()=>'',key=>key);
   assert.equal(state().phase,'insert');
 });
@@ -20,7 +28,7 @@ test('assembly workflow checks library presence without traversing saved geometr
 test('component, plane and mate tree selections use presentation refresh without solving or rebuilding',()=>{
   const a={id:1},b={id:2},E={componentSel:[],topologySelection:[],mobileAddSelection:false};
   let selections=0;
-  const handlers=new Function('E','refreshSelection','refreshAll','assemblyComponentForNode','assemblyComponentById','assemblyMatePair','planeMateReference',sourceFunctionText(source,'assemblyTreeHandlers')+';return assemblyTreeHandlers({});')(
+  const handlers=new Function('E','refreshSelection','refreshAll','assemblyComponentForNode','assemblyComponentById','assemblyMatePair','planeMateReference',assemblyTreeHandlersSource+';return assemblyTreeHandlers({});')(
     E,()=>selections++,()=>{throw new Error('selection must not rebuild GPU bodies or solve poses');},node=>node.targetId===1?a:b,id=>String(id)==='1'?a:b,()=>[a,b],(id,plane)=>({componentId:Number(id),persistentId:plane}));
   handlers.onSelect({kind:'component',targetId:1},{});
   assert.deepEqual(E.componentSel,[a]);
@@ -40,7 +48,7 @@ for(const assembly of [false,true])test(`${assembly?'subassembly':'part'} insert
   const unused={key:'other'};
   Object.defineProperty(unused,'parts',{get(){throw new Error('unselected saved geometry must not be traversed');},enumerable:true});
   const E={assembly:{key:'parent',components:[]}},S={idc:11};let refreshes=0;
-  const insert=new Function('E','S','modelLibraryCache','assemblyLibraryCache','loadLib','loadAssemblies','nextDocumentNumericId','pushUndo','uid','cloneData','compactDocumentTopologySnapshots','compactAssemblyTopologySnapshots','subassemblyComponent','solveTopologyMates','invalidateInterference','refreshAll','fitPreview','t','containsAssembly','resolvedLibraryAssembly','trackLibraryOccurrence',sourceFunctionText(source,'insertAssemblyComponent')+';return insertAssemblyComponent;')(
+  const insert=new Function('E','S','modelLibraryCache','assemblyLibraryCache','loadLib','loadAssemblies','nextDocumentNumericId','pushUndo','uid','cloneData','compactDocumentTopologySnapshots','compactAssemblyTopologySnapshots','subassemblyComponent','solveTopologyMates','invalidateInterference','refreshAll','fitPreview','t','containsAssembly','resolvedLibraryAssembly','trackLibraryOccurrence',insertAssemblyComponentSource+';return insertAssemblyComponent;')(
     E,S,[unused,selected],[unused,selected],()=>{throw new Error('whole library copy');},()=>{throw new Error('whole assembly library copy');},()=>11,()=>{},()=>12,structuredClone,compactDocumentTopologySnapshots,compactAssemblyTopologySnapshots,subassemblyComponent,()=>{},()=>{},()=>refreshes++,()=>{},key=>key,()=>false,record=>createReferenceResolver((_kind,key)=>[unused,selected].find(item=>item.key===key)).resolve(record).document,trackLibraryOccurrence);
   insert(assembly?'asm:selected':'selected');
   const component=E.assembly.components[0];

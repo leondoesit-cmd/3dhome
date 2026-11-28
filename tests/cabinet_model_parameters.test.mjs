@@ -11,8 +11,9 @@ import { makeSpec } from "../js/cabinet.js";
 import { cabinetDefinitionFromItem } from "../js/core/cabinet_definition.js";
 import { ensureParametricDocument, createPartDocument } from "../js/core/parametric_document.js";
 import { documentLengthUnit } from "../js/core/document_length_units.js";
-import { modelerSource } from "./helpers/modeler_source.mjs";
-import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+
+const [fillCabinetParametersSource, modelLengthUnitSource] = modelerFunctionTexts(["fillCabinetParameters", "modelLengthUnit"]);
 
 test("A8: cabinet parameters show and take the model's length unit; storage stays cm", () => {
   assert.equal(cabinetParameterValue(43, "mm"), 430);
@@ -37,7 +38,7 @@ test("A8: the heading names the unit", () => {
 });
 
 test("A8: the panel converts before the min/max check and rebuild", () => {
-  const fn = sourceFunctionText(modelerSource(), "fillCabinetParameters");
+  const fn = fillCabinetParametersSource;
   assert.doesNotMatch(fn, /\(cm\)|ס״מ/);
   assert.match(fn, /var unit = modelLengthUnit\(\)/);
   assert.match(fn, /var value = cabinetParameterCm\(typed, unit\);\s*if \(value < parameter\.min \|\| value > parameter\.max\) return;/);
@@ -72,7 +73,7 @@ const editorUnit = (definition) => documentLengthUnit(ensureParametricDocument(s
 const cabinetItem = () => ({ id: "unit", type: "cabsys", w: 120, h: 240, d: 60, cab: makeSpec("w_classic", 120, 240, 60) });
 
 test("a cabinet document defaults to mm; an explicit unit wins; other documents stay cm", () => {
-  assert.match(sourceFunctionText(modelerSource(), "modelLengthUnit"), /documentLengthUnit\(document\?\.context\?\.units\?\.length\)/);
+  assert.match(modelLengthUnitSource, /documentLengthUnit\(document\?\.context\?\.units\?\.length\)/);
   const fresh = cabinetDefinitionFromItem(cabinetItem());
   assert.equal(fresh.metadata.adapter, "cabinet");
   assert.equal(editorUnit(fresh), "mm");

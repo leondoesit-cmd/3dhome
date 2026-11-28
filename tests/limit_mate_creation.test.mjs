@@ -1,23 +1,23 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {validLimitMateBounds} from '../js/cad_mate_model.js';
 import {defaultTopologyMateAlignment} from '../js/cad_mate_reference_choices.js';
 import {solveTopologyMates,topologyReference} from '../js/cad_mates.js';
 import {featureControlValue} from '../js/modeler_feature_form.js';
 
-const source=modelerSource();
+const [addTopologyMateSource, openMatePropertyManagerSource] = modelerFunctionTexts(["addTopologyMate", "openMatePropertyManager"]);
+
 function fixture(){
   const components=[{id:'A',grounded:true,transform:{x:0,y:0,z:0}},{id:'B',transform:{x:0,y:9,z:0}}];
   const frame={surface:'plane',origin:{x:0,y:0,z:0},normal:{x:0,y:1,z:0}};
   const picked={a:topologyReference('A','face','topA',frame),b:topologyReference('B','face','topB',frame)};
   const E={assembly:{components,topologyMates:[]},topologySelection:[]};
   let undo=0,solves=0,form,inputs,serial=0;const messages=[],firstSolve=[];
-  const add=new Function('E','flash','t','validLimitMateBounds','mateTypeFits','assemblyPickedRefs','mateReferenceFromPick','mateHolderById','mateAlignmentForLockedOrientation','componentFreedom','pushUndo','uid','defaultTopologyMateAlignment','solveAssembly','refreshAll',sourceFunctionText(source,'addTopologyMate')+';return addTopologyMate;')
+  const add=new Function('E','flash','t','validLimitMateBounds','mateTypeFits','assemblyPickedRefs','mateReferenceFromPick','mateHolderById','mateAlignmentForLockedOrientation','componentFreedom','pushUndo','uid','defaultTopologyMateAlignment','solveAssembly','refreshAll',addTopologyMateSource+';return addTopologyMate;')
     (E,message=>messages.push(message),key=>key,validLimitMateBounds,()=>({ok:true}),()=>picked,pick=>pick,id=>components.find(component=>component.id===id),()=>null,()=>({}),()=>undo++,()=>++serial,defaultTopologyMateAlignment,()=>{solves++;firstSolve.push(structuredClone(E.assembly.topologyMates.at(-1)));solveTopologyMates(E.assembly);},()=>{});
-  const open=new Function('E','setDocumentType','setTab','flash','t','MATE_PALETTE','mateTypeFits','assemblyPickedRefs','componentLabel','openQuickForm','addTopologyMate','root',sourceFunctionText(source,'openMatePropertyManager')+';return openMatePropertyManager;')
+  const open=new Function('E','setDocumentType','setTab','flash','t','MATE_PALETTE','mateTypeFits','assemblyPickedRefs','componentLabel','openQuickForm','addTopologyMate','root',openMatePropertyManagerSource+';return openMatePropertyManager;')
     (E,()=>{},()=>{},message=>messages.push(message),key=>key,[['limit','','Limit'],['distance','','Distance']],()=>({ok:true}),()=>picked,id=>id,spec=>{
       form=spec;inputs=Object.fromEntries(spec.fields.map(field=>[field.key,{value:field.value,events:{},hidden:false,
         closest(){return{classList:{toggle:(_class,hidden)=>{this.hidden=hidden;}}};},addEventListener(event,fn){this.events[event]=fn;}}]));

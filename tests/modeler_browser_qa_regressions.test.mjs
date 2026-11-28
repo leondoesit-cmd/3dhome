@@ -1,15 +1,38 @@
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {frameFromPlane,framePoint} from '../js/core/frame.js';
 import {alignExtrusionToSupport} from '../js/cad_feature_tree.js';
 import {dimensionUnit} from '../js/sketch_equations.js';
 import {toleranceFields,makeDimensionTolerance} from '../js/core/dimension_tolerance.js';
-const source=modelerSource();
+
+const modelerDeclarationNames = [
+  "setView",
+  "extrudePreviewParts",
+  "showDimensionEditor",
+  "applyDimensionEditor",
+  "attachSketchToSelectedFace",
+  "orientStandardView",
+  "adoptSketchForView",
+  "threePointCoordinateFields",
+  "vertexPointOf",
+  "openOffsetPlaneForm",
+  "openFaceBoundary",
+  "selectedModelEdges",
+  "openCircularConversion",
+  "cutTargetFeatureId",
+  "syncInstant3dValue",
+  "featureSelectionReady",
+  "quickRoundPart",
+  "fitPreview",
+  "syncViewButtons",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 function load(name, context) {
-  return vm.runInNewContext(`(${sourceFunctionText(source,name)})`,{cloneData:structuredClone,toleranceFields,makeDimensionTolerance,...context});
+  return vm.runInNewContext(`(${modelerDeclarations.get(name)})`,{cloneData:structuredClone,toleranceFields,makeDimensionTolerance,...context});
 }
 
 test('camera view changes preserve an active principal-plane model sketch',()=>{
