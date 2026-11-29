@@ -4,7 +4,6 @@
 // apartment area against the walls' footprint, and the room count from the
 // link or file name ("4 חדרים") against the enclosed spaces large enough to
 // count as rooms. No network, disk or pdf.js here.
-import { parseArea } from "../js/plan_recog/room_scale.js";
 
 // Walls in cm ({ a:{x,y}, b:{x,y}, thickness }) -> enclosed spaces and the
 // footprint (everything the outside cannot reach, walls included), in m².
@@ -116,42 +115,7 @@ export function roomLabelCheck(texts, k, locate) {
   return { labels: labels.length, inside: +fraction.toFixed(2), shared, ok: fraction >= 0.85 && shared === 0 };
 }
 
-const APARTMENT_WORDS = /דירה|שטח\s*(?:ה?דירה|עיקרי|כולל|ברוטו|נטו)?|עיקרי|ברוטו|נטו|apartment|unit|total/i;
-const OTHER_WORDS = /מרפס|גינ|חצר|מחסן|חני|גג|ממ"?ד|ממ״ד|balcon|terrace|garden|storage|parking|roof/i;
-
-/** All text items in content order, joined, with "מ " ר" style splits healed. */
-export function textStream(texts) {
-  return texts.map((t) => t.str || "").filter((s) => s.trim()).join(" ")
-    .replace(/מ\s*["״'׳]\s*ר/g, 'מ"ר').replace(/\s+/g, " ");
-}
-
-const NUM = "(\\d{2,3}(?:[.,]\\d{1,2})?)";
-const APARTMENT_AFTER = new RegExp(`שטח\\s*(?:ה)?דירה(?!\\s*(?:מרפס|גינ))[^\\d]{0,14}${NUM}`);
-const APARTMENT_BEFORE = new RegExp(`${NUM}\\s*מ"ר[^\\d]{0,8}שטח\\s*(?:ה)?דירה`);
-
-/**
- * Areas printed on the sheet, m². pdf.js splits Hebrew labels into pieces
- * ("שטח דירה" | "110.8" | "מ" | '"' | "ר"), so the apartment area is read
- * from the joined text stream: the number right after "שטח דירה" (or right
- * before it, for right-to-left extraction order). Every other "N מ"ר" is
- * kept in `all`. Returns { apartment, others, all }.
- */
-export function statedAreas(texts) {
-  const stream = textStream(texts);
-  const all = [...stream.matchAll(/(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:מ"ר|m²|m2)/g)].map((m) => Number(m[1].replace(",", ".")));
-  const m = APARTMENT_AFTER.exec(stream) || APARTMENT_BEFORE.exec(stream);
-  let apartment = m ? Number(m[1].replace(",", ".")) : null;
-  if (apartment !== null && (apartment < 25 || apartment > 400)) apartment = null;
-  if (apartment === null) {
-    // single strings that carry both the label and the value ("Apartment 98 m²")
-    for (const t of texts) {
-      const cm2 = t.str && parseArea(t.str);
-      if (cm2 && APARTMENT_WORDS.test(t.str) && !OTHER_WORDS.test(t.str) && cm2 / 1e4 >= 25 && cm2 / 1e4 <= 400) apartment = +(cm2 / 1e4).toFixed(2);
-    }
-  }
-  const others = all.filter((v) => v !== apartment);
-  return { apartment, others, all };
-}
+export { textStream, statedAreas } from "../js/plan_recog/area_labels.js";
 
 /** Rooms from a link text, file name or title: "4 חדרים", "4.5 חד'", "5-rooms". */
 export function roomCountHint(...strings) {

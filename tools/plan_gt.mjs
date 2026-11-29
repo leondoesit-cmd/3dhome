@@ -12,6 +12,7 @@
 //   node tools/plan_gt.mjs build <id>   gt.edit.json → truth.json (healed) + review image
 //   node tools/plan_gt.mjs scale <id>   the dimension evidence behind the scale
 //   node tools/plan_gt.mjs misses <id>  missed truth walls and the stage that lost them
+//   node tools/plan_gt.mjs overview <id> [--region]  the whole page (or region) in one image
 //
 // draft snapshots the numbered candidates into gt.cand.json, and build reads
 // that snapshot, so ids stay valid even when the recognizer changes later.
@@ -83,11 +84,10 @@ const mid = (w) => ({ x: (w.a.x + w.b.x) / 2, y: (w.a.y + w.b.y) / 2 });
 
 // The region as 2×2 (or fewer) tiles of the line work, with overlays drawn by
 // `paint(img, P, zoom)`.
-function renderTiles(prims, region, name, paint, zoom = 2.5) {
+function renderTiles(prims, region, name, paint, zoom = 2.5, { nx = 2, ny = 2, grid = 50 } = {}) {
   mkdirSync(OUT, { recursive: true });
   const [x0, y0, x1, y1] = region;
-  // always 2×2, so a rerun overwrites every tile of the previous one
-  const nx = 2, ny = 2;
+  // 2×2 by default, so a rerun overwrites every tile of the previous one
   const files = [];
   for (let ty = 0; ty < ny; ty++) {
     for (let tx = 0; tx < nx; tx++) {
@@ -110,12 +110,12 @@ function renderTiles(prims, region, name, paint, zoom = 2.5) {
           }
         }
       }
-      // a coordinate grid every 50 units, labelled, to place additions
-      for (let gx = Math.ceil(bx0 / 50) * 50; gx < bx1; gx += 50) {
+      // a coordinate grid every `grid` units, labelled, to place additions
+      for (let gx = Math.ceil(bx0 / grid) * grid; gx < bx1; gx += grid) {
         strokeSegment(img, P({ x: gx, y: by0 }), P({ x: gx, y: by1 }), 1, [120, 200, 230]);
         drawText(img, gx, (gx - bx0) * zoom + 2, 2, 2, [40, 140, 200]);
       }
-      for (let gy = Math.ceil(by0 / 50) * 50; gy < by1; gy += 50) {
+      for (let gy = Math.ceil(by0 / grid) * grid; gy < by1; gy += grid) {
         strokeSegment(img, P({ x: bx0, y: gy }), P({ x: bx1, y: gy }), 1, [120, 200, 230]);
         drawText(img, gy, 2, (gy - by0) * zoom + 2, 2, [40, 140, 200]);
       }
@@ -144,8 +144,10 @@ async function draft(id) {
   const candPrims = !sources.length ? prims : {
     ...prims,
     paths: sources.flatMap((source) => {
-      const pocheRule = /^poche<=(\d+)$/.exec(source), penRule = /^pen>=([\d.]+)$/.exec(source);
-      if (pocheRule) return pocheOutline(prims, Number(pocheRule[1])).paths;
+      // "poche>=A<=B" keeps one fill tone only, where black outline rings or
+      // text glyphs sit on the same walls
+      const pocheRule = /^poche(?:>=(\d+))?<=(\d+)$/.exec(source), penRule = /^pen>=([\d.]+)$/.exec(source);
+      if (pocheRule) return pocheOutline(prims, Number(pocheRule[2]), pocheRule[1] ? Number(pocheRule[1]) : -1).paths;
       if (penRule) return prims.paths.filter((p) => p.stroke && !p.dashed && p.lineWidth >= Number(penRule[1])).map((p) => ({ ...p, fill: null }));
       throw new Error(`unknown source ${source}`);
     }),
@@ -153,7 +155,10 @@ async function draft(id) {
   const cand = wallCandidates(candPrims, k);
   const plan = recognizeVectorPlan(prims, { cmPerUnit: k });
   const region = edit.region;
-  const walls = cand.walls.filter((w) => inRegion(mid(w), region)).map((w, i) => ({ id: i, ...w }));
+  // "exclude": rectangles inside the region whose candidates are dropped
+  // (balcony decks drawn in the wall fill, a key plan, a legend)
+  const excluded = (p) => (edit.exclude || []).some((r) => inRegion(p, r));
+  const walls = cand.walls.filter((w) => inRegion(mid(w), region) && !excluded(mid(w))).map((w, i) => ({ id: i, ...w }));
   // a candidate is "recognized" when a final wall runs along it
   const along = (w, o) => {
     const dx = o.b.x - o.a.x, dy = o.b.y - o.a.y, L = Math.hypot(dx, dy) || 1;
@@ -235,11 +240,11 @@ async function draft(id) {
 // stroked segments: collinear edges of neighbouring fill shapes (a structure
 // layer beside an insulation layer) cancel where they overlap, leaving only
 // the faces between wall and air.
-function pocheOutline(prims, maxLum) {
+function pocheOutline(prims, maxLum, minLum = -1) {
   const lum = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
   const edges = [];
   for (const p of prims.paths) {
-    if (!p.fill || p.fill === "pattern" || lum(p.fill) > maxLum) continue;
+    if (!p.fill || p.fill === "pattern" || lum(p.fill) > maxLum || lum(p.fill) < minLum) continue;
     for (const sp of p.subpaths) {
       const pts = sp.points;
       for (let i = 0; i < pts.length; i++) {
@@ -400,7 +405,7 @@ async function build(id) {
     notes: edit.scaleNote || "",
   };
   writeFileSync(join(src.dir, "truth.json"), JSON.stringify(truth, null, 1));
-  const files = renderTiles(prims, edit.region, `${id}-truth`, (img, P) => {
+  const paintTruth = (img, P) => {
     for (const w of walls) {
       const dx = w.b.x - w.a.x, dy = w.b.y - w.a.y, L = Math.hypot(dx, dy) || 1, h = w.thickness / 2;
       const nx = (-dy / L) * h, ny = (dx / L) * h;
@@ -408,7 +413,11 @@ async function build(id) {
       strokeSegment(img, P(w.a), P(w.b), 1.5, [0, 110, 0]);
     }
     for (const o of openings) fillCircle(img, P(o.center), 5, o.type === "door" ? [30, 60, 230] : o.type === "window" ? [220, 0, 220] : [240, 150, 0]);
-  });
+  };
+  const files = renderTiles(prims, edit.region, `${id}-truth`, paintTruth);
+  // and the whole region in one image, for a quick check
+  const [rx0, ry0, rx1, ry1] = edit.region;
+  files.push(...renderTiles(prims, edit.region, `${id}-truth-all`, paintTruth, Math.min(1400 / (rx1 - rx0 + 20), 1400 / (ry1 - ry0 + 20)), { nx: 1, ny: 1, grid: 100 }));
   console.log(`${id}: truth ${walls.length} walls, ${openings.length} openings (${adds.length} added walls, ${unsnapped} not snapped to faces)`);
   console.log(files.join("\n"));
 }
@@ -421,7 +430,7 @@ async function compare(id) {
   const prims = await loadPage(src, truth.page || 1);
   const plan = recognizeVectorPlan(prims, { cmPerUnit: truth.cmPerUnit });
   const k = truth.cmPerUnit;
-  const files = renderTiles(prims, truth.region, `${id}-compare`, (img, P) => {
+  const paintCompare = (img, P) => {
     for (const w of truth.walls) {
       const dx = w.b.x - w.a.x, dy = w.b.y - w.a.y, L = Math.hypot(dx, dy) || 1, h = w.thickness / k / 2;
       const nx = (-dy / L) * h, ny = (dx / L) * h;
@@ -434,7 +443,10 @@ async function compare(id) {
       strokeSegment(img, P({ x: w.a.x - nx, y: w.a.y - ny }), P({ x: w.b.x - nx, y: w.b.y - ny }), 1, [230, 40, 40]);
       strokeSegment(img, P(w.a), P(w.b), 2, [200, 0, 0]);
     }
-  });
+  };
+  const files = renderTiles(prims, truth.region, `${id}-compare`, paintCompare);
+  const [rx0, ry0, rx1, ry1] = truth.region;
+  files.push(...renderTiles(prims, truth.region, `${id}-compare-all`, paintCompare, Math.min(1400 / (rx1 - rx0 + 20), 1400 / (ry1 - ry0 + 20)), { nx: 1, ny: 1, grid: 100 }));
   console.log(`${id}: truth ${truth.walls.length} walls (green), recognized ${plan.walls.length} (red)`);
   console.log(files.join("\n"));
 }
@@ -521,6 +533,22 @@ async function misses(id) {
   console.log(files.join("\n"));
 }
 
+// The whole page (or the edit's region with --region) in one image, with a
+// coordinate grid every 100 units and the recognizer's walls in red: to set
+// the region and judge the scale before drafting.
+async function overview(id) {
+  const src = source(id), edit = existsSync(join(src.dir, "gt.edit.json")) ? readEdit(src) : { page: 1 };
+  const prims = await loadPage(src, edit.page || 1);
+  const region = process.argv.includes("--region") && edit.region ? edit.region : [0, 0, prims.width, prims.height];
+  const zoom = Math.min(1400 / (region[2] - region[0] + 20), 1400 / (region[3] - region[1] + 20));
+  const plan = recognizeVectorPlan(prims, edit.cmPerUnit ? { cmPerUnit: edit.cmPerUnit } : {});
+  const files = renderTiles(prims, region, `${id}-overview`, (img, P) => {
+    for (const w of plan.walls) strokeSegment(img, P(w.a), P(w.b), 2, [220, 30, 30]);
+  }, zoom, { nx: 1, ny: 1, grid: 100 });
+  console.log(`${id}: page ${prims.width.toFixed(0)} x ${prims.height.toFixed(0)} units, ${plan.walls.length} walls at ${(edit.cmPerUnit || plan.cmPerUnit).toFixed(3)} cm/unit`);
+  console.log(files.join("\n"));
+}
+
 async function scale(id) {
   const src = source(id), edit = existsSync(join(src.dir, "gt.edit.json")) ? readEdit(src) : { page: 1 };
   const prims = await loadPage(src, edit.page || 1);
@@ -529,13 +557,18 @@ async function scale(id) {
   for (const e of ev) console.log(e.text.padEnd(10), "span", e.spanUnits.toFixed(2), "→", e.candidates.map((c) => `${(c.cm / e.spanUnits).toFixed(4)}(${c.unit})`).join(" "));
   const plan = recognizeVectorPlan(prims);
   console.log("recognizer:", plan.scale.source, plan.cmPerUnit, plan.scale.unit || "");
+  // every reading it weighed: plausibility of the walls, door-swing fit and
+  // footprint / stated area, summed into the score that picked the winner
+  for (const r of plan.diagnostics.scaleRuns || []) {
+    console.log(`  ${String(r.cmPerUnit).padEnd(8)} ${r.source.padEnd(12)} support ${r.support}  plausibility ${r.plausibility}  doors ${r.doorFit}  area ${r.area ?? "-"}  labels ${r.labels ?? "-"}  → ${r.score}`);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [cmd, id] = process.argv.slice(2);
-  const run = { draft, build, scale, compare, misses }[cmd];
+  const run = { draft, build, scale, compare, misses, overview }[cmd];
   if (!run || !id) {
-    console.log("usage: node tools/plan_gt.mjs draft|build|scale|compare|misses <id>");
+    console.log("usage: node tools/plan_gt.mjs draft|build|scale|compare|misses|overview <id> [--region]");
     process.exit(1);
   }
   await run(id);

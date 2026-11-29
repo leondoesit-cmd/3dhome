@@ -21,10 +21,29 @@ export function parseArea(str) {
 
 /** [[a cm candidates], [b cm candidates]] for a "W x L" label, or null. */
 export function parseRoomSize(str) {
-  const parts = String(str).trim().split(/\s*[x×X*]\s*/);
+  const t = String(str).trim();
+  // "296/481": two whole centimetre sizes (Israeli sales sheets)
+  const slash = /^(\d{2,4})\s*\/\s*(\d{2,4})$/.exec(t);
+  if (slash) {
+    const a = Number(slash[1]), b = Number(slash[2]);
+    return a >= 60 && b >= 60 && a <= 2000 && b <= 2000 ? [[{ cm: a }], [{ cm: b }]] : null;
+  }
+  const parts = t.split(/\s*[x×X*]\s*/);
   if (parts.length !== 2) return null;
   const a = parseLength(parts[0]), b = parseLength(parts[1]);
   return a.length && b.length ? [a, b] : null;
+}
+
+/**
+ * cm for a bare room-size label — "319" or "-334-", one inside size printed
+ * in the room (marketing sheets print width and length as two such labels) —
+ * or null. Whole centimetres 60–1500 only.
+ */
+export function parseRoomDim(str) {
+  const m = /^[-–]?\s*(\d{2,4})\s*[-–]?$/.exec(String(str).trim());
+  if (!m) return null;
+  const v = Number(m[1]);
+  return v >= 60 && v <= 1500 ? v : null;
 }
 
 // Rasterize walls (sheet units; each { a, b, thickness } with thickness in
@@ -130,11 +149,16 @@ export function roomLabelScale(texts, walls, axis = 0) {
   texts.forEach((t, i) => {
     const area = parseArea(t.str);
     const size = area ? null : parseRoomSize(t.str);
-    if (!area && !size) return;
+    const dim = area || size ? null : parseRoomDim(t.str);
+    if (!area && !size && !dim) return;
     const room = flood(g, labelPoint(t), axis, maxCells);
     if (!room || room.cells < 20) return;
     if (area) {
       readings.push({ k: Math.sqrt(area / (room.cells * cell * cell)), i, kind: "area" });
+    } else if (dim) {
+      // which side it measures is not known: one reading for each
+      readings.push({ k: dim / ((room.maxU - room.minU + 1) * cell), i, kind: "dim" });
+      readings.push({ k: dim / ((room.maxV - room.minV + 1) * cell), i, kind: "dim" });
     } else {
       const ext = [(room.maxU - room.minU + 1) * cell, (room.maxV - room.minV + 1) * cell].sort((p, q) => p - q);
       for (const ca of size[0]) {
@@ -147,12 +171,33 @@ export function roomLabelScale(texts, walls, axis = 0) {
     }
   });
   if (!readings.length) return null;
+  // bare sizes are rounded and each gives two readings, one of them wrong:
+  // they agree within 4% and count only from three labels on
   let best = null;
   for (const r of readings) {
-    const agree = readings.filter((q) => Math.abs(q.k / r.k - 1) <= 0.03);
+    const agree = readings.filter((q) => Math.abs(q.k / r.k - 1) <= (q.kind === "dim" || r.kind === "dim" ? 0.04 : 0.03));
     const labels = new Set(agree.map((q) => q.i)).size;
-    if (!best || labels > best.labels) best = { labels, agree };
+    const firm = agree.some((q) => q.kind !== "dim");
+    if (!firm && labels < 3) continue;
+    if (!best || labels > best.labels) best = { labels, agree, firm };
   }
+  if (!best) return null;
   const ks = best.agree.map((q) => q.k).sort((p, q) => p - q);
-  return { cmPerUnit: ks[Math.floor(ks.length / 2)], support: best.labels, source: "room-labels" };
+  return { cmPerUnit: ks[Math.floor(ks.length / 2)], support: best.labels, source: "room-labels", ...(best.firm ? {} : { sizesOnly: true }) };
+}
+
+/**
+ * The best-supported room-label scale over several recognition runs (each
+ * { r: { walls (thickness cm), cmPerUnit } }): rooms close on whichever run
+ * found the partitions, whatever scale it was run at.
+ */
+export function runsRoomScale(texts, runs, axis = 0) {
+  let best = null;
+  for (const { r } of runs) {
+    if (!r || !r.walls.length) continue;
+    const unitWalls = r.walls.map((w) => ({ a: w.a, b: w.b, thickness: w.thickness / r.cmPerUnit }));
+    const s = roomLabelScale(texts, unitWalls, axis);
+    if (s && (!best || s.support > best.support)) best = s;
+  }
+  return best;
 }

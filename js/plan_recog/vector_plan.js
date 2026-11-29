@@ -16,7 +16,9 @@
 //                 else an assumed sheet size — the weak ones are re-checked
 //                 against room labels (room_scale.js) once walls exist.
 //                 Ambiguous label units (mm vs cm) are decided by which
-//                 reading gives plausible walls
+//                 reading gives plausible walls; a printed apartment area
+//                 favours the reading whose footprint matches it, and gives
+//                 the scale when none does (area_scale.js)
 //   4. hatching   families of close parallels in one pen are removed
 //   5. pairing    parallel faces 4–65 cm apart become wall centrelines; a face
 //                 bounds one wall only, nothing parallel may lie between the
@@ -32,8 +34,18 @@
 // wall pens, and the second pass only lets those be faces.
 
 import { dimensionScale, scaleNotes } from "./dimensions.js";
-import { roomLabelScale } from "./room_scale.js";
+import { roomLabelScale, runsRoomScale } from "./room_scale.js";
+import { lightWallFills } from "./wall_tones.js";
+import { statedAreas } from "./area_labels.js";
+import { areaCheck, mainDrawingBox, seedScale, footprintShare } from "./area_scale.js";
 import { convertCadToWalls } from "../cad_to_walls.js";
+import { arcScale } from "./door_scale.js";
+import { keepMainNetwork } from "./wall_network.js";
+export { arcScale };
+// for js/plan_recog/door_scale.js (live bindings: it sees every reassignment)
+export { DEG, DOOR_PRIOR_CM };
+// for js/plan_recog/wall_network.js (live bindings: it sees every reassignment)
+export { dot, len, segmentsCross, sub, unionFind };
 
 const DEG = Math.PI / 180;
 const ANGLE_TOL = 0.6 * DEG;
@@ -305,8 +317,10 @@ function chainArcs(segments, arcs) {
 // own fill rule, so a wall ring around a room hole leaves the room empty.
 function fillIndex(prims) {
   const fills = [];
+  // pale wall fills count too, where the sheet draws walls in a pale band
+  const pale = lightWallFills(prims.paths, Math.max(prims.width || 0, prims.height || 0) || 1000);
   for (const path of prims.paths) {
-    if (!path.fill || !(luminance(path.fill) < 200)) continue;
+    if (!path.fill || !(luminance(path.fill) < 200 || pale(path))) continue;
     const rings = path.subpaths.filter((sp) => sp.points.length >= 3).map((sp) => sp.points);
     if (!rings.length) continue;
     fills.push({ rings, evenOdd: !!path.evenOdd, ...boundsOf(rings.flat()) });
@@ -611,12 +625,6 @@ export function removeHatching(lines, maxSpacing = Infinity) {
 }
 
 // --------------------------------------------------------------- 3. scale
-
-function arcScale(arcs) {
-  const radii = arcs.filter((a) => a.sweep > 70 * DEG && a.sweep < 110 * DEG).map((a) => a.r).sort((p, q) => p - q);
-  if (radii.length < 2) return null;
-  return { cmPerUnit: DOOR_PRIOR_CM / radii[Math.floor(radii.length / 2)], support: radii.length, source: "door-swings", confidence: 0.4 };
-}
 
 // ------------------------------------------------------------- intervals
 
@@ -1057,32 +1065,6 @@ function segmentsCross(p1, p2, q1, q2) {
   return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
 }
 
-function keepMainNetwork(walls, k) {
-  const tol = 4 / k;
-  const uf = unionFind(walls.length);
-  const touches = (p, w) => {
-    const d = sub(w.b, w.a), L = len(d) || 1;
-    const t = Math.max(0, Math.min(1, dot(sub(p, w.a), d) / (L * L)));
-    return Math.hypot(p.x - (w.a.x + d.x * t), p.y - (w.a.y + d.y * t)) <= w.thickness / 2 + tol;
-  };
-  for (let i = 0; i < walls.length; i++) {
-    for (let j = i + 1; j < walls.length; j++) {
-      const a = walls[i], b = walls[j];
-      // joined at an end, or crossing mid-span (a partition through a wall)
-      if (touches(a.a, b) || touches(a.b, b) || touches(b.a, a) || touches(b.b, a) || segmentsCross(a.a, a.b, b.a, b.b)) uf.union(i, j);
-    }
-  }
-  const size = new Map();
-  walls.forEach((w, i) => {
-    const r = uf.find(i);
-    size.set(r, (size.get(r) || 0) + len(sub(w.b, w.a)));
-  });
-  const biggest = Math.max(0, ...size.values());
-  // one building is one connected wall network; a detached cluster has to be
-  // substantial (an annex, a separate unit) to be kept
-  return walls.filter((w, i) => size.get(uf.find(i)) >= 0.35 * biggest);
-}
-
 // ------------------------------------------------------------------ main
 
 // How believable a recognition is at its scale: share of wall length with a
@@ -1141,10 +1123,10 @@ export function recognizeVectorPlan(prims, options = {}) {
 
   // ---- scale candidates
   let candidates = [];
+  // the sheet's line work spans roughly 3–100 m
+  const plausible = (k) => extent * k >= 300 && extent * k <= 10000;
   if (options.cmPerUnit > 0) candidates = [{ cmPerUnit: options.cmPerUnit, source: "given", support: 0, confidence: 1 }];
   else {
-    // the sheet's line work spans roughly 3–100 m
-    const plausible = (k) => extent * k >= 300 && extent * k <= 10000;
     const dims = dimensionScale(prims.texts || [], linesAll, plausible);
     // printed scales ("1:50", 1/4" = 1'-0") are exact when the PDF is at
     // paper size; a note the dimensions agree with (within 4%) replaces their
@@ -1159,7 +1141,7 @@ export function recognizeVectorPlan(prims, options = {}) {
       candidates = agree
         ? [{ cmPerUnit: agree.cmPerUnit, source: "scale-note", support: dims.support, confidence: 1, unit: dims.unit, note: agree.text, preferred: true }]
         : [dims, ...(dims.alternatives || [])].map((d) => ({
-            cmPerUnit: d.cmPerUnit, source: "dimensions", support: d.support, confidence: d.confidence, unit: d.unit, preferred: d === dims,
+            cmPerUnit: d.cmPerUnit, source: "dimensions", support: d.support, confidence: d.confidence, unit: d.unit, preferred: d === dims, loose: !!d.loose,
           })).concat(notes.map((n) => ({ cmPerUnit: n.cmPerUnit, source: "scale-note", support: 0, confidence: 0.6, note: n.text, at: n.at })));
     } else {
       candidates = notes.map((n) => ({ cmPerUnit: n.cmPerUnit, source: "scale-note", support: 0, confidence: 0.7, note: n.text, at: n.at }));
@@ -1179,6 +1161,69 @@ export function recognizeVectorPlan(prims, options = {}) {
 
   // ambiguous units (mm vs cm labels): keep the reading with believable walls
   const runs = candidates.map((scale) => ({ scale, r: run(scale) }));
+  // room labels (areas, "W x L", or the bare inside sizes sales sheets print)
+  // against the rooms the walls enclose: a reading in its own right, and a
+  // check on the others (room_scale.js)
+  let rooms = options.cmPerUnit > 0 ? null : runsRoomScale(prims.texts || [], runs, axis);
+  // bare sizes alone need five labels (three agree by chance too often), and
+  // never displace a printed scale the dimensions confirmed
+  let roomsOk = !!rooms && rooms.support >= (rooms.sizesOnly ? 5 : 3) && plausible(rooms.cmPerUnit);
+  const confirmed = candidates.some((c) => c.confidence >= 0.9);
+  if (roomsOk && !confirmed && !runs.some((x) => Math.abs(x.scale.cmPerUnit / rooms.cmPerUnit - 1) < 0.03)) {
+    const scale = { ...rooms, confidence: Math.min(1, rooms.support / 4) };
+    runs.push({ scale, r: run(scale) });
+  }
+  const labelFit = (k) => (roomsOk && Math.abs(k / rooms.cmPerUnit - 1) <= 0.04 ? Math.min(1, rooms.support / 4) : 0);
+  // the apartment area printed on the sheet ("שטח דירה 87 מ"ר"): a reading
+  // whose wall footprint matches it is believed more, and when none does the
+  // footprint itself gives the scale — sqrt(stated / footprint), iterated
+  // because a wrong scale finds fewer walls (area_scale.js)
+  const stated = options.cmPerUnit > 0 ? null : statedAreas(prims.texts || []).apartment;
+  // a fit counts only when the walls span the drawing: at a wrong scale a
+  // fragment (a logo, one wing) can match the stated area by chance
+  const mainBox = stated ? mainDrawingBox(linesAll) : null;
+  const areaOf = (x) => {
+    if (x.area !== undefined) return x.area;
+    const a = stated ? areaCheck(x.r.walls, x.r.cmPerUnit, stated) : null;
+    const share = a ? footprintShare(a.footprint, x.r.cmPerUnit, mainBox) : 0;
+    return (x.area = a && { ...a, share, fit: share < 0.3 ? 0 : a.fit });
+  };
+  // only where no reading is strong: a printed scale the dimensions confirm,
+  // or four labels in tight agreement, outranks a stated area (which may be
+  // gross, include storage, or meet a footprint that misses a wing)
+  const strong = (roomsOk && rooms.support >= 4) || candidates.some((c) => c.confidence >= 0.9 || (c.source === "dimensions" && !c.loose && c.support >= 4));
+  // a reading from the stated area and the drawing's size, for sheets where
+  // every other cue misleads (it is refined below, and checked by the rooms)
+  let seed = null;
+  const k0 = stated && !strong ? seedScale(mainBox, stated) : null;
+  if (k0 && plausible(k0) && !runs.some((x) => Math.abs(x.scale.cmPerUnit / k0 - 1) < 0.1)) {
+    seed = { scale: { cmPerUnit: k0, source: "stated-area", support: 0, confidence: 0.5, area: stated }, r: null };
+    seed.r = run(seed.scale);
+    runs.push(seed);
+  }
+  if (stated && !strong && !runs.some((x) => areaOf(x)?.fit)) {
+    // walls the recognizer misses shrink the footprint and push the suggested
+    // scale up without end, so the drawing-size reading bounds the walk
+    const near0 = k0 ? runs.find((x) => Math.abs(x.scale.cmPerUnit / k0 - 1) < 0.1) : null;
+    let from = seed || near0 || runs.reduce((a, b) => (plausibility(b.r, extent) > plausibility(a.r, extent) ? b : a));
+    for (let i = 0; i < 3; i++) {
+      const k = areaOf(from)?.suggest;
+      if (!k || !plausible(k) || (k0 && Math.abs(k / k0 - 1) > 0.25) || runs.some((x) => Math.abs(x.scale.cmPerUnit / k - 1) < 0.03)) break;
+      from = { scale: { cmPerUnit: k, source: "stated-area", support: 0, confidence: 0.6, area: stated }, r: null };
+      from.r = run(from.scale);
+      runs.push(from);
+      if (areaOf(from)?.fit) break;
+    }
+  }
+  // the area-led runs may be the first to close the rooms
+  if (seed && !roomsOk) {
+    rooms = runsRoomScale(prims.texts || [], runs, axis);
+    roomsOk = !!rooms && rooms.support >= (rooms.sizesOnly ? 5 : 3) && plausible(rooms.cmPerUnit);
+    if (roomsOk && !runs.some((x) => Math.abs(x.scale.cmPerUnit / rooms.cmPerUnit - 1) < 0.03)) {
+      const scale = { ...rooms, confidence: Math.min(1, rooms.support / 4) };
+      runs.push({ scale, r: run(scale) });
+    }
+  }
   // printed scales captioning different drawings: the caption nearest the
   // plan is the plan's own (the others label elevations, details). "The
   // plan" is what every reading finds — a wrong scale adds walls elsewhere
@@ -1214,16 +1259,28 @@ export function recognizeVectorPlan(prims, options = {}) {
       if (ranked[1].gap - ranked[0].gap > 10) nearest = ranked[0].x;
     }
   }
+  // a footprint under half or over twice the stated area, or a fragment of
+  // the drawing that matches it, is a wrong scale
+  // (or walls mostly missed, which costs every reading alike)
+  // the drawing-size reading does not depend on which walls were found, so
+  // it settles readings whose footprints match the stated area by chance
+  // four or more agreeing room labels outrank both (as they outrank a
+  // stated area above, even when the rooms closed only on an area-led run)
+  const roomsStrong = roomsOk && rooms.support >= 4;
+  const nearSeed = (k) => (!roomsStrong && k0 && Math.abs(k / k0 - 1) <= 0.12 ? 1 : 0);
+  const areaMiss = (x) => { const a = areaOf(x); return a && (a.ratio < 0.5 || a.ratio > 2 || a.share < 0.3) ? 1 : 0; };
   let result = null, bestScore = -Infinity;
+  const scored = [];
   for (const x of runs) {
     const { scale, r } = x;
-    const score = plausibility(r, extent) + 0.5 * doorFit(scale.cmPerUnit) + (scale.preferred ? 0.05 : 0) + (x === nearest ? 0.3 : 0);
+    const score = plausibility(r, extent) + 0.5 * doorFit(scale.cmPerUnit) + (scale.preferred ? 0.05 : 0) + (x === nearest ? 0.3 : 0) + (roomsStrong ? 0 : 0.6 * (areaOf(x)?.fit || 0) - 0.4 * areaMiss(x)) + 0.3 * nearSeed(scale.cmPerUnit) + 0.6 * labelFit(scale.cmPerUnit);
+    scored.push({ cmPerUnit: +scale.cmPerUnit.toFixed(4), source: scale.source, support: scale.support, plausibility: +plausibility(r, extent).toFixed(3), doorFit: +doorFit(scale.cmPerUnit).toFixed(2), labels: labelFit(scale.cmPerUnit), area: areaOf(x)?.ratio ?? null, score: +score.toFixed(3) });
     if (score > bestScore) {
       bestScore = score;
       result = r;
     }
   }
-  if (candidates.length > 1) result.scale = { ...result.scale, alternatives: candidates.length - 1 };
+  if (runs.length > 1) result.scale = { ...result.scale, alternatives: runs.length - 1 };
 
   // weak scales get a second opinion from the room labels
   if (!options.cmPerUnit && (result.scale.source === "door-swings" || result.scale.source === "none")) {
@@ -1232,7 +1289,7 @@ export function recognizeVectorPlan(prims, options = {}) {
     const rooms = roomLabelScale(prims.texts || [], unitWalls, axis);
     if (rooms && rooms.support >= 2) result = run({ ...rooms, confidence: Math.min(1, rooms.support / 4) });
   }
-  result.diagnostics = { ...result.diagnostics, segments: segments.length, lines: linesAll.length, arcs: arcs.length, axisDeg: axis / DEG, images: prims.images || 0 };
+  result.diagnostics = { ...result.diagnostics, scaleRuns: scored, segments: segments.length, lines: linesAll.length, arcs: arcs.length, axisDeg: axis / DEG, images: prims.images || 0 };
   // a scanned sheet: the plan is a picture inside the PDF, so the caller
   // should rasterize the page and use the image recognizer instead
   result.rasterOnly = !result.walls.length && (prims.images || 0) > 0;

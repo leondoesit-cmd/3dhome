@@ -247,6 +247,26 @@ export function dimensionScale(texts, segments, plausible = () => true) {
     best.alternatives.push(alt);
     if (best.alternatives.length >= 3) break;
   }
+  // a looser pass: labels measured to slightly wrong ticks (a chain's inner
+  // extension line, a slash tick's far end) scatter a few percent around the
+  // true scale, so no tight cluster forms. Readings that at least three
+  // labels — and no fewer than the tight winner's — agree on within 8% become
+  // further candidates for the geometry to judge (vector_plan.js keeps the one
+  // with believable walls); two scattered labels agree by chance too often
+  const loose = [];
+  for (const r of readings) {
+    if (!plausible(r.k)) continue;
+    const agree = readings.filter((q) => Math.abs(q.k / r.k - 1) <= 0.08);
+    const labels = new Set(agree.map((q) => q.i));
+    if (labels.size >= Math.max(3, best.support)) loose.push({ score: labels.size + 0.01 * agree.filter((q) => q.preferred).length, agree, labels });
+  }
+  loose.sort((p, q) => q.score - p.score);
+  for (const cl of loose) {
+    if (best.alternatives.length >= 5) break;
+    const alt = { ...summarize(cl), loose: true };
+    if ([best, ...best.alternatives].some((x) => Math.abs(x.cmPerUnit / alt.cmPerUnit - 1) < 0.05)) continue;
+    best.alternatives.push(alt);
+  }
   return best;
 }
 

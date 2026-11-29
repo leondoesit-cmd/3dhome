@@ -2,9 +2,9 @@
 //
 //   node tools/plan_bench.mjs [--n 24] [--seed 1] [--style bw,il,outline]
 //                             [--pdf-style poche,outline,hatch] [--kinds raster,pdf]
-//                             [--recognizer oracle,perturbed,rect-ceiling,pdf-vector]
+//                             [--recognizer oracle,perturbed,rect-ceiling,pdf-vector,pdf-vector-truescale]
 //                             [--corpus bench/plans] [--write bench/out/bench]
-//                             [--json bench/out/report.json]
+//                             [--json bench/out/report.json] [--only id-part,id-part]
 //
 // Runs every recognizer over N seeded synthetic plans per style — raster
 // sheets (tools/plan_synth.mjs) and vector PDFs (tools/plan_synth_pdf.mjs),
@@ -70,6 +70,14 @@ export const RECOGNIZERS = {
   "pdf-vector": Object.assign(async ({ pdf, page }) => {
     const prims = await readPdfPrimitives(pdf, page || 1);
     const plan = recognizeVectorPlan(prims);
+    return { ...planToCentimetres(plan, { x: prims.width / 2, y: prims.height / 2 }), sheetPlan: plan, page: { width: prims.width, height: prims.height } };
+  }, { inputs: ["pdf"] }),
+
+  // the same importer told the true scale (real sheets only): wall finding
+  // measured on its own, apart from reading the scale
+  "pdf-vector-truescale": Object.assign(async ({ pdf, page, sheet }) => {
+    const prims = await readPdfPrimitives(pdf, page || 1);
+    const plan = recognizeVectorPlan(prims, sheet?.k > 0 ? { cmPerUnit: sheet.k } : {});
     return { ...planToCentimetres(plan, { x: prims.width / 2, y: prims.height / 2 }), sheetPlan: plan, page: { width: prims.width, height: prims.height } };
   }, { inputs: ["pdf"] }),
 };
@@ -145,6 +153,11 @@ export async function runBench(options = {}) {
     }
   }
   cases.push(...loadCorpus(options.corpus || "bench/plans").filter((c) => kinds.includes(c.kind)));
+  // --only a,b: just the cases whose id contains one of these
+  if (options.only) {
+    const keep = String(options.only).split(",");
+    cases.splice(0, cases.length, ...cases.filter((c) => keep.some((s) => c.id.includes(s))));
+  }
   if (options.write) {
     mkdirSync(options.write, { recursive: true });
     for (const c of cases) {
@@ -164,7 +177,7 @@ export async function runBench(options = {}) {
       const t0 = performance.now();
       let pred, error = null;
       try {
-        pred = await recognize({ image: c.image, pdf: c.pdf, page: c.page, truth: c.truth });
+        pred = await recognize({ image: c.image, pdf: c.pdf, page: c.page, truth: c.truth, sheet: c.sheet });
       } catch (e) {
         error = e.message;
         pred = { walls: [], openings: [] };
