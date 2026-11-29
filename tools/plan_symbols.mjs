@@ -43,8 +43,12 @@ function usablePages(dir) {
   return rows.filter((r) => (r.status === "train" || r.status === "review") && (r.scale === "dimensions" || r.scale === "scale-note"));
 }
 
-/** Symbol instances on one page: [{ box (cm), w, h, hash, room }]. */
-export function pageSymbols(prims, plan, method) {
+/**
+ * Symbol instances on one page: [{ box (cm), w, h, hash, room }]. With
+ * { all: true } every furniture-sized cluster is kept, not only the
+ * distinctive ones (candidates for hand labelling, tools/ml_candidates.mjs).
+ */
+export function pageSymbols(prims, plan, method, { all = false } = {}) {
   const k = plan.cmPerUnit;
   let locate, wallFill = null;
   if (method === "fill") {
@@ -65,7 +69,7 @@ export function pageSymbols(prims, plan, method) {
   const out = [];
   for (const group of clusterItems(items, 2)) {
     const parts = group.map((i) => items[i]);
-    if (!distinctive(parts)) continue;
+    if (!all && !distinctive(parts)) continue;
     const box = bboxOf(parts.flatMap((it) => it.pts));
     const long = Math.max(box.x1 - box.x0, box.y1 - box.y0), short = Math.min(box.x1 - box.x0, box.y1 - box.y0);
     if (long < 25 || long > 320 || short < 20) continue;

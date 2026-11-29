@@ -60,7 +60,7 @@ const PLAN = [
   ]],
   ["Site & scan", [
     ["Site", [T("Locate", "ph-map-pin", "act:siteLocate"), T("Pick on map", "ph-globe-hemisphere-west", "act:sitePick"), T("Footprint", "ph-polygon", "act:siteFootprint"), T("Import site", "ph-download-simple", "act:siteImport"), T("Map provider", "ph-globe", "reveal:#site_provider"), T("Site rotation", "ph-compass", "reveal:#site_rot"), T("GeoJSON", "ph-map-trifold", "act:importjson")]],
-    ["Capture", [T("Room scan", "ph-scan", "act:roomScan"), T("Blueprint trace", "ph-image", "act:importBlueprintTrace"), T("Blueprint AI", "ph-brain", "act:importBlueprint"), T("Import DXF", "ph-file-arrow-down", "pro:dxfImport"), T("Survey", "ph-clipboard-text", "click:#surveyBtn")]],
+    ["Capture", [T("Room scan", "ph-scan", "act:roomScan"), T("Blueprint trace", "ph-image", "act:importBlueprintTrace"), T("Blueprint AI", "ph-brain", "act:importBlueprint"), T("Import DXF", "ph-file-arrow-down", "pro:dxfImport"), T("PDF plan → walls", "ph-file-pdf", "pro:pdfPlanImport"), T("Survey", "ph-clipboard-text", "click:#surveyBtn")]],
   ]],
   ["Annotate", [
     ["Mark", [T("Place marker", "ph-map-pin-plus", "act:mkPlace"), T("Duplicate marker", "ph-map-pin-simple-line", "act:mkDup"), T("Reference point", "ph-crosshair", "tool:point"), T("Dimension", "ph-arrows-out-line-horizontal", "pro:dimension"), T("Note", "ph-note-pencil", "pro:note"), T("Symbols", "ph-shapes", "pro:symbols")]],
@@ -279,6 +279,7 @@ Object.assign(PRO_HE, {
   "Finish preview": "תצוגת גימור", "Use": "שימוש", "Save to library": "שמור לספרייה", "Model library": "ספריית מודלים", "Branch": "ענף", "Export GLB": "ייצוא GLB",
   "Run": "שורת ארונות", "Kitchen run": "שורת מטבח", "Draw cabinet": "צייר ארון", "Worktop": "משטח עבודה", "Part labels": "תוויות חלקים", "Send to shop": "שלח לנגרייה",
   "Import DXF": "ייבוא DXF",
+  "PDF plan → walls": "תוכנית PDF ← קירות",
   "Help": "עזרה", "Messages": "הודעות",
 });
 

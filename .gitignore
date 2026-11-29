@@ -43,3 +43,10 @@ tools/textures/gen_log.json
 /lighting_shots/
 /perf-shots/
 /bench/agent_eval/results-*.jsonl
+
+# in-browser recognition models (ONNX), downloaded on demand — too large for git
+/models/
+
+# Ultralytics training output and downloaded base weights
+/runs/
+/yolo26n*.pt

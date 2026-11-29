@@ -391,6 +391,19 @@ function openDxfImport() {
   input.click();
 }
 
+/* PDF plan → walls (js/ui_pdf_plan_import.js): a vector PDF recognized in
+   the browser; the picker opens inside the click, as for DXF. */
+function openPdfPlanImport() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".pdf,application/pdf";
+  input.addEventListener("change", () => {
+    const file = input.files && input.files[0];
+    if (file) import("./ui_pdf_plan_import.js").then((m) => m.importPdfPlanFile(file));
+  }, { once: true });
+  input.click();
+}
+
 export const PRO_ACTIONS = {
   dimension: () => openAnnotation("dimension"),
   note: () => openAnnotation("note"),
@@ -400,6 +413,7 @@ export const PRO_ACTIONS = {
   roof: openRoof,
   stairs: openStairs,
   dxfImport: openDxfImport,
+  pdfPlanImport: openPdfPlanImport,
   cabRun: openCabRun,
   cabWorktop: openCabWorktop,
   cabSend: openCabSend,

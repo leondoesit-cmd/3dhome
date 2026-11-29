@@ -15,6 +15,7 @@ not a degraded one).
 | `opencascade/` | opencascade.js | 2.0.0-beta.b5ff984 | npm `opencascade.js` `dist/opencascade.full.js` (browser glue; the binary is `assets/opencascade.full.wasm.gz`) |
 | `leaflet/` | leaflet | 1.9.4 | `unpkg.com/leaflet@1.9.4/dist/` |
 | `pdfjs/` | pdfjs-dist | 6.2.108 | npm `pdfjs-dist` build + worker |
+| `onnxruntime-web/` | onnxruntime-web | 1.31.1 | npm `onnxruntime-web` `dist/` (`ort.webgpu.min.mjs` + the asyncify WASM it loads; WebGPU with a CPU fallback) |
 | `phosphor/` | @phosphor-icons/web | 2.1.2 | npm package (`regular` first-paint fallback) |
 | `../js/icon_theme_assets.js` | Lucide, Material Symbols, MDI, Tabler, Hugeicons | pinned in `icon-themes/LICENSES.md` | generated local SVG subset |
 | `fonts/` | Inter, Rubik (400/500/600) | — | Google Fonts css2 |

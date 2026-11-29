@@ -10,7 +10,7 @@ import { t } from "./i18n.js";
 import { pushHistory } from "./history.js";
 import { render2D, fitView } from "./plan2d.js";
 import { flash } from "./ui.js";
-import { refreshTree, updateCost } from "./ui_tree.js";
+import { refreshTree, updateCost, withoutRoomPrompts } from "./ui_tree.js";
 import { fillProps } from "./ui_props.js";
 import { detectRooms } from "./geometry.js";
 import { ensureWallTypes } from "./wall_types.js";
@@ -327,7 +327,7 @@ function openDialog(drawing, client, close, isCurrent) {
 
 /* The one change to the plan: walls, openings and room names, then the
    underlay. Returns the message to show. */
-function applyDxf(result, { name, replace, firstId }) {
+export function applyDxf(result, { name, replace, firstId }) {
   const { graph, texts, underlay } = result;
   const mode = dxfImportMode(S, { replace, walls: graph.walls.length });
   const permission = generatedChangePermission(S, "document.import_blueprint");
@@ -384,7 +384,8 @@ function applyDxf(result, { name, replace, firstId }) {
   S.dirty3D = true;
   render2D();
   fitView();
-  refreshTree();
+  // the imported plan's rooms are not discoveries to ask about one by one
+  withoutRoomPrompts(refreshTree);
   fillProps();
   updateCost();
 

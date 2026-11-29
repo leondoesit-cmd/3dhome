@@ -22,7 +22,56 @@ function acrossOpening(a, b, k) {
   return gap <= 260 / k;
 }
 
+// Real walls meet at corners and T-junctions; they seldom run through one
+// another. A cluster of walls that mostly pass clean through several others
+// (each crossing well inside both) is a pattern the pairing step read as
+// walls: paving or tiling drawn as a grid of strokes (youvalim-b9536611's
+// yard became 1,560 planner walls). On the gold set a real wall crosses at
+// most two others; a paving grid's strokes cross dozens. Only a detached
+// cluster goes, and only while the sheet has another, ordinary cluster (the
+// building): a plan drawn as one grid of through-running walls is kept.
+function dropLattices(walls, k, maxCrossings = 3) {
+  const crosses = (s, o) => {
+    const gx = s.b.x - s.a.x, gy = s.b.y - s.a.y, L = Math.hypot(gx, gy);
+    const dx = o.b.x - o.a.x, dy = o.b.y - o.a.y, M = Math.hypot(dx, dy);
+    const c = gx * dy - gy * dx;
+    if (!L || !M || Math.abs(c) < 1e-9 * L * M) return false;
+    const x = o.a.x - s.a.x, y = o.a.y - s.a.y;
+    const t = (x * dy - y * dx) / c, u = (x * gy - y * gx) / c;
+    // well inside both: farther from every end than the thicker wall
+    const m = Math.max(s.thickness, o.thickness) / k;
+    return t * L > m && (1 - t) * L > m && u * M > m && (1 - u) * M > m;
+  };
+  const tol = 4 / k;
+  const touches = (p, w) => {
+    const d = sub(w.b, w.a), L = len(d) || 1;
+    const t = Math.max(0, Math.min(1, dot(sub(p, w.a), d) / (L * L)));
+    return Math.hypot(p.x - (w.a.x + d.x * t), p.y - (w.a.y + d.y * t)) <= w.thickness / 2 + tol;
+  };
+  const counts = walls.map(() => 0), parts = unionFind(walls.length);
+  for (let i = 0; i < walls.length; i++) {
+    for (let j = i + 1; j < walls.length; j++) {
+      const a = walls[i], b = walls[j];
+      if (crosses(a, b)) { counts[i]++; counts[j]++; parts.union(i, j); }
+      else if (touches(a.a, b) || touches(a.b, b) || touches(b.a, a) || touches(b.b, a)) parts.union(i, j);
+    }
+  }
+  const total = new Map(), lattice = new Map();
+  walls.forEach((_, i) => {
+    const r = parts.find(i);
+    total.set(r, (total.get(r) || 0) + 1);
+    if (counts[i] >= maxCrossings) lattice.set(r, (lattice.get(r) || 0) + 1);
+  });
+  const isLattice = (r) => (lattice.get(r) || 0) >= 0.5 * total.get(r);
+  // the ordinary clusters a sheet must have for a lattice to be dropped: a
+  // few walls at least, so a stray pair does not count as the building
+  const ordinary = [...total.keys()].some((r) => !isLattice(r) && total.get(r) >= 4);
+  if (!ordinary) return walls;
+  return walls.filter((_, i) => !isLattice(parts.find(i)));
+}
+
 function keepMainNetwork(walls, k) {
+  walls = dropLattices(walls, k);
   const tol = 4 / k;
   const wallLen = (w) => len(sub(w.b, w.a));
   // where most walls are filled, only filled walls bridge (furniture
@@ -72,4 +121,4 @@ function keepMainNetwork(walls, k) {
   return walls.filter((_, i) => keep(i));
 }
 
-export { acrossOpening, keepMainNetwork };
+export { acrossOpening, dropLattices, keepMainNetwork };

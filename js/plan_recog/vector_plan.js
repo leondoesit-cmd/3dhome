@@ -959,7 +959,7 @@ function classifyGap(th, c, T, g0, g1, groupLines, arcs, k) {
     const left = lefts.find((a) => rights.some((b) => side(b) === side(a)));
     if (left) door = { hinge: "both", swing: side(left), double: true };
   }
-  return { type: door ? "door" : glazing >= 1 ? "window" : "passage", door };
+  return { type: door ? "door" : glazing >= 1 ? "window" : "passage", door, glazing };
 }
 
 // Walk each wall line in order; a gap of opening size between consecutive
@@ -986,7 +986,7 @@ function joinOpenings(walls, lines, lineGroups, arcs, k) {
         // (long enough to be wall, not a stub of something else)
         const bare = info.type === "passage" && (gap > 250 / k || cur.t1 - cur.t0 < cur.thickness || q.t1 - q.t0 < q.thickness);
         if (!bare) {
-          openings.push({ type: info.type, th: cur.th, c, t: (cur.t1 + q.t0) / 2, width: gap, door: info.door });
+          openings.push({ type: info.type, th: cur.th, c, t: (cur.t1 + q.t0) / 2, width: gap, door: info.door, glazing: info.glazing });
           gaps.push({ th: cur.th, c, band: T, g0: cur.t1, g1: q.t0 });
           joined = true;
         }
@@ -1382,6 +1382,7 @@ function recognizeAtScale(allLines, arcs, scale, inFill, options) {
     hinge: op.door ? op.door.hinge : undefined,
     double: op.door && op.door.double ? true : undefined,
     swing: op.door ? op.door.swing : undefined,
+    glazing: op.glazing,
   }));
   return {
     cmPerUnit: k,

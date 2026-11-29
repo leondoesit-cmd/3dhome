@@ -1,10 +1,11 @@
 // Wall recall on sales sheets (gold set, 2026-11-29): walls filled in a pale
 // tone (js/plan_recog/wall_tones.js) and outer walls the plan reaches only
-// across doorways (js/plan_recog/wall_network.js).
+// across doorways (js/plan_recog/wall_network.js), and paving patterns read as
+// walls (youvalim-b9536611: a brick grid exploded into 1,560 planner walls).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bandThickness, lightWallFills } from "../js/plan_recog/wall_tones.js";
-import { acrossOpening, keepMainNetwork } from "../js/plan_recog/wall_network.js";
+import { acrossOpening, dropLattices, keepMainNetwork } from "../js/plan_recog/wall_network.js";
 
 const rect = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
 const path = (fill, ...rings) => ({ fill, subpaths: rings.map((points) => ({ points, closed: true })) });
@@ -53,4 +54,22 @@ test("wall network: an outer wall reached only across doorways stays; a detached
   const kept = keepMainNetwork([...inside, outer, sofa], k);
   assert.ok(kept.includes(outer));
   assert.equal(kept.includes(sofa), false);
+});
+
+test("lattices: a paving grid read as walls goes; a building with a partition crossing two walls stays", () => {
+  // 1 unit = 1 cm; walls 20 cm thick
+  const W = (ax, ay, bx, by, thickness = 20) => ({ a: { x: ax, y: ay }, b: { x: bx, y: by }, thickness });
+  const building = [W(0, 0, 1000, 0), W(1000, 0, 1000, 600), W(1000, 600, 0, 600), W(0, 600, 0, 0),
+    // a corridor wall running through two partitions: two real crossings
+    W(0, 300, 1000, 300), W(400, 0, 400, 600), W(700, 0, 700, 600)];
+  // a yard paved in a 6 x 8 grid of strokes beside it, each crossing many
+  const grid = [];
+  for (let i = 0; i < 6; i++) grid.push(W(1200, 50 + i * 100, 1900, 50 + i * 100, 6));
+  for (let j = 0; j < 8; j++) grid.push(W(1250 + j * 90, 0, 1250 + j * 90, 600, 6));
+  const kept = dropLattices([...building, ...grid], 1);
+  assert.deepEqual(kept, building, "the whole building stays, the corridor wall's two crossings included");
+  assert.ok(grid.every((w) => !kept.includes(w)), "every paving stroke goes");
+  // with no ordinary building beside it, a grid of through-running walls is
+  // the plan itself and stays
+  assert.equal(dropLattices(grid, 1).length, grid.length);
 });
