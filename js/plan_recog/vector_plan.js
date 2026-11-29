@@ -1369,8 +1369,11 @@ function recognizeAtScale(allLines, arcs, scale, inFill, options) {
   const top = Math.max(0, ...styleLength.values());
   const wallStyles = new Set([...styleLength].filter(([, v]) => v >= 0.15 * top).map(([key]) => key));
   // a sheet that draws its walls as poché draws all of them that way: an
-  // empty pair of lines there is furniture or glazing, not a wall
-  const poche = total > 0 && filledLength >= 0.7 * total;
+  // empty pair of lines there is furniture or glazing, not a wall. The first
+  // pass counts furniture as walls too, so a sales sheet with pale-filled
+  // walls shows only half its "walls" filled (gold set: 0.45 lifts eight
+  // such sheets, up to +10 points, and costs one 2)
+  const poche = total > 0 && filledLength >= 0.45 * total;
   const second = wallStyles.size ? build((l) => wallStyles.has(styleKey(l)), poche) : first;
   const { healed } = second;
   const lineIndex = new Map(healed.map((w, i) => [w.line, i]));

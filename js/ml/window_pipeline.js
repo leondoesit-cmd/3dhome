@@ -8,6 +8,7 @@
 import { createSession, loadOrt, preprocess, decodeYoloRaw, nms, toFloat16, hasWebGpu } from "./ort_runtime.js";
 import { classifyGaps } from "./gap_classifier.js";
 import { windowCandidates, applyWindowVotes } from "../plan_recog/window_refine.js";
+import { fixtureScale, shouldRescale } from "../plan_recog/fixture_scale.js";
 
 const MODELS = new URL("../../models/", import.meta.url);
 // minScore: below 0.2 the detector's proposals cost more precision than the
@@ -48,9 +49,9 @@ export function tileOrigins(w, h, size) {
   return ys.flatMap((y) => xs.map((x) => [Math.max(0, x), Math.max(0, y)]));
 }
 
-async function detectWindows(ort, page, cmPerUnit, device, config) {
+// every symbol the detector finds (windows and fixtures), boxes in sheet units
+async function detectSymbols(ort, page, cmPerUnit, device, config) {
   const s = await session(DETECTOR.name, DETECTOR.file, device);
-  const windowLabel = Number(Object.keys(config.id2label).find((k) => config.id2label[k] === "window"));
   const view = await renderPage(page, Math.min(6, Math.max(0.75, DETECTOR.pxPerCm * cmPerUnit)));
   const T = DETECTOR.tile, tile = document.createElement("canvas");
   tile.width = tile.height = T;
@@ -64,20 +65,22 @@ async function detectWindows(ort, page, cmPerUnit, device, config) {
     const o = (await s.run({ [s.inputNames[0]]: tensor }))[s.outputNames[0]];
     const data = o.data instanceof Uint16Array ? Float32Array.from(o.data, halfToFloat) : o.data;
     for (const f of decodeYoloRaw(data, o.dims[1], o.dims[2], T, DETECTOR.minScore)) {
-      if (f.label !== windowLabel) continue;
-      found.push({ ...f, box: [tx + f.box[0] * T, ty + f.box[1] * T, tx + f.box[2] * T, ty + f.box[3] * T] });
+      found.push({ ...f, cls: config.id2label[String(f.label)], box: [tx + f.box[0] * T, ty + f.box[1] * T, tx + f.box[2] * T, ty + f.box[3] * T] });
     }
   }
   found = nms(found, 0.5);
-  return found.map((f) => ({ x0: f.box[0] / view.scale, y0: f.box[1] / view.scale, x1: f.box[2] / view.scale, y1: f.box[3] / view.scale, score: f.score }));
+  return found.map((f) => ({ cls: f.cls, x0: f.box[0] / view.scale, y0: f.box[1] / view.scale, x1: f.box[2] / view.scale, y1: f.box[3] / view.scale, score: f.score }));
 }
 
 /**
  * plan: recognizeVectorPlan of `page` (a pdf.js page). Returns { plan,
- * windows, added, warning }: the plan with classifier-decided windows, or the
- * input plan and a warning when the models cannot run.
+ * windows, added, rescaled, warning }: the plan with classifier-decided
+ * windows, or the input plan and a warning when the models cannot run.
+ * rescale(k), when given, reads the page again at a forced scale: the
+ * detected fixtures are a second opinion on a weak scale
+ * (js/plan_recog/fixture_scale.js), and rescaled says it was taken.
  */
-export async function refinePlanWindows(plan, page, { onProgress } = {}) {
+export async function refinePlanWindows(plan, page, { onProgress, rescale } = {}) {
   if (!plan.walls.length) return { plan, windows: 0, added: 0, warning: null };
   try {
     const ort = await loadOrt();
@@ -88,18 +91,28 @@ export async function refinePlanWindows(plan, page, { onProgress } = {}) {
       return r.json();
     }));
     onProgress?.("detect");
-    let detections = [];
+    let symbols = [];
     // the detector only adds proposals; a failure there still leaves the gaps
-    try { detections = await detectWindows(ort, page, plan.cmPerUnit, device, detConfig); } catch (e) { console.warn("window detector", e); }
-    const candidates = windowCandidates(plan, detections);
+    try { symbols = await detectSymbols(ort, page, plan.cmPerUnit, device, detConfig); } catch (e) { console.warn("window detector", e); }
+    // boxes are in sheet units, so they stay valid at a corrected scale
+    let rescaled = false;
+    const est = fixtureScale(symbols);
+    if (rescale && shouldRescale({ cmPerUnit: plan.cmPerUnit, source: plan.scale?.source }, est)) {
+      const again = rescale(est.cmPerUnit);
+      if (again?.walls?.length) {
+        plan = { ...again, scale: { ...again.scale, source: "fixtures", support: est.support, was: plan.scale } };
+        rescaled = true;
+      }
+    }
+    const candidates = windowCandidates(plan, symbols.filter((b) => b.cls === "window"));
     onProgress?.("classify");
     const view = await renderPage(page, Math.min(6, Math.max(0.75, clsConfig.crop.pxPerCm * plan.cmPerUnit)));
     const cls = await session(CLASSIFIER.name, CLASSIFIER.file, device);
     const scores = await classifyGaps(ort, cls, clsConfig, view, candidates, plan.cmPerUnit);
     const res = applyWindowVotes(plan, candidates, scores);
-    return { plan: res.plan, windows: res.windows, added: res.added, warning: null };
+    return { plan: res.plan, windows: res.windows, added: res.added, rescaled, warning: null };
   } catch (e) {
     console.warn("window models", e);
-    return { plan, windows: plan.openings.filter((o) => o.type === "window").length, added: 0, warning: "window-models" };
+    return { plan, windows: plan.openings.filter((o) => o.type === "window").length, added: 0, rescaled: false, warning: "window-models" };
   }
 }

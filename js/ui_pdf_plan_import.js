@@ -41,7 +41,7 @@ export async function importPdfPlanFile(file) {
     const recognized = recognizeVectorPlan(prims);
     if (!recognized.walls.length) { dismiss(); flash(t("pdfplan_none"), "error"); return; }
     dismiss(); dismiss = flash(t("pdfplan_windows"));
-    const refined = await refinePlanWindows(recognized, page);
+    const refined = await refinePlanWindows(recognized, page, { rescale: (k) => recognizeVectorPlan(prims, { cmPerUnit: k }) });
     const firstId = S.idc;
     const graph = vectorPlanToPlanner(refined.plan, { firstId, height: WALL_H, phase: "existing" });
     const message = applyDxf({ graph, texts: planTexts(prims.texts, graph), underlay: { ref: null, dropped: 0 } },
