@@ -54,6 +54,21 @@ async function decodeBlueprint(file) {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    // the text OCR reads a copy at twice this size, drawn from the upload:
+    // a big photo keeps its detail, a small one is enlarged (gold sheets:
+    // dimensions 33% → 56%, Hebrew words 50% → 76% at true double size;
+    // 43% / 66% from enlarging alone). At most 3200 px on the long side.
+    const ocrFactor = Math.min(2 * factor, 3200 / Math.max(image.naturalWidth, image.naturalHeight));
+    if (ocrFactor > factor * 1.05) {
+      const ocr = document.createElement('canvas');
+      ocr.width = Math.round(image.naturalWidth * ocrFactor);
+      ocr.height = Math.round(image.naturalHeight * ocrFactor);
+      const octx = ocr.getContext('2d', { willReadFrequently: true });
+      octx.fillStyle = '#fff'; octx.fillRect(0, 0, ocr.width, ocr.height);
+      octx.imageSmoothingQuality = 'high';
+      octx.drawImage(image, 0, 0, ocr.width, ocr.height);
+      canvas.ocrSource = ocr;
+    }
     return straightenCanvas(canvas);
   } finally { URL.revokeObjectURL(url); }
 }

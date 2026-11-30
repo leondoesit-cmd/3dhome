@@ -7,7 +7,8 @@ export const STRAIGHTENED_WARNING = 'The photo was straightened (tilt and perspe
 
 // Measured on a ≤1000 px copy, applied to the full canvas. Returns the input
 // canvas when it is already straight; otherwise a new canvas marked with
-// `straightened`.
+// `straightened`. A larger copy of the same picture (canvas.ocrSource, read
+// by the text OCR) gets the same correction and stays on the result.
 export function straightenCanvas(canvas) {
   const f = Math.min(1, 1000 / Math.max(canvas.width, canvas.height));
   const small = document.createElement('canvas');
@@ -16,12 +17,16 @@ export function straightenCanvas(canvas) {
   sctx.drawImage(canvas, 0, 0, small.width, small.height);
   const measured = planRectification(sctx.getImageData(0, 0, small.width, small.height));
   if (!measured) return canvas;
-  const rect = scaleRectification(measured, canvas.width / small.width);
-  const source = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
-  const warped = warpImage(source, rect);
-  const out = document.createElement('canvas');
-  out.width = warped.width; out.height = warped.height;
-  out.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(warped.data, warped.width, warped.height), 0, 0);
+  const warp = (from) => {
+    const rect = scaleRectification(measured, from.width / small.width);
+    const warped = warpImage(from.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, from.width, from.height), rect);
+    const to = document.createElement('canvas');
+    to.width = warped.width; to.height = warped.height;
+    to.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(warped.data, warped.width, warped.height), 0, 0);
+    return { to, rect };
+  };
+  const { to: out, rect } = warp(canvas);
   out.straightened = { maxMove: rect.maxMove };
+  if (canvas.ocrSource) out.ocrSource = warp(canvas.ocrSource).to;
   return out;
 }

@@ -12,9 +12,10 @@ export function loadOrt() {
   if (!ortPromise) {
     ortPromise = import(ORT_DIR + "ort.webgpu.min.mjs").then((ort) => {
       ort.env.wasm.wasmPaths = ORT_DIR;
-      // threads need cross-origin isolation (SharedArrayBuffer); the app is
-      // not isolated, so the CPU path runs single-threaded
-      ort.env.wasm.numThreads = globalThis.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+      // threads need cross-origin isolation (SharedArrayBuffer): the relay
+      // sends COOP/COEP (server/relay.mjs ISOLATION_HEADERS); a host without
+      // them, or Safari, runs the CPU path single-threaded
+      ort.env.wasm.numThreads = globalThis.crossOriginIsolated ? Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
       return ort;
     });
   }

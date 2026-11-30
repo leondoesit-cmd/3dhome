@@ -265,6 +265,13 @@ const TRUST = {
       .filter(Boolean),
   ),
 };
+// Cross-origin isolation for the static app: SharedArrayBuffer, so ONNX
+// Runtime (plan OCR, symbol detector) and other WASM can use all CPU threads.
+// "credentialless" keeps no-cors images from other origins (map tiles)
+// loading without cookies; Safari, which lacks it, stays unisolated and
+// single-threaded. HOME3D_NO_ISOLATION=1 turns it off.
+const ISOLATION_HEADERS = process.env.HOME3D_NO_ISOLATION === "1" ? {}
+  : { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "credentialless" };
 const LOCAL_ROUTES = new Set(["/api/smarthome", "/api/model-backup", "/api/blueprint"]);
 // Top-level files and folders the static handler may serve; the rest of the
 // checkout (docs, tests, tools, scratch output, node_modules) stays private.
@@ -735,7 +742,7 @@ const handleRequest = async (req, res) => {
         const actual = await fh.stat();
         const headers = { "Content-Type": MIME[extname(file).toLowerCase()] || "application/octet-stream",
           "Content-Length": actual.size, "Cache-Control": "no-cache", ETag: weakStaticTag(actual),
-          ...(text ? { Vary: "Accept-Encoding" } : {}) };
+          ...(text ? { Vary: "Accept-Encoding" } : {}), ...ISOLATION_HEADERS };
         if (etagMatches(req.headers["if-none-match"], headers.ETag)) {
           res.writeHead(304, { ETag: headers.ETag, "Cache-Control": "no-cache", ...(text ? { Vary: "Accept-Encoding" } : {}) });
           return res.end();
@@ -768,6 +775,7 @@ const handleRequest = async (req, res) => {
       "ETag": tag,
       "Vary": "Accept-Encoding",
       ...(encoding ? { "Content-Encoding": encoding } : {}),
+      ...ISOLATION_HEADERS,
     });
     res.end(payload);
   } catch (_) {
