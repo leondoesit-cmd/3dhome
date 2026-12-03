@@ -64,6 +64,9 @@ import { initAgent } from "./agent_launch.js";
 import { initTutorRuntime } from "./tutor/runtime.js";
 import { initExternalAgentBridge } from "./agent_external_bridge.js";
 
+if (window.__home3dStylesReady) await window.__home3dStylesReady;
+window.dispatchEvent(new CustomEvent("planner-boot-start", { detail: "main" }));
+
 /* Work-set layer state is a VIEW preference, not part of the document: it
    lives in localStorage and is restored before anything paints, hit-tests or
    raycasts, because every one of those paths asks js/layers.js what the work
@@ -702,6 +705,7 @@ function setViewMode(mode) {
   } catch (_) {}
 }
 window.__setViewMode = setViewMode;
+document.getElementById("v3dReturnToPlan")?.addEventListener("click", function () { setViewMode("plan"); });
 window.addEventListener('blueprint:converted', function () {
   blueprintOverviewActive = true;
   blueprintOverviewPending = true;

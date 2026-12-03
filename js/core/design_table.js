@@ -1,10 +1,10 @@
 import { applyConfigurationSuppression } from "../cad_configurations.js";
 import { formatDocumentLength, documentLengthUnit } from "./document_length_units.js";
 import { parseLength } from "../planning_units.js";
+import { isHoleWizardSketch } from "./hole_wizard_sketch_solver.js";
 import { dependentTargetIds } from "./parametric_document.js";
 import { detachDrivenSketchDimension } from "./cone_silhouette.js";
 import { resolveEquations } from "../sketch_equations.js";
-import { isHoleWizardSketch } from "./hole_wizard_sketches.js";
 import { solveSketch, sketchEntitySizes, collapsedEntityIds } from "../sketch_solver.js";
 
 const byId = (list, id) => list?.find(item => item.id === id);

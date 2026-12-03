@@ -4,6 +4,9 @@
 import { syncDoorDaylight } from "./backdrop.js";
 import { advanceDoorPoses } from "./door_motion.js";
 import { floorPlanFramePending, holdRebuild, plannerCanvasHidden, takeTextureRefresh } from "./rebuild_hold.js";
+import { renderPlannerFrame } from "./render_recovery.js";
+import { failPlannerRendering } from "./renderer_setup.js";
+import { plannerStartup } from "./startup_progress.js";
 import { pbrLoadsPending } from "../pbr_material.js";
 import { currentPicturesPending } from "../plan_sprites.js";
 import { initialPrewarmPending } from "../plan_sprite_prewarm.js";
@@ -13,28 +16,37 @@ import { HumanFactory } from "../human.js";
 import { isPhysicsBusy, syncPhysicsToThree } from "../physics_facade.js";
 import { safeDeltaMilliseconds } from "../physics_runtime.js";
 import { S, clamp } from "../state.js";
+import { THREE } from "../three_lazy.js";
 import { applyEnv, buildViewGizmo, updateViewGizmo } from "../view3d/gizmo_env.js";
 import { applyItemOps, rebuild3D, rebuildMEP3D } from "../view3d/items_layers.js";
-import { finishPrewarm, fitBounceLights, prewarmHolds, schedulePrewarm, startPrewarm, syncOutlineForFrame, trackPrewarmState } from "../view3d/lighting.js";
+import { finishPrewarm, fitBounceLights, prewarmHolds, schedulePrewarm, settlePracticalLights, startPrewarm, syncOutlineForFrame, trackPrewarmState } from "../view3d/lighting.js";
 import { editMove, editUp, focusAt, navTick } from "../view3d/navigation_edit.js";
 import { cP, panPixels, stepSeeFades, upd, zoomBy } from "../view3d/see_through.js";
 import { moveWalk, walkLook } from "../view3d/walk_mode.js";
 import {
   SETTLE_FRAMES, camera, compileGate, dec_settle, disposeRetired, dyn,
   extTick, firstCompiled, gameRendererLock, gestureRebuildMs, lastRebuildT,
-  needsRender, pendingNavigationView, phi, pitch, prepUntilDrawn, prewarmDue,
-  prewarmRun, rebuildShadowT, regionShadowT, renderErrLogged, renderScene,
+  needsRender, pendingNavigationView, phi, pitch, prewarmDue,
+  prewarmRun, ready3D, rebuildShadowT, regionShadowT, renderScene,
   renderer, restoreNavigationView, retired, scene, seeFading, set_compileGate,
   set_firstCompiled, set_gestureRebuildMs, set_lastRebuildT, set_needsRender,
-  set_pendingNavigationView, set_phi, set_pitch, set_prepUntilDrawn,
+  set_pendingNavigationView, set_phi, set_pitch,
   set_prewarmDue, set_radius, set_rebuildShadowT, set_regionShadowT,
-  set_renderErrLogged, set_settle, set_shadowDirtyBox, set_shadowThrottleT,
+  set_settle, set_shadowDirtyBox, set_shadowThrottleT,
   set_shadowsDirty, set_shadowsFromRebuild, set_tgtTween, set_theta,
   set_tpDist, set_usePost, set_viewTween, set_yaw, settle, shadowDirtyBox,
   shadowThrottleT, shadowsDirty, shadowsFromRebuild, syncCameraVelocity,
   syncShadowUpdates, tgt, tgtTween, theta, tpDist, usePost,
   view3dLocals, viewTween, walk, walkView, windowLights, yaw,
 } from "../view3d.js";
+
+function renderWithoutPost(error) {
+  console.warn("Planner post-processing failed, drawing the scene directly:", error);
+  set_usePost(false);
+  set_settle(0);
+  syncOutlineForFrame();
+  renderer.render(scene, camera);
+}
 
 // A frame can still be compiling in the driver when render() returns.
 // Bound the number of frames waiting behind it, including the startup
@@ -45,7 +57,9 @@ function trackPlannerFrame(renderer) {
   if (!queue || gameRendererLock || extTick) return;
   plannerFramesInFlight++;
   const retire = () => { plannerFramesInFlight--; };
-  queue.onSubmittedWorkDone().then(retire, retire);
+  const work = queue.onSubmittedWorkDone();
+  work.then(retire, retire);
+  return work;
 }
 
 // lifted out of build3D()
@@ -243,6 +257,7 @@ function wireRenderLoopAndGestures() {
   buildViewGizmo();
   if(pendingNavigationView){const view=pendingNavigationView;set_pendingNavigationView(null);restoreNavigationView(view);}
   (function animate(time) {
+    if (!ready3D || plannerStartup.failed) return;
     time = time || performance.now();
     var elapsed = lastTime ? time - lastTime : 16;
     var delta = safeDeltaMilliseconds(elapsed, 16);
@@ -277,42 +292,13 @@ function wireRenderLoopAndGestures() {
         var rebuildT0 = performance.now();
         rebuild3D(applyEnv);
         if (editPointers.size) set_gestureRebuildMs(performance.now() - rebuildT0);
-        /* compile() issues GPU work, so it too has to wait for the backend.
-           It walks the whole scene in a render context of its own — the frame
-           that follows does all of that again — so it only pays when there
-           is time before the next rebuild: during a drag it was ~17 ms of
-           every frame. */
-        var nowT = performance.now();
-        if (renderer && scene && camera && !firstCompiled) {
-          /* The first build: every shader in the house is new, and the
-             frame that draws it builds them all in one task (~1.6 s frozen
-             on a large flat). That cannot be split from here: compileAsync
-             builds against a render context the post-processed frame never
-             uses (three keys every shader on its context, and the scene
-             pass renders nested inside the output pass), so waiting for it
-             — up to its 6 s timeout, every time — saved ~0.6 s of the
-             freeze and kept the view blank for the 6 s. So the freeze is
-             shown for what it is instead: "Preparing the 3D view…" goes up
-             now, paints on this frame, and the frame after it draws; it
-             comes down once that draw is done. */
-          set_firstCompiled(true);
-          set_compileGate(true);
-          var prep = document.getElementById("v3dPrep");
-          if (prep) prep.style.display = "block";
-          var open = function () {
-            if (!compileGate) return;
-            set_compileGate(false); set_needsRender(true); set_settle(SETTLE_FRAMES);
-            set_prepUntilDrawn(!!prep);
-          };
-          requestAnimationFrame(open); // after this loop's own next frame
-          setTimeout(open, 250); // a hidden tab runs no frames
-        }
-        set_lastRebuildT(nowT);
+        set_lastRebuildT(performance.now());
       } catch (err) {
         if (window.console && console.error)
           console.error("rebuild3D failed:", err);
       }
     }
+    if (!heldNow) settlePracticalLights();
     // CAD view-gizmo camera tween (eased snap to a standard view)
     if (viewTween) {
       viewTween.t += delta;
@@ -366,8 +352,18 @@ function wireRenderLoopAndGestures() {
     var physicsLive = isPhysicsBusy();
     walkStill = doorsMoving || humansLive || physicsLive || extTick ? 0 : walkStill + 1;
     if (!renderer || !renderer.initialized) return;
-    if (compileGate) return; // the first draw waits a frame for #v3dPrep (see the rebuild above)
     if (!drewOnce && (initialPrewarmPending || currentPicturesPending()) && canvasHidden()) return;
+    if (compileGate) set_compileGate(false);
+    if (!firstCompiled) {
+      if (!plannerStartup.sceneReady) return;
+      set_firstCompiled(true);
+      // Give a visible status one paint before first-frame shader compilation.
+      // The background warmup can draw immediately.
+      if (!document.hidden && !canvasHidden()) {
+        set_compileGate(true);
+        return;
+      }
+    }
     var live = doorsMoving || humansLive || physicsLive || extLive;
     const held = itemTransformHeld();
     const regionDue = shadowDirtyBox && time - regionShadowT >= 100;
@@ -436,27 +432,12 @@ function wireRenderLoopAndGestures() {
       syncCameraVelocity();
       syncShadowUpdates(shadowPass, shadowBox, shadowHold, held && (!shadowPass || !live));
       syncOutlineForFrame();
-      try {
-        renderScene();
-        if (prepUntilDrawn) {
-          set_prepUntilDrawn(false);
-          var prepEl = document.getElementById("v3dPrep");
-          if (prepEl) prepEl.style.display = "none";
-        }
-        if (retired.length) disposeRetired();
-      } catch (e) {
-        // Never silently swallow this: a broken post-processing graph paints
-        // pure black and an empty catch makes it look like nothing ran at all.
-        // Log once, then drop to a direct render so the view stays usable.
-        if (!renderErrLogged) {
-          set_renderErrLogged(true);
-          if (window.console && console.error) console.error("renderScene failed, falling back to direct render:", e);
-        }
-        set_usePost(false);
-        syncOutlineForFrame();
-        try { renderer.render(scene, camera); } catch (e2) {}
-      }
-      trackPlannerFrame(renderer);
+      const frameDrawn = renderPlannerFrame(renderer, scene, camera, THREE.RendererUtils,
+        usePost, renderScene, renderWithoutPost, failPlannerRendering);
+      if (!frameDrawn) return;
+      const submittedWork = trackPlannerFrame(renderer);
+      if (!drewOnce) plannerStartup.frameSubmitted(submittedWork, failPlannerRendering);
+      if (retired.length) disposeRetired();
       notePlannerPictureFrame();
       drewOnce = true;
       updateViewGizmo();

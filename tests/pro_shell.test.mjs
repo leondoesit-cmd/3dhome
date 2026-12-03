@@ -461,7 +461,7 @@ test("the Round-6 desktop layout: one header, the catalog ribbon in every editor
   assert.match(skin, /body:not\(\.pro-skin\) #topbar \[data-ps-moved\] \{ display: none !important; \}/);
   assert.match(skin, /body:not\(\.pro-skin\) \.pr-editor-ribbon \{ display: none; \}/);
   assert.match(skin, /body\.pro-skin #modeler \.md-commandmanager \{ display: none; \}/);
-  assert.match(src("../index.html"), /<link rel="stylesheet" href="css\/pro_skin\.css" \/>/);
+  assert.match(src("../index.html"), /<link\b(?=[^>]*\brel="stylesheet")(?=[^>]*\bhref="css\/pro_skin\.css")[^>]*>/);
 });
 
 test("UI Customize mode is switched off: nothing mounts, no entry offers it", () => {

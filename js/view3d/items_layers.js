@@ -29,10 +29,12 @@ import { THREE } from "../three_lazy.js";
 import { itemUserVis } from "../user_layers.js";
 import { applySite } from "../view3d/gizmo_env.js";
 import { buildBounceLights, fitBounceLights, fitPracticalLights, initPhysicsForScene, itemBouncePlacement, schedulePrewarm } from "../view3d/lighting.js";
+import { failPlannerRendering } from "./renderer_setup.js";
 import { settleSeeFades, updateSeeThrough, warmFadePipelines } from "../view3d/see_through.js";
 import { cutH, cutH0, makeShadowOnly } from "../view3d/site_cutaway.js";
 import { mepRebuiltEvent } from "../view3d/stack_band.js";
 import { resetSurfaceRefresh, trackSurfaceMaterial } from "./surface_refresh.js";
+import { plannerStartup } from "./startup_progress.js";
 import { buildSiteDressing, mepXray } from "../view3d/walk_mode.js";
 import { buildItem, buildWall, hasHeightMismatchedJoin, placeItem, releaseItemLights, releaseLight, takeLight } from "../view3d/wall_build.js";
 import { addXrayEdges } from "../view3d/xray_edges.js";
@@ -420,12 +422,18 @@ export function structureTexturePending(completed) {
 
 function rebuildWithTextureTracking(relight) {
   if (!ready3D) return;
-  resetSurfaceRefresh();
-  const { result: externalRelight, keys } = captureTextureMisses(() => rebuild3D(relight));
-  missingStructureTextures = keys;
-  // External modes rebuild their collision snapshot before their relight.
-  window.dispatchEvent(new Event("scene3d:rebuilt"));
-  if (externalRelight) externalRelight();
+  try {
+    resetSurfaceRefresh();
+    const { result: externalRelight, keys } = captureTextureMisses(() => rebuild3D(relight));
+    missingStructureTextures = keys;
+    // External modes rebuild their collision snapshot before their relight.
+    window.dispatchEvent(new Event("scene3d:rebuilt"));
+    if (externalRelight) externalRelight();
+    plannerStartup.sceneBuilt();
+  } catch (error) {
+    if (plannerStartup.loading) failPlannerRendering(error);
+    throw error;
+  }
 }
 export { rebuildWithTextureTracking as rebuild3D };
 

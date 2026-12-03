@@ -20,7 +20,7 @@ import './camera_sweep.js';
 // node graph: GTAO replaces SSAO (ground-truth occlusion, far fewer artifacts)
 // and TRAA replaces FXAA (temporal, resolves edges instead of blurring them).
 import { THREE, TSL, ADDONS, loadThree } from "./three_lazy.js";
-import { createRenderer, LUX, retainShaderCaches } from "./gpu.js";
+import { createRenderer, LUX, ready, retainShaderCaches } from "./gpu.js";
 import { primeGpuTier } from "./material_tier.js";
 import { S, clamp } from "./state.js";
 import { clearGroup } from "./primitives.js";
@@ -85,6 +85,7 @@ import {
   walkLook, walkViewMode,
 } from "./view3d/walk_mode.js";
 import { wireRenderLoopAndGestures } from "./view3d/render_loop.js";
+import { plannerStartup } from "./view3d/startup_progress.js";
 import { floorPlanFramePending, plannerCanvasHidden, takeTextureRefresh } from "./view3d/rebuild_hold.js";
 import { schedulePlannerTextureRefresh } from "./view3d/texture_refresh.js";
 import { itemTransformHeld } from "./picture_idle.js";
@@ -164,11 +165,11 @@ export {
 // for js/view3d/render_loop.js (live bindings: it sees every reassignment)
 export {
   compileGate, dec_settle, disposeRetired, firstCompiled, gestureRebuildMs,
-  lastRebuildT, pendingNavigationView, prepUntilDrawn, prewarmDue,
-  rebuildShadowT, regionShadowT, renderErrLogged, renderScene, retired,
+  lastRebuildT, pendingNavigationView, prewarmDue,
+  rebuildShadowT, regionShadowT, renderScene, retired,
   set_compileGate, set_firstCompiled, set_gestureRebuildMs, set_lastRebuildT,
-  set_pendingNavigationView, set_prepUntilDrawn, set_rebuildShadowT,
-  set_regionShadowT, set_renderErrLogged, set_shadowDirtyBox,
+  set_pendingNavigationView, set_rebuildShadowT,
+  set_regionShadowT, set_shadowDirtyBox,
   set_shadowThrottleT, shadowDirtyBox, shadowThrottleT, shadowsDirty,
   shadowsFromRebuild, syncCameraVelocity, syncSelectionOutline,
   syncShadowUpdates, tgtTween, view3dLocals, viewTween,
@@ -199,7 +200,12 @@ export { envPT };
    scene, and every guard below reads it — so a call that arrives before the
    renderer exists no-ops exactly as it did on a machine without WebGL. */
 var ready3D = false;
-function set_ready3D(value) { return ready3D = value; }
+function set_ready3D(value) {
+  // Later calls to init3D must report a stopped renderer even if it had
+  // already initialized successfully earlier in this session.
+  if (!value) init3DPromise = Promise.resolve(false);
+  return ready3D = value;
+}
 let plannerRenderHook = null;
 let pendingOrbitCamera = null;
 function set_pendingOrbitCamera(value) { return pendingOrbitCamera = value; }
@@ -395,9 +401,7 @@ var SETTLE_FRAMES = 6;
 var settle = 0;
 function dec_settle() { return --settle; }
 function set_settle(value) { return settle = value; }
-var renderErrLogged = false;
-function set_renderErrLogged(value) { return renderErrLogged = value; }
-// set when updateEnvMap had to skip because the GPU backend was not up yet
+// Latest sky prefilter deferred by updateEnvMap while the GPU backend starts.
 var envDeferred = false;
 function set_envDeferred(value) { return envDeferred = value; }
 // On-demand rendering: post-processing + the 4K shadow map are far too expensive
@@ -423,8 +427,6 @@ function set_gestureRebuildMs(value) { return gestureRebuildMs = value; }
 var firstCompiled = false, compileGate = false; // the first draw waits a frame for #v3dPrep to paint
 function set_compileGate(value) { return compileGate = value; }
 function set_firstCompiled(value) { return firstCompiled = value; }
-var prepUntilDrawn = false; // #v3dPrep comes down after the first draw
-function set_prepUntilDrawn(value) { return prepUntilDrawn = value; }
 var qualityPreset = "auto";
 var gameRendererLock = false;
 function set_gameRendererLock(value) { return gameRendererLock = value; }
@@ -1305,22 +1307,27 @@ export function ensureBuilt() {
 /* Build the 3D scene. ASYNC now: it fetches three first (js/three_lazy.js), so
    the 2D planner is interactive before the renderer has even been downloaded.
    Idempotent — repeated calls return the same promise, and once it has resolved
-   they resolve immediately. Resolves to has3D(): false means three would not
-   load (the #nothree panel is showing), which is the same answer the old
-   `typeof THREE` check gave on a browser without it. */
+   they resolve immediately. Resolves once the renderer is ready. A failure
+   to load three or start the backend returns false and shows #nothree. */
 export function init3D() {
   if (init3DPromise) return init3DPromise;
+  plannerStartup.start();
   /* The scene's materials ask the material tier whether the GPU is a CPU
      rasteriser. Until the WebGPU adapter has answered that (primeGpuTier,
      started at boot) the tier finds out by creating a throwaway WebGL
      context — ~0.7 s with the main thread blocked, on every first visit. The
      adapter answers within the time three takes to load anyway. */
-  init3DPromise = Promise.all([loadThree(), primeGpuTier()]).then(build3D).catch(function (e) {
-    if (window.console && console.error) console.error("three failed to load:", e);
-    var v3d = document.getElementById("v3d"),
-      nothree = document.getElementById("nothree");
-    if (v3d) v3d.style.display = "none";
-    if (nothree) nothree.style.display = "flex";
+  init3DPromise = Promise.all([loadThree(), primeGpuTier()]).then(function () {
+    plannerStartup.engineReady();
+    build3D();
+    return ready(renderer);
+  }).then(function () {
+    plannerStartup.graphicsReady();
+    return !plannerStartup.failed;
+  }).catch(function (e) {
+    if (window.console && console.error) console.error("3D initialization failed:", e);
+    set_ready3D(false);
+    plannerStartup.fail();
     return false;
   });
   return init3DPromise;
@@ -1382,6 +1389,5 @@ function build3D() {
     { passive: false },
   );
   wireRenderLoopAndGestures();
-  return true;
 }
 

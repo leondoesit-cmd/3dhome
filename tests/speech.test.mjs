@@ -1,4 +1,5 @@
 import { modelerSource } from "./helpers/modeler_source.mjs";
+import { moduleSource } from "./helpers/module_source.mjs";
 import { readI18nSource } from "./helpers/i18n_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -6,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { cleanSpeechText, stopSpeaking, isSpeaking, speak, toggleSpeak, bindSpeakButton } from "../js/speech.js";
 
 const speechCode = await readFile(new URL("../js/speech.js", import.meta.url), "utf8");
-const plannerCode = await readFile(new URL("../js/planner_tutorial.js", import.meta.url), "utf8");
+const plannerCode = moduleSource("js/planner_tutorial.js");
 const modelerCode = modelerSource();
 // the piece that binds the read-aloud buttons (its imports are not in modelerSource)
 const sketchGuideCode = await readFile(new URL("../js/modeler/sketch_guide.js", import.meta.url), "utf8");

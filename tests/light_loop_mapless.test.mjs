@@ -93,9 +93,9 @@ test("a caster crowded out of a full loop changes the lights key", async () => {
   const node = lighting.getNode(new THREE.Scene());
   const below = fill(LOOP_MAX - 1), at = [...below, new THREE.PointLight()];
   node.setLights([...below, caster]);
-  const keyBelow = node.customCacheKey(), loopedBelow = node._mapless.length;
+  const keyBelow = node.getCacheKey(true), loopedBelow = node._mapless.length;
   node.setLights([...at, caster]);
-  const keyAt = node.customCacheKey(), loopedAt = node._mapless.length;
+  const keyAt = node.getCacheKey(true), loopedAt = node._mapless.length;
   assert.equal(loopedBelow, 1, "one free slot: the loop carries the caster on mapless surfaces");
   assert.equal(loopedAt, 0, "a full loop: the caster keeps its own block everywhere");
   assert.notEqual(keyBelow, keyAt, "the two shaders differ, so they must not share a key");

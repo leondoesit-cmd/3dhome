@@ -1,3 +1,4 @@
+import { isHoleWizardSketch, solveHoleWizardSketch } from "./hole_wizard_sketch_solver.js";
 import { authoringBuildTimes } from "./tree_issue_marks.js";
 import { materializeCabinetDefinition } from "./cabinet_definition.js";
 import { stableStringify } from "./dependency_graph.js";
@@ -6,7 +7,6 @@ import { cloneDomain } from "./schema.js";
 import { analyzeParametricHistory, ensureParametricDocument } from "./parametric_document.js";
 import { compileKernelFeatureTree } from "./kernel_feature_adapter.js";
 import { verifiedExactTopology } from './exact_topology_cache.js';
-import {isHoleWizardSketch,solveHoleWizardSketch} from './hole_wizard_sketches.js';
 
 function issueTargets(issue) {
   return [issue.featureId, issue.sketchId, issue.reference].filter(Boolean);

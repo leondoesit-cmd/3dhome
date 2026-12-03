@@ -240,6 +240,7 @@ function castSetup(o, kind, moving) {
 // An item's transform cannot change its fixture type or the scene's sampler
 // budget. Keep the part of the map allocation that its position can change.
 const fixtureRanks = new WeakMap();
+let practicalFitPending = false;
 function fitPracticalLights(movedGroups) {
   if (!itemsRoot) return;
   var allowed = plannerShadowsEnabled && !gameRendererLock && !!renderer && renderer.shadowMap.enabled;
@@ -280,11 +281,16 @@ function fitPracticalLights(movedGroups) {
   }
   if (movedGroups) {
     movedGroups.forEach(fitGroup);
-    if (ranksChanged) return fitPracticalLights();
+    // Crossing rooms can hand maps to different lights, which makes every
+    // shadow receiver build a new shader. Keep the current map owners during
+    // the drag while their transforms, ranges and room masks stay live.
+    if (ranksChanged) practicalFitPending = true;
+    if (practicalFitPending && !itemTransformHeld()) return fitPracticalLights();
     set_needsRender(true);
     set_settle(SETTLE_FRAMES);
     return;
   }
+  practicalFitPending = false;
   itemsRoot.children.forEach(fitGroup);
   windowLights.forEach(function (l) {
     if (!l.isSpotLight) return;
@@ -298,12 +304,20 @@ function fitPracticalLights(movedGroups) {
   itemsRoot.traverse(function (o) { if ((o.isPointLight || o.isSpotLight) && o.userData.baseI != null) lights.push(o); });
   lights.forEach(function (o) {
     var cast = casting.has(o);
-    if (cast) castSetup(o, o.userData.win ? "window" : "lamp");
+    if (cast) {
+      castSetup(o, o.userData.win ? "window" : "lamp");
+      if (!o.castShadow) drawnShadows.delete(o.shadow);
+    }
     if (o.castShadow !== cast) o.castShadow = cast;
   });
   fitLightMasks(); // whatever does not cast now stops at its room's walls
   set_needsRender(true);
   set_settle(SETTLE_FRAMES);
+}
+
+export function settlePracticalLights() {
+  // Pointer-up or cancellation can happen after the last move was painted.
+  if (practicalFitPending && !itemTransformHeld()) fitPracticalLights();
 }
 
 function schedulePrewarm() {

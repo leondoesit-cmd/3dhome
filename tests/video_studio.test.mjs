@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const tutorial = await readFile(new URL("../js/planner_tutorial.js", import.meta.url), "utf8");
+const tutorial = moduleSource("js/planner_tutorial.js");
 const videoStudioCode = await readFile(new URL("../js/video_studio.js", import.meta.url), "utf8");
 const videoPresetsCode = await readFile(new URL("../js/video_presets.js", import.meta.url), "utf8");
 const view3dCode = moduleSource("js/view3d.js");

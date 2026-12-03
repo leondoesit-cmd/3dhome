@@ -210,7 +210,8 @@ test("A4: adding a floor resets the work set; switching does only onto an empty 
   assert.equal(callers, 1, "called once, from addFloorFromUI only");
   // the floor strip's switch goes through the empty-floor decision
   const switchTab = sourceFunctionText(chromeSrc, "renderFloorTabs");
-  assert.match(stripComments(switchTab), /switchFloor\(floor\.id\);\s*if \(enterFloorWorkSet\(S\)\) syncWorkSetUI\(\);/);
+  assert.match(stripComments(switchTab),
+    /if \(!await switchFloorAndWait\(floor\.id, \{ fromTab: true \}\)\) return;\s*if \(enterFloorWorkSet\(S\)\) syncWorkSetUI\(\);/);
   // ...and the ribbon is told to resync even when the work set did not change
   assert.match(sourceFunctionText(chromeSrc, "syncWorkSetUI"), /new CustomEvent\("layers:changed", \{ detail: \{ resync: true \} \}\)/);
   const floors = readFileSync(new URL("../js/floors.js", import.meta.url), "utf8");

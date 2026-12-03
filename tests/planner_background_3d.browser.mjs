@@ -2,6 +2,47 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage } from '../tools/browser_harness.mjs';
 
+test('3D startup finishes on a rendered frame and a lost context can return to the open plan',
+  process.env.MF_BROWSER_GPU === '1' ? {timeout:90000} : {skip:'Run with MF_BROWSER_GPU=1'}, async () => {
+    const page = await openPage({width:1280,height:900,lang:'he'});
+    try {
+      await page.send('Page.addScriptToEvaluateOnNewDocument', {source:`
+        localStorage.setItem('home3d_viewmode','3d');
+        window.visible3dProgress = [];
+        new MutationObserver(() => {
+          const panel = document.getElementById('v3dPrep');
+          const bar = document.getElementById('v3dPrepProgress');
+          if (bar && panel.checkVisibility() && window.visible3dProgress.at(-1) !== bar.value)
+            window.visible3dProgress.push(bar.value);
+        }).observe(document, {childList:true,attributes:true,subtree:true});`});
+      await page.goto('/?forceWebGL');
+      await page.waitUntil(() => document.getElementById('v3dPrepProgress').value === 100,
+        {ms:60000, what:'the first completed 3D frame'});
+      const before = await page.eval(async () => {
+        const v = await import('/js/view3d.js');
+        const { S } = await import('/js/state.js');
+        document.querySelector('#start-screen').hidden = true;
+        const r = v.getRenderer();
+        const sample = {phases:window.visible3dProgress, draws:r.info.render.calls,
+          hidden:document.getElementById('v3dPrep').hidden, items:JSON.stringify(S.items)};
+        r.backend.gl.getExtension('WEBGL_lose_context').loseContext();
+        return sample;
+      });
+      assert.ok(before.phases.includes(0) && before.phases.includes(75));
+      assert.ok(before.draws > 0 && before.hidden);
+      await page.waitUntil(() => document.getElementById('nothree').checkVisibility(),
+        {what:'renderer loss message'});
+      const after = await page.eval(async () => {
+        const v = await import('/js/view3d.js');
+        const { S } = await import('/js/state.js');
+        document.getElementById('v3dReturnToPlan').click();
+        return {items:JSON.stringify(S.items), initialized:await v.init3D(),
+          plan:document.getElementById('center-canvas').classList.contains('max-view-2d')};
+      });
+      assert.deepEqual(after, {items:before.items, initialized:false, plan:true});
+    } finally { await page.close(); }
+  });
+
 for (const [width,height] of [[1280,900],[390,844]]) test(`plan paints before background 3D; dollhouse shares navigation (${width}px)`,
   process.env.MF_BROWSER_GPU === '1' ? {timeout:90000} : {skip:'Run with MF_BROWSER_GPU=1'}, async () => {
   const page=await openPage({width,height});

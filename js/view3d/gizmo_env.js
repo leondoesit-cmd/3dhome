@@ -225,12 +225,10 @@ function hdrSkyTexture(zenC, horC, groundHex, sunDir, sunCol, day) {
 }
 function updateEnvMap(zenC, horC, groundHex, sunDir, sunCol, day) {
   if (!pmrem || !envSrcCanvas) return;
-  // PMREM prefiltering is real GPU work and throws outright on a renderer whose
-  // backend has not come up yet — which is the state applyEnv() runs in during
-  // init3D, since the WebGPU/WebGL2 backend initialises asynchronously. Skip and
-  // let the init handler re-run applyEnv() once the backend is live.
+  // Relighting can run while the backend starts. Defer the GPU prefilter with
+  // the latest sky inputs, since the rest of applyEnv() already updates the scene.
   if (!renderer || !renderer.initialized) {
-    set_envDeferred(true);
+    set_envDeferred(() => updateEnvMap(zenC, horC, groundHex, sunDir, sunCol, day));
     return;
   }
   var key = zenC.getHexString() + horC.getHexString() + groundHex +

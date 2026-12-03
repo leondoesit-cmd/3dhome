@@ -71,6 +71,12 @@
   color: var(--danger);
   font-weight: 600;
   display: none;
+  z-index: 5;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
   background: var(--bg-panel);
   padding: 16px 24px;
   border-radius: 12px;
@@ -78,22 +84,46 @@
   backdrop-filter: blur(12px);
 }
 
-/* the first open of the 3D view, while its shaders build (view3d compileGate);
-   no transition, it has to read the moment it appears */
+#view-3d.v3d-unavailable :is(#v3d, #planner-3d-hud, .planner-drawing-overlay) {
+  visibility: hidden;
+}
+
+/* 3D startup stays within the viewport in full view and Split. */
 #v3dPrep {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  color: var(--text-muted);
-  font-weight: 600;
-  display: none;
+  box-sizing: border-box;
+  inline-size: min(290px, calc(100% - 24px));
+  z-index: 4;
+  color: var(--text);
   background: var(--bg-panel);
   padding: 12px 20px;
   border-radius: 12px;
   box-shadow: var(--shadow-md);
   pointer-events: none;
 }
+
+.v3d-prep-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+#v3dPrepProgress {
+  display: block;
+  inline-size: 100%;
+  block-size: 10px;
+  margin-block: 8px;
+  accent-color: var(--accent);
+}
+#v3dPrepStage,
+#v3dPrepSlow {
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+#v3dPrepSlow { margin-block-start: 6px; }
 
 /* Photomode Overlay */
 #photoOverlay {

@@ -1,4 +1,4 @@
-import {solveHoleWizardSketch,isHoleWizardSketch} from './hole_wizard_sketches.js';
+import { isHoleWizardSketch, solveHoleWizardSketch } from "./hole_wizard_sketch_solver.js";
 
 // Dedicated bounded editor: dimensions and relation state, never generic 2D
 // commands or unauthored replacement geometry.

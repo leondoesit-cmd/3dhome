@@ -6,6 +6,7 @@ import { categoryState, itemCategory, itemCategoryLocked } from "../js/item_cate
 import { canDrag, isLayerLocked, layerOf, layerRank, resetLayers } from "../js/layers.js";
 import { carryChildren, inLockedStack, orphanChildren, refreshSupport, releaseLockedRiders, rotateWith } from "../js/stack.js";
 import { S } from "../js/state.js";
+import { captureTextureMisses } from "../js/texture_dependencies.js";
 import { itemUserUnpickable, itemUserVis, refLocked, userLayerOf } from "../js/user_layers.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
@@ -204,7 +205,7 @@ test("a rebuilt 3D item reapplies category and user-layer fading to fresh materi
   const src = moduleSource("js/view3d.js");
   const itemCache = new Map();
   const env = {
-    itemCache, itemUserVis, catalogRev: 0, itemSig: () => "sig", textureMisses: () => 0,
+    itemCache, itemUserVis, captureTextureMisses, catalogRev: 0, itemSig: () => "sig",
     dropItem: id => itemCache.delete(id),
     buildItem: it => ({ userData: { item: it }, opacity: 1 }),
     ghostSwap: (group, on) => { group.opacity = on ? 0.35 : 1; },

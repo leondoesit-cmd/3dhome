@@ -37,7 +37,7 @@ test("the corner drag, the planner keys and the drag end call the grip hooks", (
   assert.match(move, /if \(gripModeMove\(e, px, pz\)\) return;/);
   assert.match(move, /if \(gripModeKey\(e\)\) return;/);
   assert.match(sourceFunctionText(move, "finishCornerDrag"), /finishGripDrag\(\);/);
-  assert.match(sourceFunctionText(move, "endAction"), /S\.action = null;\s*if \(syncNodeStructure\) syncStructureIfChanged\(\);/);
+  assert.match(sourceFunctionText(move, "endAction"), /const farGripNode = finishCornerDrag\(\);/);
 });
 
 const source = moduleSource("js/interaction.js");

@@ -218,8 +218,11 @@ export function createLightLoop(THREE, TSL, opts) {
     }
     customCacheKey() {
       // which kept casters the loop can also carry: at LOOP_MAX the unshadowed
-      // lights can crowd one out, and a mapless shader must then draw it itself
-      return super.customCacheKey() + (this.loopOn ? 1 : 0) + ":" + this._mapless.length;
+      // lights can crowd one out, and a mapless shader must then draw it itself.
+      // Three bitwise-hashes this value, so a nonnumeric string would lose
+      // the caster identities and reuse a shader bound to the wrong lights.
+      const loopKey = 2 * this._mapless.length + Number(this.loopOn);
+      return super.customCacheKey() ^ loopKey;
     }
     setupLightsNode(builder) {
       var nodes = super.setupLightsNode(builder);

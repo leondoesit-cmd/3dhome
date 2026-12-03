@@ -80,13 +80,14 @@ test("the render loop settles the final drag pose and defers background work dur
     view3dLocals: { el: new EventTarget() },
     upd: noop, applyEnv: noop, createSceneRegistry: () => ({ members: new Set() }),
     dyn: null, scene: null, renderer: { initialized: false }, camera: null,
+    ready3D: true, plannerStartup: { failed: false, frameSubmitted: noop },
     buildViewGizmo: noop, pendingNavigationView: null,
     requestAnimationFrame(callback) { frame = callback; }, safeDeltaMilliseconds: n => n,
     prewarmRun: null, currentPicturesPending: () => false, initialPrewarmPending: false,
     gestureRebuildMs: 0, lastRebuildT: 0, firstCompiled: true,
     schedulePrewarm: noop, rebuild3D() { rebuilds++; },
     viewTween: null, tgtTween: null, walk: false, windowLights: null, extTick: null, seeFading: new Set(),
-    navTick: noop, syncPhysicsToThree: noop, syncDoorDaylight: noop, fitBounceLights: noop,
+    navTick: noop, syncPhysicsToThree: noop, syncDoorDaylight: noop, fitBounceLights: noop, settlePracticalLights: noop,
     isPhysicsBusy: () => false,
   });
   window.closest = () => onPlan;
@@ -149,7 +150,9 @@ test("the render loop settles the final drag pose and defers background work dur
     renderer: { initialized: true }, compileGate: false, needsRender: true, settle: 0,
     usePost: true, SETTLE_FRAMES: 6, plannerFramesInFlight: 0, prewarmDue: 0,
     gameRendererLock: false, shadowDirtyBox: region, regionShadowT: 1000,
-    shadowsDirty: false, shadowsFromRebuild: false, prepUntilDrawn: false, retired: [],
+    shadowsDirty: false, shadowsFromRebuild: false, retired: [],
+    THREE: { RendererUtils: {} }, renderWithoutPost: assert.fail, failPlannerRendering: assert.fail,
+    renderPlannerFrame(_renderer, _scene, _camera, _utils, _post, draw) { draw(); return true; },
     renderScene() { renders++; }, trackPlannerFrame: noop,
     syncShadowUpdates(all, box, _hold, paced) {
       if (box) shadows.push(box);

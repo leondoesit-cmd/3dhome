@@ -932,8 +932,3 @@ if (typeof window !== "undefined") {
   window.__openVideoStudio = openVideoStudio;
 }
 
-var launchStudio = typeof document !== "undefined" && document.getElementById("videoStudioBtn");
-if (launchStudio) {
-  launchStudio.addEventListener("click", function () { openVideoStudio(); });
-}
-

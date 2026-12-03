@@ -3,12 +3,12 @@ import { materializeCabinetDefinition } from "./cabinet_definition.js";
 import { evaluateExpression, resolveEquations } from "../sketch_equations.js";
 import { resolveProfilePoints, solveSketch } from "../sketch_solver/numeric.js";
 import { buildDependencyGraph, featureDependencies, stableStringify } from "./dependency_graph.js";
+import { isHoleWizardSketch, solveHoleWizardSketch } from "./hole_wizard_sketch_solver.js";
 import { validateDefinition } from "./schema.js";
 import { faceFrameOrigin, realignFrame } from "./frame.js";
 import {offsetSketchFrame} from './sketch_offset.js';
 import { aabbFromBox, aabbFromTopology, resolveExtrudeExtent, resolvedEndFace } from "./extrude_extent.js";
 import { supportsSurfaceUV } from "./surface_uv.js";
-import {solveHoleWizardSketch,isHoleWizardSketch} from './hole_wizard_sketches.js';
 import {
   createTopologyRegistry,
   resolveTopologyReference,

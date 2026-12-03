@@ -179,12 +179,17 @@ test("lamps in the loop are not part of the shader key; a lamp that casts is", (
   const { node, lamp } = rig();
   const a = lamp(0), b = lamp(50);
   node.setLights([a]);
-  const one = node.customCacheKey();
+  const one = node.getCacheKey(true);
   node.setLights([a, b]);
-  assert.equal(node.customCacheKey(), one, "adding an unshadowed lamp rebuilds nothing");
+  assert.equal(node.getCacheKey(true), one, "adding an unshadowed lamp rebuilds nothing");
   b.castShadow = true;
   node.setLights([a, b]);
-  assert.notEqual(node.customCacheKey(), one, "a casting lamp has its own code and shadow map");
+  const secondCasts = node.getCacheKey(true);
+  assert.notEqual(secondCasts, one, "a casting lamp has its own code and shadow map");
+  b.castShadow = false;
+  a.castShadow = true;
+  node.setLights([a, b]);
+  assert.notEqual(node.getCacheKey(true), secondCasts, "the same caster count can bind a different light");
 });
 
 test("three still sees every light, and a scene lit only by the loop is lit", () => {

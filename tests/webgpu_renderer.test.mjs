@@ -116,7 +116,7 @@ test('planner orbit frames stay free of shadow passes and per-mesh uploads', () 
   // on-demand shadows are driven per light, every painted frame
   assert.match(sourceFunctionText(view3d, "syncShadowUpdates"), /sh\.autoUpdate = draw;/);
   assert.match(loop, /const held = itemTransformHeld\(\);/);
-  assert.match(loop, /syncShadowUpdates\(shadowPass, shadowBox, shadowHold, held\);\s*syncOutlineForFrame\(\);/);
+  assert.match(loop, /syncShadowUpdates\(shadowPass, shadowBox, shadowHold, held && \(!shadowPass \|\| !live\)\);\s*syncOutlineForFrame\(\);/);
   // the previous camera view matrix is per camera, not per mesh
   assert.match(view3d, /TSL\.velocity\.previousCameraViewMatrix\.setGroup\(TSL\.renderGroup\)/);
 });

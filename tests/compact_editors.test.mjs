@@ -1,5 +1,6 @@
 import { stylesSource } from "./helpers/styles_source.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
+import { moduleSource } from "./helpers/module_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -12,7 +13,7 @@ const md = modelerSource();
 const mdStrings = await readFile(new URL("../js/modeler_strings.js", import.meta.url), "utf8");
 const mdTopologyPick = await readFile(new URL("../js/modeler_topology_pick.js", import.meta.url), "utf8");
 const editorView = await readFile(new URL("../js/editor_view.js", import.meta.url), "utf8");
-const plannerTut = await readFile(new URL("../js/planner_tutorial.js", import.meta.url), "utf8");
+const plannerTut = moduleSource("js/planner_tutorial.js");
 const cbMobile = await readFile(new URL("../js/ui_cabinet_mobile.js", import.meta.url), "utf8");
 const cbCtx = await readFile(new URL("../js/ui_cabinet_ctx.js", import.meta.url), "utf8");
 

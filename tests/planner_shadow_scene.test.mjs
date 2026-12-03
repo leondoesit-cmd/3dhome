@@ -10,13 +10,13 @@ registerHooks({ resolve(name, context, next) {
     : name === "three/tsl" ? "three.tsl.js" : name.slice(6);
   return { url: new URL("../vendor/three/" + path, import.meta.url).href, shortCircuit: true };
 } });
-globalThis.window = { addEventListener() {}, location: { search: "" } };
+globalThis.window = Object.assign(new EventTarget(), { location: { search: "" } });
 globalThis.location = window.location;
 const v = await import("../js/view3d.js");
 const { THREE, TSL, loadThree } = await import("../js/three_lazy.js");
 await loadThree();
 const { buildItem, buildWall, placeItem } = await import("../js/view3d/wall_build.js");
-const { fitBounceLights, fitPracticalLights, itemBouncePlacement, roomContaining } = await import("../js/view3d/lighting.js");
+const { fitBounceLights, fitPracticalLights, itemBouncePlacement, roomContaining, settlePracticalLights } = await import("../js/view3d/lighting.js");
 const { createLightLoop } = await import("../js/light_loop.js");
 const { S } = await import("../js/state.js");
 const { detectRooms, wallById } = await import("../js/geometry.js");
@@ -625,4 +625,82 @@ test("a whole-scene refresh during a drag paces cached maps and draws a fresh ma
   assert.equal(windows[1].shadow.plannerRegion, null);
   v.syncShadowUpdates(false, null, false, false);
   assert.deepEqual(redraws(), [false, false, false, false]);
+});
+
+test("a lamp crossing every room keeps warm shadow casters until release", () => {
+  const made = executeCommand(apartmentGenerateCommand, {
+    size: "large", replace: true, replaceInfrastructure: true, infrastructure: true, seed: 3,
+  }, { domain: "planner", state: S, itemCatalog: FURN }, { history: false });
+  assert.ok(made.ok);
+  const scene = v.set_scene(new THREE.Scene());
+  const root = v.set_itemsRoot(new THREE.Group());
+  v.set_structureRoot(new THREE.Group());
+  scene.add(root);
+  const sun = v.set_sun(new THREE.DirectionalLight());
+  sun.castShadow = true;
+  scene.add(sun);
+  v.set_renderer({ shadowMap: { enabled: true } });
+  const fixtures = S.items.filter(it => fixtureLamp(FURN[it.type])).map(it => buildItem(it));
+  const dragged = fixtures.find(g => g.userData.item.type === "ceilingLight");
+  const item = dragged.userData.item;
+  const windows = S.openings.filter(o => o.type === "window").map((o, i) => {
+    const l = new THREE.SpotLight();
+    l.position.set(10 + i * 150, o.sill + o.height / 2, 10);
+    l.userData = { win: true, baseI: l.intensity };
+    scene.add(l);
+    return l;
+  });
+  v.set_windowLights(windows);
+  const rooms = detectRooms();
+  v.set_bounceRooms(rooms);
+  let field;
+  v.set_roomBounce({ rooms: () => rooms, setPathRecords() {}, setIrradiance(value) { field = value; } });
+  const lights = [...windows, ...fixtures.flatMap(g => g.fixture.lights)];
+  const { lighting } = createLightLoop(THREE, TSL);
+  const node = lighting.getNode(scene);
+  function sample() {
+    node.setLights(lights);
+    return {
+      key: node.getCacheKey(true), field,
+      local: dragged.fixture.lights.map(l => [l.distance, l.userData.maskRoomUnshadowed]),
+    };
+  }
+  const start = { x: item.x, z: item.z };
+  const poses = [...rooms].sort((a, b) => b.area - a.area).map(r => ({ x: r.cx, z: r.cz }));
+  const move = pose => placeItem(dragged, Object.assign(item, pose));
+  const fit = () => { fitPracticalLights(); fitBounceLights(); return sample(); };
+  const warm = fit();
+  const reference = poses.map(pose => { move(pose); return fit(); });
+  assert.ok(reference.length >= 6);
+  assert.notEqual(reference.at(-1).key, warm.key, "the smallest room changes the full shadow assignment");
+  move(start);
+  assert.deepEqual(fit(), warm);
+
+  const press = type => window.dispatchEvent(Object.assign(new Event(type), { pointerId: 71 }));
+  S.sel = { kind: "item", ref: item };
+  S.action = "item";
+  press("pointerdown");
+  const moved = new Set([dragged]);
+  for (let i = 0; i < poses.length; i++) {
+    move(poses[i]);
+    fitPracticalLights(moved);
+    fitBounceLights();
+    settlePracticalLights();
+    assert.deepEqual(sample(), { ...reference[i], key: warm.key });
+  }
+  // The last transform already drained while the pointer was down. The
+  // release frame must still apply the final shadow assignment.
+  press("pointerup");
+  settlePracticalLights();
+  assert.deepEqual(sample(), reference.at(-1));
+
+  press("pointerdown");
+  move(start);
+  fitPracticalLights(moved);
+  fitBounceLights();
+  assert.deepEqual(sample(), { ...warm, key: reference.at(-1).key });
+  press("pointercancel");
+  S.action = null;
+  settlePracticalLights();
+  assert.deepEqual(sample(), warm);
 });

@@ -5,19 +5,29 @@ import { configurePlannerOutput } from "./backdrop.js";
 import { LUX, createRenderer } from "../gpu.js";
 import { createLightLoop } from "../light_loop.js";
 import { UNMASKED, createRoomBounce, roomInspectionFill } from "../room_bounce.js";
+import { watchPlannerDevice } from "./render_recovery.js";
+import { plannerStartup, showPlannerUnavailable } from "./startup_progress.js";
 import { S } from "../state.js";
 import { ADDONS, THREE, TSL } from "../three_lazy.js";
 import { setupSkyAndWalkControls } from "../view3d/sky_walk.js";
 import { lightLoopWanted } from "../view3d/wall_build.js";
 import {
   SHADOW_ONLY_LAYER, aoPass, camera, dyn, envSrcCanvas, envSrcTex,
-  gameRendererLock, hemi, lightLoop, pmrem, post, relightHooks, renderer,
+  gameRendererLock, hemi, lightLoop, post, ready3D, relightHooks, renderer,
   roomBounce, scene, set_aoPass, set_camera, set_dyn, set_envSrcCanvas,
   set_envSrcTex, set_hemi, set_lightLoop, set_pmrem, set_post,
   set_prewarmPass, set_ready3D, set_renderer, set_roomBounce, set_scene,
   set_sun, set_traaPass, set_usePost, set_velUniforms, sun, traaPass,
-  velUniforms, walk,
+  stopShadowSetPrewarm, velUniforms, walk,
 } from "../view3d.js";
+
+export function failPlannerRendering(error) {
+  if (!ready3D) return;
+  if (error) console.error("Planner 3D rendering stopped:", error);
+  set_ready3D(false);
+  stopShadowSetPrewarm();
+  if (!plannerStartup.fail("prepare3dFailed")) showPlannerUnavailable("view3d_stopped");
+}
 
 // Three's disk PCF compares all five neighbours to the centre depth. On a
 // long wall at a grazing angle the receiver itself changes depth across the
@@ -102,6 +112,7 @@ function setupRendererAndShadows() {
     antialias: false,
 
   }));
+  watchPlannerDevice(renderer, failPlannerRendering);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
   // PCF, not PCFSoft: in r185 PCFSoftShadowFilter is a fixed 3×3-texel gather
@@ -118,8 +129,9 @@ function setupRendererAndShadows() {
   configurePlannerOutput(renderer, THREE);
   // Image-based lighting: prefilter the gradient sky into an environment map so
   // every PBR material gets sky-directional ambient + real reflections (kills the flat look).
+  // The procedural sky can prefilter as soon as the backend is ready, using
+  // the real cube-UV target instead of an extra compile against the screen.
   set_pmrem(new THREE.PMREMGenerator(renderer));
-  pmrem.compileEquirectangularShader();
   set_envSrcCanvas(document.createElement("canvas"));
   envSrcCanvas.width = 128;
   envSrcCanvas.height = 64;

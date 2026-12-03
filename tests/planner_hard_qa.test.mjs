@@ -209,12 +209,13 @@ test("both model swaps cancel the same drafts, from one list", async () => {
      drifted: the floor switch cleared the drawing drafts but left wallProbe,
      hoverItem and nodeDrag pointing into the storey it had just left. */
   const { readFile } = await import("node:fs/promises");
-  const [state, floors, history] = await Promise.all([
+  const [state, floors, history, ui] = await Promise.all([
     readFile(new URL("../js/state.js", import.meta.url), "utf8"),
     readFile(new URL("../js/floors.js", import.meta.url), "utf8"),
     readFile(new URL("../js/history.js", import.meta.url), "utf8"),
+    readFile(new URL("../js/ui.js", import.meta.url), "utf8"),
   ]);
-  const cancel = state.slice(state.indexOf("export function cancelDraftGestures"));
+  const cancel = code(sourceFunctionText(state, "cancelDraftGestures"));
   for (const field of [
     "drawing", "drawFrom", "drawStart", "drawFromSplit", "drawWalls", "wallPress",
     "rectDraft", "arcDraft", "offsetDraft", "joinPick", "previewPt", "segPreview",
@@ -223,11 +224,15 @@ test("both model swaps cancel the same drafts, from one list", async () => {
   ])
     assert.match(cancel, new RegExp("S\\." + field + "\\s*="), field + " is cancelled");
 
-  const switching = code(floors.slice(floors.indexOf("export function switchFloor(id)"), floors.indexOf("/* The storey immediately above")));
-  assert.match(switching, /cancelDraftGestures\(\);/, "the floor switch uses it");
-  assert.ok(switching.indexOf("cancelDraftGestures()") < switching.indexOf("applyData("),
-    "and before the model underneath the draft is replaced");
-  assert.match(history, /cancelDraftGestures\(\);/, "so does undo/redo");
+  const switching = code(sourceFunctionText(floors, "switchFloor"));
+  assert.match(switching, /activate\(\) \{[^{}]*cancelDraftGestures\(\);/, "activating the floor cancels its drafts");
+  assert.match(switching, /applyData\(clone\(floor\.scene \|\| \{\}\), \{ floorSwitch \}\)/,
+    "the floor switch passes activation to the scene loader");
+  const applying = code(sourceFunctionText(ui, "applyDataRequest"));
+  const activating = applying.indexOf("floorSwitch?.activate();");
+  assert.ok(activating >= 0 && activating < applying.search(/\bS\.nodes\s*=/),
+    "the loader activates the floor before replacing its geometry");
+  assert.match(code(sourceFunctionText(history, "apply")), /cancelDraftGestures\(\);/, "so does undo/redo");
 
   const { S, cancelDraftGestures } = await import("../js/state.js");
   Object.assign(S, { drawing: true, drawFrom: 7, rectDraft: { x: 1, z: 2 }, wallProbe: { wall: 1 }, action: "node" });

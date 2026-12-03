@@ -59,6 +59,9 @@ export function loadThree() {
     import("three/addons/tsl/display/GTAONode.js"),
     import("three/addons/tsl/display/TRAANode.js"),
     import("three/addons/geometries/RoundedBoxGeometry.js"),
+    // Start fetching the WebGPU entry's largest dependency while the entry
+    // itself is still in flight. Both imports use the same cached module.
+    import("../vendor/three/three.core.js"),
   ]).then(function (mods) {
     // Object.assign copies the namespace's own value bindings. three exports
     // classes and frozen constants, none of which are reassigned after load,

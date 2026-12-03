@@ -107,24 +107,37 @@ test("a rebuild keeps the shaders it already has", () => {
   assert.match(fn("rebuild3D"), /retireGroup\(dyn\);/,
     "the old scene is disposed after the new one has painted");
   assert.match(src, /if \(retired\.length\) disposeRetired\(\);/);
-  assert.match(src, /scene && camera && !firstCompiled\) \{/, "only the first build holds a frame");
   assert.doesNotMatch(src, /renderer\.compile\(scene, camera\)/, "never the synchronous whole-scene compile");
 });
 
-test("opening the 3D view shows why it is busy, and waits on nothing else", async () => {
+test("the planner gives the status a paint before compiling first-frame shaders", () => {
   // the tier probe would create a throwaway WebGL context (~0.7 s blocked)
   assert.match(fn("init3D"), /Promise\.all\(\[loadThree\(\), primeGpuTier\(\)\]\)/);
-  // compileAsync builds against a render context the post-processed frame
-  // never uses: waiting for it held the view blank for its 6 s timeout and
-  // saved ~0.6 s of the first draw. The first draw now runs with
-  // "Preparing the 3D view…" painted, one frame after it goes up.
-  const first = between("scene && camera && !firstCompiled) {", "set_lastRebuildT(nowT);");
-  assert.doesNotMatch(first, /compileAsync\(/);
-  assert.match(first, /if \(prep\) prep\.style\.display = "block";/);
-  assert.match(first, /requestAnimationFrame\(open\);/);
-  assert.match(src, /if \(compileGate\) return;/);
-  assert.match(between("renderScene();\n        if (prepUntilDrawn)", "disposeRetired();"), /prepEl\.style\.display = "none";/,
-    "it comes down after the first draw, not before");
+  const loop = fn("wireRenderLoopAndGestures");
+  assert.doesNotMatch(loop, /compileAsync\(/);
+  assert.match(loop, /if \(!firstCompiled\) \{\s+if \(!plannerStartup\.sceneReady\) return;/);
+  assert.match(loop, /if \(!document\.hidden && !canvasHidden\(\)\) \{\s+set_compileGate\(true\);\s+return;/);
+});
+
+test("the sky prefilter keeps the latest environment while graphics starts", () => {
+  const renderer = { initialized: false }, rendered = [];
+  let pending;
+  const update = new Function(
+    "renderer", "pmrem", "envSrcCanvas", "lastEnvKey", "set_lastEnvKey",
+    "hdrSkyTexture", "prefilterSky", "set_envDeferred",
+    fn("updateEnvMap") + "\nreturn updateEnvMap;",
+  )(renderer, {}, {}, "", () => {}, (...args) => args, args => rendered.push(args), run => { pending = run; });
+  const tint = { getHexString: () => "123456" };
+  const sun = { x: 1, y: 0, z: 0 };
+  update(tint, tint, "889977", sun, tint, 1);
+  update(tint, tint, "889977", sun, tint, 0.4);
+  assert.deepEqual(rendered, []);
+  renderer.initialized = true;
+  pending();
+  assert.deepEqual(rendered, [[tint, tint, "889977", sun, tint, 0.4]]);
+});
+
+test("library bitmaps are decoded away from the render thread", async () => {
   // library bitmaps are decoded off the main thread, not by the upload
   const pbr = (await readFile(join(root, "js/pbr_material.js"), "utf8")).replace(/\r\n/g, "\n");
   const load = pbr.slice(pbr.indexOf("function loadTexture("), pbr.indexOf("/** Shared textures for an entry"));

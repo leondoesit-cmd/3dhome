@@ -748,6 +748,8 @@ function initPlannerChrome() {
   window.dispatchEvent(new CustomEvent("planner-boot-ready", { detail: "chrome" }));
 }
 
+if (window.__home3dStylesReady) await window.__home3dStylesReady;
+window.dispatchEvent(new CustomEvent("planner-boot-start", { detail: "chrome" }));
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", initPlannerChrome);
 } else {
