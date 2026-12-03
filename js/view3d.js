@@ -81,7 +81,7 @@ import {
   walkLook, walkViewMode,
 } from "./view3d/walk_mode.js";
 import { wireRenderLoopAndGestures } from "./view3d/render_loop.js";
-import { queueTextureRefresh, takeTextureRefresh } from "./view3d/rebuild_hold.js";
+import { floorPlanFramePending, queueTextureRefresh, takeTextureRefresh } from "./view3d/rebuild_hold.js";
 import { itemTransformHeld } from "./picture_idle.js";
 import { setupSkyAndWalkControls } from "./view3d/sky_walk.js";
 import { setupRendererAndShadows } from "./view3d/renderer_setup.js";
@@ -216,6 +216,7 @@ export function setLegacyTouchEdit(on) {
 }
 export function plannerPointer3D(cx,cy) {
   if (!ready3D || !camera || extTick) return null;
+  if (floorPlanFramePending() && S.dirty3D) ensureBuilt();
   const r=renderer.domElement.getBoundingClientRect();
   const ray=pointerRay(cx,cy);
   let point=rayAtHeight(cx,cy,0), hit=null;

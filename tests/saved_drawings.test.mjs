@@ -28,7 +28,7 @@ import {
   addDrawing, drawingById, drawingDiffers, drawingOptions, MAX_DRAWINGS, normalizeDrawings, removeDrawing, updateDrawing,
 } from "../js/saved_drawings.js";
 
-const uiFunctionSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest"]);
+const uiFunctionSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest", "finishSceneApply"]);
 
 const initialWorkspace = structuredClone(S.workspace);
 const choice = { floorId: "floor-1", phase: "demolition", furniture: false, standard: "il", paper: "A3", scale: "50" };

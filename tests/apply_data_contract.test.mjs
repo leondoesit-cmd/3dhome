@@ -22,18 +22,17 @@ const ui = moduleSource("js/ui.js");
 const persist = await read("js/persist.js");
 const workspace = await read("js/workspace.js");
 const planSync = await read("js/plan_sync.js");
-const floors = await read("js/floors.js");
 const visit = await read("js/visit.js");
 
 test("applyData reports whether it applied, and only the latest request may commit", () => {
   // Every valid request receives an ordering token before it can wait for the
   // builder. Incrementing only on commit makes the oldest waiter win.
   assert.match(ui, /var applyRequestGeneration = 0;/);
-  assert.match(ui, /return applyDataRequest\(d, \+\+applyRequestGeneration\);/);
+  assert.match(ui, /return applyDataRequest\(d, \+\+applyRequestGeneration, floorSwitch\);/);
   // A deferred request keeps its original token through the retry and drops
   // itself when anything newer has started.
   assert.match(ui, /if \(applyRequestGeneration !== requestGeneration\) return false;/);
-  assert.match(ui, /return applyDataRequest\(d, requestGeneration\);/);
+  assert.match(ui, /return applyDataRequest\(d, requestGeneration, floorSwitch\);/);
   // and the ordinary path resolves truthy so callers can tell the two apart
   assert.match(ui, /return Promise\.resolve\(true\);/);
 });
@@ -54,22 +53,12 @@ test("the remote-apply guard cannot be stranded by a synchronous throw", () => {
   // silently stops every local edit from reaching peers.
   const applyScene = planSync.slice(planSync.indexOf("function applyScene"));
   const body = applyScene.slice(0, applyScene.indexOf("\n}"));
-  assert.match(body, /Promise\.resolve\(\)\.then\(function \(\) \{\s*applyingRemote = true;/);
+  assert.match(body, /Promise\.resolve\(\)\.then\((?:async )?function \(\) \{\s*applyingRemote = true;/);
   assert.match(body, /\.finally\(function \(\) \{\s*applyingRemote = false;/);
   assert.ok(
     body.indexOf("Promise.resolve()") < body.indexOf("applyingRemote = true"),
     "the flag must be set inside the promise chain, not before it",
   );
-});
-
-test("a floor switch rolls back when its deferred apply fails or is superseded", () => {
-  // switchFloor cannot await, so the synchronous catch cannot see a rejection
-  // from the builder-fetch path; without a late rollback the storey bookkeeping
-  // would stand over a scene that never applied.
-  assert.match(floors, /if \(applied && typeof applied\.then === "function"\)/);
-  const late = floors.slice(floors.indexOf('typeof applied.then === "function"'));
-  assert.match(late.slice(0, 900), /applied\.then\(function \(didApply\) \{[\s\S]*?if \(didApply \|\| switchGeneration !== floorSwitchGeneration\) return;[\s\S]*?workspace\.activeFloor = previous;/);
-  assert.match(late.slice(0, 900), /function \(err\) \{[\s\S]*?workspace\.activeFloor = previous;/);
 });
 
 test("visit transitions cannot finish after a newer transition or dropped apply", () => {

@@ -20,7 +20,8 @@ import "./demo_house.js";
 import { t } from "./i18n.js";
 import { snapshotSmart, loadSmart, ensureSmartHome } from "./smarthome.js";
 import "./smarthome_connect.js";
-import { render2D, fitView, dropPoint, updatePlanGizmo } from "./plan2d.js";
+import { plan, render2D, fitView, dropPoint, updatePlanGizmo } from "./plan2d.js";
+import { planFrameOnScreen } from "./plan2d/reference_floor.js";
 import { saveLayers } from "./layers.js";
 import { syncBackdropUI } from "./ui/backdrop_controls.js";
 import {
@@ -35,8 +36,9 @@ import {
 import "./ui_params.js";
 import {
   applyEnv, frameView, walkViewMode, isFreeMove, setQualityPreset, toggleEdit3D,
-  setDrawingOptions,
+  setDrawingOptions, has3D,
 } from "./view3d.js";
+import { allowPlanFrameBeforeFloorRebuild } from "./view3d/rebuild_hold.js";
 import { normalizeCutaway } from "./wall_cut.js";
 import { isPhysicsEnabled } from "./physics_facade.js";
 import "./interaction.js";
@@ -356,7 +358,7 @@ export function sceneObject(includeWorkspace, spatialOptions) {
 export function serialize() {
   return JSON.stringify(sceneObject(true, { detached: false }));
 }
-export function applyData(d) {
+export function applyData(d, { floorSwitch } = {}) {
   // Accept either a parsed object or a raw JSON string (project store, visit
   // restore, and a few call sites pass one or the other). Reject anything else
   // up front so a corrupt import cannot partially wipe the live scene.
@@ -370,8 +372,9 @@ export function applyData(d) {
   if (!d || typeof d !== "object" || Array.isArray(d)) {
     throw new Error("Invalid scene data");
   }
+  if (floorSwitch && d.workspace) d = { ...d, workspace: undefined };
   if(d.spatial)d={...d,nodes:d.spatial.nodes,walls:d.spatial.walls,wallTypes:d.spatial.wallTypes,openings:d.spatial.openings,items:d.spatial.instances,markers:d.spatial.markers,slabOpenings:d.spatial.slabOpenings,annotations:d.spatial.annotations,surveyFeatures:d.spatial.surveyFeatures,roomMeta:d.spatial.rooms,cabinetPresets:d.spatial.cabinetPresets,wallCons:d.spatial.wallCons,roomCons:d.spatial.roomCons,planVars:d.spatial.planVars};
-  return applyDataRequest(d, ++applyRequestGeneration);
+  return applyDataRequest(d, ++applyRequestGeneration, floorSwitch);
 }
 
 /* A request gets its place in the ordering before it can wait for the lazily
@@ -379,7 +382,8 @@ export function applyData(d) {
    newest request, rather than the first promise callback registered, owns the
    right to commit once that import completes. */
 var applyRequestGeneration = 0;
-function applyDataRequest(d, requestGeneration) {
+function applyDataRequest(d, requestGeneration, floorSwitch) {
+  if (floorSwitch && !floorSwitch.current()) return Promise.resolve(false);
   /* Custom models must register into FURN BEFORE the item filter below, which
      drops anything FURN does not know — register late and a project's custom
      furniture is silently discarded, and serialize() cannot re-embed it either
@@ -410,13 +414,14 @@ function applyDataRequest(d, requestGeneration) {
          Callers get false for a superseded request. */
       return loadModeler().then(function () {
         if (applyRequestGeneration !== requestGeneration) return false;
-        return applyDataRequest(d, requestGeneration);
+        return applyDataRequest(d, requestGeneration, floorSwitch);
       });
     }
     var customAdded = 0;
     customDefs.forEach(function (def) { if (modeler.registerCustomModel(def)) customAdded++; });
     if (customAdded) refreshCatalogSelect();
   }
+  floorSwitch?.activate();
   importParametricProject(S, d.parametric || {});
   if (Array.isArray(d.cabinetPresets)) {
     S.spatial.cabinetPresets = JSON.parse(JSON.stringify(d.cabinetPresets));
@@ -617,7 +622,7 @@ function applyDataRequest(d, requestGeneration) {
     document.body.dataset.projectRole = S.workspace.role;
     setQualityPreset(S.workspace.quality);
   }
-  if (!d.workspace) S.workspace = { ...S.workspace, documentKey: newDocumentKey(), baselines: Object.freeze([]), redesign: {}, survey:normalizeSurvey(null), navigationProfile:normalizeNavigationProfile(), guidance: normalizePlanningGuide(null) };
+  if (!floorSwitch && !d.workspace) S.workspace = { ...S.workspace, documentKey: newDocumentKey(), baselines: Object.freeze([]), redesign: {}, survey:normalizeSurvey(null), navigationProfile:normalizeNavigationProfile(), guidance: normalizePlanningGuide(null) };
   if (d.floorTex) {
     S.floorTex = d.floorTex;
     var floorsel = document.getElementById("floorsel");
@@ -684,6 +689,14 @@ function applyDataRequest(d, requestGeneration) {
   refreshMEPPanel();
   loadSmart(d.smarthome);
   if (typeof window.__renderSmartHome === "function") window.__renderSmartHome();
+  finishSceneApply(floorSwitch);
+  // Already applied — resolved, so `await applyData(...)` costs a microtask and
+  // nothing else. Only the builder-fetch path above is genuinely asynchronous.
+  return Promise.resolve(true);
+}
+
+// lifted out of applyDataRequest()
+function finishSceneApply(floorSwitch) {
   syncEnvUI();
   // rebuild the rooms/items tree — this also drives updateCost(), so without it
   // the panel keeps showing the PREVIOUS scene's rooms and price after a
@@ -692,15 +705,14 @@ function applyDataRequest(d, requestGeneration) {
   withoutRoomPrompts(refreshTree);
   select(null);
   S.dirty3D = true;
-  fitView();
+  if (!floorSwitch?.keepPlanView || !planFrameOnScreen()) fitView();
+  if (floorSwitch?.fromTab && plan?.offsetParent && has3D() && document.getElementById("view-3d")?.offsetParent)
+    allowPlanFrameBeforeFloorRebuild();
   render2D();
   frameView();
   applyEnv();
   window.__plannerChrome?.renderFloorTabs();
   window.dispatchEvent(new CustomEvent("planner-units"));
-  // Already applied — resolved, so `await applyData(...)` costs a microtask and
-  // nothing else. Only the builder-fetch path above is genuinely asynchronous.
-  return Promise.resolve(true);
 }
 function download(name, url) {
   var a = document.createElement("a");

@@ -11,11 +11,26 @@ import { readFileSync } from "node:fs";
 import { S, cancelDraftGestures } from "../js/state.js";
 import { createHistory } from "../js/edit_history.js";
 import { cancelPlannerGesture, registerPlannerController } from "../js/planner_input.js";
-import { holdRebuild, plannerCanvasHidden, queueTextureRefresh, takeTextureRefresh, HIDDEN_QUIET_MS, VISIBLE_EDIT_IDLE_MS, VISIBLE_PLAN_DRAG_REBUILD_MS } from "../js/view3d/rebuild_hold.js";
+import { allowPlanFrameBeforeFloorRebuild, floorPlanFramePending, holdRebuild, plannerCanvasHidden, queueTextureRefresh, takeTextureRefresh, HIDDEN_QUIET_MS, VISIBLE_EDIT_IDLE_MS, VISIBLE_PLAN_DRAG_REBUILD_MS } from "../js/view3d/rebuild_hold.js";
 import { stylesSource } from "./helpers/styles_source.mjs";
 
 const base = { pending: true, hidden: false, pressed: false, sinceInput: 1e6, onPlan: false, sinceRebuild: 1e6, gestureRebuildMs: 0 };
 const hold = (o) => holdRebuild(Object.assign({}, base, o));
+
+test("each Split floor change gets a Plan frame before the 3D rebuild", () => {
+  const frames = [];
+  const schedule = callback => frames.push(callback);
+  allowPlanFrameBeforeFloorRebuild(schedule);
+  assert.equal(floorPlanFramePending(), true);
+  frames.shift()();
+  allowPlanFrameBeforeFloorRebuild(schedule);
+  frames.shift()();
+  assert.equal(floorPlanFramePending(), true, "the older floor cannot release the new floor's hold");
+  frames.shift()();
+  assert.equal(floorPlanFramePending(), true);
+  frames.shift()();
+  assert.equal(floorPlanFramePending(), false);
+});
 
 test("nothing pending: never held", () => {
   assert.equal(hold({ pending: false, hidden: true, pressed: true, sinceInput: 0 }), false);
@@ -53,7 +68,7 @@ test("bitmap events rebuild in the real render loop once per released or cancell
   const missed = { missedTexture: true, sig: "untextured" };
   const noop = () => {};
   const context = createContext({
-    S, window, document, performance, itemTransformHeld, queueTextureRefresh, takeTextureRefresh, holdRebuild,
+    S, window, document, performance, itemTransformHeld, queueTextureRefresh, takeTextureRefresh, holdRebuild, floorPlanFramePending,
     plannerCanvasHidden: () => false, pbrLoadsPending: () => false,
     itemCache: new Map([[1, missed]]), structureTexturePending: () => false,
     view3dLocals: { el: new EventTarget() },

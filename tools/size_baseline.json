@@ -62,7 +62,7 @@
   "js/rc_game/race.js#carPhysics": 323,
   "js/sketch_solver.js#residualTerms": 362,
   "js/track/road_mesh.js#buildRoadCandidate": 376,
-  "js/ui.js#applyDataRequest": 323,
+  "js/ui.js#applyDataRequest": 312,
   "js/ui/selection_actions.js#runSelectionAction": 321,
   "js/ui/wall_inputs.js#wireWalkTogglesAndWallInputs": 308,
   "js/ui_blueprint.js#openBlueprintModal": 440,

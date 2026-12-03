@@ -29,7 +29,7 @@ import { normalizeNavigationProfile } from "../js/navigation_profile.js";
 import { normalizePlanningGuide } from "../js/planning_guide.js";
 import { mergeBaselineArchives, newDocumentKey, normalizeBaselines, normalizeRedesign } from "../js/redesign.js";
 
-const plannerSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest"]);
+const plannerSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest", "finishSceneApply"]);
 
 const noop = () => {};
 const document = { body: { dataset: {} }, getElementById: () => null };
@@ -72,6 +72,7 @@ function runDeclarations(sources, context, result, prelude = "") {
   return new Function(...Object.keys(context), `${prelude}\n${declarations}\nreturn ${result};`)(...Object.values(context));
 }
 
+let builder;
 const scene = runDeclarations(plannerSources, {
   S, FURN, fin, hexStr, uid, document, window, CLEAR_RULE, loadClears, ensureWallTypes, keptOnLoad,
   exportSpatialProject, exportParametricProject, importParametricProject, rebuildProject,
@@ -79,7 +80,10 @@ const scene = runDeclarations(plannerSources, {
   normalizeNavigationProfile, normalizePlanningGuide, mergeBaselineArchives, newDocumentKey,
   normalizeBaselines, normalizeRedesign, normalizePlanStyle, normalizeCutaway, normalizeBlueprintReference,
   loadMEP, ensureSmartHome, loadSmart, snapshotSmart, usedCustomModels, withoutRoomPrompts,
-  projectNeedsBuilder: () => false,
+  projectNeedsBuilder: data => Boolean(data.customModels?.length),
+  modelerNow: () => builder?.modeler,
+  loadModeler: () => builder.ready,
+  refreshCatalogSelect: noop,
   syncPlanStyleUI: noop, syncCutawayUI: noop, syncBlueprintTraceControls: noop, setQualityPreset: noop,
   updatePlanGizmo: noop, refreshMEPPanel: noop, syncEnvUI: noop, refreshTree: noop,
   select: (sel) => { S.sel = sel; }, fitView: noop, render2D: noop, frameView: noop, applyEnv: noop,
@@ -127,6 +131,52 @@ test("switching floors restores a piece's user layer", async () => {
   assert.equal((await switchFloorAndWait("ground"))?.id, "ground");
   assert.deepEqual(S.items.map((it) => [it.id, it.ulayer]), [["a", layer.id]]);
   assert.deepEqual(userLayers(), [layer]);
+});
+
+test("a floor waiting for the model builder cannot overwrite any storey's contents", async t => {
+  setup();
+  let releaseBuilder;
+  builder = {
+    ready: new Promise(resolve => { releaseBuilder = resolve; }).then(() => {
+      builder.modeler = { registerCustomModel: () => false };
+    }),
+  };
+  t.after(() => { builder = undefined; });
+  const workspace = S.workspace;
+  const slowScene = { items: [piece("slow-sofa")], customModels: [{}] };
+  workspace.floors = [
+    { id: "ground", elevation: 0 },
+    { id: "slow", elevation: 300, scene: slowScene },
+    { id: "other", elevation: 600, scene: { items: [piece("other-sofa")] } },
+  ];
+  workspace.activeFloor = "ground";
+
+  const cancelled = switchFloorAndWait("slow");
+  assert.equal(workspace.activeFloor, "ground");
+  assert.equal((await switchFloorAndWait("ground"))?.id, "ground");
+  const superseded = switchFloorAndWait("slow");
+  assert.equal((await switchFloorAndWait("other"))?.id, "other");
+  releaseBuilder();
+  assert.equal(await cancelled, null);
+  assert.equal(await superseded, null);
+  assert.equal(S.workspace, workspace);
+  assert.equal(workspace.activeFloor, "other");
+  assert.deepEqual(S.items.map(item => item.id), ["other-sofa"]);
+  assert.equal(workspace.floors[1].scene, slowScene);
+
+  assert.equal((await switchFloorAndWait("slow"))?.id, "slow");
+  assert.deepEqual(S.items.map(item => item.id), ["slow-sofa"]);
+  assert.equal((await switchFloorAndWait("ground"))?.id, "ground");
+  assert.deepEqual(S.items.map(item => item.id), ["a"]);
+
+  const failure = new Error("model builder unavailable");
+  builder = { ready: Promise.reject(failure) };
+  workspace.floors[1].scene = slowScene;
+  const errors = t.mock.method(console, "error", () => {});
+  assert.equal(await switchFloorAndWait("slow"), null);
+  assert.equal(workspace.activeFloor, "ground");
+  assert.deepEqual(S.items.map(item => item.id), ["a"]);
+  assert.equal(errors.mock.calls[0].arguments[1], failure);
 });
 
 test("one undo removes a new layer and its selected pieces' assignments", async (testContext) => {

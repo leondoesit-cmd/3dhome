@@ -19,6 +19,19 @@ export const HIDDEN_QUIET_MS = 1500;
 export const VISIBLE_EDIT_IDLE_MS = 300;
 export const VISIBLE_PLAN_DRAG_REBUILD_MS = 120;
 
+let floorFrame = null;
+
+export function allowPlanFrameBeforeFloorRebuild(schedule = requestAnimationFrame) {
+  const frame = {};
+  floorFrame = frame;
+  // Keep the gate through the frame that presents the new Plan canvas.
+  schedule(() => schedule(() => { if (floorFrame === frame) floorFrame = null; }));
+}
+
+export function floorPlanFramePending() {
+  return floorFrame !== null;
+}
+
 let textureRefreshPending = null;
 export function queueTextureRefresh(refresh) {
   textureRefreshPending = refresh;

@@ -32,6 +32,7 @@ import {
   ensureFloors,
   addFloor,
   switchFloor,
+  switchFloorAndWait,
   floorBelow,
   floorAbove,
   floorById,
@@ -43,13 +44,11 @@ import {
   referenceShown,
   referenceTarget,
   toggleReferenceFloor,
-  followReferenceFloor,
 } from "./floors.js";
 import { floorText, floorDisplayName } from "./floor_strings.js";
 import { fmtLen } from "./display_units.js";
 import { viewModeSelect, fillViewModeSelect, labelViewButtons, syncViewModeGroup, syncPageTitle } from "./view_modes.js";
 import { slabOpenings, stairVoidFields } from "./slab_openings.js";
-import { planFrameOnScreen } from "./plan2d/reference_floor.js";
 import { markDirty } from "./persist.js";
 import { toggleWholeHouse, wholeHouseOn } from "./floor_stack.js";
 import { syncFloorStack } from "./view3d/floor_stack.js";
@@ -193,23 +192,14 @@ export function renderFloorTabs() {
        dblclick listener: the first click of the pair switches floor, which
        rebuilds this strip, so a dblclick would land on a button that is no
        longer in the page and the field would open where nobody can see it. */
-    b.addEventListener("click", function (e) {
+    b.addEventListener("click", async function (e) {
       if (held) { held = false; return; } // the release of a press-and-hold
       if (e.detail >= 2) { renameFloorInline(b, floor, name); return; }
       // Re-clicking the current floor must not rebuild the strip or refit the view.
-      if (floor.id === S.workspace.activeFloor) return;
-      // two storeys with content stay registered on screen: keep the view
-      var hadContent = S.walls.length > 0 || S.items.length > 0;
-      switchFloor(floor.id);
+      if (floor.id === S.workspace.activeFloor) { switchFloor(floor.id); return; }
+      if (!await switchFloorAndWait(floor.id, { fromTab: true })) return;
       // an empty storey starts on Structure, with the ribbon on Build
       if (enterFloorWorkSet(S)) syncWorkSetUI();
-      followReferenceFloor(S.workspace);
-      S.dirty3D = true;
-      if (!hadContent || !planFrameOnScreen()) fitView();
-      render2D();
-      refreshTree();
-      fillProps();
-      renderFloorTabs();
       coachEvaluate();
     });
     host.appendChild(b);

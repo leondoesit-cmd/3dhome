@@ -365,6 +365,52 @@ test("undo entries do not grow with the number of storeys", opts, async () => {
   }
 });
 
+test("switching floor tabs keeps the project and visible Plan viewport", opts, async () => {
+  const page = await openPage({ width: 1280, height: 900, mobile: false, touch: false });
+  try {
+    await planner2(page);
+    const result = await page.eval(async () => {
+      const { S, chrome, frame } = window.__qa2;
+      const { applyData } = await import("/js/ui.js");
+      const { fitView } = await import("/js/plan2d.js");
+      const floorScene = id => ({
+        items: [{ id, type: "sofa", x: 200, z: 160, w: 145, d: 70, h: 80 }],
+      });
+      window.__setViewMode("plan");
+      await applyData(floorScene(1));
+      const workspace = S.workspace;
+      workspace.floors = [
+        { id: "ground", name: "Ground test", elevation: 0 },
+        { id: "upper", name: "Upper test", elevation: 300, scene: {
+          ...floorScene(2), workspace: { id: "obsolete nested workspace", documentKey: "different" },
+        } },
+      ];
+      workspace.activeFloor = "ground";
+      chrome.renderFloorTabs();
+      fitView();
+      await frame();
+      S.OX += 24;
+      S.OY -= 17;
+      const before = [S.SC, S.OX, S.OY];
+      let activeDuringRestore;
+      window.addEventListener("planner-navigation-restored", () => {
+        activeDuringRestore = S.workspace === workspace && S.workspace.activeFloor === "upper";
+      }, { once: true });
+      [...document.querySelectorAll("#floor-tabs button")].find(b => b.textContent === "Upper test").click();
+      await frame();
+      return { before, after: [S.SC, S.OX, S.OY], activeDuringRestore,
+        sameWorkspace: S.workspace === workspace, id: S.items[0]?.id, active: workspace.activeFloor };
+    });
+    assert.deepEqual(result.after, result.before);
+    assert.equal(result.sameWorkspace, true);
+    assert.equal(result.activeDuringRestore, true);
+    assert.equal(result.id, 2);
+    assert.equal(result.active, "upper");
+  } finally {
+    await page.close();
+  }
+});
+
 test("undo crosses a floor switch without losing either storey's plan", opts, async () => {
   /* The snapshot leaves the ACTIVE storey's scene out (it is `spatial`, and a
      second copy per entry is the whole building on every keystroke) and shares
@@ -436,7 +482,7 @@ test("undo redraws the storey tabs without being told to", opts, async () => {
     await planner2(page);
     const out = await page.eval(async () => {
       const q = window.__qa2;
-      const tabs = () => [...document.querySelectorAll("#floor-tabs button")]
+      const tabs = () => [...document.querySelectorAll("#floor-tabs button:not(.floor-add, .floor-ref, .floor-all)")]
         .map((b) => b.textContent.trim()).filter(Boolean);
       q.floors.ensureFloors();
       q.S.workspace.floors = [q.S.workspace.floors[0]];

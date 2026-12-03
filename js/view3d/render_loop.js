@@ -2,7 +2,7 @@
    its pointer gestures, lifted out of build3D, split out of js/view3d.js. It
    shares the editor's state through live imports from ../view3d.js. */
 import { syncDoorDaylight } from "./backdrop.js";
-import { holdRebuild, plannerCanvasHidden, takeTextureRefresh } from "./rebuild_hold.js";
+import { floorPlanFramePending, holdRebuild, plannerCanvasHidden, takeTextureRefresh } from "./rebuild_hold.js";
 import { pbrLoadsPending } from "../pbr_material.js";
 import { currentPicturesPending } from "../plan_sprites.js";
 import { initialPrewarmPending } from "../plan_sprite_prewarm.js";
@@ -285,9 +285,9 @@ function wireRenderLoopAndGestures() {
     var delta = safeDeltaMilliseconds(lastTime ? time - lastTime : 16, 16);
     lastTime = time;
     requestAnimationFrame(animate);
+    if (floorPlanFramePending()) return;
     if (S.repaint3D) {
-      // lightweight path: something visual changed (texture load, overlay
-      // param) but the model didn't — repaint without rebuilding the scene
+      // Visual changes can repaint the current scene.
       S.repaint3D = false;
       set_needsRender(true);
     }

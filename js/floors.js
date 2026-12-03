@@ -8,7 +8,7 @@ let floorSwitchGeneration = 0;
 let pendingFloorApplication = Promise.resolve(true);
 
 /* Keep the floor graph independent from the large browser-only ui.js module.
-   workspace.js installs these two synchronous functions when the UI starts;
+   The UI installs the scene codec, which activates a floor only when it can apply it;
    geometry-only consumers (including tests and reference-floor rendering) can
    import the helpers below without pulling THREE into Node. */
 export function configureFloorIO(io) {
@@ -22,9 +22,9 @@ function sceneObject(includeWorkspace) {
   return floorIO.sceneObject(includeWorkspace);
 }
 
-function applyData(data) {
+function applyData(data, options) {
   if (!floorIO) throw new Error("Floor IO is not configured");
-  return floorIO.applyData(data);
+  return floorIO.applyData(data, options);
 }
 
 function workspaceOf(workspace) {
@@ -324,67 +324,61 @@ export function addFloor(name, elevation, duplicate) {
   return switchFloor(floor.id);
 }
 
-export function switchFloor(id) {
-  if (id === S.workspace.activeFloor) return S.workspace.floors.find((f) => f.id === id);
-  /* Draft coordinates and node indices belong to the floor on which they were
-     captured. Keeping them armed across applyData() lets one click on the next
-     floor complete a rectangle/wall that began on the previous floor. The
-     drawing tool itself may remain selected, but every gesture must restart —
-     the same list undo/redo needs for the same reason, so it is shared. */
-  cancelDraftGestures();
-  captureFloor();
-  const floor = S.workspace.floors.find((f) => f.id === id);
-  if (!floor) return null;
-  const switchGeneration = ++floorSwitchGeneration;
-  // Snapshot workspace identity before applyData: a floor scene is plain model
-  // data (sceneObject(false)), but older or hand-edited saves may still carry a
-  // nested workspace — never let that clobber the multi-floor project state.
+export function switchFloor(id, { fromTab = false } = {}) {
   const workspace = S.workspace;
-  const previous = workspace.activeFloor;
-  const previousReference = workspace.referenceFloor;
-  workspace.activeFloor = id;
-  if (workspace.referenceFloor === id) workspace.referenceFloor = previous;
-  var applied;
+  const floor = floorById(id, workspace);
+  if (!floor) return null;
+  const generation = ++floorSwitchGeneration;
+  if (id === workspace.activeFloor) {
+    pendingFloorApplication = Promise.resolve(true);
+    return floor;
+  }
+  let previous, previousReference, activated = false;
+  // Custom-model loading may yield. Until the new scene commits, the live
+  // geometry still belongs to the old storey and must be saved under its ID.
+  const floorSwitch = {
+    fromTab,
+    current: () => generation === floorSwitchGeneration && S.workspace === workspace && workspace.floors.includes(floor),
+    activate() {
+      this.keepPlanView = fromTab && (S.walls.length > 0 || S.items.length > 0);
+      cancelDraftGestures();
+      captureFloor();
+      previous = workspace.activeFloor;
+      previousReference = workspace.referenceFloor;
+      workspace.activeFloor = id;
+      if (workspace.referenceFloor === id) workspace.referenceFloor = previous;
+      if (fromTab) followReferenceFloor(workspace);
+      activated = true;
+    },
+  };
+  const restore = () => {
+    if (activated && floorSwitch.current()) {
+      workspace.activeFloor = previous;
+      workspace.referenceFloor = previousReference;
+    }
+    return false;
+  };
   try {
-    applied = applyData(clone(floor.scene || {}));
+    pendingFloorApplication = Promise.resolve(applyData(clone(floor.scene || {}), { floorSwitch }))
+      .then(didApply => didApply || restore(), err => {
+        if (floorSwitch.current() && typeof console !== "undefined" && console.error)
+          console.error("floor switch could not apply its scene", err);
+        return restore();
+      });
   } catch (err) {
-    workspace.activeFloor = previous;
-    workspace.referenceFloor = previousReference;
+    restore();
     throw err;
   }
-  pendingFloorApplication = Promise.resolve(applied);
-  /* applyData is synchronous unless it has to fetch the model builder first —
-     which it only does for a storey carrying custom definitions, in a session
-     that has not loaded the editor yet. The catch above cannot see a rejection
-     from that path, so without this the storey bookkeeping below would stand
-     over a scene that never applied. Roll back the same way, late. */
-  if (applied && typeof applied.then === "function") {
-    applied.then(function (didApply) {
-      if (didApply || switchGeneration !== floorSwitchGeneration) return;
-      workspace.activeFloor = previous;
-      workspace.referenceFloor = previousReference;
-    }, function (err) {
-      if (switchGeneration !== floorSwitchGeneration) return;
-      workspace.activeFloor = previous;
-      workspace.referenceFloor = previousReference;
-      if (typeof console !== "undefined" && console.error)
-        console.error("floor switch could not apply its scene", err);
-    });
-  }
-  S.workspace = workspace;
-  S.workspace.activeFloor = id;
-  if (typeof document !== "undefined" && document.body)
-    document.body.dataset.projectRole = S.workspace.role || "owner";
   return floor;
 }
 
 // Camera transitions wait for custom definitions before resuming movement.
-export async function switchFloorAndWait(id) {
-  const workspace=S.workspace;
-  const floor=switchFloor(id);
-  await pendingFloorApplication;
-  if(typeof window!=="undefined")window.__plannerChrome?.renderFloorTabs();
-  return S.workspace===workspace&&S.workspace.activeFloor===id ? floor : null;
+export async function switchFloorAndWait(id, options) {
+  const workspace = S.workspace;
+  const floor = switchFloor(id, options);
+  const generation = floorSwitchGeneration;
+  if (!floor || !await pendingFloorApplication) return null;
+  return generation === floorSwitchGeneration && S.workspace === workspace && workspace.activeFloor === id ? floor : null;
 }
 
 /* The storey immediately above the active one, by elevation. A stairwell void
