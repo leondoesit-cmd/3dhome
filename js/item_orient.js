@@ -26,9 +26,13 @@
    again, and Alt held during a drag suspends the whole thing for that gesture.
    `S.autoFace = false` turns it off for good. */
 import { S } from "./state.js";
-import { wallProject, wallTangentAt, wallGeom, wallPointAt } from "./geometry.js";
+import { wallProject, wallTangentAt, wallGeom } from "./geometry.js";
+import { itemVSpan } from "./furniture_api.js";
+import { descendantsOf, withStackIndex } from "./stack.js";
 import { footReach, resolveItemDrag } from "./item_wall_snap.js";
 import { wallDatumOffset } from "./wall_types.js";
+import { SEAT_TYPES, SEAT_TARGETS } from "./placement_resolver.js";
+export { SEAT_TYPES, SEAT_TARGETS };
 
 function norm(deg) {
   return ((deg % 360) + 360) % 360;
@@ -50,15 +54,6 @@ export var FREE_TYPES = {
   grow_tent: 1, shade_net: 1, water_reservoir_60l: 1, water_chiller: 1,
   dwc_bucket: 1, rdwc_header: 1, ebb_flow_tray: 1,
   tower_commercial: 1, tower_diy_pvc: 1,
-};
-
-// Seats: they face the thing they are pulled up to, and only fall back to a
-// wall when there is nothing to sit at.
-export var SEAT_TYPES = { chair: 1, officeChair: 1, barstool: 1, stool: 1 };
-// ...and this is what counts as something to sit at.
-export var SEAT_TARGETS = {
-  table: 1, roundTable: 1, coffee: 1, island: 1, desk: 1,
-  dressTable: 1, piano: 1, whiteboard: 1,
 };
 
 /* A "run": pieces that are installed in a line and must all look the same way.
@@ -374,22 +369,58 @@ export function refaceItem(it, ctx) {
    The plan's walls as the plain segments resolveItemDrag takes: a straight
    wall on its own line (wallGeom, so a face-located wall is where it is
    drawn), an arc as its chords. */
-export function wallSnapSegments() {
+function passableOpenings(subject) {
+  const gaps = new Map();
+  if (!subject || !S.openings?.length) return gaps;
+  const apertures = S.openings.filter(o => o.type === "passage" || (o.type === "door" && o.open === true));
+  if (!apertures.length) return gaps;
+  const roots = Array.isArray(subject) ? subject : [subject];
+  const spans = withStackIndex(() => {
+    const seen = new Set(roots), pieces = roots.slice();
+    for (const root of roots) descendantsOf(root, seen, pieces);
+    return pieces.map(itemVSpan);
+  });
+  for (const o of apertures) {
+    const sill = Number(o.sill) || 0, head = sill + Number(o.height);
+    if (!spans.every(span => span.lo >= sill && span.hi <= head)) continue;
+    const key = String(o.wall);
+    if (!gaps.has(key)) gaps.set(key, []);
+    gaps.get(key).push([o.s - o.width / 2, o.s + o.width / 2]);
+  }
+  return gaps;
+}
+
+export function wallSnapSegments(subject) {
   var out = [];
+  const gaps = passableOpenings(subject);
   (S.walls || []).forEach(function (w) {
     var g = wallGeom(w);
     if (!g || !isFinite(g.L) || g.L <= 0) return;
     var t = num(w.thickness), phys = w.physical !== false;
-    if (!g.kind || g.kind === "line") {
-      out.push({ id: w.id, a: { x: g.a.x, z: g.a.z }, b: { x: g.b.x, z: g.b.z }, t: t, physical: phys });
+    const datum = w.datum && w.datum !== "center" ? wallDatumOffset(w, S) : 0;
+    const curve = g.curve;
+    function point(s) {
+      if (!curve) return { x: g.a.x + g.ux*s + g.uz*datum, z: g.a.z + g.uz*s - g.ux*datum };
+      const angle = curve.startAngle + curve.sweep * s / g.L;
+      const radius = curve.radius + Math.sign(curve.sweep) * datum;
+      return { x: curve.center.x + Math.cos(angle)*radius, z: curve.center.z + Math.sin(angle)*radius };
+    }
+    const holes = gaps.get(String(w.id)) || [];
+    if (!curve && !holes.length) {
+      out.push({ id: w.id, a: {x:g.a.x + g.uz*datum, z:g.a.z - g.ux*datum},
+        b: {x:g.b.x + g.uz*datum, z:g.b.z - g.ux*datum}, t, physical: phys });
       return;
     }
-    var steps = Math.max(4, Math.min(48, Math.ceil(g.L / 40))), last = null;
-    for (var i = 0; i <= steps; i++) {
-      var p = wallPointAt(w, (g.L * i) / steps);
-      if (!p) continue;
-      if (last) out.push({ id: w.id, a: last, b: { x: p.x, z: p.z }, t: t, physical: phys });
-      last = { x: p.x, z: p.z };
+    const steps = curve ? Math.max(4, Math.min(48, Math.ceil(g.L / 40))) : 1;
+    const cuts = Array.from({ length: steps + 1 }, (_, i) => g.L * i / steps);
+    for (const [a,b] of holes) cuts.push(Math.max(0,a), Math.min(g.L,b));
+    cuts.sort((a,b) => a-b);
+    for (let i = 1; i < cuts.length; i++) {
+      const a = cuts[i-1], b = cuts[i], mid = (a+b)/2;
+      if (a < 0 || b > g.L || b <= a || holes.some(([lo,hi]) => lo < mid && mid < hi)) continue;
+      const seg = { id: w.id, a: point(a), b: point(b), t, physical: phys };
+      if (curve) Object.assign(seg, { station: a, endStation: b });
+      out.push(seg);
     }
   });
   return out;
@@ -407,7 +438,7 @@ export function seatNewPiece(it, x, z, ctx) {
   var onHost = !!(ctx && ctx.host && ctx.host !== it);
   var r = resolveItemDrag({
     item: { type: it.type, w: it.w, d: it.d, rot: it.rot, x: p.x, z: p.z },
-    target: p, walls: wallSnapSegments(), mode: orientMode(it.type),
+    target: p, walls: wallSnapSegments(it), mode: orientMode(it.type),
     free: !!S.orientHold, snap: S.snapObj !== false && !onHost && !it.locked,
   });
   it.x = Math.round(r.x * 10) / 10;

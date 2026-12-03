@@ -12,9 +12,10 @@
 import { S, WALL_H } from "./state.js";
 import { wallGeom, rayIntersect } from "./geometry.js";
 import { isLamp, itemVSpan, knownVSpan, measureVSpanSoon } from "./furniture.js";
-import { floorClearances, sideDirs, verticalClearances } from "./clearance.js";
-import { isRoundItem, itemOutline } from "./item_outline.js";
+import { clearanceBounds, clearanceBoxesApart, clearanceWallSegments, floorClearances, sideDirs, verticalClearances, wallPolygon } from "./clearance.js";
+import { isRoundItem, itemOutline, obstacleOutline } from "./item_outline.js";
 import { openingSideHits, openingSillHit } from "./opening_clearance.js";
+import { wallDatumOffset } from "./wall_types.js";
 
 // +x is east / +z is south in world cm (canvas x→right, z→down)
 export const DIRS4 = [
@@ -83,6 +84,16 @@ export function withMeasureObstacles(fn) {
 export function measureFootprintBuilds() {
   return footprintBuilds;
 }
+// obstacleOutline returns a new polygon whenever its pose or shape changes.
+const obstacleBounds = new WeakMap();
+function boundsForObstacle(poly) {
+  let bounds = obstacleBounds.get(poly);
+  if (!bounds) {
+    bounds = clearanceBounds(poly);
+    obstacleBounds.set(poly, bounds);
+  }
+  return bounds;
+}
 function measureObstacles() {
   var c = obstacleCache;
   if (c && c.walls === S.walls && c.items === S.items) return c;
@@ -97,14 +108,7 @@ function measureObstacles() {
 function wallFaceQuad(c, w) {
   if (c.wallFaces.has(w)) return c.wallFaces.get(w);
   footprintBuilds++;
-  var gm = wallGeom(w), quad = null;
-  if (gm.L > 0) {
-    var h = (w.thickness || 0) / 2, nx = -gm.uz * h, nz = gm.ux * h;
-    quad = [
-      { x: gm.a.x + nx, z: gm.a.z + nz }, { x: gm.b.x + nx, z: gm.b.z + nz },
-      { x: gm.b.x - nx, z: gm.b.z - nz }, { x: gm.a.x - nx, z: gm.a.z - nz },
-    ];
-  }
+  var quad = physicalSegments(w).map(wallPolygon);
   c.wallFaces.set(w, quad);
   return quad;
 }
@@ -133,11 +137,10 @@ export function measure4(ox, oz, ownCs, skip, options) {
     S.walls.forEach(function (w) {
       if (target === "object") return;
       if (target === "manual" && (!wallIds || wallIds.indexOf(w.id) === -1)) return;
-      var quad = wallFaceQuad(obs, w);
-      if (!quad) return;
-      var face = rayToCorners(ox, oz, d.dx, d.dz, quad);
-      if (face === null) return;
-      if (face > ownT + 0.5 && (wallT === null || face < wallT)) wallT = face;
+      for (const quad of wallFaceQuad(obs, w)) {
+        const face = rayToCorners(ox, oz, d.dx, d.dz, quad);
+        if (face !== null && face > ownT + 0.5 && (wallT === null || face < wallT)) wallT = face;
+      }
     });
     // other items (skip the origin + lamps: they're point/ceiling fixtures)
     S.items.forEach(function (o) {
@@ -200,7 +203,10 @@ export function measureSides(it, options) {
   var inStack = target === "wall" || target === "manual" ? null : stackMembership(it);
   var others = !inStack ? [] : (S.items || []).filter(function (o) {
     return o && sideObstacle(it, o, options.skip, inStack);
-  }).map(function (o) { return { id: o.id, poly: itemOutline(o) }; });
+  }).map(function (o) {
+    const poly = obstacleOutline(o);
+    return { id: o.id, poly, bounds: boundsForObstacle(poly) };
+  });
   var rot = options.pose && options.pose.rot != null ? options.pose.rot : it.rot;
   var dirs = sideDirs(rot, isRoundItem(it), walls, poly);
   var hits = floorClearances({
@@ -213,16 +219,16 @@ export function measureSides(it, options) {
   return openingSideHits({ poly: poly, span: ownSpan(it), dirs: dirs, walls: walls, openings: planOpenings(), held: heldWalls(it), hits: hits });
 }
 
-/* The plan walls a piece measures to: physical ones (arcs as their chords,
-   marked `arc`), filtered by `target` as measureSides documents. */
+/* Physical wall faces filtered by the current measurement target. */
+function physicalSegments(w) {
+  return clearanceWallSegments(w, wallGeom(w), w.datum && w.datum !== "center" ? wallDatumOffset(w, S) : 0);
+}
 function planWalls(target, wallIds) {
   var walls = [];
   (S.walls || []).forEach(function (w) {
     if (w.physical === false || target === "object") return;
     if (target === "manual" && wallIds.indexOf(w.id) === -1) return;
-    var gm = wallGeom(w);
-    if (!gm || !(gm.L > 0)) return;
-    walls.push({ id: w.id, a: gm.a, b: gm.b, t: w.thickness || 0, arc: !!(gm.kind && gm.kind !== "line") });
+    walls.push(...physicalSegments(w));
   });
   return walls;
 }
@@ -257,14 +263,16 @@ export function measureVertical(it, options) {
   if (!span || !Number.isFinite(span.hi)) span = { lo: elev, hi: elev + (Number(it.h) || 0) };
   var target = options.target || "nearest";
   var inStack = target === "wall" || target === "manual" ? null : stackMembership(it);
-  var others = !inStack ? [] : (S.items || []).filter(function (o) {
-    return o && o !== it && !inStack(o) && !FLAT_TYPES[o.type];
-  }).map(function (o) {
-    var s = knownVSpan(o);
-    if (!s) measureVSpanSoon(o);
-    return { id: o.id, poly: s ? itemOutline(o) : null, span: s };
-  });
   var poly = itemOutline(it, options.pose);
+  const others = [], bounds = clearanceBounds(poly);
+  if (inStack) for (const o of S.items || []) {
+    if (!o || o === it || FLAT_TYPES[o.type]) continue;
+    const outline = obstacleOutline(o);
+    if (clearanceBoxesApart(bounds, boundsForObstacle(outline)) || inStack(o)) continue;
+    const span = knownVSpan(o);
+    if (span) others.push({ id: o.id, poly: outline, span });
+    else measureVSpanSoon(o);
+  }
   var out = verticalClearances({
     poly: poly, span: span, others: others,
     ceiling: options.ceiling != null ? options.ceiling : WALL_H,

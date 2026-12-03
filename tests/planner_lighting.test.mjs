@@ -132,12 +132,10 @@ test("opening the 3D view shows why it is busy, and waits on nothing else", asyn
   assert.match(load, /tx\.flipY = false;/, "WebGL2 ignores UNPACK_FLIP_Y for bitmaps");
 });
 
-test("a texture landing rebuilds only the pieces built without it", () => {
+test("texture completions route through the planner refresh queue", () => {
   const evAt = src.indexOf('window.addEventListener("customTextureLoaded"');
-  const ev = src.slice(evAt, src.indexOf("\n});", evAt) + 4);
-  assert.doesNotMatch(ev, /catalogRev\+\+/, "a finish first wanted by the walls must not rebuild every piece");
-  assert.match(ev, /if \(c\.missedTexture\) c\.sig = null;/);
-  assert.match(fn("buildAndCache"), /missedTexture: textureMisses\(\) !== missed/);
+  assert.match(src.slice(evAt, src.indexOf("\n", evAt)), /schedulePlannerTextureRefresh\)/);
+  assert.match(fn("buildAndCache"), /captureTextureMisses\(\(\) => buildItem\(it\)\)/);
 });
 
 test("each lit room fills itself with the light that enters it", () => {

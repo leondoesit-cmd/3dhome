@@ -84,8 +84,8 @@ import { renderPanel as refreshMEPPanel } from "./ui_mep.js";
 import {
   markerItem, markerLabel, placeOnMarker, normalizeMarkers,
 } from "./markers.js";
-import { normalizeSlabOpenings, applyStairMoveTo } from "./slab_openings.js";
-import { updateStairVoidsOnFloors } from "./floors.js";
+import { normalizeSlabOpenings } from "./slab_openings.js";
+import { syncStairVoids } from "./stair_floors.js";
 import "./plan_sync.js";
 import "./ui_libpick.js";
 import {
@@ -156,13 +156,7 @@ function loadLavaModule() {
    the storey above — so moving the stairs has to reach the active scene AND
    the stored floor scenes. Before this the link was written and never read,
    and the void simply stayed where it was. */
-export function syncStairVoids(it) {
-  if (!it || it.type !== "stairs" || it.id == null) return false;
-  var changed = applyStairMoveTo(S.slabOpenings, it);
-  if (updateStairVoidsOnFloors(it, applyStairMoveTo)) changed = true;
-  if (changed) S.dirty3D = true;
-  return changed;
-}
+export { syncStairVoids };
 function restack(it) {
   reseat(it);
   syncStairVoids(it);
@@ -953,7 +947,13 @@ function openWallTypeEditorDialog() {
     copy.id = id; copy.name = source.name + (english ? " copy" : " — עותק"); copy.category = "custom"; draftTypes.push(copy); fillPicker(id); renderType();
   });
   var save = document.createElement("button"); save.type = "button"; save.className = "primary"; save.textContent = english ? "Save assemblies" : "שמור מבנים";
-  save.addEventListener("click", function () { S.wallTypes = draftTypes; ensureWallTypes(S); S.dirty3D = true; fillProps(); render2D(); updateCost(); dialog.close(); });
+  save.addEventListener("click", function () {
+    if (JSON.stringify(draftTypes) !== JSON.stringify(S.wallTypes)) {
+      pushHistory(); S.wallTypes = draftTypes; ensureWallTypes(S);
+      S.dirty3D = true; fillProps(); render2D(); updateCost();
+    }
+    dialog.close();
+  });
   var cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = t("cancel"); cancel.addEventListener("click", dialog.close);
   dialog.body.append(picker, name, category, layers, addLayer);
   dialog.actions.append(duplicate, cancel, save); renderType();

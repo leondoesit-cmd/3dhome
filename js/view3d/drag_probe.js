@@ -10,12 +10,20 @@
 import { wallById, wallProject, wallTangentAt } from "../geometry.js";
 import { descendantsOf } from "../stack.js";
 import { THREE } from "../three_lazy.js";
-import { camera, extTick, ready3D } from "../view3d.js";
+import { itemUserUnpickable } from "../user_layers.js";
+import { camera, extTick, ready3D, renderer } from "../view3d.js";
 import { pickableRoots } from "./items_layers.js";
 import { targetOf } from "./navigation_edit.js";
 import { cutAway, pointerRay } from "./see_through.js";
 
 const xyz = (v) => ({ x: v.x, y: v.y, z: v.z });
+
+// Reuse one current viewport rectangle and ray within a single pointer sample.
+export function samplePlannerRay(cx, cy) {
+  if (!ready3D || !camera || extTick) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  return { rect, caster: pointerRay(cx, cy, rect) };
+}
 
 /* Horizontal unit normal of the hit, pointing to the side the ray came from.
    The mesh face first; a cap (top/bottom face) or an opening falls back to the
@@ -42,9 +50,9 @@ function faceNormal(h, wall, origin) {
  * { ray:{o,d}, wall:{ id, point:{x,y,z}, nx, nz } | null } or null before the
  * 3D view is ready. `ignoreItems`: the pieces being dragged.
  */
-export function dragProbe3D(cx, cy, ignoreItems) {
+export function dragProbe3D(cx, cy, ignoreItems, sample) {
   if (!ready3D || !camera || extTick) return null;
-  const caster = pointerRay(cx, cy);
+  const caster = sample?.caster ?? pointerRay(cx, cy);
   const ray = { o: xyz(caster.ray.origin), d: xyz(caster.ray.direction) };
   const skip = new Set();
   for (const it of ignoreItems || []) {
@@ -52,9 +60,22 @@ export function dragProbe3D(cx, cy, ignoreItems) {
     skip.add(it);
     descendantsOf(it, skip);
   }
-  const roots = pickableRoots(0).concat(pickableRoots(1));
-  if (!roots.length) return { ray, wall: null };
-  for (const h of caster.intersectObjects(roots, true)) {
+  const meshes = [], custom = [];
+  function collect(node) {
+    const item = node.userData?.item;
+    if (!node.visible || node.userData?.seeThrough || (item && (skip.has(item) || itemUserUnpickable(item)))) return;
+    if (node.raycast === THREE.Mesh.prototype.raycast) meshes.push(node);
+    else if (node.raycast !== THREE.Object3D.prototype.raycast && !node.isSprite) {
+      // Custom raycasters may decide whether their children are visited.
+      custom.push(node);
+      return;
+    }
+    for (const child of node.children) collect(child);
+  }
+  for (const root of pickableRoots(0).concat(pickableRoots(1))) collect(root);
+  const hits = caster.intersectObjects(meshes, false);
+  if (custom.length) caster.intersectObjects(custom, true, hits);
+  for (const h of hits) {
     if (h.object.type === "Sprite" || cutAway(h.object)) continue;
     const t = targetOf(h.object);
     if (!t) continue;

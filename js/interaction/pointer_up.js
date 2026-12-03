@@ -18,16 +18,19 @@ import { broadcastItemDrag, rotateItems } from "../interaction/view3d_edit.js";
 import { agentCommandEnvironment, deleteSel, endConPick } from "../interaction/wall_edit.js";
 import { snapWallPoint } from "../interaction/wall_snap.js";
 import { reseatHeldItems } from "../item_align.js";
-import { reseatKeptItems } from "../item_keep_edit.js";
+import { reseatKeptItems, settleGroupKeeps } from "../item_keep_edit.js";
 import { rotStep } from "../item_orient.js";
 import { markerItem, moveMarker, releaseIfMoved } from "../markers.js";
 import { cancelRoute, ensureMEP } from "../mep.js";
 import { broadcastPlanOp, syncStructureIfChanged } from "../plan_sync.js";
+import { finishGestureSave } from "../persist.js";
 import { finishGripDrag, gripModeKey, hideGripChip, publishGripNodes } from "../interaction/grip_modes.js";
-import { plan, render2D } from "../plan2d.js";
+import { plan, render2D, render2DViewport } from "../plan2d.js";
+import { render2DItemSelection } from "../plan2d/paint_requests.js";
 import { inputBounds, inputIs3D, inputScale, registerPlannerController, setPlannerInputView, toBasePx, wx, wz } from "../planner_input.js";
-import { carryChildren, inLockedStack, refreshSupport, releaseLockedRiders } from "../stack.js";
-import { S, clamp, throttle } from "../state.js";
+import { carryChildren, descendantsOf, detach as detachRider, inLockedStack, refreshSupport, releaseLockedRiders, reseat, selectedStackRoots, withStackIndex } from "../stack.js";
+import { S, clamp, throttle, touchItem3D } from "../state.js";
+import { canDrag } from "../layers.js";
 import { cancelTouchPrecisionTrial, releaseTouchPrecisionTrial, touchPrecisionTrialOwns } from "../touch_precision_ui.js";
 import { setConstraintHover, syncWarnHighlight } from "../ui_warn.js";
 import { fillProps, flash, placeFurnAt, refreshTree, select, setLockStruct, syncStairVoids, turnItem } from "../ui.js";
@@ -86,11 +89,22 @@ function finishPlanItemDrag(sel, released) {
   const roots = sel.kind === "item" ? [sel.ref] : sel.refs.filter(it => !inLockedStack(it, released));
   const heldWall = sel.kind === "item" && S.itemSnapWall != null ? wallById(S.itemSnapWall) : null;
   for (const item of roots) {
-    finalizeItemPlacement(item, { releaseMarker: true, holdWallId: heldWall?.id });
-    if (syncStairVoids(item)) render2D();
+    finalizeItemPlacement(item, { releaseMarker: true, holdWallId: heldWall?.id, deferKeeps: true });
   }
+  const moved = roots.length ? settleGroupKeeps(roots) : [];
+  const affected = new Set([...roots, ...moved]);
+  if (S.items.some(it => it.type === "stairs" && it.on != null)) {
+    withStackIndex(() => { for (const item of [...affected]) descendantsOf(item, affected); });
+  }
+  let cutChanged = false;
+  for (const item of affected) {
+    if (syncStairVoids(item)) cutChanged = true;
+  }
+  if (cutChanged) render2D();
   broadcastItemDrag(roots, released);
   fillProps();
+  // The group inspector returns without refreshing the tree.
+  if (sel.kind === "items") refreshTree();
 }
 
 // lifted out of initInteraction()
@@ -119,9 +133,12 @@ function finishCornerDrag() {
 }
 
 function wireLongPressAndPointerUp() {
-  const throttledPlanMove=throttle(function (e) {
-    const r=plan.getBoundingClientRect();
-    const move={type:e.type,clientX:e.clientX,clientY:e.clientY,offsetX:e.clientX-r.left,offsetY:e.clientY-r.top,
+  const throttledPlanMove=throttle(function (e, point) {
+    if (!point) {
+      const rect = plan.getBoundingClientRect();
+      point = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
+    const move={type:e.type,clientX:e.clientX,clientY:e.clientY,offsetX:point.x,offsetY:point.y,
       pointerId:e.pointerId,pointerType:e.pointerType,button:e.button,buttons:e.buttons,altKey:e.altKey,shiftKey:e.shiftKey,
       ctrlKey:e.ctrlKey,metaKey:e.metaKey,timeStamp:e.timeStamp,target:e.target,isTrusted:e.isTrusted,
       preventDefault:()=>{},stopPropagation:()=>{}};
@@ -129,7 +146,12 @@ function wireLongPressAndPointerUp() {
     (0, interactionLocals.autoPanFrom)(move);
     (0, interactionLocals.planMove)(move);
   });
-  plan.addEventListener('pointermove', throttledPlanMove);
+  plan.addEventListener('pointermove', function (e) {
+    // Native offsets are relative to the target during event dispatch.
+    const point = e.target === plan && Number.isFinite(e.offsetX) && Number.isFinite(e.offsetY)
+      ? { x: e.offsetX, y: e.offsetY } : null;
+    throttledPlanMove(e, point);
+  });
 
   function endAction(e) {
     try {
@@ -145,10 +167,7 @@ function wireLongPressAndPointerUp() {
       render2D(); return;
     }
     ;(0, interactionLocals.cancelLongPress)();
-    // Every pointerup and pointercancel lands here, so this is the one place a
-    // gesture is guaranteed to be over. It has to run before the settle solve
-    // below moves the rest of the drawing, and it forces the full model paint
-    // that puts the dragged object back onto the document image.
+    // Put the dragged object back on the model canvas before settling.
     var released = new Set(interactionLocals.releasedRiders);
     var itemMoved = dropDragProxy();
     endSnapSession();
@@ -226,7 +245,7 @@ function wireLongPressAndPointerUp() {
       render2D(); return;
     }
     if (S.action === "room" && S.dragRoom) {
-      if (S.dragRoom.itemsMoving) S.dragRoom.items.forEach(function (o) { releaseIfMoved(o.it); });
+      if (S.dragRoom.itemsMoving) S.dragRoom.items.forEach(function (o) { releaseIfMoved(o.it); syncStairVoids(o.it); });
       var draggedKey = S.sel && S.sel.kind === "room" ? S.sel.ref : null;
       var fusedWalls = fuseDroppedRoom(S.dragRoom);
       rehomeDraggedRoom(S.dragRoom, draggedKey);
@@ -332,8 +351,10 @@ function wireLongPressAndPointerUp() {
     // Room drags carry their contents, so those count too.
     if (S.action === "itemRotate") itemRotateUp();
     if (S.action === "item") {
-      if (itemMoved && S.sel && (S.sel.kind === "item" || S.sel.kind === "items"))
-        finishPlanItemDrag(S.sel, released);
+      if (itemMoved) {
+        if (S.sel && (S.sel.kind === "item" || S.sel.kind === "items")) finishPlanItemDrag(S.sel, released);
+        else refreshTree();
+      }
       S.itemSnapWall = null;
       S.orientHold = false;
     }
@@ -364,11 +385,11 @@ function wireLongPressAndPointerUp() {
       });
       fillProps();
     }
-    if (S.action === "itemElev" && released.size && S.sel?.kind === "item") {
+    if (S.action === "itemElev" && (S.elevGrab?.moved || released.size) && S.sel?.kind === "item") {
       broadcastItemDrag([S.sel.ref], released);
-    } else if (S.action === "room" && released.size) {
-      broadcastItemDrag([], released);
-    } else if (S.action === "opening" && S.sel && S.sel.kind === "opening") {
+    } else if (S.action === "room" && (S.dragRoom?.itemsMoving || released.size)) {
+      broadcastItemDrag(S.dragRoom?.itemsMoving ? S.dragRoom.items.map(o => o.it) : [], released);
+    } else if (S.action === "opening" && S.sel?.kind === "opening" && S.sel.ref.s !== S.dragOff.startStation) {
       broadcastPlanOp({ type: "openingSet", id: S.sel.ref.id, fields: { s: S.sel.ref.s } });
     } else if (S.action === "slabvoid" && S.sel && S.sel.kind === "slabvoid") {
       broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
@@ -399,11 +420,11 @@ function wireLongPressAndPointerUp() {
     }
     if (S.action === "marker" || S.action === "markerElev" ||
         S.action === "itemElev" || S.action === "openingElev" || S.action === "slabvoid") fillProps();
-    if (S.action === "item" || S.action === "room" || S.action === "node" ||
+    if (S.action === "room" || S.action === "node" ||
         S.action === "wall" || S.action === "marker" || S.action === "markerElev" ||
         S.action === "itemElev" || S.action === "openingElev" || S.action === "slabvoid")
       refreshTree();
-    if (S.action === "item") finishItemDrop3D();
+    if (S.action === "item" && itemMoved) finishItemDrop3D();
     else if (S.action === "marker" || S.action === "markerElev" ||
         S.action === "itemElev" || S.action === "openingElev" || S.action === "slabvoid")
       S.dirty3D = true;
@@ -411,8 +432,10 @@ function wireLongPressAndPointerUp() {
     // drags both go through snapPoint — so they end with it. Only those two:
     // the wall tool is mid-gesture on pointerup and still needs its guides.
     var dragUsedSnap = S.action === "marker" || S.action === "node";
+    const itemClick = S.action === "item" && !itemMoved;
     cancelPending();
     S.action = null;
+    if (itemClick) render2DItemSelection(S.sel);
     if (syncNodeStructure) syncStructureIfChanged();
     plan.classList.remove("is-panning");
     interactionLocals.eraseSeen = null;
@@ -438,6 +461,7 @@ function wireLongPressAndPointerUp() {
       hideGripChip();
       disarmHistoryGesture();
       interactionLocals.gestureSession = null;
+      finishGestureSave();
     }
   }
   function cancelAction(e) {
@@ -564,7 +588,7 @@ function wirePlanListeners() {
       var base = toBasePx(ox, oy);
       S.OX = base.x - bx * inputScale();
       S.OY = base.y - bz * inputScale();
-      render2D();
+      render2DViewport();
     },
     { passive: false },
   );
@@ -688,18 +712,32 @@ function wirePlanListeners() {
     ) {
       e.preventDefault();
       var it = S.sel.kind === "item" ? S.sel.ref : null;
-      var nudged = (it ? [it] : S.sel.refs).filter(r => !refLocked(r));
+      var nudged = (it ? [it] : S.sel.refs).filter(r => canDrag({kind:"item",ref:r}) && !inLockedStack(r));
       if (!nudged.length) return;
       var now = Date.now();
       if (!interactionLocals.nudgeT || now - interactionLocals.nudgeT > 800) pushHistory();
       interactionLocals.nudgeT = now;
-      releaseLockedRiders(nudged);
+      const releasedRoots = new Set(releaseLockedRiders(nudged));
       var st = e.shiftKey ? 10 : 2;
-      if (isElevation() && it) {
+      if (isElevation()) {
         var dUe = e.key === "ArrowLeft" ? -st : e.key === "ArrowRight" ? st : 0,
           dVe = e.key === "ArrowUp" ? st : e.key === "ArrowDown" ? -st : 0;
-        elevNudgeItem(it, dUe, dVe);
-        S.dirty3D = true;
+        const roots = selectedStackRoots(nudged), moved = new Set(roots);
+        for (const root of roots) {
+          const x = root.x, z = root.z;
+          elevNudgeItem(root, dUe, dVe);
+          if (root.on != null && dVe) {
+            const height = root.elev;
+            detachRider(root);
+            root.elev = height;
+          } else if (root.on != null) refreshSupport(root);
+          carryChildren(root, root.x - x, root.z - z, moved);
+        }
+        for (const root of roots) {
+          reseat(root); touchItem3D(root, "move"); syncStairVoids(root);
+          for (const child of descendantsOf(root)) touchItem3D(child, "move");
+        }
+        broadcastItemDrag(nudged, releasedRoots);
         fillProps();
         render2D();
         return;
@@ -709,13 +747,15 @@ function wirePlanListeners() {
       var nSet = new Set(S.items.filter(refLocked));
       nudged.forEach(function (r) { r.x += ndx; r.z += ndz; nSet.add(r); });
       // whatever stands on a nudged piece is nudged with it
-      nudged.forEach(function (r) { carryChildren(r, ndx, ndz, nSet); });
+      const riders = [];
+      nudged.forEach(function (r) { carryChildren(r, ndx, ndz, nSet, riders); });
       // a nudge is small, so a stacked piece normally stays on its host; it only
       // comes off once its centre has actually left the host's footprint
       nudged.forEach(refreshSupport);
       // nudged off its placeholder point -> that point is free again
       nudged.forEach(releaseIfMoved);
-      S.dirty3D = true;
+      for (const piece of [...nudged, ...riders]) { touchItem3D(piece, "move"); syncStairVoids(piece); }
+      broadcastItemDrag(nudged, releasedRoots);
       fillProps();
       render2D();
     } else if (

@@ -3,6 +3,19 @@ import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { THREE } from "../js/three_lazy.js";
 import { pbrTextures, pbrLoadsPending, pbrFailed, quietPbrLoads, pictureMaterialLoads } from "../js/pbr_material.js";
+import { captureTextureMisses, matchesTextureRefresh, noteTextureMiss } from "../js/texture_dependencies.js";
+
+test("texture misses in a furniture build belong to that build", () => {
+  const floor = "floor finish", chair = {};
+  const structure = captureTextureMisses(() => {
+    noteTextureMiss(floor);
+    return captureTextureMisses(() => noteTextureMiss(chair));
+  });
+  assert.deepEqual(structure.keys, new Set([floor]));
+  assert.deepEqual(structure.result.keys, new Set([chair]));
+  assert.equal(matchesTextureRefresh(structure.keys, new Set([chair])), false);
+  assert.equal(matchesTextureRefresh(structure.result.keys, new Set([chair])), true);
+});
 
 test("only a newly usable color, normal and ORM triplet invalidates scene and sprites", async t => {
   const changes = [];
@@ -11,7 +24,7 @@ test("only a newly usable color, normal and ORM triplet invalidates scene and sp
     Object.defineProperty(object, key, { configurable: true, writable: true, value });
     t.after(() => descriptor ? Object.defineProperty(object, key, descriptor) : delete object[key]);
   }
-  replace(globalThis, "window", { dispatchEvent: e => changes.push(e.type) });
+  replace(globalThis, "window", { dispatchEvent: e => changes.push(e) });
   replace(globalThis, "document", { createElement: () => ({ getContext: () => ({
     getExtension: () => null, getParameter: () => "Hardware"
   }) }) });
@@ -33,7 +46,9 @@ test("only a newly usable color, normal and ORM triplet invalidates scene and sp
     changes.length = 0;
     const entry = { id };
     if (quietStart) quietPbrLoads(() => pbrTextures(entry));
-    assert.equal(pbrTextures(entry), null);
+    const missing = captureTextureMisses(() => pbrTextures(entry));
+    assert.equal(missing.result, null);
+    assert.equal(missing.keys.size, 1);
     await nextTurn();
     assert.equal(pbrLoadsPending(), true);
     assert.equal(pending.size, 3, "one load per channel despite the second caller");
@@ -49,7 +64,8 @@ test("only a newly usable color, normal and ORM triplet invalidates scene and sp
     assert.equal(pbrLoadsPending(), false);
     assert.equal(pbrFailed(entry), failNormal);
     assert.equal(!!pbrTextures(entry), !failNormal);
-    assert.deepEqual(changes, failNormal ? [] : ["customTextureLoaded"]);
+    assert.deepEqual(changes.map(e => e.type), failNormal ? [] : ["customTextureLoaded"]);
+    if (!failNormal) assert.ok(missing.keys.has(changes[0].detail.textureKey));
   }
   await check("loader-test", true, false);
   await check("loader-error-test", false, true);

@@ -175,13 +175,15 @@ function arcBand(arc, p) {
 }
 
 function wallTools(state, deps, out) {
-  var p = drawDefaults(deps), end = state.previewPt;
+  var end = state.previewPt;
   if (state.tool === "wall" && state.drawing && state.drawFrom != null && end) {
+    const p = drawDefaults(deps);
     var from = (state.nodes || [])[state.drawFrom];
     var box = from && newWallBox(from, end, p, "ok");
     if (box) out.push(box);
   }
   if (state.tool === "arcwall" && state.arcDraft && end) {
+    const p = drawDefaults(deps);
     var a = (state.nodes || [])[state.arcDraft.startNode] || state.arcDraft.startPoint;
     var arc = a && state.arcDraft.through ? makeArcFromThreePoints(a, state.arcDraft.through, end) : null;
     var band = arc && arc.L > 0 ? arcBand(arc, p) : null;
@@ -189,6 +191,7 @@ function wallTools(state, deps, out) {
     else if (a) { var straight = newWallBox(a, end, p, "ok"); if (straight) out.push(straight); }
   }
   if (state.tool === "rect" && state.rectDraft && end) {
+    const p = drawDefaults(deps);
     var prep = prepareRoomCreate({
       from: state.rectDraft, to: end, thickness: p.thickness, height: p.height, loc: p.loc, dimSide: p.dimSide,
     });
@@ -208,6 +211,7 @@ function wallTools(state, deps, out) {
       out.push(floorPrism(v, v.x1 - v.x0 >= SLAB_MIN && v.z1 - v.z0 >= SLAB_MIN ? "erase" : "blocked", SLAB_Y0, SLAB_Y1));
   }
   if (state.tool === "roomstamp" && state.roomGhost && state.roomGhost.rect) {
+    const p = drawDefaults(deps);
     var g = state.roomGhost, rr = g.rect, rc = rectCorners(rr), rt = g.blocked ? "blocked" : "ok";
     var stamp = { thickness: p.thickness, height: p.height, loc: "center", dimSide: 0 };
     rc.forEach(function (c, i) { var b = newWallBox(c, rc[(i + 1) % 4], stamp, rt); if (b) out.push(b); });
@@ -222,7 +226,7 @@ function wallTools(state, deps, out) {
       var L = Math.hypot(hb.x - ha.x, hb.z - ha.z) || 1, ux = (hb.x - ha.x) / L, uz = (hb.z - ha.z) / L;
       var sgn = state.offsetDraft.side < 0 ? -1 : 1, dist = fin(state.offsetDraft.dist) && state.offsetDraft.dist > 0 ? state.offsetDraft.dist : 120;
       var nx = -uz * sgn * dist, nz = ux * sgn * dist;
-      var ob = newWallBox({ x: ha.x + nx, z: ha.z + nz }, { x: hb.x + nx, z: hb.z + nz }, p, "ok");
+      var ob = newWallBox({ x: ha.x + nx, z: ha.z + nz }, { x: hb.x + nx, z: hb.z + nz }, drawDefaults(deps), "ok");
       if (ob) out.push(ob);
     }
   }
@@ -402,11 +406,11 @@ export function ghostSpecs(state, deps) {
 /* Labels the 3D HUD adds next to the volumes (the sizes a 2D plan prints on
    the same drafts): { x, y, z, lens: [cm...], gap?: cm, tone }. */
 export function ghostLabels(state, deps) {
-  var out = [], p = drawDefaults(deps), end = state && state.previewPt;
+  var out = [], end = state && state.previewPt;
   if (!state) return out;
   if (state.tool === "rect" && state.rectDraft && end) {
     var r = rectOf(state.rectDraft, end);
-    out.push({ x: (r.x0 + r.x1) / 2, y: p.height + 20, z: (r.z0 + r.z1) / 2, lens: [r.x1 - r.x0, r.z1 - r.z0], tone: "ok" });
+    out.push({ x: (r.x0 + r.x1) / 2, y: drawDefaults(deps).height + 20, z: (r.z0 + r.z1) / 2, lens: [r.x1 - r.x0, r.z1 - r.z0], tone: "ok" });
   }
   if (state.tool === "slabvoid" && state.rectDraft && end) {
     var v = rectOf(state.rectDraft, end);
@@ -414,7 +418,7 @@ export function ghostLabels(state, deps) {
   }
   if (state.tool === "roomstamp" && state.roomGhost && state.roomGhost.rect && state.roomGhost.size) {
     var g = state.roomGhost, rr = g.rect;
-    out.push({ x: (rr.x0 + rr.x1) / 2, y: p.height + 20, z: (rr.z0 + rr.z1) / 2, lens: [g.size.w, g.size.d], tone: g.blocked ? "blocked" : "ok" });
+    out.push({ x: (rr.x0 + rr.x1) / 2, y: drawDefaults(deps).height + 20, z: (rr.z0 + rr.z1) / 2, lens: [g.size.w, g.size.d], tone: g.blocked ? "blocked" : "ok" });
   }
   var op = openingGhost(state, deps || {});
   if (op) out.push({ x: op.at.x, y: op.at.y, z: op.at.z, lens: [op.width], gap: op.gap, tone: op.ok ? "ok" : "blocked" });

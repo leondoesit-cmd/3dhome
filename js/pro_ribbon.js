@@ -12,7 +12,7 @@ import { getLang, onLangChange } from "./i18n.js";
 import { askAgent } from "./agent_launch.js";
 import { PRO_ACTIONS } from "./pro_actions.js";
 import { addToolSearchEntries } from "./tool_search.js";
-import { openCabinetForSelection, isCabinetOpen } from "./ui_cabinet.js";
+import { cabinetLoadFailed, openSelectedCabinet } from "./cabinet_launch.js";
 import {
   editorSwitchHTML, wireEditorSwitch, proToast, registerShell, wireShell, syncShell, aiOn, wireVoice,
   projectChipHTML, shellActionsHTML, commandBarHTML, aiStatusHTML, fitCommandBar, activeEditor,
@@ -283,11 +283,17 @@ export function runProBinding(bind, label) {
     return !!mb;
   }
   if (b.kind === "cab") {
-    if (!isCabinetOpen()) openCabinetForSelection();
-    if (!isCabinetOpen()) { toast(M("needCab")); return false; }
-    var c = document.querySelector("#cabdes [data-" + b.attr + '="' + b.value + '"]');
-    if (c) c.click();
-    return !!c;
+    const run = () => {
+      const button = document.querySelector("#cabdes [data-" + b.attr + '="' + b.value + '"]');
+      if (button) button.click();
+      return !!button;
+    };
+    if (activeEditor() === "cab") return run();
+    if (S.sel?.kind !== "item" || !S.sel.ref) { toast(M("needCab")); return false; }
+    openSelectedCabinet().then(open => {
+      if (open) run();
+    }).catch(cabinetLoadFailed);
+    return true;
   }
   return false;
 }

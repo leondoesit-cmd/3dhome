@@ -25,6 +25,7 @@ const RECOVERY_STORE = "snapshots";
 var api = null; // { serialize, applyData, flash, openModal }
 var dirty = false; // model changed since the last explicit save/export
 var dirtyRevision = 0;
+var gestureSave = null;
 var timer = null;
 var lastWritten = null; // avoid rewriting an identical payload
 var latestAutoWrite = 0;
@@ -110,14 +111,22 @@ function deleteAutoDBIf(store, id, matches) {
    Called from the app's existing mutation choke points, so autosave does not
    need its own notion of what counts as an edit. */
 export function markDirty() {
+  gestureSave = null;
   dirtyRevision++;
-  dirty = true;
-  syncSaveStatus();
+  if (!dirty) { dirty = true; syncSaveStatus(); }
   if (!api) return;
   if (timer) clearTimeout(timer);
   timer = setTimeout(writeAuto, DEBOUNCE_MS);
 }
 export function getDirtyRevision() { return dirtyRevision; }
+// A drop can settle constraints after the last pointermove. Only a gesture
+// explicitly saved while held needs this final serialized comparison.
+export function rememberGestureSave(json) { gestureSave = json; }
+export function finishGestureSave() {
+  const saved = gestureSave;
+  gestureSave = null;
+  if (saved !== null && api && api.serialize() !== saved) markDirty();
+}
 export function markSaved(expectedRevision) {
   if (expectedRevision !== undefined && expectedRevision !== dirtyRevision) return;
   dirty = false;

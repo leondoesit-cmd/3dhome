@@ -454,10 +454,13 @@ export function addSlabOpeningToFloor(floorId, opening) {
    moving the stairs has to reach into the stored scenes as well as the active
    one. Floors are few, so a straight walk is fine. */
 export function updateStairVoidsOnFloors(stairs, apply) {
+  if (stairs?.id == null) return false;
   const floors = Array.isArray(S.workspace && S.workspace.floors) ? S.workspace.floors : [];
   let changed = false;
   floors.forEach((floor) => {
     if (!floor || floor.id === S.workspace.activeFloor || !floor.scene) return;
+    const hasBoundVoid = list => Array.isArray(list) && list.some(o => o && o.stairsId === stairs.id);
+    if (!hasBoundVoid(floor.scene.slabOpenings) && !hasBoundVoid(floor.scene.spatial?.slabOpenings)) return;
     const scene = clone(floor.scene);
     let floorChanged = !!apply(scene.slabOpenings, stairs);
     if (scene.spatial && apply(scene.spatial.slabOpenings, stairs)) floorChanged = true;

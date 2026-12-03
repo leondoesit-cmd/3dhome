@@ -7,6 +7,7 @@ import {
   applyKeep, canAddKeep, keepFromFloorHit, keepFromWallDim, keepOrder, measureKeep,
   normalizeKeep, normalizeKeeps, pruneKeeps, solveKeeps, wouldCycle,
 } from "./item_keep.js";
+import { clearanceWallSegments } from "./clearance.js";
 
 function num(v, d) { v = Number(v); return Number.isFinite(v) ? v : d; }
 function fin(v) { return typeof v === "number" && Number.isFinite(v); }
@@ -21,19 +22,21 @@ export function openingForKeep(o) {
 }
 
 /** buildKeepScene({ walls, openings, items, ceiling }, deps) -> the scene of
- *  js/item_keep.js. deps: geom(wall) -> { a, b, L, kind? } (the plan's
- *  wallGeom; arcs, kind other than "line", are left out), outline(item),
- *  span(item) -> { lo, hi } | null. Walls with physical === false are out;
- *  an opening counts on a wall that is in. */
+ *  js/item_keep.js. deps: geom(wall) supplies the resolved line or arc,
+ *  datum(wall) optionally offsets its reference line, outline(item) supplies
+ *  the footprint and span(item) its vertical band. */
 export function buildKeepScene(src, deps) {
   src = src || {};
   var walls = [], ids = {};
   (src.walls || []).forEach(function (w) {
     if (!w || w.physical === false) return;
     var g = deps.geom(w);
-    if (!g || !(g.L > 0) || (g.kind && g.kind !== "line") || !g.a || !g.b) return;
-    walls.push({ id: w.id, a: { x: g.a.x, z: g.a.z }, b: { x: g.b.x, z: g.b.z }, t: Math.max(0, num(w.thickness, 0)) });
-    ids[String(w.id)] = 1;
+    const parts = clearanceWallSegments(w, g, deps.datum?.(w) || 0);
+    if (!parts.length) return;
+    const wall = { id: w.id, a: { ...parts[0].a }, b: { ...parts[parts.length - 1].b }, t: parts[0].t };
+    if (parts[0].arc) wall.parts = parts;
+    else ids[String(w.id)] = 1; // jamb/end references use a straight wall frame
+    walls.push(wall);
   });
   var openings = (src.openings || []).map(openingForKeep).filter(function (o) { return o && ids[String(o.wall)]; });
   var items = [];
@@ -67,7 +70,7 @@ export function keepItemOf(it, outline, span) {
 export function shiftedItem(me, d) {
   var dx = num(d && d.dx, 0), dz = num(d && d.dz, 0), dy = num(d && d.dy, 0);
   return {
-    id: me.id, outline: me.outline.map(function (p) { return { x: p.x + dx, z: p.z + dz }; }),
+    ...me, outline: me.outline.map(function (p) { return { x: p.x + dx, z: p.z + dz }; }),
     x: me.x + dx, z: me.z + dz, lo: me.lo + dy, hi: me.hi + dy,
   };
 }

@@ -53,11 +53,13 @@ function sgn(v) {
 
 function segOf(w) {
   if (!w || w.physical === false || !w.a || !w.b) return null;
-  var ax = num(w.a.x), az = num(w.a.z), dx = num(w.b.x) - ax, dz = num(w.b.z) - az,
+  var ax = num(w.a.x), az = num(w.a.z), bx = num(w.b.x), bz = num(w.b.z), dx = bx - ax, dz = bz - az,
     L = Math.hypot(dx, dz);
   if (!(L > 0.5)) return null;
-  var ux = dx / L, uz = dz / L;
-  return { id: w.id, ax: ax, az: az, L: L, ux: ux, uz: uz, nx: -uz, nz: ux, t: Math.max(0, num(w.t)) };
+  var ux = dx / L, uz = dz / L, t = Math.max(0, num(w.t));
+  return { id: w.id, ax: ax, az: az, L: L, ux: ux, uz: uz, nx: -uz, nz: ux, t: t,
+    minX: Math.min(ax, bx), maxX: Math.max(ax, bx), minZ: Math.min(az, bz), maxZ: Math.max(az, bz),
+    slack: EPS * Math.max(1, Math.abs(ax), Math.abs(az), Math.abs(bx), Math.abs(bz), t) };
 }
 // (s along the wall from a, signed distance on the wall's +normal)
 function local(sg, x, z) {
@@ -68,12 +70,35 @@ function at(sg, s, d) {
   return { x: sg.ax + sg.ux * s + sg.nx * d, z: sg.az + sg.uz * s + sg.nz * d };
 }
 
+function dragFootprint(item) {
+  var a = (num(item && item.rot) * Math.PI) / 180, hw = num(item && item.w) / 2, hd = num(item && item.d) / 2;
+  return { hw: hw, hd: hd, ca: Math.cos(a), sa: Math.sin(a), reach: Math.abs(hw) + Math.abs(hd) };
+}
+function projectedReach(foot, nx, nz) {
+  return foot.hw * Math.abs(foot.ca * nx + foot.sa * nz) + foot.hd * Math.abs(-foot.sa * nx + foot.ca * nz);
+}
 /* Half the piece's footprint measured along the unit direction (nx,nz): how
    far its face reaches from its centre toward a wall with that normal. */
 export function footReach(item, nx, nz) {
-  var a = (num(item && item.rot) * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a);
-  return (num(item && item.w) / 2) * Math.abs(ca * nx + sa * nz) +
-    (num(item && item.d) / 2) * Math.abs(-sa * nx + ca * nz);
+  return projectedReach(dragFootprint(item), nx, nz);
+}
+
+function dragRange(x, z, fromX = x, fromZ = z) {
+  return { minX: Math.min(x, fromX), maxX: Math.max(x, fromX), minZ: Math.min(z, fromZ), maxZ: Math.max(z, fromZ),
+    slack: EPS * Math.max(Math.abs(x), Math.abs(z), Math.abs(fromX), Math.abs(fromZ)) };
+}
+function nearWallRange(sg, range, reach) {
+  // Capture can extend half the thickness along the wall and half across
+  // it, so allow a full thickness on either world axis.
+  var pad = sg.t + reach + sg.slack + range.slack;
+  return !(range.maxX < sg.minX - pad || range.minX > sg.maxX + pad ||
+    range.maxZ < sg.minZ - pad || range.minZ > sg.maxZ + pad);
+}
+function collisionCandidate(sg, range, foot) {
+  // Degenerate rectangles and coordinates too large for their smallest
+  // feature keep the original polygon test, including its axis tolerances.
+  if (!isFinite(sg.L) || Math.min(sg.t, foot.hw, foot.hd) <= sg.slack + range.slack) return true;
+  return nearWallRange(sg, range, foot.reach);
 }
 
 // does the piece (half-length `ru` along the wall) at station s lie beside the wall?
@@ -103,11 +128,11 @@ function capOf(mode, mul) {
 }
 
 // the centre's distance from the wall's line for the piece to sit flush
-function flushOff(sg, item) {
-  return sg.t / 2 + footReach(item, sg.nx, sg.nz);
+function flushOff(sg, foot) {
+  return sg.t / 2 + projectedReach(foot, sg.nx, sg.nz);
 }
 
-function aimedFlush(item, segs, aim) {
+function aimedFlush(foot, segs, aim) {
   var sg = null;
   for (var i = 0; i < segs.length; i++) {
     if (String(segs[i].id) !== String(aim.wallId)) continue;
@@ -119,14 +144,15 @@ function aimedFlush(item, segs, aim) {
   if (!sg) return null;
   var side = num(aim.nx) * sg.nx + num(aim.nz) * sg.nz >= 0 ? 1 : -1,
     s = local(sg, num(aim.x), num(aim.z)).s,
-    p = at(sg, s, side * flushOff(sg, item));
+    p = at(sg, s, side * flushOff(sg, foot));
   return { sg: sg, side: side, x: p.x, z: p.z };
 }
 
-function nearestFlush(item, segs, q, cap, prev) {
-  var best = null, bestGap = Infinity;
+function nearestFlush(item, foot, segs, q, cap, prev) {
+  var best = null, bestGap = Infinity, range = dragRange(q.x, q.z), reach = foot.reach + cap * RELEASE_MUL;
   segs.forEach(function (sg) {
-    var rn = footReach(item, sg.nx, sg.nz), ru = footReach(item, sg.ux, sg.uz),
+    if (!nearWallRange(sg, range, reach)) return;
+    var rn = projectedReach(foot, sg.nx, sg.nz), ru = projectedReach(foot, sg.ux, sg.uz),
       lq = local(sg, q.x, q.z);
     if (!inSpan(sg, lq.s, ru)) return;
     // the side comes from the move (a deliberate crossing flips it); being
@@ -145,13 +171,15 @@ function nearestFlush(item, segs, q, cap, prev) {
 }
 
 // slide along the first wall into a corner with a non-parallel one
-function cornerFlush(item, segs, first, cap, prev) {
-  var s1 = first.sg, best = null, bestGap = Infinity;
+function cornerFlush(item, foot, segs, first, cap, prev) {
+  var s1 = first.sg, best = null, bestGap = Infinity,
+    range = dragRange(first.x, first.z), reach = foot.reach + cap * RELEASE_MUL;
   segs.forEach(function (sg) {
+    if (!nearWallRange(sg, range, reach)) return;
     if (String(sg.id) === String(s1.id)) return;
     var dot = s1.ux * sg.nx + s1.uz * sg.nz; // |sin| of the angle between the walls
     if (Math.abs(dot) < PARALLEL_SIN) return;
-    var rn = footReach(item, sg.nx, sg.nz), ru = footReach(item, sg.ux, sg.uz),
+    var rn = projectedReach(foot, sg.nx, sg.nz), ru = projectedReach(foot, sg.ux, sg.uz),
       l = local(sg, first.x, first.z);
     if (!inSpan(sg, l.s, ru)) return;
     var held = prev && prev.corner != null && String(prev.corner) === String(sg.id),
@@ -179,8 +207,9 @@ function wallRect(sg) {
 function overlapsWall(item, x, z, sg) {
   return polygonsOverlap(itemCorners(item, x, z, num(item.rot)), wallRect(sg));
 }
-function fitsAt(item, x, z, segs) {
-  return !segs.some(function (sg) { return overlapsWall(item, x, z, sg); });
+function fitsAt(item, foot, x, z, segs) {
+  var range = dragRange(x, z);
+  return !segs.some(function (sg) { return collisionCandidate(sg, range, foot) && overlapsWall(item, x, z, sg); });
 }
 
 /* Rule 4. Returns { x, z, blocked, wallId, side } — wallId/side of the last
@@ -188,23 +217,29 @@ function fitsAt(item, x, z, segs) {
    the face the capture already chose for that wall (from the aim, or a
    deliberate crossing judged on the pointer's target): kept, not re-judged
    from the snapped point. */
-function collide(item, q, segs, keep) {
+function collide(item, foot, q, segs, keep) {
   var p = { x: num(item.x), z: num(item.z) },
     cur = { x: q.x, z: q.z },
+    sweep = dragRange(cur.x, cur.z, p.x, p.z),
     out = { blocked: false, wallId: null, side: null, tangent: null };
   for (var pass = 0; pass < 4; pass++) {
     var moved = false;
     for (var i = 0; i < segs.length; i++) {
-      var sg = segs[i], rn = footReach(item, sg.nx, sg.nz), ru = footReach(item, sg.ux, sg.uz),
+      var sg = segs[i];
+      // Keep any wall the footprint could hit on the way to the target,
+      // including crossings whose final footprint is clear of the wall.
+      if (!collisionCandidate(sg, sweep, foot)) continue;
+      var rn = projectedReach(foot, sg.nx, sg.nz), ru = projectedReach(foot, sg.ux, sg.uz),
         sd = keep && String(keep.wallId) === String(sg.id) && (keep.side === 1 || keep.side === -1)
           ? { side: keep.side, crossed: false, tunnel: false }
           : sideFor(sg, p, cur, rn, ru);
-      if (sd.tunnel && fitsAt(item, cur.x, cur.z, segs)) continue;
+      if (sd.tunnel && fitsAt(item, foot, cur.x, cur.z, segs)) continue;
       if (!sd.crossed && !overlapsWall(item, cur.x, cur.z, sg)) continue;
       var lc = local(sg, cur.x, cur.z), want = sg.t / 2 + rn;
       if (!sd.crossed && lc.d * sd.side >= want - 0.05) continue;
       var push = want - lc.d * sd.side;
       cur = { x: cur.x + sg.nx * sd.side * push, z: cur.z + sg.nz * sd.side * push };
+      sweep = dragRange(cur.x, cur.z, p.x, p.z);
       out.blocked = true;
       out.wallId = sg.id;
       out.side = sd.side;
@@ -213,7 +248,7 @@ function collide(item, q, segs, keep) {
     }
     if (!moved) break;
   }
-  if (out.blocked && !fitsAt(item, cur.x, cur.z, segs) && fitsAt(item, p.x, p.z, segs)) {
+  if (out.blocked && !fitsAt(item, foot, cur.x, cur.z, segs) && fitsAt(item, foot, p.x, p.z, segs)) {
     // wedged (an acute corner the pushes cannot settle): stay where it was
     cur = { x: p.x, z: p.z };
     out.wallId = null;
@@ -225,7 +260,13 @@ function collide(item, q, segs, keep) {
   return out;
 }
 
-/** resolveItemDrag({ item, target, walls, mode, aim, prev, free, mul, snap, collide, keep })
+// A caller doing capture and collision in separate passes can share the same
+// segment geometry for both, within one pointer update.
+export function prepareWallDrag(walls) {
+  return (walls || []).map(segOf).filter(Boolean);
+}
+
+/** resolveItemDrag({ item, target, walls, mode, aim, prev, free, mul, snap, collide, keep }, prepared?)
     item   { type, w, d, rot, x, z } — its pose BEFORE this frame (x, z = where it came from)
     target { x, z }                  — where the pointer wants the centre
     walls  [{ id, a:{x,z}, b:{x,z}, t, physical }] — straight pieces; an arc as its chords
@@ -240,24 +281,24 @@ function collide(item, q, segs, keep) {
            collision-only pass, so the face it chose is not undone
   → { x, z, wallId, side, flush, corner, blocked, tangent }
     tangent {ux, uz} of the wall (the chord, for an arc) it is flush to, or null */
-export function resolveItemDrag(o) {
+export function resolveItemDrag(o, prepared) {
   o = o || {};
   var item = o.item || {}, tg = o.target || {},
     out = { x: num(tg.x), z: num(tg.z), wallId: null, side: null, flush: false, corner: null, blocked: false, tangent: null };
   if (o.free) return out;
-  var segs = (o.walls || []).map(segOf).filter(Boolean);
+  var segs = prepared ?? prepareWallDrag(o.walls);
   if (!segs.length) return out;
-  var mode = CAPTURE[o.mode] != null ? o.mode : "wall",
+  var foot = dragFootprint(item), mode = CAPTURE[o.mode] != null ? o.mode : "wall",
     mul = num(o.mul) > 0 ? num(o.mul) : 1,
     prev = o.prev || null,
     q = { x: out.x, z: out.z };
   if (o.snap !== false) {
     var cap = capOf(mode, mul),
-      first = o.aim && o.aim.wallId != null && mode !== "free" ? aimedFlush(item, segs, o.aim) : null;
-    if (!first) first = nearestFlush(item, segs, q, cap, prev);
+      first = o.aim && o.aim.wallId != null && mode !== "free" ? aimedFlush(foot, segs, o.aim) : null;
+    if (!first) first = nearestFlush(item, foot, segs, q, cap, prev);
     if (first) {
       var cc = mode === "hung" ? Math.min(cap, HUNG_CORNER * mul) : cap,
-        corner = cornerFlush(item, segs, first, cc, prev),
+        corner = cornerFlush(item, foot, segs, first, cc, prev),
         fin = corner || first;
       out.x = fin.x;
       out.z = fin.z;
@@ -270,7 +311,7 @@ export function resolveItemDrag(o) {
   }
   if (o.collide !== false) {
     var keep = out.flush ? { wallId: out.wallId, side: out.side } : o.keep || null,
-      c = collide(item, { x: out.x, z: out.z }, segs, keep);
+      c = collide(item, foot, { x: out.x, z: out.z }, segs, keep);
     out.x = c.x;
     out.z = c.z;
     out.blocked = c.blocked;

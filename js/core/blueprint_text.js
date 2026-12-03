@@ -1,5 +1,59 @@
 // OCR locations stay in image pixels. Printed lengths need measured endpoints;
 // recognizing a number alone is not a scale calibration.
+export function blueprintRoomKind(label){
+  const text=String(label||'');
+  if(/ממ["״׳'\s]*ד|\b(safe room|shelter)\b/i.test(text))return 'safe';
+  if(/רחצה|אמבטיה|שירותים|\b(bath(room)?|wc|toilet|shower)\b/i.test(text))return 'bath';
+  if(/שינה|^(?:חדר|יחידת|יח['׳]?)\s+הורים$|^[חת]\s*\.\s*שיה$|\bbed\s*room\b/i.test(text))return 'bed';
+  if(/מרפסת|^מרפס(?:ס?[תהח])$|\b(balcony|terrace|veranda)\b/i.test(text))return 'balcony';
+  if(/אוכל|^(?:פ\s*\.?\s*)?וכל$|\bdining\b/i.test(text))return 'dining';
+  if(/מטבח|^מבח$|\bkitchen\b/i.test(text))return 'kitchen';
+  if(/סלון|\b(living|lounge)\b/i.test(text))return 'living';
+  if(/כניסה|\b(entry|entrance|foyer)\b/i.test(text))return 'entry';
+  return '';
+}
+
+export function normalizeBlueprintRoomLabel(label){
+  const raw=typeof label==='string'?label.replace(/[\u0591-\u05bd\u05bf-\u05c7\u200e\u200f\u202a-\u202e]/g,'').replace(/\s+/g,' ').trim():'';
+  if(/^(?:room|unnamed(?: room)?|unknown(?: room)?|חדר)(?:\s*[#._-]?\s*\d+)?[. ]*$/i.test(raw))return '';
+  if(!/[א-ת]/.test(raw))return raw;
+  const text=raw.replace(/^(?:R\s*שינה|שינה\s*R)[. ]*$/i,'ת. שינה')
+    .replace(/^[.]\s*רחצה$/,'ת. רחצה').replace(/[A-Za-z]+/g,'').replace(/\s+/g,' ').trim()
+    .replace(/(^[חת]\s*\.\s*)שיה$/,'$1שינה');
+  const prefix=word=>{
+    const match=text.match(new RegExp('(?:^|\\s)(חדר|[חת])\\s*[.׳\']?\\s*'+word));
+    return match?.[1]==='ת'?'ת. '+word:match?.[1]==='ח'?'ח.'+word:'חדר '+word;
+  };
+  switch(blueprintRoomKind(text)){
+    case 'safe':return text.includes('שינה')?prefix('שינה')+' ממ"ד':'ממ"ד';
+    case 'bed':return text.includes('שינה')?prefix('שינה'):text;
+    case 'bath':return text==='רחצה'?text:text.includes('רחצה')?prefix('רחצה'):text.includes('שירותים')?'שירותים':'אמבטיה';
+    case 'dining':return /אוכל/.test(text)?text.replace(/^([פד])\s*\.\s*/,'$1. '):'פ. אוכל';
+    case 'kitchen':return 'מטבח';
+    case 'living':return 'סלון';
+    case 'entry':return 'כניסה';
+    case 'balcony':return 'מרפסת';
+    default:return raw;
+  }
+}
+
+// Inkling transcribes the printed label. Correct a few unambiguous OCR forms
+// and use known labels to resolve conflicts with the model's room type.
+export function normalizeInklingRoomLabel(name,type){
+  const label=name.replace(/[\u0591-\u05bd\u05bf-\u05c7\u200e\u200f\u202a-\u202e]/g,'')
+    .replace(/\s+/g,' ').trim()
+    .replace(/^([חת])\s*\.\s*שיה$/,'$1. שינה')
+    .replace(/ממ\s*["״”׳']?\s*ד/g,'ממ"ד');
+  if(/מסתור\s+כביסה/.test(label))return null;
+  const kind=blueprintRoomKind(label);
+  const known=({bed:'bedroom',safe:'bedroom',bath:'bathroom',entry:'entrance'})[kind]||kind;
+  const hebrew=/^(?:חדר|ח\.)?\s*(?:דיור|מגורים)$/.test(label)?'living'
+    :/מקלחת|^שרותים$/.test(label)?'bathroom'
+    :/^מבואה$/.test(label)?'entrance'
+    :/^חצי חדר$|מחסן|חדר (?:שירות|שרות|עבודה|כביסה|ארונות)|^כביסה$/.test(label)?'other':'';
+  return {label,type:hebrew||known||type};
+}
+
 export function printedLength(text){
   const value=String(text||'').replace(/,/g,'.').replace(/[’′]/g,"'").replace(/[”″]/g,'"').trim();
   let m=value.match(/(\d+(?:\.\d+)?)\s*(mm|cm|m|ס["״]?מ|מטר)(?=$|\s|[;,])/i);
@@ -126,13 +180,37 @@ export function blueprintTextFeatures(lines,image,walls=[]){
       if(length.cm>=60&&line.confidence>=70)unspanned.push({text,valueCm:length.cm,bbox:b,assumed:length.assumed});
     }
     const x=(b.x0+b.x1)/2,y=(b.y0+b.y1)/2;
-    if(line.rotated||x<bounds.x0||x>bounds.x1||y<bounds.y0||y>bounds.y1)continue;
-    if(line.confidence<70||text.replace(/[^A-Za-z\u0590-\u05ff]/g,'').length<3&&!/^wc$/i.test(text))continue;
+    const label=normalizeBlueprintRoomLabel(text),kind=blueprintRoomKind(label);
+    const outside=kind==='entry'||kind==='balcony'?Math.max(20,Math.min(image.width,image.height)*.09):0;
+    if(line.rotated||x<bounds.x0-outside||x>bounds.x1+outside||y<bounds.y0-outside||y>bounds.y1+outside)continue;
+    if(!label||line.confidence<(kind?48:70)||text.replace(/[^A-Za-z\u0590-\u05ff]/g,'').length<3&&!/^wc$/i.test(text))continue;
     if(!/[A-Za-z\u0590-\u05ff]{2}/.test(text)||/space for|scale|description/i.test(text))continue;
     if(/\d/.test(text)&&!/room|bed|living|kitchen|bath|office|חדר|שינה|סלון|מטבח|רחצה/i.test(text))continue;
     if(/^(bed|chair|table|sofa|sink|stove|shelves|closet|down|up|cm|mm|m)$/i.test(text))continue;
     if(rooms.some(r=>Math.abs(r.x-x)<Math.max(12,(b.x1-b.x0)*.3)&&Math.abs(r.y-y)<Math.max(8,(b.y1-b.y0)*.4)))continue;
-    rooms.push({label:text,x,y,confidence:line.confidence,source:'ocr'});
+    rooms.push({label,x,y,confidence:line.confidence,source:'ocr'});
+  }
+  for(const safe of rooms.filter(r=>blueprintRoomKind(r.label)==='safe'&&!/שינה/.test(r.label))){
+    const bed=rooms.find(r=>blueprintRoomKind(r.label)==='bed'&&Math.abs(r.x-safe.x)<16&&Math.abs(r.y-safe.y)<24&&
+      !walls.some(([x0,y0,x1,y1])=>Math.abs(y1-y0)<1&&y0>Math.min(r.y,safe.y)&&y0<Math.max(r.y,safe.y)
+        &&r.x>=Math.min(x0,x1)&&r.x<=Math.max(x0,x1)));
+    if(bed){
+      safe.label=safe.y<bed.y?safe.label+' '+bed.label:bed.label+' '+safe.label;
+      safe.x=(safe.x+bed.x)/2;safe.y=(safe.y+bed.y)/2;
+      rooms.splice(rooms.indexOf(bed),1);
+    }
+  }
+  for(const bed of rooms.filter(r=>blueprintRoomKind(r.label)==='bed')){
+    // A short degraded shelter mark can read as מי. Use it only directly
+    // under a bedroom heading between two substantial opposing walls.
+    const fragment=lines.some(l=>!l.rotated&&l.confidence>=68&&/^מ[מי״"׳ ]{1,3}$/.test(l.text)&&l.bbox
+      &&Math.abs((l.bbox.x0+l.bbox.x1)/2-bed.x)<10
+      &&(l.bbox.y0+l.bbox.y1)/2-bed.y>=6&&(l.bbox.y0+l.bbox.y1)/2-bed.y<=24);
+    if(!fragment)continue;
+    const sides=walls.filter(w=>Math.abs(w[0]-w[2])<1&&bed.y>Math.min(w[1],w[3])&&bed.y<Math.max(w[1],w[3]));
+    const left=sides.filter(w=>w[0]<bed.x).sort((a,b)=>b[0]-a[0])[0];
+    const right=sides.filter(w=>w[0]>bed.x).sort((a,b)=>a[0]-b[0])[0];
+    if(left&&right&&Math.min(left[4],right[4])>=(right[0]-left[0])*.075)bed.label+=' ממ"ד';
   }
   dimensions.push(...wallPairDimensions(unspanned,walls));
   if(dimensions.some(d=>d.unitAssumed))warnings.push('Some printed lengths have no unit suffix; centimeters were assumed. Verify the scale.');

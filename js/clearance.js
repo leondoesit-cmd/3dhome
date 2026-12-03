@@ -111,12 +111,43 @@ function separationApart(A, B) {
 /** A wall as plain data: { a:{x,z}, b:{x,z}, t } (centre line, thickness).
  *  Its solid as a polygon. */
 export function wallPolygon(w) {
+  if (w.poly) return w.poly;
   var dx = w.b.x - w.a.x, dz = w.b.z - w.a.z, L = Math.hypot(dx, dz) || 1,
     h = (Number(w.t) || 0) / 2, nx = (-dz / L) * h, nz = (dx / L) * h;
   return [
     { x: w.a.x + nx, z: w.a.z + nz }, { x: w.b.x + nx, z: w.b.z + nz },
     { x: w.b.x - nx, z: w.b.z - nz }, { x: w.a.x - nx, z: w.a.z - nz },
   ];
+}
+
+// Keep the two concentric faces continuous through each sampled station. The
+// piece at a station shares its end vertices with the next piece.
+export function clearanceWallSegments(wall, g, datum = 0) {
+  if (!g?.a || !g.b || !(g.L > 0)) return [];
+  const t = Math.max(0, Number(wall.thickness) || 0), id = wall.id;
+  if (!g.kind || g.kind === "line") {
+    if (!datum) return [{ id, a: g.a, b: g.b, t }];
+    const dx = (g.b.z - g.a.z) * datum / g.L, dz = -(g.b.x - g.a.x) * datum / g.L;
+    return [{ id, a: { x: g.a.x + dx, z: g.a.z + dz }, b: { x: g.b.x + dx, z: g.b.z + dz }, t }];
+  }
+  const c = g.curve;
+  if (!c?.center || !(c.radius > 0)) return [];
+  const radius = Math.max(0.01, c.radius + Math.sign(c.sweep) * datum);
+  const cx = c.center.x + g.a.x - c.a.x, cz = c.center.z + g.a.z - c.a.z;
+  // Outer-face chord error at most 0.05 cm in normal-sized plans. Even
+  // steps also put a station on the centre of a symmetrical arch.
+  const maxAngle = 2 * Math.acos(Math.max(-1, 1 - 0.05 / (radius + t / 2)));
+  const count = Math.max(2, Math.min(2048, 2 * Math.ceil(Math.abs(c.sweep) / (2 * maxAngle))));
+  const parts = [];
+  let previous;
+  for (let i = 0; i <= count; i++) {
+    const angle = c.startAngle + c.sweep * i / count, x = Math.cos(angle), z = Math.sin(angle);
+    const point = r => ({ x: cx + r * x, z: cz + r * z });
+    const here = { center: point(radius), inner: point(Math.max(0, radius - t / 2)), outer: point(radius + t / 2) };
+    if (previous) parts.push({ id, t, arc: true, a: previous.center, b: here.center, poly: [previous.inner, here.inner, here.outer, previous.outer] });
+    previous = here;
+  }
+  return parts;
 }
 
 /** wallGap(poly, wall) -> { gap, from, to, nx, nz } or null: the face toward
@@ -249,7 +280,7 @@ function throughWall(a, b, walls) {
 }
 
 // axis-aligned bounds; outlines whose bounds are apart cannot overlap
-function boxOf(P) {
+export function clearanceBounds(P) {
   var b = { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity };
   for (var i = 0; i < P.length; i++) {
     var p = P[i];
@@ -260,7 +291,9 @@ function boxOf(P) {
   }
   return b;
 }
-function boxesApart(a, b) { return a.x1 < b.x0 || b.x1 < a.x0 || a.z1 < b.z0 || b.z1 < a.z0; }
+export function clearanceBoxesApart(a, b, pad = 0) {
+  return a.x1 + pad < b.x0 || b.x1 + pad < a.x0 || a.z1 + pad < b.z0 || b.z1 + pad < a.z0;
+}
 function spanAlong(P, ux, uz) {
   var lo = Infinity, hi = -Infinity;
   for (var i = 0; i < P.length; i++) { var v = P[i].x * ux + P[i].z * uz; if (v < lo) lo = v; if (v > hi) hi = v; }
@@ -309,10 +342,11 @@ function boundCircle(poly) {
 export function floorClearances(o) {
   var poly = o.poly, max = o.max == null ? 600 : o.max, near = o.near == null ? 200 : o.near,
     nearCount = o.nearCount == null ? 4 : o.nearCount,
-    pbox = boxOf(poly),
+    pbox = clearanceBounds(poly),
+    range = Math.max(max, near, 0) + 0.01,
     walls = (o.walls || []).map(function (w) {
       var wp = wallPolygon(w), into = null;
-      if (!boxesApart(pbox, boxOf(wp)) && outlinesOverlap(poly, wp)) {
+      if (!clearanceBoxesApart(pbox, clearanceBounds(wp)) && outlinesOverlap(poly, wp)) {
         // the wall's normal pointing away from the piece: moving along it goes in
         var dx = w.b.x - w.a.x, dz = w.b.z - w.a.z, L = Math.hypot(dx, dz) || 1, cx = 0, cz = 0;
         poly.forEach(function (p) { cx += p.x / poly.length; cz += p.z / poly.length; });
@@ -322,7 +356,10 @@ export function floorClearances(o) {
       return { w: w, poly: wp, into: into };
     }),
     others = (o.others || []).filter(function (x) {
-      return x && x.poly && x.poly.length && (boxesApart(pbox, boxOf(x.poly)) || !outlinesOverlap(poly, x.poly));
+      if (!x?.poly?.length) return false;
+      const bounds = x.bounds || clearanceBounds(x.poly);
+      if (clearanceBoxesApart(pbox, bounds, range)) return false;
+      return clearanceBoxesApart(pbox, bounds) || !outlinesOverlap(poly, x.poly);
     }),
     out = [], hitIds = [];
   /* Speed, same answers: what is known apart sweeps without the overlap test
@@ -331,7 +368,7 @@ export function floorClearances(o) {
   // side walls are read at the piece's back end (a bed's head), see wallGap
   var back = (o.dirs || []).filter(function (d) { return d.key === "back"; })[0] || null;
   function wallHit(d, f, behind) {
-    var p = wallGap(poly, f.wall.w, back);
+    var p = f.wall.w.arc ? null : wallGap(poly, f.wall.w, back);
     var use = p && p.gap >= 0.5 ? p : f.g;
     var h = { dir: d.key, kind: "wall", gap: use.gap, from: use.from, to: use.to, id: f.wall.w.id };
     if (behind) h.behind = true;

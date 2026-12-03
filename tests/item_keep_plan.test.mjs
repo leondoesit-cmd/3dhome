@@ -42,7 +42,7 @@ test("a plan opening becomes the model's: s stays its centre, head = sill + heig
   assert.equal(openingForKeep({ id: "x" }), null);
 });
 
-test("the scene: straight physical walls only, openings on kept walls, spans with a fallback", () => {
+test("the scene omits nonphysical walls and unresolved arcs and supplies missing spans", () => {
   const sc = buildKeepScene({
     walls: PLAN_WALLS.concat([{ id: "A", a: { x: 0, z: 0 }, b: { x: 9, z: 9 }, arc: true, thickness: 10 }, { id: "V", a: { x: 0, z: 0 }, b: { x: 50, z: 0 }, physical: false }]),
     openings: [{ id: "d1", wall: "S", s: 200, width: 80, height: 210 }, { id: "d2", wall: "A", s: 5, width: 4, height: 200 }],

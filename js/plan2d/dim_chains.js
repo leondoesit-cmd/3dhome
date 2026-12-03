@@ -11,7 +11,7 @@
    own numbers here, with dashed leaders back to it. */
 import { fmtLen } from "../display_units.js";
 import { chainSegsOf, dimChain } from "../dim_chain.js";
-import { roomHidden, wallGeom, wallOutline } from "../geometry.js";
+import { jointContext, roomHidden, wallGeom, wallOutline } from "../geometry.js";
 import { roomMeasurements } from "../room_summary.js";
 import { planRotRad, rotatePx, sx, sz } from "../plan_view.js";
 import { STAMP_FAINT, dimLabelShift, mepStampObstacles } from "./stamp_slots.js";
@@ -27,21 +27,23 @@ var CHAIN_HOT = "#2c5560";
 var CHAIN_DIM_ALPHA = 0.6; // numbers that are not in focus (see drawChain)
 var CHAIN_FONT = "'Inter', system-ui, 'Segoe UI', sans-serif";
 
-var planChains = null;
+var planChains = null, planChainsKey;
 
 /* Rebuilt once per model paint from the walls on screen (`hid` is the paint's
    hidden-set map), before any wall is drawn, so drawWall knows which walls
    the chains already dimension. `rooms` are the paint's detected rooms: a
    rectangular one gets its clear size (roomMeasurements) and its walls drop
    their own numbers. */
-function refreshDimChains(hid, rooms) {
-  var walls = [];
+function refreshDimChains(hid, rooms, paintKey) {
+  const key = JSON.stringify((rooms || []).map(r => r && [r.key, roomHidden(r.key)]));
+  if (paintKey != null && planChainsKey?.paintKey === paintKey && planChainsKey.key === key) return planChains;
+  var walls = [], context = jointContext(undefined, S.walls || []);
   (S.walls || []).forEach(function (w) {
     if (!w || (hid && hid.walls && hid.walls[w.id])) return;
     if (!S.nodes[w.a] || !S.nodes[w.b] || normalizeWallKind(w) === "roomDivider") return;
     var g = wallGeom(w);
     if (!g || g.kind === "arc" || !(g.L > 0.5)) return;
-    walls.push({ id: w.id, ang: Math.atan2(g.b.z - g.a.z, g.b.x - g.a.x), pts: wallOutline(w) });
+    walls.push({ id: w.id, ang: Math.atan2(g.b.z - g.a.z, g.b.x - g.a.x), pts: wallOutline(w, undefined, context) });
   });
   var pts = {};
   walls.forEach(function (w) { pts[w.id] = w.pts; });
@@ -61,6 +63,7 @@ function refreshDimChains(hid, rooms) {
     String(r.key).split(",").forEach(function (id) { covered[id] = true; });
   });
   planChains = { chains: chains, pts: pts, exterior: side.exterior, covered: covered, sizes: sizes };
+  planChainsKey = { paintKey, key };
   return planChains;
 }
 

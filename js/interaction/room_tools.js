@@ -14,6 +14,7 @@ import { broadcastPlanOp } from "../plan_sync.js";
 import { render2D } from "../plan2d.js";
 import { inputScale } from "../planner_input.js";
 import { roomMetaKey } from "../room_graph.js";
+import { dockFaces } from "../room_dock.js";
 import { CONNECTION_MODES, rectInterior, roomPreset } from "../room_presets.js";
 import { connectionForWall, cutOpening, placeRoom } from "../room_stamp.js";
 import { openingFromRect } from "../slab_openings.js";
@@ -350,9 +351,26 @@ function roomEdgeLimit(key, handle) {
  * the openings go through the shared walls rather than through anything new.
  *
  * Only ever called for a drop whose preview showed the corridor. */
+export function corridorHasBothWalls(gap, dock, state = S) {
+  if (!gap || dock?.mode !== "corridor") return false;
+  const vertical = dock.axis === "v";
+  const [lo, hi] = vertical ? [gap.z0, gap.z1] : [gap.x0, gap.x1];
+  const sides = vertical ? [gap.x0, gap.x1] : [gap.z0, gap.z1];
+  const faces = dockFaces(state).filter(f => f.axis === dock.axis);
+  return sides.every(at => {
+    let end = lo;
+    const spans = faces.filter(f => Math.abs(f.at - at) < 1).sort((a,b) => a.lo-b.lo);
+    for (const span of spans) {
+      if (span.lo > end + 1) break;
+      end = Math.max(end, span.hi);
+    }
+    return hi > lo && end >= hi - 1;
+  });
+}
+
 function buildDragCorridor(drag) {
   var gap = drag && drag.corridor;
-  if (!gap || !drag.dock || drag.dock.mode !== "corridor") return;
+  if (!corridorHasBothWalls(gap, drag?.dock)) return;
   var built = placeRoom(S, {
     preset: "corridor",
     rect: gap,

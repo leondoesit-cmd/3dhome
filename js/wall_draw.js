@@ -10,7 +10,7 @@ import {
   nearestWallLanding,
   openingAtWallPosition,
 } from "./geometry.js";
-import { ensureWallTypes, wallTypeById, wallLayerBands, normalizeWall, setWallType, flipWall } from "./wall_types.js";
+import { wallTypeById, wallLayerBands, normalizeWall, setWallType, flipWall } from "./wall_types.js";
 
 export const WALL_DRAW_TOOLS = {
   wall: 1, arcwall: 1, rect: 1,
@@ -53,7 +53,6 @@ export function touchDrawing() {
 }
 
 export function resolveWallDrawDefaults() {
-  ensureWallTypes(S);
   var d = S.wallDrawDefaults || {};
   var type = wallTypeById(S, d.typeId || "generic") || wallTypeById(S, "generic");
   var loc = d.loc === "face" ? "face" : "center";

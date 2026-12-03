@@ -25,6 +25,9 @@ test("with the select tool, empty space and unselected pieces orbit", () => {
 
 test("only the piece that is already selected drags", () => {
   assert.equal(touchClaims3D("select", sofa, { kind: "item", ref: sofa.ref }), true);
+  assert.equal(touchClaims3D("select", sofa, { kind: "items", refs: [wall.ref,sofa.ref] }), true);
+  assert.equal(touchClaims3D("select", sofa, { kind: "items", refs: [wall.ref] }), false);
+  assert.equal(touchClaims3D("select", wall, { kind: "walls", refs: [wall.ref] }), true);
 });
 
 test("a tap is short and still; anything else was an orbit", () => {
@@ -40,7 +43,7 @@ test("the 3D pane only blocks touch while it owns the gesture", async () => {
   // the view's own orbit / pinch handlers must see un-owned touches
   assert.match(src, /type\.startsWith\('touch'\)\?dragId!=null:e\.button===0/);
   // a second finger abandons the edit
-  assert.match(src, /touchIds\.size>1[\s\S]*?send\('cancel',e\)/);
+  assert.match(src, /touchIds\.size>1[\s\S]*?cancelPlannerGesture\(\)/);
   // and the older edit-mode drag never grabs a finger left to navigation
   assert.match(src, /setLegacyTouchEdit\(false\)/);
   const view = moduleSource("js/view3d.js");

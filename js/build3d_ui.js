@@ -13,6 +13,7 @@
    - The hint chip: the active tool's name and its next step, in the words
      the 2D plan already uses (js/build3d_input.js toolHintKey). */
 import { S } from "./state.js";
+import { canDrag } from "./layers.js";
 import { getLang, onLangChange, t, tTouch } from "./i18n.js";
 import { buildText } from "./build3d_strings.js";
 import { build3dPrefs, setBuild3dPrefs, setWallXrayOpacity, wallXrayOpacity, OPACITY_MAX, OPACITY_MIN, WALL_OPACITY_MAX, WALL_OPACITY_MIN } from "./build3d_prefs.js";
@@ -254,11 +255,16 @@ function runStrip(act) {
 function selectedCabinet() {
   return S.sel && S.sel.kind === "item" && isCabinetItem(S.sel.ref) ? S.sel.ref : null;
 }
+function canOpenDesigner(item) {
+  return !!item && S.workspace?.role !== "viewer" && canDrag({kind:"item",ref:item});
+}
 /** Open the cabinet designer on `it` (or the selected cabinet). */
 export function openDesigner(it) {
   const item = it || selectedCabinet();
-  if (!item) return false;
-  import("./ui_cabinet.js").then((m) => m.openCabinet(item));
+  if (!canOpenDesigner(item)) return false;
+  import("./ui_cabinet.js").then((m) => {
+    if (S.items.includes(item) && canOpenDesigner(item)) m.openCabinet(item);
+  });
   return true;
 }
 function buildStrip() {
@@ -361,8 +367,9 @@ export function updateBuild3DUI(hidden) {
   const chain = in3D ? chainState(S, !!(fit && fit.dragging)) : null;
   const compact = document.body.classList.contains("pro-compact");
   const bar = in3D && !chain ? selectionBar(S, compact, selectionOnWallReady(), onWallByType) : null;
+  const designAllowed = bar?.design && canOpenDesigner(S.sel.ref);
   const key = chain ? [chain.kind, chain.finish, chain.undo, chain.cancel].join()
-    : bar ? ["sel", bar.rotate, bar.flip, bar.onWall, bar.onWallOn, bar.dup, bar.del, bar.design, bar.note].join() : "";
+    : bar ? ["sel", bar.rotate, bar.flip, bar.onWall, bar.onWallOn, bar.dup, bar.del, bar.design, designAllowed, bar.note].join() : "";
   if (key !== lastStrip) {
     lastStrip = key;
     strip.hidden = !key;
@@ -370,6 +377,7 @@ export function updateBuild3DUI(hidden) {
     stripButtons.undo.hidden = !(chain && chain.undo);
     stripButtons.cancel.hidden = !(chain && chain.cancel);
     stripButtons.design.hidden = !(bar && bar.design);
+    stripButtons.design.disabled = !designAllowed;
     syncSelectionBar(bar);
   }
   // the Round-6 phone layout hides the navigation bar: the chip carries Display there

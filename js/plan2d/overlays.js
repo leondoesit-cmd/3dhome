@@ -18,7 +18,7 @@ import { isOnWall } from "../item_orient.js";
 import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
 import { isPresentation, planTheme } from "../plan_style.js";
 import { cursors, pruneCursors } from "../plan_sync.js";
-import { niceScaleCm, planRotRad, sx, sz, wx, wz } from "../plan_view.js";
+import { niceScaleCm, planRotRad, rotatePx, sx, sz, wx, wz } from "../plan_view.js";
 import { alignedLabel, label } from "../plan2d/constraints.js";
 import { OVERALL_DIM_PX, chainCoveredWall } from "../plan2d/dim_chains.js";
 import { clipOutsideOpenings, traceWallCentre, wallPath } from "../plan2d/walls.js";
@@ -781,20 +781,32 @@ function drawItemSides(it, group) {
   pc.restore();
   // crossing lines (several near pieces): a label slides along its own line
   var at = labelSpots(hits, function (p) { return { x: sx(p.x), y: sz(p.z) }; });
+  const selected = S.sel?.kind === "item" && S.sel.ref === it;
+  let center, top, bottom, avoid;
+  if (selected) {
+    center = rotatePx(sx(it.x), sz(it.z));
+    const corners = itemCorners(it).map(p => rotatePx(sx(p.x), sz(p.z)));
+    top = Math.min(...corners.map(p => p.y)); bottom = Math.max(...corners.map(p => p.y));
+    const width = Math.max(...corners.map(p => p.x)) - Math.min(...corners.map(p => p.x));
+    avoid = { x: center.x, y: center.y, w: width, h: bottom - top };
+  }
   hits.forEach(function (h, i) {
     // a door / window reached, or faced, is named (js/wall_plane_strings.js)
-    var what = h.kind === "opening" ? h.what : h.facing, txt = String(Math.round(h.gap)) + (what ? " " + reachName(what) : "");
-    pillLabel2D(it, h, at[i].x, at[i].z, txt, h.kind === "wall" ? "#3f6b78" : h.kind === "opening" ? "#0d8060" : "#b45309");
+    var what = h.kind === "opening" ? h.what : h.facing, txt = fmtLen(h.gap, { domain: "furniture" }) + (what ? " " + reachName(what) : "");
+    pillLabel2D(it, h, at[i].x, at[i].z, txt, h.kind === "wall" ? "#3f6b78" : h.kind === "opening" ? "#0d8060" : "#b45309", avoid);
   });
-  // the plan cannot draw a vertical: the selected piece's up / down clearance as one pill by it
-  if (!(S.sel && S.sel.kind === "item" && S.sel.ref === it)) return;
+  // Put each vertical distance outside the piece, with its own pointer target.
+  if (!selected) return;
   var v = live.up;
   var up = v.filter(function (h) { return h.dir === "up" && h.kind !== "opening"; })[0], dn = v.filter(function (h) { return h.dir === "down"; })[0],
     sill = v.filter(function (h) { return h.kind === "opening"; })[0];
   // each says what it reached (ceiling, floor, the piece over it, a window sill)
-  var txt = [up && "↑ " + Math.round(up.gap) + " " + verticalReach(up), sill && "↑ " + Math.round(sill.gap) + " " + verticalReach(sill),
-    dn && "↓ " + Math.round(dn.gap) + " " + verticalReach(dn)].filter(Boolean).map(function (s) { return s.trim(); }).join("  ·  ");
-  if (txt) pillLabel2D(it, [dn, sill, up], it.x, it.z, txt, "#3f6b78");
+  var targets = [up, sill, dn].filter(Boolean), below = top < 48 * targets.length && S.CH - bottom > top;
+  targets.forEach(function (h, i) {
+    const y = below ? bottom + 26 + 46 * i : top - 26 - 46 * i;
+    const txt = (h.dir === "down" ? "↓ " : "↑ ") + fmtLen(h.gap, { domain: "furniture" }) + " " + verticalReach(h);
+    pillLabel2D(it, h, wx(center.x, y), wz(center.x, y), txt.trim(), "#3f6b78", avoid);
+  });
 }
 
 function markerGlyph(X, Y, filled, isSel) {
@@ -1196,7 +1208,7 @@ function markCol(isSel, isErase, idle) {
 /* `pass`: the plan fills every wall ("fill") before it inks any ("ink", with
    that wall's result from planWallInk), so no fill covers a neighbour's line;
    with no pass (the HUD redrawing a selected wall) both, in that order. */
-function drawWall(w, pass, ink) {
+function drawWall(w, pass, ink, polygon) {
   if (!w || !S.nodes[w.a] || !S.nodes[w.b]) return;
   normalizeWall(w, S);
   var gm = wallGeom(w),
@@ -1213,7 +1225,7 @@ function drawWall(w, pass, ink) {
     demolish = phase === "demolition" && phaseWallDemolish(phase, effectivePhaseView(S.phaseView, S.walls));
   if (pass === "fill") {
     if (kind !== "roomDivider" && !(isPresentation() && !demolish) && !(th * S.SC < 3))
-      fillWallBands(w, wallLayerBands(w, S), demolish, col);
+      fillWallBands(w, wallLayerBands(w, S), demolish, col, polygon);
     return;
   }
   if (kind === "roomDivider") {

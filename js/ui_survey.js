@@ -1,11 +1,11 @@
 import { S, uid } from './state.js';
+import { isLayerVisible } from './layers.js';
 import { st } from './survey_strings.js';
 import { onLangChange, getLang } from './i18n.js';
 import { normalizeSurvey, startSurvey, surveyProgress, recordObservation, markSurveyMission, createSurveyMissions, surveyTarget, surveyFingerprint, normalizeSurveyFeatures } from './survey.js';
 import { prepareSurveyCorrection, applySurveyCorrection, currentSurveyDimension } from './survey_correction.js';
 import { surveyStore, storeSurveyPhoto, surveyPhotoAttachments } from './survey_store.js';
 import { practiceDocument, PRACTICE_SCENARIOS } from './survey_practice.js';
-import { createSurveyExchange, parseSurveyExchange, SURVEY_GEOMETRY_FIELDS } from './survey_exchange.js';
 import { beginHistoryTransaction, commitHistoryTransaction, abortHistoryTransaction, captureHistorySession, restoreHistorySession, onAfterRestore } from './history.js';
 import { sceneObject, serialize, applyData, flash, refreshTree, fillProps } from './ui.js';
 import { setTool } from './interaction.js';
@@ -24,7 +24,6 @@ import { reviewAccess } from './access_review.js';
 import { planningPlacementScene } from './planning_scene.js';
 import { openingCorners } from './slab_openings.js';
 import { redesignCommand } from './commands/redesign.js';
-import { buildSurveyReport } from './survey_report.js';
 
 let panel,body,launch,status,observationTarget=null,preview=null,activePhotos=[],lastSignature='',overlay,routeResult=null,routeOn=false,routeFingerprint='',practiceSaveTimer=null;
 const surveyDrafts=new Map();
@@ -166,10 +165,17 @@ export async function returnFromPractice(){
   if(saved.selection){const target=saved.selection,obj=surveyTarget(S,target);if(obj&&target.kind!=='floor')select({kind:target.kind,ref:target.kind==='room'?Object.keys(S.roomMeta).find(k=>k===target.id||S.roomMeta[k].hid===target.id):obj});}
   preview=null;observationTarget=null;await surveyStore('delete','practice-return');renderSurvey(true);render2D();
 }
-async function exportSurvey(){sceneObject(true);const survey=normalizeSurvey(S.workspace.survey),attachments=await surveyPhotoAttachments(survey);download(JSON.stringify(createSurveyExchange(S,attachments),null,2),'property.mfsurvey.json','application/json');}
+async function exportSurvey(){
+  sceneObject(true);
+  const survey=normalizeSurvey(S.workspace.survey);
+  const [attachments,{createSurveyExchange}]=await Promise.all([surveyPhotoAttachments(survey),import('./survey_exchange.js')]);
+  download(JSON.stringify(createSurveyExchange(S,attachments),null,2),'property.mfsurvey.json','application/json');
+}
 function download(content,name,type){const url=URL.createObjectURL(new Blob([content],{type})),a=el('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function importSurvey(){const picker=input('file');picker.accept='.json,.mfsurvey.json';picker.onchange=handle(async()=>{
-  const file=picker.files[0];if(!file)return;const data=parseSurveyExchange(await file.text());
+  const file=picker.files[0];if(!file)return;
+  const [text,{parseSurveyExchange,SURVEY_GEOMETRY_FIELDS}]=await Promise.all([file.text(),import('./survey_exchange.js')]);
+  const data=parseSurveyExchange(text);
   if(data.scan){const scanner=await import('./ui_room_scan.js');scanner.openRoomScanModal(data.scan,data);return;}
   const dialog=el('dialog',null,'survey-dialog');dialog.append(el('h3',st('import')),el('p',`${data.geometry?.walls?.length||0} ${st('wall')} · ${data.survey.observations.length} ${st('evidence')}`));
   dialog.append(button('apply',async()=>{const before=captureHistorySession();try{
@@ -179,7 +185,18 @@ function importSurvey(){const picker=input('file');picker.accept='.json,.mfsurve
     dialog.close();dialog.remove();S.dirty3D=true;fitView();render2D();renderSurvey(true);
   }catch(e){restoreHistorySession(before);throw e;}}),button('close',()=>{dialog.close();dialog.remove();}));document.body.append(dialog);dialog.showModal();
 });picker.click();}
-async function reportSurvey(){const reportWindow=window.open('','_blank');if(reportWindow)reportWindow.opener=null;try{sceneObject(true);const photos=await surveyPhotoAttachments(normalizeSurvey(S.workspace.survey),{allowMissing:true});const report=buildSurveyReport(S,photos,st,{language:getLang()});if(!reportWindow){download(report,'property-survey.html','text/html');return;}const url=URL.createObjectURL(new Blob([report],{type:'text/html'}));reportWindow.location.href=url;setTimeout(()=>URL.revokeObjectURL(url),60000);}catch(error){reportWindow?.close();throw error;}}
+async function reportSurvey(){
+  const reportWindow=window.open('','_blank');if(reportWindow)reportWindow.opener=null;
+  try{
+    sceneObject(true);
+    const [photos,{buildSurveyReport}]=await Promise.all([
+      surveyPhotoAttachments(normalizeSurvey(S.workspace.survey),{allowMissing:true}),import('./survey_report.js'),
+    ]);
+    const report=buildSurveyReport(S,photos,st,{language:getLang()});
+    if(!reportWindow){download(report,'property-survey.html','text/html');return;}
+    const url=URL.createObjectURL(new Blob([report],{type:'text/html'}));reportWindow.location.href=url;setTimeout(()=>URL.revokeObjectURL(url),60000);
+  }catch(error){reportWindow?.close();throw error;}
+}
 function saveBaseline(){transact('baseline',()=>{const p=redesignCommand.prepare({action:'start',id:'survey-baseline-'+uid(),name:st('title'),createdAt:Date.now()},{state:S,services:{sceneObject}});if(!p.ok)throw new Error(p.reason);redesignCommand.apply(p.plan,{state:S});S.workspace.survey.completedAt=Date.now();});}
 function featureForm(existing=null){
   if(existing?.locked)throw new Error('SURVEY_LOCKED');
@@ -198,7 +215,6 @@ function navigationForm(){
 async function prepareOffline(){const mod=await import('./survey_offline.js');await mod.prepareSurveyOffline();flash(st('offline_ready'));}
 function paintSurveyOverlay(path,label){
   if(!S.workspace.survey?.enabled)return;
-  for(const f of S.surveyFeatures||[])path(f.points,'#909bff',f.kind==='face');
   if(preview){
     const color='#ff9138',after=preview.after,before=preview.before,changed=new Set(preview.changedWalls);
     const prism=(points,bottom,top)=>{const lo=points.map(p=>({...p,y:bottom})),hi=points.map(p=>({...p,y:top}));path(lo,color,true);path(hi,color,true);for(let i=0;i<lo.length;i++)path([lo[i],hi[i]],color);};
@@ -239,5 +255,7 @@ function paintSurvey2D(){
   const project=p=>rotatePx(sx(p.x),sz(p.z));
   const path=(points,color,closed)=>{c.beginPath();points.forEach((p,i)=>{const q=project(p);if(i)c.lineTo(q.x,q.y);else c.moveTo(q.x,q.y);});if(closed)c.closePath();c.lineWidth=2;c.strokeStyle=color;c.stroke();};
   const label=(p,text)=>{const q=project(p);c.font='12px system-ui';c.fillStyle='#1a3547';c.fillRect(q.x-3,q.y-16,c.measureText(text).width+6,20);c.fillStyle='white';c.fillText(text,q.x,q.y);};
+  if (isLayerVisible('structure'))
+    for(const f of S.surveyFeatures||[])path(f.points,'#909bff',f.kind==='face');
   paintSurveyOverlay(path,label);
 }

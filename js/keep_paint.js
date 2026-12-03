@@ -26,6 +26,7 @@ export var KEEP_OK = "#709fee", KEEP_BAD = "#f17c6b";
 var LOCK = "\u{1F512}", DIM_ALPHA = 0.55;
 
 var drawn = { "2d": new Set(), "3d": new Set() };
+const evaluated = { "2d": null, "3d": null };
 
 function selItem() { return S.sel && S.sel.kind === "item" ? S.sel.ref : null; }
 function hasKeeps(it) { return !!(it && Array.isArray(it.keep) && it.keep.length); }
@@ -35,14 +36,23 @@ function gapText(cm) { return fmtLen(cm, { domain: "furniture" }); }
 export function beginPaint(view) {
   beginPills(view);
   drawn[view].clear();
+  evaluated[view] = null;
+}
+
+function keptStateForPaint(view, it) {
+  const current = evaluated[view];
+  if (current?.it === it) return current;
+  const scene = keepScene(), me = keepItem(it);
+  return evaluated[view] = { it, scene, me, states: keepStates(it.keep, me, scene) };
 }
 
 /* Is the live distance `src` of the selected piece one of its kept ones? */
 function keptMatch(view, it, src) {
-  if (!hasKeeps(it) || !src) return null;
-  var scene = keepScene(), me = keepItem(it), k = toKeep(src, me, scene);
+  if (!hasKeeps(it) || !src || src.groupIds) return null;
+  var { scene, me, states } = keptStateForPaint(view, it);
+  var k = toKeep(src, me, scene);
   if (!k) return null;
-  var states = keepStates(it.keep, me, scene), idx = matchKeep(states.map(function (s) { return s.keep; }), k);
+  var idx = matchKeep(states.map(function (s) { return s.keep; }), k);
   if (idx < 0) return null;
   drawn[view].add(String(it.id) + "#" + idx);
   return states[idx];
@@ -85,11 +95,12 @@ export function pill3D(o, pos, text, it, src) {
 
 /** A distance label on the plan (js/plan2d/constraints.js label): kept look
  *  when one of `srcs` is kept; registered when `it` is the selected piece. */
-export function pillLabel2D(it, srcs, wx, wz, txt, color) {
+export function pillLabel2D(it, srcs, wx, wz, txt, color, avoid) {
   var sel = selItem() === it, list = (Array.isArray(srcs) ? srcs : [srcs]).filter(Boolean), k = null;
   if (sel) list.some(function (s) { k = keptMatch("2d", it, s); return !!k; });
-  var box = planLabel(wx, wz, k ? LOCK + " " + txt : txt, k ? (k.ok ? KEEP_OK : KEEP_BAD) : color, false);
-  if (!sel || !box) return;
+  var box = planLabel(wx, wz, k ? LOCK + " " + txt : txt, k ? (k.ok ? KEEP_OK : KEEP_BAD) : color, false, avoid && { avoid });
+  const editable = list.some(s => s.groupIds) ? S.sel?.kind === "items" && S.sel.refs.includes(it) : sel;
+  if (!editable || !box) return;
   list.forEach(function (s) { addPill("2d", { x: box.x, y: box.y, w: box.w, h: box.h, itemId: it.id, src: s }); });
 }
 
@@ -120,22 +131,25 @@ export function wallPill2D(c, x, y, text, it, src, draw) {
 function keptToDraw(view) {
   var it = selItem(), out = [];
   if (!it) return out;
-  var scene = keepScene();
+  var scene;
   if (hasKeeps(it)) {
-    var me = keepItem(it);
-    keepStates(it.keep, me, scene).forEach(function (s) {
-      if (!drawn[view].has(String(it.id) + "#" + s.index)) out.push({ it: it, me: me, s: s, alpha: 1 });
+    const state = keptStateForPaint(view, it);
+    scene = state.scene;
+    state.states.forEach(function (s) {
+      if (!drawn[view].has(String(it.id) + "#" + s.index)) out.push({ it: it, me: state.me, s: s, alpha: 1 });
     });
   }
   (S.items || []).forEach(function (o) {
     if (o === it || !hasKeeps(o)) return;
     var refs = o.keep.some(function (k) { return k && k.ref && k.ref.kind === "item" && String(k.ref.id) === String(it.id); });
     if (!refs) return;
+    scene ||= keepScene();
     var om = keepItemOf(o, itemOutline(o), knownVSpan(o));
     keepStates(o.keep, om, scene).forEach(function (s) {
       if (s.keep.ref.kind === "item" && String(s.keep.ref.id) === String(it.id)) out.push({ it: o, me: om, s: s, alpha: DIM_ALPHA });
     });
   });
+  evaluated[view] = null;
   return out;
 }
 function keptLabel(e) {
@@ -191,5 +205,5 @@ export function paintKeeps2D() {
 /** The plan's after-render step: a paint that skipped the measuring overlay
  *  leaves no pills behind. Runs before the wall-plane pills. */
 export function startAfter2D() {
-  if (!takeBegan("2d")) { clearPills("2d"); drawn["2d"].clear(); }
+  if (!takeBegan("2d")) { clearPills("2d"); drawn["2d"].clear(); evaluated["2d"] = null; }
 }

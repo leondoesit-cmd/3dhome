@@ -15,6 +15,7 @@
    no document revision counter to key on: edits write S directly. */
 import { S } from "./state.js";
 import { ceilingHeight } from "./elevation.js";
+import { detectRooms, pointInPoly } from "./geometry.js";
 import { measureSides, measureVertical } from "./measure.js";
 import { flabel } from "./furniture_meta.js";
 import { groupLead, groupOutline } from "./group_frame.js";
@@ -64,6 +65,20 @@ export function clearanceSceneSig() {
     h = mixN(h, o.elev); h = mixS(h, o.on); h = mixS(h, o.hold && o.hold.wall); h = mixN(h, o.cab && o.cab.elev);
   }
   h = mixN(h, geometryPrint([S.walls, S.nodes, S.openings], 0));
+  // Declining an enclosure removes its local ceiling without changing walls.
+  for (const key in S.roomMeta) if (S.roomMeta[key]?.noRoom) h = mixS(h, key);
+  // The datum can move when the assembly's main layer changes even if its
+  // total thickness and all the wall's own fields stay the same.
+  if (S.walls?.some(w => w?.datum && w.datum !== "center" && !w.layers?.length)) {
+    for (const type of Object.values(S.wallTypes || {})) {
+      if (!type?.layers) continue;
+      h = mixS(h, type.id);
+      for (const layer of type.layers) {
+        h = mixN(h, layer.thickness);
+        h = mixN(h, layer.main ? 1 : 0);
+      }
+    }
+  }
   return mixN(h, spanRounds);
 }
 
@@ -110,6 +125,11 @@ function poseKey(it, opt) {
 // a few entries: the selected piece and the hovered one are measured in the same paint
 var cache = [], CACHE_MAX = 4;
 
+export function ceilingForItem(it) {
+  const room = detectRooms().find(r => pointInPoly(it.x, it.z, r.pts));
+  return room?.ceilH || ceilingHeight();
+}
+
 /** { hits: measureSides(it, opt), up: measureVertical(it, opt + ceiling) }
  *  with the plan's options (S.measureTarget, S.measureWalls), cached. Callers
  *  must not change the arrays they get. */
@@ -121,7 +141,7 @@ export function liveClearances(it) {
     if (cache[i].key === key) { liveClearanceStats.hits++; return cache[i].val; }
   }
   liveClearanceStats.computes++;
-  var val = { hits: measureSides(it, opt), up: measureVertical(it, Object.assign({ ceiling: ceilingHeight() }, opt)) };
+  var val = { hits: measureSides(it, opt), up: measureVertical(it, Object.assign({ ceiling: ceilingForItem(it) }, opt)) };
   cache.unshift({ key: key, val: val });
   if (cache.length > CACHE_MAX) cache.length = CACHE_MAX;
   return val;
@@ -143,6 +163,8 @@ export function liveGroupClearances(items) {
   liveClearanceStats.computes++;
   var outline = groupOutline(items, function (it) { return itemOutline(it); });
   var val = { hits: measureSides(lead, Object.assign({ outline: outline, skip: new Set(items) }, opt)), up: [] };
+  const groupIds = items.map(it => it.id);
+  for (const hit of val.hits) hit.groupIds = groupIds;
   cache.unshift({ key: key, val: val });
   if (cache.length > CACHE_MAX) cache.length = CACHE_MAX;
   return val;

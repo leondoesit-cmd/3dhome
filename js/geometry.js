@@ -13,9 +13,7 @@ import {
   HALF_WALL_HEIGHT,
 } from "./wall_curves.js";
 import { faceClearShift, faceShiftAt } from "./wall_junctions.js";
-export { faceShiftAt };
-// for js/wall_junctions.js (live bindings: it sees every reassignment)
-export { jointContext };
+export { faceShiftAt, jointContext, jointOpenings };
 
 var roomCycleCache = { sig: "", rooms: [] };
 var contentBoundsCache = { sig: "", value: null };
@@ -402,7 +400,7 @@ function firstFinite() {
   }
   return null;
 }
-// A context lives for one synchronous joint/outline calculation. No revision
+// A context lives for one synchronous geometry pass. No revision
 // guess: opening reassignment, splice, undo and retained-reference edits are
 // all visible on the very next public call. Within that calculation index the
 // openings once, instead of scanning the project for every arm and face.
@@ -910,7 +908,7 @@ export function usedNodes() {
 }
 
 export function wallBounds() {
-  var u = usedNodes(),
+  var u = usedNodes(), context = jointContext(),
     minx = 1e9,
     minz = 1e9,
     maxx = -1e9,
@@ -925,7 +923,7 @@ export function wallBounds() {
     any = true;
   }
   S.walls.forEach(function (w) {
-    wallOutline(w).forEach(function (n) {
+    wallOutline(w, undefined, context).forEach(function (n) {
       minx = Math.min(minx, n.x); maxx = Math.max(maxx, n.x);
       minz = Math.min(minz, n.z); maxz = Math.max(maxz, n.z); any = true;
     });
@@ -940,10 +938,11 @@ export function wallBounds() {
     d: maxz - minz,
   };
 }
-export function contentBounds() {
+export function contentBounds(context) {
   var signature = boundsSignature();
   if (contentBoundsCache.sig === signature && contentBoundsCache.value)
     return contentBoundsCache.value;
+  context ||= jointContext();
   var u = usedNodes(),
     minx = 1e9,
     minz = 1e9,
@@ -960,7 +959,7 @@ export function contentBounds() {
     any = true;
   }
   S.walls.forEach(function (w) {
-    wallOutline(w).forEach(function (n) {
+    wallOutline(w, undefined, context).forEach(function (n) {
       if (!n || !fin(n.x) || !fin(n.z)) return;
       minx = Math.min(minx, n.x); maxx = Math.max(maxx, n.x);
       minz = Math.min(minz, n.z); maxz = Math.max(maxz, n.z); any = true;

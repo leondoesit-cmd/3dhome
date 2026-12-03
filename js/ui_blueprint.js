@@ -9,7 +9,7 @@ import { pushHistory } from "./history.js";
 import { render2D, fitView } from "./plan2d.js";
 import { buildLayout } from "./generator.js";
 import { flash, refreshTree, fillProps } from "./ui.js";
-import { parseBlueprint, parseBlueprintCV, parseBlueprintLocal, parseBlueprintRaster, BP_MODELS, BP_ENGINES, BP_ENDPOINT } from "./blueprint.js";
+import { parseBlueprint, parseBlueprintCV, parseBlueprintLocal, parseBlueprintRaster, warmBlueprintVision, BP_MODELS, BP_ENGINES, BP_ENDPOINT } from "./blueprint.js";
 import { convertCadToWalls } from "./cad_to_walls.js";
 import { detectRooms, pointInPoly } from './geometry.js';
 import { setBlueprintReference } from './blueprint_trace.js';
@@ -17,6 +17,14 @@ import { setBlueprintReference } from './blueprint_trace.js';
 var lastFile = null;
 var lastResult = null;
 var currentMaxDim = 1568;
+const visionLoadingMessage = 'Loading the local vision model…';
+
+function preloadBlueprintVision(model, status, idle) {
+  if (model.value !== 'auto') return;
+  warmBlueprintVision({onLoading: () => { if (idle()) status.textContent = visionLoadingMessage; }})
+    .catch(() => {})
+    .finally(() => { if (idle() && status.textContent === visionLoadingMessage) status.textContent = ''; });
+}
 
 function el(tag, cls, text) {
   var n = document.createElement(tag);
@@ -110,7 +118,7 @@ export function openBlueprintModal() {
     row2.style.display = ['auto','browser','cv'].includes(modelSel.value) ? 'none' : '';
     customModelIn.style.display = modelSel.value === "custom" ? "" : "none";
   }
-  modelSel.onchange = function () { syncEngineUI(); if (lastFile) runParse(); };
+  modelSel.onchange = function () { syncEngineUI(); if (lastFile) runParse(); else preloadBlueprintVision(modelSel, status, () => !closed && !jobId); };
   widthIn.min = '100'; widthIn.max = '10000'; widthIn.style.width = '100px';
   widthIn.onchange = function () { if (lastFile) runParse(); };
   var printedLabel=el('label','bp-import-hint');
@@ -188,7 +196,7 @@ export function openBlueprintModal() {
     if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   };
-  drop.focus();
+  drop.focus(); preloadBlueprintVision(modelSel, status, () => !closed && !jobId);
   btnCancel.onclick = close;
   overlay.onclick = function (e) {
     if (e.target === overlay) close();
@@ -343,10 +351,22 @@ export function openBlueprintModal() {
     if ((isCV() || ['auto','browser'].includes(modelSel.value)) && !widthIn.checkValidity()) {
       btnParse.disabled = false; status.textContent = 'Enter a plan width between 100 and 10000 cm.'; return;
     }
+    // the stage text plus the time it has run: the local vision stage can take
+    // minutes, and a still message reads as a hang
+    var stageText = "", stageStart = performance.now();
+    var showStage = function () {
+      if (closed || thisJob !== jobId || !stageText) return;
+      var s = Math.floor((performance.now() - stageStart) / 1000);
+      status.textContent = stageText + (s >= 3 ? " · " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") : "");
+    };
+    var ticker = setInterval(showStage, 1000);
+    var stopTicker = function () { clearInterval(ticker); stageText = ""; };
     var onProgress = function (stage) {
-      if (closed || thisJob !== jobId) return;
-      status.textContent = (stage === 'ocr' ? 'Reading printed labels and dimensions locally…' : stage === 'vision' ? 'Analyzing the image locally: walls, openings, labels, dimensions and furniture… This can take a few minutes.' : t("bp_stage_" + stage)) +
+      if (closed || thisJob !== jobId) return stopTicker();
+      stageText = (stage === 'vision-loading' ? visionLoadingMessage : stage === 'ocr' ? 'Reading printed labels and dimensions locally…' : stage === 'vision' ? 'Analyzing the image locally: walls, openings, labels, dimensions and furniture… This can take a few minutes.' : t("bp_stage_" + stage)) +
         (!isCV() && currentMaxDim < 1568 ? " (" + currentMaxDim + "px)" : "");
+      stageStart = performance.now();
+      showStage();
     };
     var finalModel = modelSel.value === "custom" ? customModelIn.value : modelSel.value;
     var finalEndpoint = endpointIn.value.trim();
@@ -375,6 +395,7 @@ export function openBlueprintModal() {
         });
     job
       .then(function (res) {
+        stopTicker();
         if (closed || thisJob !== jobId) return;
         lastResult = res;
         status.textContent = res.recognition ? 'Image analysis complete · '+res.reconstruction.walls.length+' walls · '+res.reconstruction.openings.length+' openings · '+res.reconstruction.rooms.filter(r=>r.name).length+' labels · '+res.reconstruction.items.length+' furniture/fixtures · scale: '+res.recognition.scale : res.cad ? res.floorplan.rooms.length + ' enclosed regions detected · review the draft below' : t("bp_found", { n: res.floorplan.rooms.length });
@@ -392,6 +413,7 @@ export function openBlueprintModal() {
         btnApply.style.display = "";
       })
       .catch(function (err) {
+        stopTicker();
         if (closed || thisJob !== jobId) return;
         status.textContent = "";
         showError(err.kind ? err : { kind: "bad-json", message: err.message });

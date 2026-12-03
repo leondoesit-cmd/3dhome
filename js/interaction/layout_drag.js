@@ -16,7 +16,7 @@ import { setTool } from "../interaction/mep_tools.js";
 import { agentCommandEnvironment, currentPlacementScene, startNodeConPick } from "../interaction/wall_edit.js";
 import { holdToWall } from "../item_align.js";
 import { applyAutoFace, markManualRot, orientMode, wallSnapSegments } from "../item_orient.js";
-import { resolveItemDrag } from "../item_wall_snap.js";
+import { prepareWallDrag, resolveItemDrag } from "../item_wall_snap.js";
 import { groupLead, groupProxy } from "../group_frame.js";
 import { generateLayouts, applyLayout } from "../layouts.js";
 import { linkFurnishedSets } from "../layout_analysis.js";
@@ -378,7 +378,10 @@ export function deleteRoom(key) {
 export function rotateRoom(deg) {
   if (!S.sel || S.sel.kind !== "room" || !normalizedRotation(deg)) return;
   var r = roomByKey(S.sel.ref);
-  if (!r) return;
+  if (!r || !canDrag(S.sel)) return;
+  const rotating = new Set(r.nidx);
+  if (detectRooms().some(room => S.roomMeta[room.key]?.locked && room.nidx.some(i => rotating.has(i)))) return;
+  if (S.walls.some(w => (rotating.has(w.a) || rotating.has(w.b)) && refLocked(w))) return;
   var items = itemsInRoom(r).filter(it => !inLockedStack(it));
   pushHistory();
   releaseLockedRiders(items);
@@ -404,6 +407,7 @@ export function rotateRoom(deg) {
     it.x = Math.round((cx + dx * ca - dz * sa) * 10) / 10;
     it.z = Math.round((cz + dx * sa + dz * ca) * 10) / 10;
     it.rot = (((it.rot || 0) + deg) % 360 + 360) % 360;
+    if (it.type === "stairs") syncStairVoids(it);
   });
   S.dirty3D = true;
   fillProps();
@@ -484,7 +488,7 @@ function finalizeItemPlacement(it, options) {
     if (wall && !it.locked) holdToWall(it, wall, 0);
   }
   if (options.markRotationUser) markManualRot(it);
-  settleKept(it); // its kept distances apply again (Alt: left alone); pieces kept to it follow
+  if (!options.deferKeeps) settleKept(it);
 }
 
 /* One-shot exact-pose commit used by planner commands. Resolution has already
@@ -708,18 +712,19 @@ function resolveFloorItemDrag(it, nx, nz, tx, tz, host) {
     // the aim point less the grab offset (nx, nz = cursor - S.dragOff): an
     // off-centre grab keeps its place along the wall instead of jumping
     aim0 = dragAim(), aim = aim0 && Object.assign({}, aim0, { x: nx, z: nz }),
-    env = { item: it, walls: wallSnapSegments(), mode: orientMode(it.type), aim: aim,
+    walls = free ? null : prepareWallDrag(wallSnapSegments(it)),
+    env = { item: it, mode: orientMode(it.type), aim: aim,
       prev: wallSnapPrev(it), free: free, mul: snapMul() };
   var w = resolveItemDrag(Object.assign({}, env, {
     target: { x: tx, z: tz }, collide: false,
     snap: S.snapObj !== false && !(host && host !== it),
-  }));
+  }), walls);
   var a = free || w.corner != null
     ? { x: w.x, z: w.z, key: null }
     : alignItem(w.x, w.z, it, { flash: false, tangent: w.flush ? w.tangent : null });
   var c = resolveItemDrag(Object.assign({}, env, {
     target: { x: a.x, z: a.z }, snap: false, keep: w.flush ? { wallId: w.wallId, side: w.side } : null,
-  }));
+  }), walls);
   var flushTo = w.flush ? w : c.flush ? c : null;
   S.itemSnapWall = flushTo ? flushTo.wallId : null;
   wallSnapMemo = flushTo ? { id: it.id, wallId: flushTo.wallId, side: flushTo.side, corner: w.corner } : null;
@@ -747,7 +752,7 @@ export function groupWallMove(orig, dx, dz) {
     prev = groupSnapMemo && groupSnapMemo.key === key && S.itemSnapWall != null && String(groupSnapMemo.wallId) === String(S.itemSnapWall) ? groupSnapMemo : null;
   var r = resolveItemDrag({
     item: Object.assign({ type: lead && lead.type }, box, { x: box.x + (ox || 0), z: box.z + (oz || 0) }),
-    target: { x: box.x + dx, z: box.z + dz }, walls: wallSnapSegments(), mode: mode,
+    target: { x: box.x + dx, z: box.z + dz }, walls: wallSnapSegments(items), mode: mode,
     prev: prev, mul: snapMul(), snap: S.snapObj !== false,
   });
   S.itemSnapWall = r.flush ? r.wallId : null;

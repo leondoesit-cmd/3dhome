@@ -5,8 +5,8 @@ import { dockOnOpen, dockOnClose } from "./ui_cabinet_dock.js";
 
 import { S, clamp, fin, touchItem3D } from "./state.js";
 import { dropPoint } from "./plan_view.js";
-import { clearVSpanCache } from "./furniture.js";
-import { getLang, onLangChange } from "./i18n.js";
+import { clearCabinetVSpanCache, invalidateItemVSpan } from "./furniture.js";
+import { getLang } from "./i18n.js";
 import { render2D } from "./plan2d.js";
 import { pushHistory } from "./history.js";
 import { createHistory } from "./edit_history.js";
@@ -46,6 +46,9 @@ import {
 } from "./ui_cabinet_inspect.js";
 import { neighbourSelection } from "./cabinet_layout_ops.js";
 import { pluralKey, statusSegments } from "./cabinet_chrome_logic.js";
+import { initCabinetUI } from "./cabinet_launch.js";
+export { initCabinetUI };
+export { newCabinet };
 
 var cabinetListeners = null;
 function destroyDOM() {
@@ -1009,7 +1012,7 @@ function changed(refit, propagate) {
   if (!E.it) return;
   specOf(E.it);
   syncCabinetDefinition(S, E.it, { propagate:propagate !== false && editScope() === "linked", scope: propagate === false ? undefined : editScope() });
-  clearVSpanCache();
+  clearCabinetVSpanCache();
   S.dirty3D = true;
   draw();
   updatePreview();
@@ -1144,7 +1147,7 @@ function formatStockMm(cm) {
 // definition or adds a design-history step.
 function runtimeChanged() {
   if (!E.it) return;
-  clearVSpanCache();
+  invalidateItemVSpan(E.it);
   touchItem3D(E.it, "build");
   queueRuntimePreview();
   render2D();
@@ -1220,52 +1223,11 @@ function wireTabs() {
   setTab(st.L || "presets", false);
   setTab(st.R || "insp", false);
 }
-export function initCabinetUI() {
-  // "design this cabinet" on the item inspector — enabled for any piece, since
-  // converting a plain wardrobe into a modular one is the usual way in
-  var host = document.getElementById("itemProps");
-  if (host) {
-    var rowEl = el("div", "btn-row");
-    var b = btn('<i class="ph ph-lockers"></i> <span>' + T("title") + "</span>", function () {
-      if (S.sel && S.sel.kind === "item" && S.sel.ref) openCabinet(S.sel.ref);
-    }, "btn-accent");
-    b.id = "cabDesignBtn";
-    b.style.width = "100%";
-    rowEl.appendChild(b);
-    onLangChange(function () {
-      b.querySelector("span").textContent = T("title");
-    });
-    // sit right under the size fields rather than at the very bottom
-    var anchor = document.getElementById("i_variant_box");
-    if (anchor && anchor.parentNode === host) host.insertBefore(rowEl, anchor.nextSibling);
-    else host.appendChild(rowEl);
-  }
-
-  /* And the other way in: a cabinet that starts as nothing. The library panel
-     is where a new piece comes from, so the button lives beside the model
-     editor's — it drops a fresh unit in the plan and opens it free-form and
-     empty, with no type and nothing inside. */
-  var lib = document.querySelector(".furn-panel") || document.querySelector(".furn-wrap");
-  if (lib) {
-    var nb = btn('<i class="ph ph-selection-plus"></i> <span>' + T("newCab") + "</span>", newCabinet, "");
-    nb.id = "cabNewBtn";
-    nb.style.width = "100%";
-    nb.style.marginTop = "5px";
-    lib.appendChild(nb);
-    onLangChange(function () {
-      nb.querySelector("span").textContent = T("newCab");
-    });
-  }
-
-  window.addEventListener("themechange", function () {
-    if (E.open) draw();
-  });
-}
 
 /* A cabinet from absolute zero: a new item in the plan, free-form, one empty
    bay, straight into the drawing tools. */
 function newCabinet() {
-  import("./ui.js").then(function (m) {
+  return import("./ui.js").then(function (m) {
     var before = S.items.length;
     m.addFurnItem("cabsys");
     /* Two different flows behind one call. The legacy UI adds the piece there
@@ -1301,7 +1263,7 @@ function beginBlank(it) {
    blank cabinet — placed at the middle of the plan view at once (one undo
    step), open in the designer with the partition tool ready. */
 function openBlankCabinet() {
-  import("./ui.js").then(function (m) {
+  return import("./ui.js").then(function (m) {
     var p = dropPoint(), before = S.items.length;
     m.placeFurnAt("cabsys", p.x, p.z);
     if (S.items.length <= before) return; // placing failed; ui.js said why
@@ -1317,14 +1279,19 @@ export function isCabinetOpen() {
   return E.open;
 }
 
+export function openCabinetEditor() {
+  if (S.sel?.kind === "item" && S.sel.ref) return openCabinetForSelection();
+  return openBlankCabinet();
+}
+
+if (typeof window !== "undefined") window.addEventListener("themechange", function () {
+  if (E.open) draw();
+});
+
 /* The shared editor switcher (js/pro_shell.js). Leaving through it is Done,
    not Revert: switching editors keeps the cabinet as it stands, and Ctrl+Z in
    the plan still takes the whole session back. */
 registerEditor("cab", {
-  open: function () {
-    if (S.sel && S.sel.kind === "item" && S.sel.ref) openCabinetForSelection();
-    else openBlankCabinet();
-  },
   isOpen: isCabinetOpen,
   editing: function () { return E.it; }, // deleting this piece closes the designer first
   leave: function () { closeCabinet(); return true; },

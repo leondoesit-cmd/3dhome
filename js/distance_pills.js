@@ -70,7 +70,7 @@ export function hitPill(list, x, y, opts) {
 }
 
 /** The pills of the same piece in drawing order, one per distinct box (a
- *  pill that carries several distances, the plan's up / down one, counts
+ *  pill that carries several distances at one location counts
  *  once), for Tab: nextPill(list, cur, +1 | -1) -> the next one, wrapping. */
 export function piecePills(list, itemId) {
   var out = [];

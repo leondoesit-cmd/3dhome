@@ -17,9 +17,34 @@ test("furniture: every model builds, fits its footprint, and owns its materials"
   const loader = `data:text/javascript,export async function resolve(s,c,n){if(s==="three"||s==="three/webgpu")return{url:${JSON.stringify(three)},format:"module",shortCircuit:true};if(s==="three/tsl")return{url:${JSON.stringify(tsl)},format:"module",shortCircuit:true};if(s.startsWith("three/addons/"))return{url:${JSON.stringify(addons)}+s.slice(13),format:"module",shortCircuit:true};return n(s,c)}`;
   const script = String.raw`
     import assert from "node:assert/strict";
-    import { loadThree, THREE } from "./js/three_lazy.js";
+    import { loadThree, THREE, ADDONS } from "./js/three_lazy.js";
     await loadThree();
     const { FURN, buildItem } = await import("./js/furniture.js");
+    const { box } = await import("./js/primitives.js");
+    const mesh = () => box(new THREE.Group(), 0, 80, 0, 10, 0, 46, 0xaaaaaa,
+      { radius: 3, crown: 1.5, crownAxis: "z", noDetail: true }).geometry;
+    const changed = mesh(), original = mesh();
+    assert.deepEqual(changed.parameters, original.parameters);
+    assert.equal(original.type, "RoundedBoxGeometry");
+    changed.attributes.position.setX(0, 777);
+    changed.attributes.uv.setX(0, 777);
+    changed.parameters.width = 777;
+    changed.userData.modified = true;
+    changed.dispose();
+    const fresh = mesh();
+    assert.deepEqual(fresh.parameters, original.parameters);
+    assert.deepEqual(fresh.userData, {});
+    for (const name of ["position", "normal", "uv"]) {
+      assert.notEqual(fresh.attributes[name].array, original.attributes[name].array);
+      assert.deepEqual(fresh.attributes[name].array, original.attributes[name].array);
+    }
+    const ordinary = box(new THREE.Group(), 0, 80, 0, 10, 0, 46, 0xaaaaaa,
+      { radius: 3, noDetail: true }).geometry;
+    const direct = new ADDONS.RoundedBoxGeometry(80, 10, 46, 3, 3);
+    assert.deepEqual(ordinary.groups, direct.groups);
+    for (const name of ["position", "normal", "uv"]) {
+      assert.deepEqual(ordinary.attributes[name].array, direct.attributes[name].array);
+    }
     const MAX_TRIS = 20000, MAX_OVERHANG = 15;
     // people are posed and dressed at random on every build (human.js DNA):
     // their reach is not a footprint, so only the other checks apply to them

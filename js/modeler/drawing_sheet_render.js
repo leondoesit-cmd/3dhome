@@ -11,6 +11,7 @@ import { sheetTitleMeta } from "../core/custom_properties.js";
 import { documentDefaults } from "../core/document_presets.js";
 import { drawingViewScaleControl } from "../core/drawing_scale_control.js";
 import { framePoint } from "../core/frame.js";
+import { clipPolygonNear, clipSegmentNear } from "../core/near_clip.js";
 import { calloutText, calloutTextById, holeCallouts } from "../core/hole_callout.js";
 import { modelLibraryRevision } from "../core/model_library_store.js";
 import { configuredViewId } from "../core/native_configured_drawing.js";
@@ -389,6 +390,34 @@ function syncSketchThumb() {
     c.stroke();
   });
 }
+/* u/v → screen through the sketch projection, clipped at the camera's near
+   plane. segment() adds the visible part to the current path and returns its
+   far end (null when none of it is in front of the camera); polygon() returns
+   the visible outline in screen pixels. */
+function planeClipper(proj) {
+  var cam = proj.cam, zMax = cam.isPerspectiveCamera ? -(cam.near || 0.01) * 1.001 : Infinity;
+  function view(u, v) {
+    var w = framePoint(proj.frame, u, v, 0);
+    var p = new THREE.Vector3(w.x, w.y, w.z).applyMatrix4(cam.matrixWorldInverse);
+    return { x: p.x, y: p.y, z: p.z };
+  }
+  function px(p) {
+    var ndc = new THREE.Vector3(p.x, p.y, p.z).applyMatrix4(cam.projectionMatrix);
+    return { x: proj.dx + (ndc.x * .5 + .5) * proj.w, y: proj.dy + (-ndc.y * .5 + .5) * proj.h };
+  }
+  return {
+    segment: function (c, u0, v0, u1, v1) {
+      var seg = clipSegmentNear(view(u0, v0), view(u1, v1), zMax);
+      if (!seg) return null;
+      var a = px(seg[0]), b = px(seg[1]);
+      c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      return b;
+    },
+    polygon: function (uvs) {
+      return clipPolygonNear(uvs.map(function (q) { return view(q[0], q[1]); }), zMax).map(px);
+    },
+  };
+}
 function drawSketch() {
   // openModeler builds the phone chrome (which can fire a resize) before the
   // document is loaded; there is nothing to draw until it is
@@ -420,30 +449,32 @@ function drawSketch() {
        solid without hiding either one. It is projected through the same camera
        as the geometry, so orbiting reads as a real drawing plane rather than a
        screen-space HUD. */
-    var planeCorners = [toPx(-reach,-reach),toPx(reach,-reach),toPx(reach,reach),toPx(-reach,reach)];
+    /* The plane reaches 20 grid steps each way, which at a grazing angle runs
+       past the eye; those points must be cut at the near plane, not projected,
+       or they mirror across the screen as a fan of stray lines. */
+    var clip = planeClipper(projected);
+    var planeCorners = clip.polygon([[-reach,-reach],[reach,-reach],[reach,reach],[-reach,reach]]);
     c.save();
     c.fillStyle = isDark ? "rgba(15,35,62,.12)" : "rgba(226,241,255,.13)";
     c.strokeStyle = isDark ? "rgba(125,211,252,.34)" : "rgba(38,132,199,.28)";
     c.lineWidth = 1; c.setLineDash([7,5]); c.beginPath();
     planeCorners.forEach(function(point,index){if(index)c.lineTo(point.x,point.y);else c.moveTo(point.x,point.y);});
-    c.closePath(); c.fill(); c.stroke(); c.restore();
+    if (planeCorners.length > 2) { c.closePath(); c.fill(); c.stroke(); }
+    c.restore();
     c.beginPath();
     for (var g = -reach; g <= reach + 1e-6; g += spacing) {
-      var lineStart = toPx(-reach, g), lineEnd = toPx(reach, g);
-      c.moveTo(lineStart.x, lineStart.y); c.lineTo(lineEnd.x, lineEnd.y);
-      var colStart = toPx(g, -reach), colEnd = toPx(g, reach);
-      c.moveTo(colStart.x, colStart.y); c.lineTo(colEnd.x, colEnd.y);
+      clip.segment(c, -reach, g, reach, g);
+      clip.segment(c, g, -reach, g, reach);
     }
     c.stroke();
     c.strokeStyle = "rgba(90,140,220,.55)";
     c.beginPath();
-    var uA = toPx(-reach, 0), uB = toPx(reach, 0), vA = toPx(0, -reach), vB = toPx(0, reach);
-    c.moveTo(uA.x, uA.y); c.lineTo(uB.x, uB.y); c.moveTo(vA.x, vA.y); c.lineTo(vB.x, vB.y);
+    var uB = clip.segment(c, -reach, 0, reach, 0), vB = clip.segment(c, 0, -reach, 0, reach);
     c.stroke();
     c.fillStyle = "rgba(90,110,130,.85)";
     c.font = "11px sans-serif";
-    c.fillText("U", uB.x + 4, uB.y - 4);
-    c.fillText("V", vB.x + 4, vB.y - 4);
+    if (uB) c.fillText("U", uB.x + 4, uB.y - 4);
+    if (vB) c.fillText("V", vB.x + 4, vB.y - 4);
   } else {
     c.beginPath();
     for (var gx = E.ox % step; gx < W; gx += step) { c.moveTo(gx, 0); c.lineTo(gx, H); }

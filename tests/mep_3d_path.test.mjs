@@ -9,6 +9,8 @@ import { stripComments } from "./source.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { S } from "../js/state.js";
+import { ensureMEP, linkRunEndpoints, runCrossesOpening, snapMEPPoint } from "../js/mep.js";
+import { runInNewContext } from "node:vm";
 
 const read = (p) => stripComments(readFileSync(new URL("../" + p, import.meta.url), "utf8"));
 
@@ -70,7 +72,32 @@ test("inspector edits, adding a device and finishing a route use the MEP-only pa
 
 test("an MEP drag repaints only the HUD while the overlay is there", () => {
   const move = stripComments(moduleSource("js/interaction.js"));
-  assert.match(move, /dragMEP\(px, pz\);\s*S\.mep3D = true;\s*if \(mepOverlayOnHud\(\)\) requestRenderHUD\(\); else render2D\(\);/);
+  assert.match(move, /if \(!dragMEP\(px, pz, commitPending\)\) return;\s*S\.mep3D = true;\s*if \(mepOverlayOnHud\(\)\) requestRenderHUD\(\); else render2D\(\);/);
   // the same predicate that puts the overlay on the HUD while the flow animates
   assert.match(stripComments(moduleSource("js/plan2d.js")), /export function mepOverlayOnHud\(\) \{\s*return mepOnHud\(\);\s*\}/);
+});
+
+test("outlet moves exclude their own snap target and carry both endpoint roles", () => {
+  const pos = { id:1,sys:"power",k:"outlet",x:30,z:0,layer:"wall",wall:3,s:30 };
+  Object.assign(S,{ SC:1, nodes:[{x:0,z:0},{x:500,z:0}], walls:[{id:3,a:0,b:1,thickness:10}],
+    openings:[], mep:{ nodes:[pos], runs:[{a:1,pts:[{x:30,z:0},{x:150,z:0}]},
+      {b:1,pts:[{x:0,z:0},{x:30,z:0}]}] }, mepDrag:{mode:"node",ref:pos,ox:0,oz:0} });
+  const drag = runInNewContext('(' + sourceFunctionText(read("js/interaction/mep_tools.js"),"dragMEP") + ')',
+    { S, snapMEPPoint, ensureMEP, linkRunEndpoints, runCrossesOpening, SNAP_GRID:5 });
+  assert.equal(drag(33,0),true);
+  assert.equal(pos.s,33);
+  assert.equal(S.mep.runs[0].pts[0].x,33);
+  assert.equal(S.mep.runs[1].pts[1].x,33);
+  assert.equal(drag(33,0),false);
+  const run={sys:"power",layer:"wall",pts:[{x:5,z:0},{x:15,z:0}]};
+  S.openings=[{id:4,wall:3,s:95,width:20,height:210,type:"door"}];
+  S.mepDrag={mode:"run",ref:run,sx:0,sz:0,orig:structuredClone(run.pts)};
+  const captured = [];
+  const beforeMove = () => captured.push(run.pts.map(p => p.x));
+  assert.equal(drag(85,0,beforeMove),false);
+  assert.equal(drag(50,0,beforeMove),true);
+  const last=JSON.stringify(run.pts);
+  assert.equal(drag(85,0,beforeMove),false);
+  assert.equal(JSON.stringify(run.pts),last);
+  assert.deepEqual(captured, [[5,15]]);
 });

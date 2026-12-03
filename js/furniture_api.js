@@ -2,6 +2,7 @@
 import { THREE, loadThree, threeLoaded } from "./three_lazy.js";
 import { S, uid, fin, MOUNTH, WALL_H, WALL_T } from "./state.js";
 import { setSkin, clearGroup } from "./primitives.js";
+import { captureTextureMisses } from "./texture_dependencies.js";
 import { FURN, variantOf } from "./furniture_models.js";
 import { ensureItemDefinition, rebuildItem } from "./core/project.js";
 import { cloneDomain } from "./core/schema.js";
@@ -95,9 +96,25 @@ export function fcolor(it) {
    allocated and it is plain garbage once measured. Results are cached per
    type+size. */
 var vSpanCache = new Map();
-export function clearVSpanCache() {
-  vSpanCache.clear();
+export function clearVSpanCache(type) {
+  if (type === undefined) return vSpanCache.clear();
+  const prefix = type + ":";
+  for (const key of vSpanCache.keys()) {
+    if (key.startsWith(prefix)) vSpanCache.delete(key);
+  }
 }
+
+export function invalidateItemVSpan(it) {
+  vSpanCache.delete(vSpanKey(it));
+}
+
+// Cabinet edits can change linked instances and a run's shared top or trim.
+export function clearCabinetVSpanCache() {
+  const types = new Set(["cabsys"]);
+  for (const item of S.items) if (item.cab) types.add(item.type);
+  for (const type of types) clearVSpanCache(type);
+}
+
 // variant is part of the key: a wall-hung toilet or a four-poster bed
 // occupies a different vertical span than the model's default shape
 function vSpanKey(it) {
@@ -128,7 +145,9 @@ function baseVSpan(it) {
     g = null;
   try {
     g = new THREE.Group();
-    buildItem(g, it);
+    // A temporary height probe must not make a surrounding structure build
+    // depend on a furniture finish it never draws.
+    captureTextureMisses(() => buildItem(g, it));
     g.updateMatrixWorld(true);
     var bb = new THREE.Box3().setFromObject(g);
     if (fin(bb.min.y) && fin(bb.max.y) && bb.max.y > bb.min.y)

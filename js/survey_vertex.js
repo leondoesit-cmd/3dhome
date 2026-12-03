@@ -17,10 +17,14 @@ export function surveyVertexPlane(feature, index) {
   }
   return {origin:{...origin},normal};
 }
+export function editableSurveyFeature(state, feature){
+  const layer=state.layers?.structure;
+  return !!feature && !feature.locked && state.workspace?.role!=='viewer' && !state.structLocked &&
+    !layer?.locked && layer?.pickOverride!==false && (!layer || layer.vis==='show');
+}
 export function previewSurveyVertex(state,id,index,point){
   const feature=state.surveyFeatures?.find(f=>f.id===id);
-  const layer=state.layers?.structure;
-  if(state.workspace?.role==='viewer'||state.structLocked||layer?.locked||layer?.pickOverride===false||(layer&&layer.vis!=='show'&&layer.pickOverride!==true)||feature?.locked||!validPoint(point)||!feature?.points[index])return null;
+  if(!editableSurveyFeature(state,feature)||!validPoint(point)||!feature.points[index])return null;
   const candidate={...feature,points:feature.points.map((p,i)=>({... (i===index?point:p)}))};
   return normalizeSurveyFeatures([candidate])[0]||null;
 }

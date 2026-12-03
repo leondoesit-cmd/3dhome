@@ -16,7 +16,8 @@
 export function touchClaims3D(tool, hit, sel) {
   if (tool && tool !== "select") return true;
   if (!hit) return false;
-  return !!sel && sel.ref === hit.ref;
+  return !!sel && (sel.ref === hit.ref || (sel.kind === "items" && hit.kind === "item" && sel.refs?.includes(hit.ref)) ||
+    (sel.kind === "walls" && hit.kind === "wall" && sel.refs?.includes(hit.ref)));
 }
 
 /** A touch that stayed within `slop` px and `ms` ms is a tap, not an orbit. */

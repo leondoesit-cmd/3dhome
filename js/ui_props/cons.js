@@ -18,7 +18,7 @@ import { bindWallTabs, fillWallFlip, fillWallHead, fillWallOpenings } from "../u
 import { fillRoomBoundaries } from "../ui_room_boundaries.js";
 import { fillItemSmart } from "../ui_smarthome.js";
 import { fillStairDesign } from "../ui_props/stairs.js";
-import { refreshTree } from "../ui_tree.js";
+import { refreshTree, refreshTreeItemSelection } from "../ui_tree.js";
 import { frameSpec } from "../view3d.js";
 import { CON_TOL_A, CON_TOL_L, angleSectorAtNode, conCurrent, conDrivable, conError, conLabelText, conSatisfied, conUnit, pinnedNodes, wallCons } from "../wall_constraints.js";
 import { normalizeWallGeometry, normalizeWallKind, normalizeWallProfile, wallProfileHeight } from "../wall_curves.js";
@@ -203,7 +203,14 @@ function fillWallMulti(walls) {
   if (chamfer) chamfer.disabled = walls.length !== 2;
 }
 
-export function fillProps() {
+export function refreshDraggedWall() {
+  if (S.sel?.kind !== "wall") { fillProps(); return; }
+  const wall = S.sel.ref, gm = wallGeom(wall);
+  writeInspectorLen("w_len", wallClearLength(wall));
+  document.getElementById("w_ang").value = Math.round(Math.atan2(gm.dz, gm.dx) * 180 / Math.PI);
+}
+
+export function fillProps({ selectionOnly = false } = {}) {
   /* Every committed Inspector edit and every selection ends here. Say so, so
      the status readout (js/cad_hud.js) follows in any view, not only after a
      2D paint. */
@@ -246,6 +253,7 @@ export function fillProps() {
   }
   if (S.sel.kind === "items") {
     showPanel("items");
+    if (selectionOnly) refreshTreeItemSelection();
     return;
   }
   if (S.sel.kind === "mepNode" || S.sel.kind === "mepRun") {
@@ -605,7 +613,8 @@ export function fillProps() {
   } else {
     showPanel("empty");
   }
-  refreshTree();
+  if (selectionOnly && S.sel?.kind === "item") refreshTreeItemSelection();
+  else refreshTree();
 }
 
 export function roomMetaFor() {

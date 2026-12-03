@@ -28,6 +28,8 @@ import { THREE, TSL } from "./three_lazy.js";
 import { materialFromRef, materialForLegacy, materialById, materialUrl, isOrganic } from "./material_library.js";
 import { materialTier, materialLibraryEnabled } from "./material_tier.js";
 import { PRESET_TEXTURES, getTexturePresetDataUrl } from "./textures.js";
+import { announceTextureReady, noteTextureMiss } from "./texture_dependencies.js";
+export { textureMisses, noteTextureMiss } from "./texture_dependencies.js";
 
 /** Catalogue entry for a saved value, or null when it is not a library material. */
 export function pbrEntryFor(value) {
@@ -57,20 +59,6 @@ export function trackPictureMaterialFailure(failure) {
   pictureFailures?.add(failure);
 }
 var quiet = 0;
-/* How many times a build asked for a bitmap that had not arrived yet (and
-   so drew a stand-in). The planner compares it around each piece it builds:
-   only a piece that missed needs building again when a load lands. */
-var misses = 0;
-export function textureMisses() {
-  return misses;
-}
-export function noteTextureMiss() {
-  misses++;
-}
-
-function onLoaded() {
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customTextureLoaded"));
-}
 
 /* Run a build whose texture loads nobody else is waiting on (the library
    thumbnail warm-up). A finished load normally rebuilds the whole 3D view and
@@ -116,7 +104,7 @@ function loadTexture(url, srgb, id, tier) {
     // arrives. Rebuilding the fallback after color or normal alone only
     // starts another round of identical meshes and sprite invalidations.
     if (t.userData.announce && ["color", "normal", "orm"].every(channel =>
-      texCache.get(materialUrl(id, channel, tier))?.image)) onLoaded();
+      texCache.get(materialUrl(id, channel, tier))?.image)) announceTextureReady(materialUrl(id, "color", tier));
   };
   var fail = function () {
     failedIds.add(id);
@@ -169,7 +157,7 @@ export function pbrTextures(entry) {
   // Same wait-for-bitmap rule as applyTextureToMaterial: a texture handed to
   // a material before its image exists kills the render pass on upload.
   if (!map.image || !normalMap.image || !ormMap.image) {
-    misses++;
+    noteTextureMiss(materialUrl(entry.id, "color", tier));
     return null;
   }
   return { map: map, normalMap: normalMap, ormMap: ormMap };

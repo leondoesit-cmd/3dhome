@@ -12,6 +12,7 @@ test("Tab cycles a wall-end drag through Stretch, Rotate and Move", chrome ? { t
       const start = document.getElementById("start-screen");
       if (start) start.hidden = true;
       const wait = ms => new Promise(r => setTimeout(r, ms));
+      const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const { S } = await import("/js/state.js");
       const { select } = await import("/js/ui_props.js");
       const { sx, sz } = await import("/js/planner_input.js");
@@ -38,7 +39,7 @@ test("Tab cycles a wall-end drag through Stretch, Rotate and Move", chrome ? { t
       // Stretch: a small move changes the wall's length
       fire(canvas, "pointermove", { x: grab.x + 6, y: grab.y + 4 });
       fire(canvas, "pointermove", { x: grab.x + 30, y: grab.y + 40 });
-      await wait(30);
+      await paint();
       const chip = document.querySelector(".plan-grip-mode");
       r.chipStretch = chip && !chip.hidden ? chip.textContent : null;
       const stretchedA = { ...S.nodes[wall.a] }, stretchedB = { ...S.nodes[wall.b] };
@@ -48,7 +49,7 @@ test("Tab cycles a wall-end drag through Stretch, Rotate and Move", chrome ? { t
       r.chipRotate = chip && chip.textContent;
       const pivot = toClient(stretchedA);
       fire(canvas, "pointermove", { x: pivot.x + 40, y: pivot.y - 120 });
-      await wait(30);
+      await paint();
       const A1 = { ...S.nodes[wall.a] }, B1 = { ...S.nodes[wall.b] };
       r.rotateLen = Math.hypot(B1.x - A1.x, B1.z - A1.z) - stretchedLength;
       r.pivotStill = Math.hypot(A1.x - stretchedA.x, A1.z - stretchedA.z);
@@ -57,7 +58,7 @@ test("Tab cycles a wall-end drag through Stretch, Rotate and Move", chrome ? { t
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
       r.chipMove = chip && chip.textContent;
       fire(canvas, "pointermove", { x: grab.x + 80, y: grab.y + 60 });
-      await wait(30);
+      await paint();
       const A2 = { ...S.nodes[wall.a] }, B2 = { ...S.nodes[wall.b] };
       r.moveLen = Math.hypot(B2.x - A2.x, B2.z - A2.z) - stretchedLength;
       r.moveShiftA = { x: A2.x - A1.x, z: A2.z - A1.z };
@@ -68,7 +69,7 @@ test("Tab cycles a wall-end drag through Stretch, Rotate and Move", chrome ? { t
       });
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
       fire(canvas, "pointerup", { x: grab.x + 80, y: grab.y + 60 });
-      await wait(30);
+      await paint();
       r.chipAfter = !chip || chip.hidden;
       r.actionAfter = S.action;
       r.movedBoth = moved.includes(wall.a) && moved.includes(wall.b);

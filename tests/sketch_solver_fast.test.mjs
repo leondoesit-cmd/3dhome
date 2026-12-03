@@ -29,7 +29,7 @@ function oldSolveLinear(A, b) {
 }
 
 // Load the original global path with the old linear solve, without changing files.
-const solverUrl = new URL('../js/sketch_solver.js', import.meta.url);
+const solverUrl = new URL('../js/sketch_solver/numeric.js', import.meta.url);
 const numericsUrl = new URL('../js/core/least_squares.js', import.meta.url);
 const dataModule = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
 const oldNumerics = dataModule(readFileSync(numericsUrl, 'utf8')
@@ -39,7 +39,7 @@ const oldSource = readFileSync(solverUrl, 'utf8')
   .replace('export function solveSketch(sketch, options = {}) {',
     'export function solveSketch(sketch, options = {}) { options = { ...options, cluster: false };')
   .replace(/from (["'])(\.[^"']+)\1/g,
-  (_match, _quote, path) => `from ${JSON.stringify(path === './core/least_squares.js' ? oldNumerics : new URL(path, solverUrl).href)}`);
+  (_match, _quote, path) => `from ${JSON.stringify(path === '../core/least_squares.js' ? oldNumerics : new URL(path, solverUrl).href)}`);
 const { solveSketch: oldSolveSketch, explainSketchConflict: oldExplainSketchConflict,
   testBlockRank } = await import(dataModule(oldSource + '\nexport { blockRank as testBlockRank };'));
 

@@ -239,14 +239,21 @@ export function snapOnWall(o) {
     if (h >= wall.top) return 0;
     return Math.max(0, Math.min(wall.top - h, v));
   }
-  s = clampS(s); y = clampY(y);
+  s = clampS(s);
+  if (wl.topAt) wall.top = num(wl.topAt(s-w/2, s+w/2), Infinity);
+  y = clampY(y);
   var pick = { s: null, y: null };
   if (!o.free) {
     var rr = { s: s, y: y, w: w, h: h };
     if (lock !== "y") pick.s = nearest(sCandidates(rr, wall, items, openings, points), s, tol, clampS);
-    if (lock !== "s") pick.y = nearest(yCandidates(rr, wall, items, openings, points), y, tol, clampY);
     var step = WALL_SNAP_DEFAULTS.step;
     s = pick.s ? pick.s.v : lock === "y" ? s : clampS(Math.round(s / step) * step);
+    if (wl.topAt && s !== rr.s) {
+      wall.top = num(wl.topAt(s-w/2, s+w/2), Infinity);
+      y = clampY(y);
+      rr.s = s; rr.y = y;
+    }
+    if (lock !== "s") pick.y = nearest(yCandidates(rr, wall, items, openings, points), y, tol, clampY);
     y = pick.y ? pick.y.v : lock === "s" ? y : clampY(Math.round(y / step) * step);
   }
 

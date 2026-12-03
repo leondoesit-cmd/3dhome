@@ -1,5 +1,5 @@
 import './blueprint_3d.js';
-import { dragShadowQueue } from "./view3d/drag_shadow_queue.js";
+import { dragShadowQueue, fixtureForLightDrag } from "./view3d/drag_shadow_queue.js";
 import './core/precise_bounds_cache.js';
 import { createSceneRegistry } from './core/scene_registry.js';
 import './core/wall_build_key.js';
@@ -56,6 +56,7 @@ import "./site_dressing.js";
 import "./sky_model.js";
 import { lightLoopWanted } from "./view3d/wall_build.js";
 import { frameSpec } from "./view3d/site_cutaway.js";
+import { samplePlannerRay } from "./view3d/drag_probe.js";
 import {
   applyEnv, applySite, buildViewGizmo, onRelight, setSize, setStreetViewCube,
   updateViewGizmo,
@@ -73,15 +74,19 @@ import {
   schedulePrewarm, startPrewarm, missesCachedSpotShadow,
 } from "./view3d/lighting.js";
 import {
-  applyItemOps, applyLayers3D, pickableRoots, rebuild3D, selected3DBox, structureTexturePending,
+  applyItemOps, applyLayers3D, pickableRoots, rebuild3D, selected3DBox,
 } from "./view3d/items_layers.js";
+import { createFurnitureBatches } from "./view3d/item_batches.js";
+import { renderWithHiddenCeilingShadows } from "./view3d/hidden_ceilings.js";
+import { createCutawayBatches, schedulePlannerBatches } from "./view3d/cutaway_batches.js";
 import {
   clearGameRendererQuality, isFreeMove, isWalk, moveWalk,
   setGameRendererQuality, toggleFreeMove, toggleWalk, toggleWalkView,
   walkLook, walkViewMode,
 } from "./view3d/walk_mode.js";
 import { wireRenderLoopAndGestures } from "./view3d/render_loop.js";
-import { floorPlanFramePending, queueTextureRefresh, takeTextureRefresh } from "./view3d/rebuild_hold.js";
+import { floorPlanFramePending, plannerCanvasHidden, takeTextureRefresh } from "./view3d/rebuild_hold.js";
+import { schedulePlannerTextureRefresh } from "./view3d/texture_refresh.js";
 import { itemTransformHeld } from "./picture_idle.js";
 import { setupSkyAndWalkControls } from "./view3d/sky_walk.js";
 import { setupRendererAndShadows } from "./view3d/renderer_setup.js";
@@ -201,10 +206,10 @@ function set_pendingOrbitCamera(value) { return pendingOrbitCamera = value; }
 let pendingNavigationView = null;
 function set_pendingNavigationView(value) { return pendingNavigationView = value; }
 export function setPlannerRenderHook(fn) { plannerRenderHook = fn; }
-export function plannerPlanePoint3D(cx,cy,origin,normal) {
+export function plannerPlanePoint3D(cx,cy,origin,normal,sample) {
   if(!ready3D||!camera||extTick)return null;
   const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(normal.x,normal.y,normal.z),new THREE.Vector3(origin.x,origin.y,origin.z));
-  const p=pointerRay(cx,cy).ray.intersectPlane(plane,new THREE.Vector3());
+  const p=(sample?.caster??pointerRay(cx,cy)).ray.intersectPlane(plane,new THREE.Vector3());
   return p?{x:p.x,y:p.y,z:p.z}:null;
 }
 /* The planner (planner_3d.js) owns editing in its 3D pane and decides itself
@@ -214,12 +219,11 @@ var legacyTouchEdit = true;
 export function setLegacyTouchEdit(on) {
   legacyTouchEdit = !!on;
 }
-export function plannerPointer3D(cx,cy) {
+export function plannerPointer3D(cx,cy,sample) {
   if (!ready3D || !camera || extTick) return null;
-  if (floorPlanFramePending() && S.dirty3D) ensureBuilt();
-  const r=renderer.domElement.getBoundingClientRect();
-  const ray=pointerRay(cx,cy);
-  let point=rayAtHeight(cx,cy,0), hit=null;
+  if (floorPlanFramePending() && S.dirty3D) { ensureBuilt(); sample = null; }
+  const {rect:r,caster:ray}=sample??samplePlannerRay(cx,cy);
+  let point=rayAtHeight(cx,cy,0,ray), hit=null;
   if (!['wall','arcwall','rect','roomstamp','slabvoid'].includes(S.tool)) {
     for(const rank of [0,1]) {
       for(const h of ray.intersectObjects(pickableRoots(rank),true)) {
@@ -602,11 +606,9 @@ function bumpShadowRevision() {
   shadowRev++;
   if (typeof window !== "undefined") window.dispatchEvent(new Event("scene3d:shadows"));
 }
-/* `requeue`: the paced redraw putting back a region it already had, not a
-   new change: it must not tell other renderers their maps went stale. */
-function markShadowRegion(box, requeue) {
+function markShadowRegion(box) {
   if (!box || box.isEmpty()) return;
-  if (!requeue) bumpShadowRevision();
+  bumpShadowRevision();
   if (shadowDirtyBox) shadowDirtyBox.union(box);
   else shadowDirtyBox = box.clone();
   needsRender = true;
@@ -625,17 +627,21 @@ function lightReaches(o, box) {
 var everDrawn = new WeakSet();
 const dragMaps = dragShadowQueue();
 function syncShadowUpdates(now, box, hold, paced) {
-  if (box && !now) scene.traverse(function (o) {
-    if (o.isLight && o.castShadow && o.intensity && lightShown(o) && lightReaches(o, box)) dragMaps.add(o.shadow, box);
+  const paceFull = now && paced;
+  const startFullBatch = paceFull && dragMaps.size === 0;
+  if (paceFull || (box && !now)) scene.traverse(function (o) {
+    if (!o.isLight || !o.castShadow || !o.shadow || !o.intensity || !lightShown(o)) return;
+    if (paceFull ? drawnShadows.has(o.shadow) && o.shadow.map : lightReaches(o, box))
+      dragMaps.add(o.shadow, paceFull ? null : box, paced && fixtureForLightDrag(o, S.sel));
   });
-  const due = dragMaps.take(paced && !now);
+  const due = dragMaps.take(paced, startFullBatch);
   if (dragMaps.size) needsRender = true;
   scene.traverse(function (o) {
     if (!o.isLight || !o.castShadow || !o.shadow) return;
     var sh = o.shadow;
-    var stale = !drawnShadows.has(sh) && !(hold && everDrawn.has(sh));
-    var draw = o.intensity !== 0 && (now || stale || due.has(sh));
-    if (o.isPointLight) {
+    var stale = (paceFull && !sh.map) || (!drawnShadows.has(sh) && !(hold && everDrawn.has(sh)));
+    var draw = o.intensity !== 0 && ((now && !paceFull) || stale || due.has(sh));
+    if (o.isPointLight || o.isDirectionalLight || o.isSpotLight) {
       sh.plannerRegionRenderer = renderer;
       sh.plannerRegion = !now && !stale && due.get(sh);
     }
@@ -942,20 +948,7 @@ window.addEventListener("catalogUpdated", function () {
   catalogRev++;
 });
 
-/* A custom texture is only attached to a material once its bitmap has decoded
-   (an image-less clone crashes the renderer's texture upload). The piece built
-   during that window has no map and its signature is unchanged, so the item
-   cache would serve the untextured group forever — invalidate it when the
-   image lands. Only the pieces that were built short of a bitmap
-   (buildAndCache notes it): bumping catalogRev here threw away every piece
-   in the house, and a texture first wanted by the walls (the dollhouse cut's
-   finishes) then rebuilt all the furniture once per image that landed. */
-window.addEventListener("customTextureLoaded", function () {
-  if (!structureTexturePending() && !Array.from(itemCache.values()).some(c => c.missedTexture)) return;
-  queueTextureRefresh(function () {
-    itemCache.forEach(function (c) { if (c.missedTexture) c.sig = null; });
-  });
-});
+window.addEventListener("customTextureLoaded", schedulePlannerTextureRefresh);
 
 var reusableWalls = new Map();
 function set_reusableWalls(value) { return reusableWalls = value; }
@@ -1170,6 +1163,26 @@ function set_lastViewWidth(value) { return lastViewWidth = value; }
 // One render tick: through the AO/AA node graph when available, else direct.
 // Both throw if the backend has not finished initialising, so callers must
 // respect renderer.initialized (the animate loop and snapshot3D both do).
+let furnitureDrawBatches, cutawayDrawBatches;
+function renderPlannerPass() {
+  if (usePost && post) post.render();
+  else renderer.render(scene, camera);
+}
+function renderPlannerStructure() {
+  return renderWithHiddenCeilingShadows(structureRoot, SHADOW_ONLY_LAYER, renderPlannerCutaway);
+}
+function canPreparePlannerBatches() {
+  return !extTick && !gameRendererLock && !isPhysicsEnabled() && !S.dirty3D &&
+    !S.action && !itemTransformHeld() && !plannerCanvasHidden(renderer?.domElement, true);
+}
+function canPrepareCutawayBatches() {
+  return structureRoot?.visible && !structureRoot.userData.ghostHeld && canPreparePlannerBatches();
+}
+function renderPlannerCutaway() {
+  if (!structureRoot?.visible || structureRoot.userData.ghostHeld || isPhysicsEnabled()) return renderPlannerPass();
+  cutawayDrawBatches ??= createCutawayBatches(THREE, schedulePlannerBatches, requestRender);
+  return cutawayDrawBatches.draw(scene, stubRoot, renderPlannerPass, canPrepareCutawayBatches);
+}
 function renderScene() {
   if (!renderer || !renderer.initialized) return;
   if (drawingEnabled && !drawingOverlay) {
@@ -1207,8 +1220,12 @@ function renderScene() {
       setGameRenderEffect(null);
     }
   }
-  if (usePost && post) post.render();
-  else renderer.render(scene, camera);
+  if (extTick || gameRendererLock) renderPlannerPass();
+  else if (isPhysicsEnabled()) renderPlannerStructure();
+  else {
+    furnitureDrawBatches ??= createFurnitureBatches(THREE, schedulePlannerBatches, requestRender);
+    furnitureDrawBatches.draw(scene, itemsRoot, renderPlannerStructure, canPreparePlannerBatches);
+  }
   if (drawingOverlay && drawingOverlay.group.visible) {
     drawingOverlay.draw(drawingCanvas, camera, renderer.domElement.clientWidth, renderer.domElement.clientHeight, Math.min(window.devicePixelRatio || 1, 2));
   }
@@ -1278,6 +1295,7 @@ export function snapshot3D() {
 export function ensureBuilt() {
   if (!ready3D) return;
   if (takeTextureRefresh(itemTransformHeld())) S.dirty3D = true;
+  if (S.items3D.size && !S.dirty3D) applyItemOps();
   if (S.dirty3D) {
     S.dirty3D = false;
     rebuild3D(applyEnv);

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { createPlanFollower } from "../js/plan_sync.js";
+import { createPlanAcknowledgments } from "../js/core/shared_plan_history.js";
 import { acceptRemote, sameProject } from "../js/net.js";
 import { cleanRemoteComment } from "../js/collaboration.js";
 
@@ -27,7 +28,7 @@ test("plan handler gates snapshots, requests and edits before reading or mutatin
     follower: createPlanFollower({ applyScene: async () => { snapshots++; return true; },
       applyOp: () => { writes++; return true; }, sendHello() {} }),
     sendData: (data, to) => sent.push({ data, to }), projectId: () => "project", planRev: 0,
-    requestSurveyPhotos: async () => {}, S: {}, paint() {}, requestResync() {},
+    requestSurveyPhotos: async () => {}, acknowledgments: createPlanAcknowledgments(), S: {}, paint() {}, requestResync() {},
   });
   const packet = (from, k, extra = {}) => handle({ from, data: { k, projectId: "project", ...extra } });
   packet("stranger", "plan_hello");

@@ -412,20 +412,20 @@ export function createHistory(opts) {
 
     /* Drag pattern: open the step on pointerdown while the model is still
        untouched, name it on pointerup, drop it if the pointer never moved. */
-    begin: function (label) {
+    begin: function (label, before) {
       if (provisional) return this;
-      var now = get();
+      var now = before === undefined ? get() : before;
       step(label || "", now, now);
       provisional = true;
       return this;
     },
-    commit: function (label) {
+    commit: function (label, before) {
       if (!provisional) return false;
       provisional = false;
       var n = cur();
       if (label && n) n.op = label;
       if (opts.editScope && n) n.edits = {...n.edits,[n.editScope]:++editSequence};
-      settle(n, get());
+      settle(n, before === undefined ? get() : before);
       fire();
       return true;
     },

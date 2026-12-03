@@ -25,6 +25,15 @@ function room(extra) {
   return { tool: "select", nodes, walls, openings: [], items: [], workspace: { role: "owner" }, layers: {}, ...extra };
 }
 
+test("selection and slab void previews skip wall defaults", () => {
+  const deps = { get wallDefaults() { throw new Error("unused wall defaults were read"); } };
+  assert.deepEqual(ghostSpecs(room(), deps), []);
+  assert.deepEqual(ghostLabels(room(), deps), []);
+  const slab = room({ tool: "slabvoid", rectDraft: { x: 100, z: 100 }, previewPt: { x: 200, z: 220 } });
+  assert.equal(ghostSpecs(slab, deps).length, 1);
+  assert.deepEqual(ghostLabels(slab, deps)[0].lens, [100, 120]);
+});
+
 test("wall: a box along the segment at the thickness and height the wall command is given", () => {
   const st = room({ tool: "wall", drawing: true, drawFrom: 0, previewPt: { x: 0, z: 300 } });
   const [b] = ghostSpecs(st, { wallDefaults: { thickness: 25, height: 240 } });

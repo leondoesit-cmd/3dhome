@@ -4,11 +4,12 @@
    gizmo shows this arrow and hides its axis sphere; Split and elevations
    keep the sphere. Clicking the arrow turns the plan north-up, as the
    sphere's compass ring does. */
+import { render2D } from "../plan2d/paint_requests.js";
 import { S } from "../state.js";
 import { getLang, onLangChange } from "../i18n.js";
 import { currentViewMode } from "../view_modes.js";
 import { northIndicatorDeg, northText, showFlatNorth } from "../plan_north.js";
-import { render2D, updatePlanGizmo } from "../plan2d.js";
+import { updatePlanGizmo } from "../plan2d.js";
 import { onAfterRender } from "./overlays.js";
 
 var northSvg = null, northTurn = null, northLastDeg = null;

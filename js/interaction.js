@@ -236,11 +236,8 @@ export function endSnapSession() {
   planIndex.invalidate();
 }
 
-/* Point the shared index at this module's view of the model, then mark it
-   stale so the first real query builds against a loaded plan rather than the
-   empty one that exists at import time. */
-planIndex.build(planIndexRecords);
-planIndex.invalidate();
+/* The first query builds against the loaded plan and its current snap layers. */
+planIndex.setSource(planIndexRecords);
 
 /* How close a piece's face has to come to a wall's face before it clicks flush.
    A hand-sized distance in centimetres — deliberately NOT scaled by zoom, so
@@ -392,7 +389,7 @@ var itemProxyArmed = false;
    commits history so a click never releases a rider. */
 function armDragProxy(itemMoving = false) {
   proxyNodes = null;
-  if (S.action === "item" && S.sel) {
+  if ((S.action === "item" || S.action === "itemRotate") && S.sel) {
     if (!itemMoving || itemProxyArmed) return;
     itemProxyArmed = true;
     /* Everything standing on the selection, at any depth: carryChildren moves
@@ -516,8 +513,9 @@ export function initInteraction() {
   }
   function armLongPress(e) {
     (0, interactionLocals.cancelLongPress)();
-    var sx = e.clientX,
-      sy = e.clientY,
+    const anchor = e.perspectiveAnchor || e;
+    var sx = anchor.clientX,
+      sy = anchor.clientY,
       id = e.pointerId;
     lp = {
       x: sx,
@@ -544,7 +542,7 @@ export function initInteraction() {
         render2D();
         plan.dispatchEvent(
           new CustomEvent("plan-longpress", {
-            detail: { clientX: sx, clientY: sy },
+            detail: e.perspectiveAnchor || { clientX: sx, clientY: sy },
           }),
         );
       }, LONGPRESS_MS),
@@ -552,7 +550,8 @@ export function initInteraction() {
   }
   function trackLongPress(e) {
     if (!lp) return;
-    if (Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > LONGPRESS_SLOP)
+    const anchor = e.perspectiveAnchor || e;
+    if (Math.hypot(anchor.clientX - lp.x, anchor.clientY - lp.y) > LONGPRESS_SLOP)
       (0, interactionLocals.cancelLongPress)();
   }
 

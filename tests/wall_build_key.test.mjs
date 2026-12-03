@@ -19,6 +19,19 @@ test('wall key invalidates own geometry, adjacent arms, openings, types and rend
 
 const photo = 'data:image/jpeg;base64,' + 'A'.repeat(1 << 20);
 
+test('a rebuild reads openings once and keeps interleaved neighbour openings in document order', () => {
+  let hostReads = 0;
+  const openings = [{ id: 11, host: '2' }, { id: 12, host: 3 }, { id: 13, host: 1 }, { id: 14, host: 2 }]
+    .map(({ id, host }) => ({ id, get wall() { hostReads++; return host; } }));
+  const state = { nodes: [], wallTypes: [], openings,
+    walls: [{ id: 1, a: 0, b: 1 }, { id: 2, a: 1, b: 2 }, { id: 3, a: 3, b: 4 }] };
+  const keyFor = createWallBuildKeys(state);
+  assert.deepEqual(JSON.parse(keyFor(state.walls[0], {}))[1].map(o => o.id), [11, 13, 14]);
+  assert.deepEqual(JSON.parse(keyFor(state.walls[1], {}))[1].map(o => o.id), [11, 13, 14]);
+  assert.deepEqual(JSON.parse(keyFor(state.walls[2], {}))[1].map(o => o.id), [12]);
+  assert.equal(hostReads, openings.length + 7, 'each additional read comes from serializing a matching opening');
+});
+
 test('a rebuild reads only the arms of the walls it asks about', () => {
   let reads = 0;
   const far = { id: 3, a: 3, b: 4, height: 280 };

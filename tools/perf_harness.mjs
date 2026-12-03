@@ -135,21 +135,21 @@ const INSTRUMENT = [
        because the interesting ratio is requests-asked vs. model-paints-served.
        Traced, since a paint's own stack always roots at the rAF callback and
        only the request says who wanted it. */
-    file: "/js/plan2d.js",
+    file: "/js/plan2d/paint_requests.js",
     needle: "export function render2D() {",
     inject:
       "export function render2D() { if (window.__perf) { window.__perf.request2D++; " +
       "if (window.__perfTrace) window.__perfTrace.push(new Error().stack); }",
   },
   {
-    file: "/js/plan2d.js",
+    file: "/js/plan2d/paint_requests.js",
     needle: "export function requestRender2D() {",
     inject:
       "export function requestRender2D() { if (window.__perf) { window.__perf.request2D++; " +
       "if (window.__perfTrace) window.__perfTrace.push(new Error().stack); }",
   },
   {
-    file: "/js/plan2d.js",
+    file: "/js/plan2d/paint_requests.js",
     needle: "export function requestRenderHUD() {",
     inject: "export function requestRenderHUD() { if (window.__perf) window.__perf.requestHUD++;",
   },
@@ -454,6 +454,10 @@ async function probeServer() {
 async function probeBoot() {
   const page = await openPerfPage({ gpu: false });
   try {
+    // Startup exceeds Chrome's default 250-entry Resource Timing buffer.
+    await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: "performance.setResourceTimingBufferSize(4096)",
+    });
     page.requests.clear();
     const t0 = Date.now();
     await page.goto("/");

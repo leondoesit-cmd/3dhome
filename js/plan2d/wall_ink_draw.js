@@ -3,7 +3,7 @@
    after, so a neighbour's fill can never cover a line (drawWall in
    ./overlays.js, passes "fill" and "ink"). It shares the editor's state through
    live imports from ../plan2d.js. */
-import { wallOutline } from "../geometry.js";
+import { jointContext, wallOutline } from "../geometry.js";
 import { sx, sz } from "../plan_view.js";
 import { wallInkAll, wallInkPass } from "../wall_ink.js";
 import { S } from "../state.js";
@@ -29,9 +29,9 @@ function tracePoly(pts) {
    antialiased seam two equal fills would otherwise show along a hidden joint
    (a wrap corner's diagonal). A translucent fill is not: the doubled edge
    would read as a line. */
-function fillWallBands(w, bands, demolish, col) {
+function fillWallBands(w, bands, demolish, col, polygon = wallBandPolygon) {
   bands.forEach(function (band) {
-    var out = wallBandPolygon(w, band.start, band.end), fill = demolish ? DEMOLITION_FILL : (band.color || col);
+    var out = polygon(w, band.start, band.end), fill = demolish ? DEMOLITION_FILL : (band.color || col);
     if (!out || out.length < 3) return;
     pc.fillStyle = fill;
     tracePoly(out);
@@ -47,17 +47,40 @@ function opaque(c) {
   return typeof c === "string" && (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c) || /^rgb\(/i.test(c));
 }
 
+// The model's wall calculations use world coordinates and survive viewport edits.
+function structurePaintKey(hidden) {
+  return JSON.stringify([S.nodes, S.walls, S.wallTypes, S.openings, hidden], (_key, value) =>
+    typeof value === "string" && value.startsWith("data:") ? undefined : value);
+}
+
+let modelWallKey, modelInk, modelBands;
+
 /* The plan's walls: every fill first, then every wall's ink, so no fill
    covers a neighbour's line. `pool` holds the walls a wall may merge its ink
    with (the ones on screen). */
-function drawPlanWalls(walls, pool) {
-  let pass;
+function drawPlanWalls(walls, pool, paintKey) {
+  if (paintKey !== modelWallKey || !modelInk) {
+    modelWallKey = paintKey;
+    modelInk = new WeakMap();
+    modelBands = new WeakMap();
+  }
+  let pass, bandJoints;
   const keys = new Map();
   function inkFor(w, bands) {
+    if (modelInk.has(w)) return modelInk.get(w);
     if (!pass) pass = wallInkPass({ pool });
-    return pass(w, keys, bands);
+    const ink = pass(w, keys, bands);
+    modelInk.set(w, ink);
+    return ink;
   }
-  walls.forEach(function (w) { drawWall(w, "fill"); });
+  function bandPolygon(w, from, to) {
+    let shapes = modelBands.get(w);
+    if (!shapes) { shapes = new Map(); modelBands.set(w, shapes); }
+    const key = from + "," + to;
+    if (!shapes.has(key)) shapes.set(key, wallBandPolygon(w, from, to, bandJoints ||= jointContext()));
+    return shapes.get(key);
+  }
+  walls.forEach(function (w) { drawWall(w, "fill", null, bandPolygon); });
   walls.forEach(function (w) { drawWall(w, "ink", inkFor); });
 }
 
@@ -120,4 +143,4 @@ function inkWall(w, ink, bands, demolish, markColour) {
   pc.restore();
 }
 
-export { drawHUDWalls, drawPlanWalls, fillWallBands, inkWall };
+export { drawHUDWalls, drawPlanWalls, fillWallBands, inkWall, structurePaintKey };

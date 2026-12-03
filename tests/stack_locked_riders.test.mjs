@@ -7,14 +7,19 @@ import { categoryState } from "../js/item_categories.js";
 import { itemMovePlanOp, itemMovePlanOps } from "../js/plan_sync.js";
 import {
   attach, carryChildren, descendantsOf, detach, findSupport, inLockedStack, normalizeStacks, orphanChildren,
-  refreshSupport, releaseLockedRiders, reseat, rotateWith, topOf,
+  refreshSupport, releaseLockedRiders, reseat, rotateWith, selectedStackRoots, topOf, withStackIndex,
 } from "../js/stack.js";
 import { S } from "../js/state.js";
+import { cutStairVoidAbove, syncStairVoids } from "../js/stair_floors.js";
+import { configureFloorIO } from "../js/floors.js";
+import { keepItem, keepScene } from "../js/item_keep_scene.js";
+import { reseatKept } from "../js/item_keep_plan.js";
 import { refLocked } from "../js/user_layers.js";
 import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 
 const interactionDeclarationNames = [
   "applyResolvedItemTranslation",
+  "finishPlanItemDrag",
   "armDragProxy",
   "moveItemTo",
   "moveRoomItems",
@@ -33,6 +38,104 @@ const [applySmartChoiceSource, replaceMarkerItemSource] = moduleFunctionTexts("j
 
 const readEdit = (name, env) => runInNewContext(`(${interactionDeclarations.get(name)})`, env);
 const noop = () => {};
+
+test("a 32-piece drop settles once after placement and excludes locked roots", () => {
+  const roots = Array.from({length:33},(_,i) => ({id:i+1,locked:i===32}));
+  const calls = [], final = [], released = new Set();
+  let treeRefreshes = 0;
+  const finish = readEdit("finishPlanItemDrag", {
+    S:{ itemSnapWall:null,items:roots }, inLockedStack:it=>it.locked,
+    finalizeItemPlacement(it,options) { assert.equal(options.deferKeeps,true); final.push(it.id); },
+    syncStairVoids:()=>false, fillProps:noop, refreshTree() { treeRefreshes++; },
+    settleGroupKeeps(list) { calls.push(list.map(it=>it.id)); assert.equal(final.length,32); return []; },
+    broadcastItemDrag(list,detached) { assert.deepEqual(list.map(it=>it.id),final); assert.equal(detached,released); }
+  });
+  finish({kind:"items",refs:roots},released);
+  assert.equal(calls.length,1); assert.deepEqual(calls[0],final);
+  assert.equal(treeRefreshes,1);
+});
+
+test("selected and dependent stairs recut the upper floor at their final kept poses", () => {
+  const stair = (id, x) => ({ id, type:"stairs", x, z:150, w:100, d:250, h:300, rot:0 });
+  const selected = stair(71,100), dependent = stair(72,400), chair = {id:73,type:"chair"};
+  const carried = { ...stair(74,425),on:dependent.id };
+  S.items = [selected,dependent,chair,carried]; S.slabOpenings = []; S.itemSnapWall = null;
+  S.nodes = [{x:0,z:0},{x:0,z:600}]; S.walls = [{id:51,a:0,b:1,thickness:10,height:330}];
+  S.openings=[]; S.roomMeta={};
+  selected.keep = [{axis:{x:-1,z:0},ref:{kind:"wall",id:51,side:-1},value:95}];
+  dependent.keep = [{axis:{x:-1,z:0},ref:{kind:"item",id:selected.id},value:200}];
+  S.workspace = { activeFloor:"ground", floors:[
+    {id:"ground",elevation:0,scene:{}},{id:"upper",elevation:300,scene:{slabOpenings:[]}}
+  ] };
+  configureFloorIO({sceneObject:()=>({items:S.items,slabOpenings:S.slabOpenings}),applyData:()=>true});
+  for (const it of [selected,dependent,carried]) cutStairVoidAbove(it);
+  const holes = () => S.workspace.floors[1].scene.slabOpenings.map(h => [h.stairsId,h.x,h.z]);
+  assert.deepEqual(holes(),[[71,100,150],[72,400,150],[74,425,150]]);
+  selected.x = 135;
+  const finalized = [], finish = readEdit("finishPlanItemDrag", {
+    S, inLockedStack:()=>false, broadcastItemDrag:noop, fillProps:noop, refreshTree:noop, render2D:noop, syncStairVoids,
+    descendantsOf,withStackIndex,
+    finalizeItemPlacement(it,opt) { assert.equal(opt.deferKeeps,true); finalized.push(it); },
+    settleGroupKeeps(roots) {
+      assert.deepEqual(finalized,[selected,chair]);
+      return reseatKept(S.items,{scene:keepScene,me:keepItem,move(it,d) {
+        it.x+=d.dx; it.z+=d.dz; carryChildren(it,d.dx,d.dz);
+      }},{only:roots.map(it=>it.id)}).moved;
+    },
+  });
+  finish({kind:"items",refs:[selected,chair]},new Set());
+  assert.deepEqual(holes(),[selected,dependent,carried].map(it=>[it.id,it.x,it.z]));
+  assert.ok(Math.abs(selected.x-150)<1e-7 && Math.abs(dependent.x-450)<1e-7 && Math.abs(carried.x-475)<1e-7);
+});
+
+test("visible physical tabletop determines saved support and height at a round edge", () => {
+  S.snapObj = true; S.roomMeta = {}; S.walls = []; S.nodes = [];
+  S.workspace = { userLayers: [{ id:"stands", vis:"show" }] };
+  const table = {id:20,type:"roundTable",x:100,z:100,w:100,d:100,h:75,rot:0,ulayer:"stands"};
+  const plant = {id:21,type:"plant",x:134,z:134,w:12,d:12,h:30,rot:0};
+  S.items = [table,plant];
+  assert.equal(findSupport(plant,134,134),table);
+  assert.equal(findSupport(plant,136,136),null); // inside the bounding box, outside the tabletop
+  attach(plant,table);
+  const save = () => JSON.parse(JSON.stringify(plant));
+  const mounted = save();
+  assert.equal(mounted.on,20); assert.equal(mounted.elev,topOf(table));
+  S.workspace.userLayers[0].vis = "hide";
+  assert.equal(findSupport(plant,134,134),table);
+  plant.x=136; plant.z=136; assert.equal(refreshSupport(plant),true);
+  assert.equal(save().on,undefined); assert.equal(save().elev,undefined);
+  assert.equal(findSupport(plant,134,134),null);
+  S.workspace.userLayers[0].vis = "ghost";
+  assert.equal(findSupport(plant,134,134),null);
+  S.workspace.userLayers[0].vis = "show"; S.workspace.userLayers[0].locked = true;
+  assert.equal(findSupport(plant,134,134),null);
+  S.workspace.userLayers[0].locked = false;
+  assert.equal(findSupport(plant,134,134),table);
+});
+
+test("indexed group ancestry matches a scan and updates immediately on detach or reattachment", () => {
+  const {table,lamp,box} = fixture();
+  const chairs = Array.from({length:902},(_,i)=>({ id:10+i,type:"chair",x:5*i,z:150,w:40,d:45,h:80 }));
+  S.items = [...chairs,table,lamp,box];
+  const selected = [...chairs.slice(0,160),table,box];
+  const roots = selectedStackRoots(selected);
+  assert.equal(roots.length,161);
+  const baseline = selected.map(it => inLockedStack(it));
+  withStackIndex(() => {
+    assert.deepEqual(selectedStackRoots(selected),roots);
+    assert.deepEqual(selected.map(it => inLockedStack(it)),baseline);
+    detach(lamp);
+    assert.ok(selectedStackRoots(selected).includes(box));
+    attach(lamp,table);
+    assert.deepEqual(selectedStackRoots(selected),roots);
+    lamp.locked = true;
+    assert.equal(inLockedStack(box),true);
+    const released = releaseLockedRiders(table);
+    assert.deepEqual(released,[lamp]);
+    assert.equal(lamp.on,undefined); assert.equal(box.on,lamp.id);
+  });
+  assert.ok(selectedStackRoots(selected).includes(box));
+});
 
 function fixture() {
   S.workspace = { userLayers: [{ id: "fixtures", locked: true }] };
@@ -242,6 +345,7 @@ test("room translation and rotation leave locked branches at their original pose
     } else {
       readEdit("rotateRoom", {
         S, roomByKey: () => ({ cx: 80, cz: 80, nidx: [] }), itemsInRoom: () => S.items,
+        canDrag: () => true, detectRooms: () => [], refLocked,
         inLockedStack, releaseLockedRiders, normalizedRotation: x => x % 360,
         pushHistory: () => assert.equal(lamp.on, table.id), fillProps: noop, render2D: noop,
       })(90);
@@ -251,6 +355,25 @@ test("room translation and rotation leave locked branches at their original pose
     assert.equal(box.on, lamp.id);
     assert.deepEqual([lamp, box, locked].map(pose), before);
   }
+});
+
+test("rotation leaves the corners of locked neighboring rooms unchanged", () => {
+  const room = { key: "moving", nidx: [0,1,2,3], cx: 50, cz: 50 };
+  const neighbor = { key: "fixed", nidx: [1,4,5,2] };
+  const nodes = [{x:0,z:0}, {x:100,z:0}, {x:100,z:100}, {x:0,z:100}];
+  const state = { nodes, walls: [], sel: { kind:"room", ref:room.key }, roomMeta: { fixed:{locked:true} } };
+  const rotate = readEdit("rotateRoom", { S:state, roomByKey:()=>room, canDrag:()=>!state.roomMeta.moving?.locked,
+    detectRooms:()=>[room,neighbor], itemsInRoom:()=>[], normalizedRotation:x=>x%360,
+    releaseLockedRiders:noop, pushHistory:noop, fillProps:noop, render2D:noop });
+  const before = structuredClone(nodes);
+  rotate(15);
+  assert.deepEqual(nodes,before);
+  state.roomMeta = { moving:{locked:true} };
+  rotate(15);
+  assert.deepEqual(nodes,before);
+  state.roomMeta = {};
+  rotate(15);
+  assert.notDeepEqual(nodes,before);
 });
 
 test("AI moves retain locked riders on a no-op and report them on a real pose change", () => {
@@ -392,7 +515,8 @@ test("undoing a table nudge restores its lamp's support link", () => {
   }).seed();
   let keydown;
   readEdit("wirePlanListeners", {
-    S, refLocked, releaseLockedRiders, carryChildren, refreshSupport,
+    S, refLocked, inLockedStack, releaseLockedRiders, carryChildren, refreshSupport,
+    canDrag: sel => !refLocked(sel.ref), touchItem3D: noop, syncStairVoids: noop, broadcastItemDrag: noop,
     interactionLocals: { modelerKeyboardOwnsInput: () => false },
     plan: { addEventListener: noop },
     window: { addEventListener: (_, fn) => { keydown = fn; } },

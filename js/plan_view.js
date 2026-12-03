@@ -11,6 +11,15 @@ export function planRotRad() {
   return ((S.planRot || 0) * Math.PI) / 180;
 }
 
+let drawnViewport = [];
+export function rememberModelViewport() {
+  drawnViewport = [S.SC, S.OX, S.OY, S.planRot, S.CW, S.CH];
+}
+export function modelViewportChanged() {
+  return drawnViewport[0] !== S.SC || drawnViewport[1] !== S.OX || drawnViewport[2] !== S.OY ||
+    drawnViewport[3] !== S.planRot || drawnViewport[4] !== S.CW || drawnViewport[5] !== S.CH;
+}
+
 export function rotateAboutCanvas(px, py, a) {
   if (!a) return { x: px, y: py };
   var cx = S.CW / 2, cy = S.CH / 2, dx = px - cx, dy = py - cy;

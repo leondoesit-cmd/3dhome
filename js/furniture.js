@@ -14,7 +14,9 @@ export { FURN, variantList, variantOf, vspec, vlabel } from "./furniture_models.
 export {
   buildItem,
   fcolor,
+  clearCabinetVSpanCache,
   clearVSpanCache,
+  invalidateItemVSpan,
   elevOffset,
   itemVSpan,
   knownVSpan,

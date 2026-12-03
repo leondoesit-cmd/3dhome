@@ -23,6 +23,7 @@ import { SPRITE_BUCKETS, spriteBucket, spriteMode } from "./plan_sprite_key.js";
 import { itemSprite, prebakeSprite, spriteGeneration, retainSpriteRequests } from "./plan_sprites.js";
 import { fingerprint } from "./plan_sprite_batch.js";
 import { isPresentation } from "./plan_style.js";
+import { itemTransformHeld } from "./picture_idle.js";
 import { wx, wz } from "./plan_view.js";
 import { onAfterRender } from "./plan2d/overlays.js";
 import { canvasDpr } from "./plan2d/walls.js";
@@ -125,6 +126,17 @@ export function prewarmPlanSprites(ahead) {
 let timer = 0;
 let paintedItems, paintedCount;
 export let initialPrewarmPending = false;
+function runPrewarmPass() {
+  initialPrewarmPending = false;
+  if (itemTransformHeld()) {
+    // The renderer already yields to input. Discovering all the sprite keys
+    // can also run a long task when every drag pose changes the plan hash.
+    timer = setTimeout(runPrewarmPass, SETTLE_MS);
+    return;
+  }
+  timer = 0;
+  prewarmPlanSprites(isPresentation());
+}
 function afterPaint() {
   // A newly generated plan gets its first pass in the next task. Waiting
   // for the HUD throttle plus an idle deadline can consume the entire
@@ -136,11 +148,7 @@ function afterPaint() {
   clearTimeout(timer);
   // The hidden pane can receive an animation frame before this timer.
   initialPrewarmPending = changed;
-  timer = setTimeout(function () {
-    timer = 0;
-    initialPrewarmPending = false;
-    prewarmPlanSprites(isPresentation());
-  }, changed ? 0 : SETTLE_MS);
+  timer = setTimeout(runPrewarmPass, changed ? 0 : SETTLE_MS);
 }
 
 // plan2d.js imports this module's importer, so its hook list does not exist

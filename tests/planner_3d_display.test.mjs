@@ -18,6 +18,80 @@ import { sourceFunctionText } from "./helpers/source_function.mjs";
 const [mepXraySource, buildWallSource, reusableWallKeySource] = moduleFunctionTexts("js/view3d.js", ["mepXray", "buildWall", "reusableWallKey"]);
 const [drawDimChainsSource, drawChainSource] = moduleFunctionTexts("js/plan2d.js", ["drawDimChains", "drawChain"]);
 
+test("3D overlay edges clip at the camera and viewport on both depth conventions", () => {
+  const src = readFileSync(new URL("../js/planner_3d.js", import.meta.url), "utf8");
+  const clip = Function(sourceFunctionText(src,"clipOverlayEdge")+"; return clipOverlayEdge")();
+  for (const webgpu of [true,false]) {
+    const front = new THREE.Vector4(0,0,.3,1), across = new THREE.Vector4(2,0,.3,1);
+    const behind = new THREE.Vector4(0,0,-2,-1);
+    assert.deepEqual(clip(front,front,webgpu),[front,front]);
+    assert.equal(clip(front,across,webgpu)[1].x,1);
+    const edge = clip(front,behind,webgpu);
+    assert.equal(edge[0],front);
+    assert.ok(Math.abs(edge[1].z - (webgpu?0:-edge[1].w))<1e-12);
+    assert.equal(clip(behind,behind,webgpu),null);
+  }
+});
+
+test("3D overlay updates coalesce and a stationary scene still paints pending input", () => {
+  const src = readFileSync(new URL("../js/planner_3d.js", import.meta.url), "utf8");
+  const names = ["queueOverlayPaint","paintOverlayFrame"];
+  const pending = new Map(), timers = new Map(), poses = []; let id=0, cameraX=1;
+  const api = Function("requestAnimationFrame","cancelAnimationFrame","setTimeout","clearTimeout","paintPlanner3D",
+    "let queuedOverlay=0,overlayFallback=0,lastOverlayTime=null;"+names.map(name=>sourceFunctionText(src,name)).join("\n")+";return {"+names+"};"
+  )(fn=>{pending.set(++id,fn);return id;}, i=>pending.delete(i),
+    fn=>{timers.set(++id,fn);return id;}, i=>timers.delete(i), ()=>poses.push(cameraX));
+  const runFrame = time => { const [id,fn]=pending.entries().next().value; pending.delete(id); fn(time); };
+  api.queueOverlayPaint(); api.queueOverlayPaint();
+  assert.equal(pending.size,1);
+  api.paintOverlayFrame(42);
+  assert.deepEqual(poses,[1]); assert.equal(pending.size,0);
+  api.paintOverlayFrame(42);
+  assert.deepEqual(poses,[1]);
+  api.queueOverlayPaint(); runFrame(58); // HUD RAF runs ahead of the scene this time
+  cameraX=9; api.paintOverlayFrame(58); // main render hook sees the final pose
+  assert.deepEqual(poses,[1,9]); assert.equal(timers.size,0);
+  api.queueOverlayPaint(); runFrame(74); // idle scene, no main render hook
+  timers.values().next().value();
+  assert.deepEqual(poses,[1,9,9]);
+});
+
+test("item pickup and release paint their overlay on the scene frame", () => {
+  const source = readFileSync(new URL("../js/planner_3d.js", import.meta.url), "utf8");
+  const calls = [], S = { tool: "select", action: null };
+  const deps = {
+    S, cancelAnimationFrame: () => calls.push("cancel pending frame"), paintPlanner3D: () => calls.push("paint"),
+    vertexInput: () => false, sample: () => { calls.push("sample hit boxes"); return { hit: {} }; },
+    dispatchPlannerInput: phase => { calls.push(phase); S.action = phase === "down" ? "item" : null; return true; },
+    itemDragGrabY: () => 0, requestRender: () => calls.push("request scene"), queueOverlayPaint: () => calls.push("queue overlay"),
+  };
+  const send = Function(...Object.keys(deps), `
+    let queuedOverlay = 1, lastInput = null, dragGrab;
+    ${sourceFunctionText(source, "send")}
+    return send;
+  `)(...Object.values(deps));
+  assert.equal(send("down", {}), true);
+  assert.deepEqual(calls, ["cancel pending frame", "paint", "sample hit boxes", "down", "request scene", "queue overlay"]);
+  calls.length = 0;
+  assert.equal(send("up", {}), true);
+  assert.deepEqual(calls, ["sample hit boxes", "up", "request scene", "queue overlay"]);
+});
+
+test("cabinet double-click and double-tap honor individual and furniture layer locks", async () => {
+  const { S }=await import("../js/state.js"), { canDrag }=await import("../js/layers.js");
+  const { isCabinetItem }=await import("../js/build3d_input.js");
+  const source=readFileSync(new URL("../js/planner_3d.js",import.meta.url),"utf8");
+  const it={id:1,type:"cabsys"}, layer=S.layers.furniture, previous={...layer}, workSet=S.workSet;
+  const hit=Function("S","plannerPointer3D","isCabinetItem","canDrag",
+    sourceFunctionText(source,"cabinetAt")+";return cabinetAt;")(
+      {tool:"select"},()=>({hit:{kind:"item",ref:it}}),isCabinetItem,canDrag);
+  try {
+    S.workSet="furniture"; Object.assign(layer,{vis:"show",locked:false});
+    assert.equal(hit({}),it); it.locked=true; assert.equal(hit({}),null);
+    it.locked=false; layer.locked=true; assert.equal(hit({}),null);
+  } finally { Object.assign(layer,previous); S.workSet=workSet; }
+});
+
 async function inLang(lang, fn) {
   const prev = globalThis.document;
   globalThis.document = { documentElement: {}, querySelectorAll: () => [] };

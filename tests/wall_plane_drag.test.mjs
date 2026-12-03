@@ -191,3 +191,14 @@ test("wallSnapSegments feeds the solver from the plan", () => {
   const segs = wallSegs(wallSnapSegments());
   assert.equal(segs.length, 4);
 });
+
+test("cabinet clearance samples both footprint ends at its final snapped station", () => {
+  const wall = [{ id:1, a:{x:0,z:0}, b:{x:800,z:0}, t:12 }];
+  const item = { ...TV, x:640, z:30, w:100, d:48, h:65, y:180 };
+  const input = { item, walls:wall, others:[], held:{wallId:1,side:1},
+    top:(id,lo,hi)=>Math.min(120 + lo/4,120 + hi/4), is3D:false, point:{x:640,z:30} };
+  const start=solveWallDrag(input);
+  const result=solveWallDrag({ ...input, memo:start.memo, point:{x:205,z:30} });
+  near(result.elev+item.h,120+(result.x-item.w/2)/4);
+  assert.ok(result.elev < start.elev);
+});

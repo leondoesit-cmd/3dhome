@@ -1,7 +1,7 @@
 import { cylinderBounds } from "./cylinder_axis.js";
 import { materializeCabinetDefinition } from "./cabinet_definition.js";
 import { evaluateExpression, resolveEquations } from "../sketch_equations.js";
-import { resolveProfilePoints, solveSketch } from "../sketch_solver.js";
+import { resolveProfilePoints, solveSketch } from "../sketch_solver/numeric.js";
 import { buildDependencyGraph, featureDependencies, stableStringify } from "./dependency_graph.js";
 import { validateDefinition } from "./schema.js";
 import { faceFrameOrigin, realignFrame } from "./frame.js";

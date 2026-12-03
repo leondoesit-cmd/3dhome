@@ -811,10 +811,10 @@ export function elevNudge(m, du, dv) {
   return { x: p.x, y: Math.max(0, (m.y || 0) + dv), z: p.z };
 }
 
-function elevPointerUV(px, py) {
+function elevPointerUV(px, py, frame = TF) {
   return {
-    u: (px - TF.ox) / TF.sc,
-    v: (TF.y0 - py) / TF.sc,
+    u: (px - frame.ox) / frame.sc,
+    v: (frame.y0 - py) / frame.sc,
   };
 }
 
@@ -876,12 +876,13 @@ export function elevItemGrab(it, px, py) {
   return {
     du: uv.u - projU(view, it.x, it.z),
     vRel: uv.v - span.lo,
+    frame: {ox: TF.ox, y0: TF.y0, sc: TF.sc},
   };
 }
 
 export function elevDragItemTo(it, px, py, grab) {
   var view = S.viewAxis,
-    uv = elevPointerUV(px, py);
+    uv = elevPointerUV(px, py, grab?.frame);
   if (!isFinite(uv.u) || !isFinite(uv.v) || !it) return null;
   var u = uv.u - (grab && grab.du ? grab.du : 0);
   var v = uv.v - (grab && grab.vRel != null ? grab.vRel : 0);
@@ -907,13 +908,13 @@ export function elevOpeningGrab(o, px, py) {
     uv = elevPointerUV(px, py);
   var p = w && wallPointAt(w, o.s);
   var u0 = p ? projU(view, p.x, p.z) : uv.u;
-  return { du: uv.u - u0, vRel: uv.v - (o.sill || 0) };
+  return { du: uv.u - u0, vRel: uv.v - (o.sill || 0), frame: {ox: TF.ox, y0: TF.y0, sc: TF.sc} };
 }
 
 export function elevDragOpeningTo(o, px, py, grab) {
   var w = wallById(o.wall);
   if (!w || !o) return null;
-  var uv = elevPointerUV(px, py);
+  var uv = elevPointerUV(px, py, grab?.frame);
   var u = uv.u - (grab && grab.du ? grab.du : 0);
   var v = uv.v - (grab && grab.vRel != null ? grab.vRel : 0);
   var hit = wallElevationIntersection(S.viewAxis, w, u, v, { throughOpenings: true });

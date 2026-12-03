@@ -57,6 +57,22 @@ test("exterior preset hangs new walls on the outer face", () => {
   assert.equal(wall.wallTypeId, "exterior");
 });
 
+test("preview defaults reuse a stable catalogue and account for a changed type", () => {
+  resetPlan();
+  S.nodes = [{ x: 0, z: 0 }, { x: 400, z: 0 }];
+  const wall = { id: 1, a: 0, b: 1, thickness: 18, height: 270 };
+  S.walls = [wall];
+  const original = resolveWallDrawDefaults();
+  const catalogue = S.wallTypes, layers = wall.layers;
+  assert.ok(layers.length, "the first lookup also migrates a legacy wall");
+  for (let frame = 0; frame < 24; frame++) assert.deepEqual(resolveWallDrawDefaults(), original);
+  assert.equal(S.wallTypes, catalogue);
+  assert.equal(wall.layers, layers);
+  catalogue.find(type => type.id === original.typeId).layers[0].thickness += 3;
+  assert.equal(resolveWallDrawDefaults().thickness, original.thickness + 3);
+  assert.equal(wall.thickness, 18);
+});
+
 test("interior preset hangs new walls on the inner face", () => {
   resetPlan();
   setWallDrawPreset("interior");

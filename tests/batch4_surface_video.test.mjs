@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { S } from "../js/state.js";
 import { hitSlabOpening } from "../js/slab_openings.js";
 import { getTexturePresetBumpUrl, createBumpMapFromImage } from "../js/textures.js";
+import { captureTextureMisses, matchesTextureRefresh } from "../js/texture_dependencies.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 
@@ -29,18 +30,20 @@ test("baked furniture roughness uses the part finish before maps overwrite it", 
   }
 });
 
-test("custom floor bump generation coalesces loads, requests a rebuild and remembers failures", t => {
-  const images = [];
+test("generated bump maps report their own texture dependency and coalesce loads", t => {
+  const images = [], ready = new Set();
+  globalThis.window = { dispatchEvent: event => ready.add(event.detail.textureKey) };
   globalThis.Image = class { constructor() { images.push(this); } };
   const pixels = () => ({ data: new Uint8ClampedArray(256 * 256 * 4) });
   globalThis.document = { createElement: () => ({
     toDataURL: () => "bump-result",
     getContext: () => ({ drawImage() {}, putImageData() {}, getImageData: pixels, createImageData: pixels }),
   }) };
-  t.after(() => { delete globalThis.Image; delete globalThis.document; });
+  t.after(() => { delete globalThis.Image; delete globalThis.document; delete globalThis.window; });
   const url = "https://example.invalid/wood-floor.jpg";
   S.dirty3D = S.repaint3D = false;
-  assert.equal(getTexturePresetBumpUrl(url), null);
+  const requested = captureTextureMisses(() => getTexturePresetBumpUrl(url));
+  assert.equal(requested.result, null);
   assert.equal(getTexturePresetBumpUrl(url), null);
   let result;
   createBumpMapFromImage(url, value => { result = value; });
@@ -48,12 +51,14 @@ test("custom floor bump generation coalesces loads, requests a rebuild and remem
   images[0].onload();
   assert.equal(result, "bump-result");
   assert.equal(getTexturePresetBumpUrl(url), result);
-  assert.equal(S.dirty3D && S.repaint3D, true);
+  assert.equal(matchesTextureRefresh(requested.keys, ready), true);
+  assert.equal(S.dirty3D, false);
   const missing = url + "?missing";
   assert.equal(getTexturePresetBumpUrl(missing), null);
   images[1].onerror();
   assert.equal(getTexturePresetBumpUrl(missing), null);
   assert.equal(images.length, 2);
+  assert.equal(ready.size, 1);
 });
 
 test("video export completes each transition, names MP4 downloads and stops capture tracks", async () => {

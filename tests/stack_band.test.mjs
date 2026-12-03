@@ -32,7 +32,7 @@ test("keepActiveBand: only an MEP-only sync, only for the levels and colour it w
 
 test("rebuild3D sends the plain event, rebuildMEP3D the MEP-only one, and the floor stack reads it", () => {
   const src = stripComments(moduleSource("js/view3d.js"));
-  assert.match(sourceFunctionText(src, "rebuild3D"), /window\.dispatchEvent\(new Event\("scene3d:rebuilt"\)\);/);
+  assert.match(sourceFunctionText(src, "rebuildWithTextureTracking"), /window\.dispatchEvent\(new Event\("scene3d:rebuilt"\)\);/);
   const only = sourceFunctionText(src, "rebuildMEP3D");
   assert.match(only, /window\.dispatchEvent\(mepRebuiltEvent\(\)\);/);
   assert.doesNotMatch(only, /new Event\("scene3d:rebuilt"\)/);

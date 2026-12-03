@@ -2,6 +2,7 @@
    its pointer gestures, lifted out of build3D, split out of js/view3d.js. It
    shares the editor's state through live imports from ../view3d.js. */
 import { syncDoorDaylight } from "./backdrop.js";
+import { advanceDoorPoses } from "./door_motion.js";
 import { floorPlanFramePending, holdRebuild, plannerCanvasHidden, takeTextureRefresh } from "./rebuild_hold.js";
 import { pbrLoadsPending } from "../pbr_material.js";
 import { currentPicturesPending } from "../plan_sprites.js";
@@ -20,7 +21,7 @@ import { cP, panPixels, stepSeeFades, upd, zoomBy } from "../view3d/see_through.
 import { moveWalk, walkLook } from "../view3d/walk_mode.js";
 import {
   SETTLE_FRAMES, camera, compileGate, dec_settle, disposeRetired, dyn,
-  extTick, firstCompiled, gameRendererLock, gestureRebuildMs, lastRebuildT, markShadowRegion,
+  extTick, firstCompiled, gameRendererLock, gestureRebuildMs, lastRebuildT,
   needsRender, pendingNavigationView, phi, pitch, prepUntilDrawn, prewarmDue,
   prewarmRun, rebuildShadowT, regionShadowT, renderErrLogged, renderScene,
   renderer, restoreNavigationView, retired, scene, seeFading, set_compileGate,
@@ -31,7 +32,7 @@ import {
   set_shadowsDirty, set_shadowsFromRebuild, set_tgtTween, set_theta,
   set_tpDist, set_usePost, set_viewTween, set_yaw, settle, shadowDirtyBox,
   shadowThrottleT, shadowsDirty, shadowsFromRebuild, syncCameraVelocity,
-  syncShadowUpdates, tgt, tgtTween, theta, tpDist,
+  syncShadowUpdates, tgt, tgtTween, theta, tpDist, usePost,
   view3dLocals, viewTween, walk, walkView, windowLights, yaw,
 } from "../view3d.js";
 
@@ -132,42 +133,6 @@ function wireRenderLoopAndGestures() {
   upd();
   applyEnv();
   
-  // returns true while any door is still easing toward its target (so the loop
-  // keeps painting until it settles, then goes idle)
-  function updateDoors() {
-    if (!scene || !scene.doors) return false;
-    var moving = false;
-    scene.doors.forEach(function(d) {
-      if (!d.userData) return;
-      if (d.userData.type === "swing") {
-        var targetRot = d.userData.open ? d.userData.maxOpen : 0;
-        var delta = targetRot - d.rotation.y;
-        if (Math.abs(delta) > 1e-4) {
-          d.rotation.y += delta * 0.1;
-          moving = true;
-        } else d.rotation.y = targetRot;
-      } else if (d.userData.type === "double") {
-        (d.userData.leaves || []).forEach(function(leaf) {
-          var leafTarget = d.userData.open ? leaf.userData.maxOpen : 0;
-          var leafDelta = leafTarget - leaf.rotation.y;
-          if (Math.abs(leafDelta) > 1e-4) {
-            leaf.rotation.y += leafDelta * 0.1;
-            moving = true;
-          } else leaf.rotation.y = leafTarget;
-        });
-      } else if (d.userData.type === "slide") {
-        var maxSlide = d.userData.width * 0.9;
-        var targetX = d.userData.open ? d.userData.slideDir * maxSlide : 0;
-        var dx = targetX - d.position.x;
-        if (Math.abs(dx) > 1e-3) {
-          d.position.x += dx * 0.1;
-          moving = true;
-        } else d.position.x = targetX;
-      }
-    });
-    return moving;
-  }
-
   /* returns true if any human is present (they animate continuously, so their
      presence keeps the render loop live)
 
@@ -238,13 +203,14 @@ function wireRenderLoopAndGestures() {
   window.addEventListener("keydown", noteEditInput, { capture: true, passive: true });
   // panning or zooming the plan is work in progress too (the hidden pane waits)
   window.addEventListener("wheel", noteEditInput, { capture: true, passive: true });
+  let drewOnce = false, canvasVisible = false;
+  const canvasHidden = () => plannerCanvasHidden(renderer.domElement, canvasVisible);
   var holdHiddenRebuild = function (time) {
     var pending = !!(S.dirty3D || S.items3D.size || S.mep3D);
     if (!pending) return false;
-    var el = renderer && renderer.domElement;
     return holdRebuild({
       pending: pending,
-      hidden: plannerCanvasHidden(el),
+      hidden: canvasHidden(),
       pressed: editPointers.size > 0,
       sinceInput: time - editInputT,
       onPlan: editOnPlan,
@@ -260,19 +226,15 @@ function wireRenderLoopAndGestures() {
      background warm-up's point: it builds the house's shaders before anyone
      opens 3D. After it, every edit drew the hidden pane seven times over (the
      frame and its settle frames), and people or a door easing at display
-     rate, with nothing on screen to show for it. The layout is read only
-     when there is something to draw. Showing the pane again asks for a
+     rate, with nothing on screen to show for it. Showing the pane again asks for a
      frame (and TRAA's settle) from the observer below: whatever changed
      meanwhile, or nothing, the canvas holds a picture from before. */
-  var drewOnce = false;
   var walkStill = 0; // frames with no live animation, for moveWalk's idle skip
-  var paneHidden = function () {
-    return drewOnce && plannerCanvasHidden(renderer.domElement);
-  };
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(function (entries) {
       var box = entries[entries.length - 1].contentRect;
-      if (box.width > 0 && box.height > 0) {
+      canvasVisible = box.width > 0 && box.height > 0;
+      if (canvasVisible) {
         set_needsRender(true);
         set_settle(SETTLE_FRAMES);
       }
@@ -282,12 +244,14 @@ function wireRenderLoopAndGestures() {
   if(pendingNavigationView){const view=pendingNavigationView;set_pendingNavigationView(null);restoreNavigationView(view);}
   (function animate(time) {
     time = time || performance.now();
-    var delta = safeDeltaMilliseconds(lastTime ? time - lastTime : 16, 16);
+    var elapsed = lastTime ? time - lastTime : 16;
+    var delta = safeDeltaMilliseconds(elapsed, 16);
     lastTime = time;
     requestAnimationFrame(animate);
     if (floorPlanFramePending()) return;
     if (S.repaint3D) {
-      // Visual changes can repaint the current scene.
+      // lightweight path: something visual changed (texture load, overlay
+      // param) but the model didn't — repaint without rebuilding the scene
       S.repaint3D = false;
       set_needsRender(true);
     }
@@ -392,7 +356,7 @@ function wireRenderLoopAndGestures() {
       }
     }
     // Door apertures admit a changing fraction of sky as their leaves move.
-    var doorsMoving = updateDoors();
+    var doorsMoving = advanceDoorPoses(scene?.doors, elapsed);
     syncDoorDaylight(doorsMoving, time, windowLights, S.windowSkyK, fitBounceLights);
     if (seeFading.size) {
       stepSeeFades(delta);
@@ -401,32 +365,32 @@ function wireRenderLoopAndGestures() {
     var humansLive = updateHumans(time);
     var physicsLive = isPhysicsBusy();
     walkStill = doorsMoving || humansLive || physicsLive || extTick ? 0 : walkStill + 1;
-    // Nothing can be painted until the WebGPU/WebGL2 backend has finished its
-    // async init; keep the loop alive and pick up on the frame after it lands.
     if (!renderer || !renderer.initialized) return;
     if (compileGate) return; // the first draw waits a frame for #v3dPrep (see the rebuild above)
-    if (!drewOnce && (initialPrewarmPending || currentPicturesPending()) && plannerCanvasHidden(renderer.domElement)) return;
+    if (!drewOnce && (initialPrewarmPending || currentPicturesPending()) && canvasHidden()) return;
     var live = doorsMoving || humansLive || physicsLive || extLive;
-    // nothing to draw on screen (see paneHidden); the idle shadow-set prewarm
+    const held = itemTransformHeld();
+    const regionDue = shadowDirtyBox && time - regionShadowT >= 100;
+    let paint = needsRender || live || (!held && settle > 0) || regionDue;
+    // nothing to draw on screen; the idle shadow-set prewarm
     // below may still run meanwhile
-    if ((needsRender || live || settle > 0) && paneHidden()) {
+    if (paint && drewOnce && canvasHidden()) {
       set_needsRender(false);
       set_settle(0);
-      live = false;
+      paint = false;
     }
-    trackPrewarmState();
     if (prewarmRun) {
       if (live) prewarmRun.stop = true;
       prewarmHolds();
     } else if (prewarmDue && time >= prewarmDue) {
-      if (needsRender || live || settle > 0 || pictureIdleStep(false, time).waitMs) set_prewarmDue(time + 1000);
+      if (paint || pictureIdleStep(false, time).waitMs) set_prewarmDue(time + 1000);
       else startPrewarm();
     }
-    if (needsRender || live || settle > 0) {
+    if (paint) {
       if (plannerFramesInFlight >= 2 && !gameRendererLock && !extTick) return;
-      // Live animation feeds TRAA, and settle covers the frames after motion stops.
-      if (needsRender || live) set_settle(SETTLE_FRAMES);
-      else dec_settle();
+      // Retain the current pose's TRAA settle budget until the item is released.
+      if (needsRender || live || regionDue) set_settle(usePost ? SETTLE_FRAMES : 0);
+      else if (!held && settle > 0) dec_settle();
       set_needsRender(false);
       // Refresh the sun shadow map only when geometry/light actually changed.
       // Physics and human motion move shadow-casters too, so keep it live then.
@@ -463,17 +427,14 @@ function wireRenderLoopAndGestures() {
           set_shadowThrottleT(time);
         }
       }
-      /* A drag moves its piece every pointer event, and redrawing the maps
-         that reach it (the sun's 4096², a room's six-face cube, the windows)
-         on each one was most of a drag frame. They follow at ~10 Hz while it
-         moves; the region is kept, and keeps the loop awake, until the
-         redraw where the piece came to rest has landed. */
+      // Retain the swept bounds until their next regional pass. Use the
+      // immediate full refresh path for live animations and physics.
       if (shadowBox && !shadowPass && time - regionShadowT < 100) {
-        markShadowRegion(shadowBox, true);
+        set_shadowDirtyBox(shadowBox);
         shadowBox = null;
       } else if (shadowBox) set_regionShadowT(time);
       syncCameraVelocity();
-      syncShadowUpdates(shadowPass, shadowBox, shadowHold, itemTransformHeld());
+      syncShadowUpdates(shadowPass, shadowBox, shadowHold, held && (!shadowPass || !live));
       syncOutlineForFrame();
       try {
         renderScene();
@@ -498,7 +459,8 @@ function wireRenderLoopAndGestures() {
       trackPlannerFrame(renderer);
       notePlannerPictureFrame();
       drewOnce = true;
-      updateViewGizmo(); // keep the orientation triad in sync with the camera
+      updateViewGizmo();
+      trackPrewarmState(); // use the light list and render context from the submitted frame
     }
   })();
 }

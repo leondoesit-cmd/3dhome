@@ -18,7 +18,7 @@ const { prepareItemDuplicate, applyItemDuplicate } = await import("../js/command
 const stack = await import("../js/stack.js");
 const groups = await import("../js/group_frame.js");
 const { orientMode, wallSnapSegments, applyAutoFace } = await import("../js/item_orient.js");
-const { resolveItemDrag } = await import("../js/item_wall_snap.js");
+const { prepareWallDrag, resolveItemDrag } = await import("../js/item_wall_snap.js");
 const { usedNodes } = await import("../js/geometry.js");
 const { refLocked } = await import("../js/user_layers.js");
 const read = file => readFileSync(new URL("../js/" + file, import.meta.url), "utf8");
@@ -52,11 +52,13 @@ function checkUnitDrags(peers, env, pick, movePointer) {
 
 test("clicking and moving one generated unit leaves its set in place, explicit selection picks its visible peers", async () => {
   const env = { S, ...groups, ...stack, stackAttach: stack.attach, stackDetach: stack.detach, stackReseat: stack.reseat,
-    wallSnapSegments, orientMode, applyAutoFace, resolveItemDrag, wallPlaneDrag: () => false,
+    wallSnapSegments, orientMode, applyAutoFace, prepareWallDrag, resolveItemDrag, wallPlaneDrag: () => false,
     wallSnapMemo: null, wallSnapPrev: () => null, dragAim: () => null, snapMul: () => 1,
     flashSnap: noop, touchItem3D: noop, layerRank: name => name === "furniture" ? 0 : Infinity,
-    hiddenSets: () => ({ items: {} }), itemUserUnpickable: () => false, refLocked, plannerInputView: () => null,
-    canDrag: () => true, e: {}, render2D: noop, beginHistory: noop, select: s => { S.sel = s; } };
+    hiddenSets: () => ({ items: {} }), itemUserUnpickable: () => false, refLocked, plannerInputView: () => null, inputIs3D: () => false,
+    canDrag: () => true, e: {}, render2D: noop, render2DItemSelection: noop,
+    render2DObjectMove: noop, requestRenderHUDVisual: noop,
+    beginHistory: noop, select: s => { S.sel = s; } };
   env.applyResolvedItemTranslation = use("applyResolvedItemTranslation", drag, env);
   const hitTest = read("interaction/hit_test.js");
   Object.assign(env, { isLamp, nearRecs: () => S.items.map(ref => ({ ref })), tolCm: px => px / 3,
@@ -74,6 +76,7 @@ test("clicking and moving one generated unit leaves its set in place, explicit s
   env.groupWallMove = use("groupWallMove", drag, env);
   const planMove = read("interaction/plan_move.js");
   env.readPlanDragModifiers = use("readPlanDragModifiers", planMove, env);
+  env.moveIndexedGroup = use("moveIndexedGroup", planMove, env);
   env.movePlanItemGroup = use("movePlanItemGroup", planMove, env);
   use("wirePlanMove", planMove, env)();
   const pick = use("runSelectPass", pointer, env);

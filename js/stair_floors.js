@@ -15,6 +15,14 @@ import { applyStairConfig, autoStair, normalizeStair, stairPreset, stairRiserCou
 export var DEFAULT_STAIR_RISE = 300;
 export var DEFAULT_STAIR_WIDTH = 100;
 
+export function syncStairVoids(it) {
+  if (it?.type !== "stairs" || it.id == null) return false;
+  let changed = applyStairMoveTo(S.slabOpenings, it);
+  if (updateStairVoidsOnFloors(it, applyStairMoveTo)) changed = true;
+  if (changed) S.dirty3D = true;
+  return changed;
+}
+
 function floorsOf(state) {
   return (state && state.workspace && Array.isArray(state.workspace.floors)) ? state.workspace.floors : [];
 }

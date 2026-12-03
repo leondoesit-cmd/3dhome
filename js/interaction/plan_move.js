@@ -12,7 +12,8 @@ import { openingDragStation, hitItem, hitNode, hitWall, planPickSurface, tolCm, 
 import { auditDragProxy, groupWallMove, moveItemTo, weldNodes } from "../interaction/layout_drag.js";
 import { itemRotateMove } from "../interaction/item_rotate.js";
 import { dragMEP } from "../interaction/mep_tools.js";
-import { roomOwnWalls, updateRoomGhost } from "../interaction/room_tools.js";
+import { corridorHasBothWalls, roomOwnWalls, updateRoomGhost } from "../interaction/room_tools.js";
+import { furniturePickAt } from "./pointer_down.js";
 import { pickErase, resolveLanding, splitIntersectionWalls, wallHalfAt } from "../interaction/wall_edit.js";
 import { snapPoint, snapWallPoint } from "../interaction/wall_snap.js";
 import { gripModeMove } from "../interaction/grip_modes.js";
@@ -20,16 +21,17 @@ import { layerRank } from "../layers.js";
 import { hitMarker, markerItem, moveMarker } from "../markers.js";
 import { ensureMEP, routeResolve, wallPath } from "../mep.js";
 import { sendPlanCursor } from "../plan_sync.js";
-import { mepOverlayOnHud, plan, render2D, requestRenderHUD, requestRenderHUDVisual } from "../plan2d.js";
+import { mepOverlayOnHud, plan, render2D, render2DObjectMove, render2DViewport, requestRenderHUD, requestRenderHUDVisual } from "../plan2d.js";
 import { modelHoverUnchanged } from "../plan2d/select_hover.js";
-import { inputBounds, inputScale, planRotRad, wx, wz } from "../planner_input.js";
+import { inputScale, planRotRad, wx, wz } from "../planner_input.js";
 import { corridorRect, solveDock, translateRect } from "../room_dock.js";
 import { detachRoomSeam } from "../room_graph.js";
-import { carryChildren, detach as stackDetach, inLockedStack, refreshSupport, releaseLockedRiders } from "../stack.js";
+import { carryChildren, descendantsOf, detach as stackDetach, inLockedStack, refreshSupport, releaseLockedRiders, reseat, withStackIndex } from "../stack.js";
 import { S, SNAP_GRID, clamp, fin, touchItem3D } from "../state.js";
 import { touchPrecisionTrialOwns, updateTouchPrecisionTrial } from "../touch_precision_ui.js";
 import { setConstraintHover, syncWarnHighlight } from "../ui_warn.js";
 import { fillProps, select } from "../ui.js";
+import { refreshDraggedWall } from "../ui_props/cons.js";
 import { solveWallCons } from "../wall_constraints.js";
 import { offsetSideFromCursor } from "../wall_draw.js";
 import {
@@ -61,13 +63,20 @@ function movePlanElevItem(it, e) {
   commitPending();
   releaseLockedRiders(it, interactionLocals.releasedRiders);
   if (it.on != null) stackDetach(it);
+  carryChildren(it, target.x - it.x, target.z - it.z, new Set([it]));
   Object.assign(it, target);
+  reseat(it);
+  for (const rider of descendantsOf(it)) touchItem3D(rider, "move");
+  if (S.elevGrab) S.elevGrab.moved = true;
   touchItem3D(it, "move");
   S.dirty3D = true;
   render2D();
 }
 
 function movePlanItemGroup(x, z) {
+  return withStackIndex(() => moveIndexedGroup(x, z));
+}
+function moveIndexedGroup(x, z) {
   const orig = S.dragOrig, released = interactionLocals.releasedRiders;
   if (!orig.length) return;
   const cx = orig.reduce((sum, o) => sum + o.x, 0) / orig.length;
@@ -174,8 +183,7 @@ function wirePlanMove() {
       (0, interactionLocals.updatePinch)();
       return;
     }
-    var moveRect = inputBounds(plan);
-    var movePoint = (0, interactionLocals.planPrecisionPoint)(e, e.offsetX, e.offsetY, moveRect, false);
+    var movePoint = (0, interactionLocals.planPrecisionPoint)(e, e.offsetX, e.offsetY, null, false);
     var px = wx(movePoint.x, movePoint.y),
       pz = wz(movePoint.x, movePoint.y);
     sendPlanCursor(px, pz);
@@ -190,7 +198,7 @@ function wirePlanMove() {
       var dpx = e.offsetX - S.panStart.px, dpy = e.offsetY - S.panStart.py;
       S.OX = S.panStart.ox + dpx * Math.cos(pa) - dpy * Math.sin(pa);
       S.OY = S.panStart.oy + dpx * Math.sin(pa) + dpy * Math.cos(pa);
-      render2D();
+      render2DViewport();
       return;
     }
     if (S.action === "fitcab") { fitCabMove(px, pz); return; }
@@ -312,8 +320,7 @@ function wirePlanMove() {
     }
     // MEP drag (node / vertex / whole run)
     if (S.action === "mep" && S.mepDrag) {
-      commitPending();
-      dragMEP(px, pz);
+      if (!dragMEP(px, pz, commitPending)) return;
       S.mep3D = true; // a device or run moved: only the conduits change in 3D
       // flow animating: the overlay is on the HUD, the model canvas did not change
       if (mepOverlayOnHud()) requestRenderHUD(); else render2D();
@@ -333,7 +340,7 @@ function wirePlanMove() {
         furniture: layerRank("furniture") === 0,
         annotations: layerRank("annotations") === 0,
       };
-      S.hoverItem = focus.furniture ? hitItem(px, pz) : null;
+      S.hoverItem = focus.furniture ? furniturePickAt(px, pz) : null;
       S.hoverPt = { x: px, z: pz };
       // a point under the cursor reads itself out without being selected —
       // same precedence as the click path, where a point wins over the piece
@@ -382,7 +389,7 @@ function wirePlanMove() {
       // the plan edits x/z only — a point's height belongs to the elevations
       moveMarker(S.sel.ref, mps.x, S.sel.ref.y, mps.z);
       touchItem3D(markerItem(S.sel.ref), "move");
-      render2D();
+      render2DObjectMove();
       return;
     }
     if (S.action === "slabvoid" && S.sel && S.sel.kind === "slabvoid") {
@@ -410,7 +417,7 @@ function wirePlanMove() {
       // (the stack label and snap flash are HUD), so the spatial index stays
       // valid too; before the piece first moves the drag proxy is not up yet,
       // and render2D() would repaint the whole plan on every move of the hold.
-      if (moved) render2D();
+      if (moved) render2DObjectMove();
       else requestRenderHUDVisual();
       return;
     }
@@ -493,7 +500,7 @@ function wirePlanMove() {
         auditDragProxy(before);
       }
       S.dirty3D = true;
-      fillProps();
+      refreshDraggedWall();
       render2D();
       return;
     }
@@ -616,12 +623,13 @@ function wirePlanMove() {
       return;
     }
     if (S.action === "opening" && S.sel && S.sel.kind === "opening") {
-      commitPending();
       var o = S.sel.ref,
         w = wallById(o.wall),
         gm = wallGeom(w);
-      var s = openingDragStation(w, px, pz, gm) - S.dragOff.s;
-      o.s = clamp(s, o.width / 2, gm.L - o.width / 2);
+      const station = clamp(openingDragStation(w, px, pz, gm) - S.dragOff.s, o.width / 2, gm.L - o.width / 2);
+      if (station === o.s) return;
+      commitPending();
+      o.s = station;
       S.dirty3D = true;
       render2D();
       return;
@@ -716,6 +724,7 @@ function wirePlanMove() {
       S.jointsReleased += enforceLocks(beforeRoom, []);
       solveWallCons();
       moveRoomItems(S.dragRoom, dx + ax, dz + az);
+      if (S.dragRoom.corridor && !corridorHasBothWalls(S.dragRoom.corridor, S.dragRoom.dock)) S.dragRoom.corridor = null;
       S.dirty3D = true;
       render2D();
       return;

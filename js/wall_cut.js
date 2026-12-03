@@ -24,6 +24,20 @@ export function classifyOpeningCut(y0, y1, H, base) {
   return reachesTop ? "notch" : "hole";
 }
 
+/* Project local bounds onto the cut's Y axis. The bounds may include unused
+   vertices or corners outside the mesh, so only take an early exit when the
+   whole interval clears the same tolerance used by the mesh clip. */
+export function cutGeometrySide(bounds, matrix, yMax) {
+  const { min, max } = bounds;
+  const x = matrix[1], y = matrix[5], z = matrix[9];
+  const top = x * (x < 0 ? min.x : max.x) + y * (y < 0 ? min.y : max.y) +
+    z * (z < 0 ? min.z : max.z) + matrix[13];
+  if (top <= yMax + 0.01) return "below";
+  const bottom = x * (x < 0 ? max.x : min.x) + y * (y < 0 ? max.y : min.y) +
+    z * (z < 0 ? max.z : min.z) + matrix[13];
+  return Math.fround(bottom) > yMax + 0.01 ? "above" : "intersect";
+}
+
 /* Clip a NON-indexed triangle list to y <= yMax (Sutherland–Hodgman against
    one plane, per triangle), carrying normals and uvs along. Arrays are flat:
    pos xyz, nrm xyz (optional), uv uv (optional). Returns new flat arrays.

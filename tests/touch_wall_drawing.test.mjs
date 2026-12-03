@@ -9,7 +9,7 @@ const plan2dSource = (moduleSource("js/plan2d.js")).replace(/\r\n/g,"\n");
 const css = stylesSource();
 
 test("planner: touchContact and drawTouchGuide are wired in interaction.js and plan2d.js", () => {
-  assert.match(interactionSource, /S\.touchContact = beginTouchPrecision\(e, ox, oy, bounds, kind\);/);
+  assert.match(interactionSource, /S\.touchContact = beginTouchPrecision\(e, ox, oy, bounds \?\? inputBounds\(plan\), kind\);/);
   assert.match(interactionSource, /updateTouchPrecision\(S\.touchContact, ox, oy\);/);
   assert.match(interactionSource, /touchPrecisionPoint\(S\.touchContact, ox, oy\);/);
   assert.match(interactionSource, /S\.touchContact = null;/);

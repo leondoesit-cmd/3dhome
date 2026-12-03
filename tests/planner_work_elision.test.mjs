@@ -22,31 +22,34 @@ function harness(file, names, deps, locals = "", result = names.join(",")) {
 }
 
 test("hidden inspector defers selection work until its canvas appears", () => {
-  let expanded = false, tabOpen = true, desktop = false, resized, toggle;
+  let expanded = false, tabOpen = true, desktop = false, offscreen = false, entering = false, resized, intersected, toggle;
   const calls = [], frames = [], S = {sel: {kind:"item",ref:{id:1}}};
   const host = {prepend(button){toggle=button;},addEventListener(){},classList:{
     contains:()=>expanded,toggle:()=>expanded=!expanded,remove(){}
   }};
-  const canvas = {getClientRects:()=>tabOpen && (desktop || expanded) ? [{}] : []};
+  const canvas = {getClientRects:()=>tabOpen && (desktop || expanded)
+    ? [{left:offscreen ? 990 : entering ? 969.5 : 90, right:offscreen || entering ? 1090 : 190, top:50, bottom:100}] : []};
   const elements = {inspectorPreview:host, inspectorPreviewCanvas:canvas};
   const observed = [];
   const api = harness("inspector_preview.js", ["ensureElements","canvasDisplayed","canvasResized","syncInspectorPreview","keyForSelection","scheduleRender"], {
     S, document:{getElementById:id=>elements[id],createElement:()=>({setAttribute(){}})},
     ResizeObserver:class {constructor(fn){resized=fn;} observe(el){observed.push(el);}},
-    window:{addEventListener(){}}, onLangChange(){}, t:key=>key, onPointerDown(){},onPointerMove(){},onPointerUp(){},
+    IntersectionObserver:class {constructor(fn){intersected=fn;} observe(){}},
+    window:{innerWidth:970, innerHeight:740, addEventListener(){}}, onLangChange(){}, t:key=>key, onPointerDown(){},onPointerMove(){},onPointerUp(){},
     threeHere:()=>(calls.push("three"),true),ensureRenderer:()=>calls.push("renderer"),
     fitSelection:reset=>calls.push(reset),paint(){},itemTransformHeld:()=>false,
     requestAnimationFrame:fn=>{calls.push("render");frames.push(fn); }
-  }, "let host,canvas,stateEl,resetBtn,roofBtn,resizeObserver,visible,syncPending,resetPending,selectionKey,overlayDirty,renderQueued,paintSince,heldPaint,sceneRevision=0,SUPPORTED={item:true};","syncInspectorPreview");
+  }, "let host,canvas,stateEl,resetBtn,roofBtn,resizeObserver,visible,syncPending,resetPending,selectionKey,overlayDirty,renderQueued,paintSince,heldPaint,drawRetries=0,sceneRevision=0,SUPPORTED={item:true};","syncInspectorPreview");
   api.syncInspectorPreview();
   S.sel.ref.id++;
   api.syncInspectorPreview();
   assert.deepEqual(calls,[]);
   toggle.onclick();
-  assert.deepEqual(calls,["three","renderer",true,"render"]);
+  assert.deepEqual(calls,["render"]);
   assert.ok(observed.includes(canvas));
   for (const reason of ["tab","breakpoint"]) {
     frames.shift()();
+    assert.deepEqual(calls,["render","three","renderer"]);
     calls.length = 0;
     if (reason === "tab") tabOpen = false;
     else toggle.onclick();
@@ -56,8 +59,15 @@ test("hidden inspector defers selection work until its canvas appears", () => {
     if (reason === "tab") tabOpen = true;
     else desktop = true;
     resized();
-    assert.deepEqual(calls,["three","renderer",true,"render"]);
+    assert.deepEqual(calls,["render"]);
   }
+  frames.shift()(); calls.length = 0;
+  offscreen = true; S.sel.ref.id++; api.syncInspectorPreview();
+  assert.deepEqual(calls, []);
+  offscreen = false; entering = true; intersected(); // CSS slides past the observer's first visible pixel
+  assert.deepEqual(calls, ["render"]);
+  frames.shift()();
+  assert.deepEqual(calls, ["render","three","renderer"]);
 });
 
 test("dense drawing placements and SVG match linear search with fewer obstacle visits", async () => {

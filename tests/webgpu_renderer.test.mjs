@@ -1,5 +1,6 @@
 import { getEventListeners } from 'node:events';
 import { moduleSource } from "./helpers/module_source.mjs";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
 import * as three from '../vendor/three/three.webgpu.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -111,9 +112,11 @@ test('ported node materials expose the uniforms their game loops drive', () => {
 
 test('planner orbit frames stay free of shadow passes and per-mesh uploads', () => {
   const view3d = moduleSource("js/view3d.js");
+  const loop = sourceFunctionText(view3d, "wireRenderLoopAndGestures");
   // on-demand shadows are driven per light, every painted frame
-  assert.match(view3d, /sh\.autoUpdate = draw;/);
-  assert.match(view3d, /syncShadowUpdates\(shadowPass, shadowBox, shadowHold, itemTransformHeld\(\)\);\s*syncOutlineForFrame\(\);/);
+  assert.match(sourceFunctionText(view3d, "syncShadowUpdates"), /sh\.autoUpdate = draw;/);
+  assert.match(loop, /const held = itemTransformHeld\(\);/);
+  assert.match(loop, /syncShadowUpdates\(shadowPass, shadowBox, shadowHold, held\);\s*syncOutlineForFrame\(\);/);
   // the previous camera view matrix is per camera, not per mesh
   assert.match(view3d, /TSL\.velocity\.previousCameraViewMatrix\.setGroup\(TSL\.renderGroup\)/);
 });

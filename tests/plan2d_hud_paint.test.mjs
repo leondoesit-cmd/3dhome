@@ -14,9 +14,10 @@ import { sourceFunctionText } from "./helpers/source_function.mjs";
 
 // the minimum DOM that lets the module graph link (as tests/snap_broad_phase.test.mjs)
 const frames = [];
+let boundsReads = 0;
 const planCanvas = {
   addEventListener() {}, removeEventListener() {}, classList: { add() {}, remove() {}, toggle() {} },
-  style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  style: {}, getBoundingClientRect: () => { boundsReads++; return { left: 0, top: 0, width: 800, height: 600 }; },
   offsetParent: {}, getContext: () => null,
 };
 globalThis.window = {
@@ -39,6 +40,7 @@ const { createSpatialIndex, planIndex } = await import("../js/spatial_index.js")
 const { interactionLocals } = await import("../js/interaction.js");
 const { planIndexRecords } = await import("../js/interaction/hit_test.js");
 const { wirePlanMove } = await import("../js/interaction/plan_move.js");
+const { planPrecisionPoint } = await import("../js/interaction/gesture_helpers.js");
 const plan2d = await import("../js/plan2d.js");
 
 function room() {
@@ -50,10 +52,32 @@ function room() {
 }
 
 interactionLocals.trackLongPress = () => {};
-interactionLocals.planPrecisionPoint = (e, x, y) => ({ x, y });
+interactionLocals.planPrecisionPoint = planPrecisionPoint;
 wirePlanMove();
 const flush = () => { while (frames.length) frames.shift()(0); }; // run the queued paints (no canvas in Node: they draw nothing)
 const move = (x, y) => interactionLocals.planMove({ offsetX: x, offsetY: y, pointerType: "mouse", shiftKey: false });
+
+test("pointer moves read the plan bounds only when a touch precision contact starts", () => {
+  room();
+  S.tool = "wall";
+  S.touchContact = null;
+  interactionLocals.pointers = {};
+  boundsReads = 0;
+  move(203, 151);
+  assert.equal(boundsReads, 0);
+  const touch = { offsetX: 204, offsetY: 152, pointerType: "touch", pointerId: 1 };
+  interactionLocals.planMove(touch);
+  assert.equal(boundsReads, 1);
+  assert.deepEqual([S.touchContact.width, S.touchContact.height], [800, 600]);
+  interactionLocals.planMove({ ...touch, offsetX: 260 });
+  assert.equal(boundsReads, 1);
+  assert.equal(S.touchContact.ox, 260);
+  interactionLocals.planMove({ ...touch, pointerId: 2 });
+  assert.equal(boundsReads, 2);
+  assert.equal(S.touchContact.pointerId, 2);
+  S.touchContact = null;
+  flush();
+});
 
 test("drafting moves repaint the HUD only and keep the spatial index", () => {
   room();
@@ -86,8 +110,12 @@ test("a model change in the same frame still invalidates and paints the model", 
   S.tool = "select"; S.action = "pan"; S.panStart = { ox: 0, oy: 0, px: 0, py: 0 };
   flush();
   planIndex.stats();
-  move(20, 10); // a pan: the view moved, a full paint
+  move(20, 10);
+  assert.equal(planIndex.isStale(), false, "panning leaves world positions alone");
+  S.nodes[0].z = S.nodes[1].z = -200;
+  plan2d.render2D();
   assert.equal(planIndex.isStale(), true);
+  assert.ok(planIndex.query(300, -200, 1, ["wall"]).some(record => record.id === "w0"));
   assert.equal(frames.length, 1);
   flush();
 });
@@ -119,12 +147,41 @@ test("a middle / Space drag pans while a drafting tool is armed", () => {
     S.tool = tool;
     if (tool === "wall") { S.drawing = true; S.drawFrom = 0; }
     S.action = "pan"; S.panStart = { ox: 5, oy: 7, px: 100, py: 100 }; // as pointerdown arms it (button 1 / spacePan)
+    planIndex.invalidate(); planIndex.stats();
     move(130, 90);
     assert.deepEqual([S.OX, S.OY], [35, -3], tool + ": the view follows the drag");
-    assert.equal(planIndex.isStale(), true, tool + ": a pan is a full paint");
+    assert.equal(planIndex.isStale(), false, tool + ": a pan retains the index");
     flush();
   }
   S.action = null;
+});
+
+test("dragging an item rebuilds its index on demand and retains the wall index", () => {
+  room();
+  const item = { id: "moving-chair", type: "chair", x: 200, z: 200, w: 50, d: 50, h: 80, rot: 0 };
+  const builds = { structure: 0, objects: 0 };
+  planIndex.setSource(band => {
+    builds[band]++;
+    return planIndexRecords(band);
+  });
+  try {
+    S.items = [item];
+    S.action = "item"; S.sel = { kind: "item", ref: item }; S.dragOff = { x: 0, z: 0 };
+    planIndex.stats();
+    move(250, 200);
+    move(370, 200);
+    assert.ok(planIndex.query(300, 0, 1, ["wall"]).some(record => record.id === "w0"));
+    assert.deepEqual(builds, { structure: 1, objects: 1 }, "the wall probe keeps its grid and never needs the object grid");
+
+    const record = planIndex.query(370, 200, 1, ["item"]).find(record => record.id === item.id);
+    assert.equal(record.minx, item.x - item.w / 2, "the index reads the new pose before painting");
+    assert.deepEqual(builds, { structure: 1, objects: 2 });
+  } finally {
+    S.action = null; S.sel = null; S.items = [];
+    plan2d.clearDragProxy();
+    planIndex.setSource(planIndexRecords);
+    flush();
+  }
 });
 
 test("schedulePaint: a HUD-only visual paint skips the model pass and the invalidation", () => {
@@ -165,7 +222,7 @@ test("the drafting branches of planMove ask for the HUD-only paint (wiring)", ()
     assert.doesNotMatch(b, /render2D\(\)/, from);
   }
   // auto-pan moves the view, replays the move, then paints in full itself
-  assert.match(sourceFunctionText(moduleSource("js/interaction.js"), "apStep"), /planMove\)\([^;]*\);\s*render2D\(\);/);
+  assert.match(sourceFunctionText(moduleSource("js/interaction.js"), "apStep"), /planMove\)\([^;]*\);\s*render2DViewport\(\);/);
 });
 
 /* ---- the animation loops ---- */

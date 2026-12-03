@@ -1,16 +1,18 @@
 /* The 3D view's geometry helpers for the garden/site dressing, the dollhouse
    cutaway and shadow-only walls, split out of js/view3d.js. It shares the
    editor's state through live imports from ../view3d.js. */
-import { faceShiftAt, straightThroughAt, tJoinStep, wallGeom, wallSolidAtNode } from "../geometry.js";
+import { faceShiftAt, jointContext, jointOpenings, straightThroughAt, tJoinStep, wallGeom, wallSolidAtNode } from "../geometry.js";
 import { legacyTextureUrl, pbrEntryFor, sharedRepeat } from "../pbr_material.js";
 import { box, limitPaintReflectance, loadCustomBitmap, usePendingBitmap } from "../primitives.js";
 import { wallXrayOpacity } from "../build3d_prefs.js";
+import { initializeDoorPose } from "./door_motion.js";
+import { trackSurfaceMaterial } from "./surface_refresh.js";
 import { GLASS, HANDLE, MAT_PROPS, S, WALLC, WOOD, clamp } from "../state.js";
 import { getTexturePresetBumpUrl } from "../textures.js";
 import { THREE } from "../three_lazy.js";
 import { mepXray } from "../view3d/walk_mode.js";
 import { addWallFraming } from "../view3d/wall_build.js";
-import { classifyOpeningCut, clipTrianglesBelowY, cutHeightFor, topFaceTriangles } from "../wall_cut.js";
+import { classifyOpeningCut, clipTrianglesBelowY, cutGeometrySide, cutHeightFor, topFaceTriangles } from "../wall_cut.js";
 import { normalizeWall, wallLayerBands, wallThickness } from "../wall_types.js";
 import {
   CAP_COLORS, SHADOW_ONLY_LAYER, buildingShadowWalls, isSharedSurface, scene,
@@ -70,8 +72,8 @@ function shadowCopy(src) {
 function cutH0() {
   return cutHeightFor(S.cutaway, { walk: false, game: false });
 }
-function relMatrix(obj, root) {
-  var m = new THREE.Matrix4();
+function relMatrix(obj, root, m = new THREE.Matrix4()) {
+  m.identity();
   for (var o = obj; o && o !== root; o = o.parent) {
     o.updateMatrix();
     m.premultiply(o.matrix);
@@ -85,11 +87,21 @@ function relMatrix(obj, root) {
 function clipBelow(root, yMax) {
   var meshes = [];
   root.traverse(function (o) { if (o.isMesh && o.geometry && !o.userData.wallCap) meshes.push(o); });
+  var M = new THREE.Matrix4();
   meshes.forEach(function (mesh) {
-    var src = mesh.geometry, geo = src.index ? src.toNonIndexed() : src;
+    var src = mesh.geometry;
+    if (!src.attributes.position) return;
+    relMatrix(mesh, root, M);
+    if (!src.boundingBox) src.computeBoundingBox();
+    var side = cutGeometrySide(src.boundingBox, M.elements, yMax);
+    if (side === "below") return;
+    if (side === "above") {
+      mesh.visible = false;
+      return;
+    }
+    var geo = src.index ? src.toNonIndexed() : src;
     var pa = geo.attributes.position;
-    if (!pa) return;
-    var M = relMatrix(mesh, root), inv = new THREE.Matrix4().copy(M).invert(),
+    var inv = new THREE.Matrix4().copy(M).invert(),
       nM = new THREE.Matrix3().getNormalMatrix(M), nInv = new THREE.Matrix3().getNormalMatrix(inv);
     var v = new THREE.Vector3(), n = new THREE.Vector3(), maxY = -Infinity;
     var pos = new Float32Array(pa.count * 3), na = geo.attributes.normal,
@@ -182,7 +194,63 @@ function localBox(g, u0, u1, y0, y1, T, color, opt) {
   return m;
 }
 
-function buildStraightWall(w, col, tex) {
+function wallBandFinish(w, tex, layerColor, matOpts, isGlass, xray) {
+  var materialProps = Object.assign({ color: layerColor }, matOpts);
+  if (isGlass) Object.assign(materialProps, { transmission: 0.72, roughness: 0.12, side: THREE.DoubleSide });
+  var mat = new (isGlass ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)(materialProps);
+  // A user-applied wall texture remains the visible finish, while an
+  // authored assembly without a texture keeps each layer's semantic color.
+  // A library material ("mat:<id>") becomes a PBR node material once its
+  // bitmaps are in; until then (or offline) its old procedural preset.
+  var bandTex = tex;
+  var wallPbr = !isGlass && pbrEntryFor(bandTex);
+  if (wallPbr) {
+    var pbrScale = w.texScale || wallPbr.sizeCm;
+    var pbrMat = surfaceMaterial(wallPbr, { repeat: [1 / pbrScale, 1 / pbrScale] });
+    if (pbrMat) {
+      mat = pbrMat;
+      bandTex = null;
+    } else bandTex = legacyTextureUrl(wallPbr);
+  }
+  if (bandTex) {
+    if (!S.customTexCache) S.customTexCache = {};
+    if (!S.customTexCache[bandTex]) {
+      var tx = loadCustomBitmap(new THREE.TextureLoader(), bandTex);
+      tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
+      tx.colorSpace = THREE.SRGBColorSpace;
+      S.customTexCache[bandTex] = tx;
+    }
+    var scale = w.texScale || 200;
+    if (S.customTexCache[bandTex].image) {
+      mat.map = sharedRepeat(S.customTexCache[bandTex], 1 / scale, 1 / scale, mat); // one upload per repeat
+      mat.color.setHex(0xffffff);
+    } else usePendingBitmap(S.customTexCache[bandTex]);
+    var bUrl = getTexturePresetBumpUrl(bandTex);
+    if (bUrl) {
+      if (!S.customBumpCache) S.customBumpCache = {};
+      if (!S.customBumpCache[bUrl]) {
+        var btx = loadCustomBitmap(new THREE.TextureLoader(), bUrl);
+        btx.wrapS = btx.wrapT = THREE.RepeatWrapping;
+        S.customBumpCache[bUrl] = btx;
+      }
+      if (S.customBumpCache[bUrl].image) {
+        mat.bumpMap = sharedRepeat(S.customBumpCache[bUrl], 1 / scale, 1 / scale, mat);
+        mat.bumpScale = w.texBump != null ? w.texBump : 0.20;
+      } else usePendingBitmap(S.customBumpCache[bUrl]);
+    }
+  }
+  limitPaintReflectance(mat);
+  if (xray) {
+    if (isSharedSurface(mat)) mat = mat.clone(); // never change a shared surface
+    mat.transparent = true;
+    mat.opacity = wallXrayOpacity();
+    mat.userData.wallXray = true;
+    mat.depthWrite = false;
+  }
+  return mat;
+}
+
+function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
   if (col == null) col = WALLC;
   normalizeWall(w, S);
   var gm = wallGeom(w);
@@ -202,17 +270,17 @@ function buildStraightWall(w, col, tex) {
   // height, not the mesh box, which carries the mitred corner overlaps
   g.userData.drawExtent = { x0: 0, x1: L, y0: 0, y1: H };
 
+  // Only walls sharing a node can change its cut. Nearby parallel walls have separate ends.
+  function joins(node) {
+    return (context.arms.get(node) || []).some(ow => ow !== w && wallSolidAtNode(ow, node, undefined, context));
+  }
+  var joinedA = joins(w.a), joinedB = joins(w.b);
+  var stepA = tJoinStep(w, "a", undefined, context), stepB = tJoinStep(w, "b", undefined, context);
   function getCursor(isStart) {
-    // Match joining walls by Node ID (topology) instead of coordinate proximity.
-    // This prevents the "vanishing walls" bug where parallel/near walls get incorrectly 
-    // truncated by the distance threshold.
     var nodeId = isStart ? w.a : w.b;
-    var joined = S.walls.some(function (ow) {
-      return ow !== w && (ow.a === nodeId || ow.b === nodeId) && wallSolidAtNode(ow, nodeId);
-    });
     // free end: nothing joins here, or what does has an opening across the joint
     // and so was never built there (see wallSolidAtNode)
-    if (!joined) return isStart ? 0 : L;
+    if (!(isStart ? joinedA : joinedB)) return isStart ? 0 : L;
     /* Anything running straight back out of this node is one physical straight
        run stored as two walls, not a corner: a wall split by a newly landed
        branch, or simply two walls drawn end to end. There is no mitre for these
@@ -225,7 +293,7 @@ function buildStraightWall(w, col, tex) {
        equally thick. Join a 12 cm wall to a 14 cm one end to end and the run was
        left with a 1 cm slot straight through it; a branch landing on the joint
        opened the same mismatch out into a triangular spike. */
-    if (straightThroughAt(nodeId, isStart ? gm.ux : -gm.ux, isStart ? gm.uz : -gm.uz, w))
+    if (straightThroughAt(nodeId, isStart ? gm.ux : -gm.ux, isStart ? gm.uz : -gm.uz, w, undefined, context))
       return isStart ? 0 : L;
     /* Every other end is cut where the plan outline cuts it (faceShiftAt):
        a T-branch at the through-run's NEAR face (not half the neighbour's
@@ -238,16 +306,14 @@ function buildStraightWall(w, col, tex) {
     var bx = isStart ? gm.ux : -gm.ux,
       bz = isStart ? gm.uz : -gm.uz,
       bh = T / 2,
-      btp = faceShiftAt(nodeId, bx, bz, isStart ? 1 : -1, w, bh),
-      btm = faceShiftAt(nodeId, bx, bz, isStart ? -1 : 1, w, bh),
+      btp = faceShiftAt(nodeId, bx, bz, isStart ? 1 : -1, w, bh, undefined, context),
+      btm = faceShiftAt(nodeId, bx, bz, isStart ? -1 : 1, w, bh, undefined, context),
       bNear = Math.min(btp, btm);
     return isStart ? bNear - 0.1 : L - bNear + 0.1;
   }
 
   var startCursor = getCursor(true);
   var endCursor = getCursor(false);
-  var stepA = tJoinStep(w, "a"),
-    stepB = tJoinStep(w, "b");
   if (stepA) startCursor = Math.min(stepA.tp, stepA.tm) - 0.05;
   if (stepB) endCursor = L - Math.min(stepB.tp, stepB.tm) + 0.05;
 
@@ -259,19 +325,15 @@ function buildStraightWall(w, col, tex) {
      of the extrusion is sheared to the same mitre line the plan draws
      (js/geometry.js wallOutline). Local +z is side +1, local x runs a->b. */
   function endMitre(isStart) {
-    if (tJoinStep(w, isStart ? "a" : "b")) return null;
+    if (isStart ? stepA || !joinedA : stepB || !joinedB) return null;
     var node = isStart ? w.a : w.b;
-    var joined = S.walls.some(function (ow) {
-      return ow !== w && (ow.a === node || ow.b === node) && wallSolidAtNode(ow, node);
-    });
-    if (!joined) return null; // free end: nothing to mitre against
     var dx = isStart ? gm.ux : -gm.ux,
       dz = isStart ? gm.uz : -gm.uz,
       h = T / 2,
       lim = Math.max(0, L - 0.2);
     // how far in from the node the face on side s starts
     function t(s) {
-      var v = faceShiftAt(node, dx, dz, isStart ? s : -s, w, h);
+      var v = faceShiftAt(node, dx, dz, isStart ? s : -s, w, h, undefined, context);
       return v > lim ? lim : v < -lim ? -lim : v;
     }
     var tp = t(1),
@@ -308,7 +370,7 @@ function buildStraightWall(w, col, tex) {
 
   var skirtC = new THREE.Color(col).multiplyScalar(0.8).getHex(),
     skT = T + 2.6; // baseboard color + thickness (1.3cm proud per face)
-  var ops = S.openings
+  var ops = jointOpenings(context, w.id)
     .filter(function (o) {
       return o.wall === w.id;
     })
@@ -488,58 +550,8 @@ function buildStraightWall(w, col, tex) {
       var isGeneric = w.wallTypeId === "generic" || layerBands.length === 1 && band.material === "generic-masonry";
       var layerColor = isGeneric ? col : (band.color || col);
       var isGlass = band.role === "glazing" || /glass/i.test(String(band.material || ""));
-      var materialProps = Object.assign({ color: layerColor }, matOpts);
-      if (isGlass) Object.assign(materialProps, { transmission: 0.72, roughness: 0.12, side: THREE.DoubleSide });
-      var mat = new (isGlass ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)(materialProps);
-      // A user-applied wall texture remains the visible finish, while an
-      // authored assembly without a texture keeps each layer's semantic color.
-      // A library material ("mat:<id>") becomes a PBR node material once its
-      // bitmaps are in; until then (or offline) its old procedural preset.
-      var bandTex = tex;
-      var wallPbr = !isGlass && pbrEntryFor(bandTex);
-      if (wallPbr) {
-        var pbrScale = w.texScale || wallPbr.sizeCm;
-        var pbrMat = surfaceMaterial(wallPbr, { repeat: [1 / pbrScale, 1 / pbrScale] });
-        if (pbrMat) {
-          mat = pbrMat;
-          bandTex = null;
-        } else bandTex = legacyTextureUrl(wallPbr);
-      }
-      if (bandTex) {
-        if (!S.customTexCache) S.customTexCache = {};
-        if (!S.customTexCache[bandTex]) {
-          var tx = loadCustomBitmap(new THREE.TextureLoader(), bandTex);
-          tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
-          tx.colorSpace = THREE.SRGBColorSpace;
-          S.customTexCache[bandTex] = tx;
-        }
-        var scale = w.texScale || 200;
-        if (S.customTexCache[bandTex].image) {
-          mat.map = sharedRepeat(S.customTexCache[bandTex], 1 / scale, 1 / scale, mat); // one upload per repeat
-          mat.color.setHex(0xffffff);
-        } else usePendingBitmap(S.customTexCache[bandTex]);
-        var bUrl = getTexturePresetBumpUrl(bandTex);
-        if (bUrl) {
-          if (!S.customBumpCache) S.customBumpCache = {};
-          if (!S.customBumpCache[bUrl]) {
-            var btx = loadCustomBitmap(new THREE.TextureLoader(), bUrl);
-            btx.wrapS = btx.wrapT = THREE.RepeatWrapping;
-            S.customBumpCache[bUrl] = btx;
-          }
-          if (S.customBumpCache[bUrl].image) {
-            mat.bumpMap = sharedRepeat(S.customBumpCache[bUrl], 1 / scale, 1 / scale, mat);
-            mat.bumpScale = w.texBump != null ? w.texBump : 0.20;
-          } else usePendingBitmap(S.customBumpCache[bUrl]);
-        }
-      }
-      limitPaintReflectance(mat);
-      if (xray) {
-        if (isSharedSurface(mat)) mat = mat.clone(); // never change a shared surface
-        mat.transparent = true;
-        mat.opacity = wallXrayOpacity();
-        mat.userData.wallXray = true;
-        mat.depthWrite = false;
-      }
+      var build = () => wallBandFinish(w, tex, layerColor, matOpts, isGlass, xray);
+      var mat = tex && !xray && !isGlass ? trackSurfaceMaterial(build) : build();
       var mesh = new THREE.Mesh(geom, mat);
       mesh.receiveShadow = !xray;
       mesh.castShadow = !xray;
@@ -725,6 +737,7 @@ function buildStraightWall(w, col, tex) {
           box(doorPivot, hX0, hX1, o.height * 0.5 - 6, o.height * 0.5 + 6, zP1, zP1 + 0.4, HANDLE, { metal: 0.7, rough: 0.3 });
         }
         doorPivot.userData.opening=o.src;doorPivot.userData.open=o.src?.open===true;
+        initializeDoorPose(doorPivot);
         g.add(doorPivot);
         if (scene && scene.doors) scene.doors.push(doorPivot);
       }
@@ -766,5 +779,5 @@ function buildStraightWall(w, col, tex) {
 
 export {
   addWallCaps, buildStraightWall, clipBelow, cutH, cutH0, houseBounds,
-  localBox, makeShadowOnly, shadowCopy,
+  localBox, makeShadowOnly, relMatrix, shadowCopy,
 };

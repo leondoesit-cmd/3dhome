@@ -5,6 +5,10 @@ import assert from "node:assert/strict";
 import { S } from "../js/state.js";
 import { measureSides } from "../js/measure.js";
 import { liveClearances, liveClearanceStats } from "../js/measure_cache.js";
+import { detectRooms } from "../js/geometry.js";
+import { keepItem, keepScene } from "../js/item_keep_scene.js";
+import { measureKeep } from "../js/item_keep.js";
+import { ensureWallTypes } from "../js/wall_types.js";
 
 function room() {
   S.nodes = [{ x: 0, z: 0 }, { x: 600, z: 0 }, { x: 600, z: 400 }, { x: 0, z: 400 }];
@@ -62,6 +66,57 @@ test("verticalReach names what an up / down distance reached", async () => {
   assert.equal(verticalReach({ dir: "up", kind: "item", id: "sh" }), "to Shelf");
   assert.equal(verticalReach({ dir: "up", kind: "opening", what: "window" }), "window");
   assert.equal(verticalReach({ dir: "up", kind: "item", id: "gone" }), "");
+});
+
+test("stationary clearance labels and typed values agree after room or wall assembly edits", () => {
+  room(); S.roomMeta = {};
+  S.walls.forEach(w => { w.height = 240; });
+  S.nodes.push(...S.nodes.map(p => ({x:p.x+800,z:p.z})));
+  S.walls.push(...S.walls.map(w => ({...w,id:w.id+4,a:w.a+4,b:w.b+4,height:320})));
+  const chair = {id:30,type:"chair",w:48,d:45,h:60,x:200,z:175,rot:0};
+  S.items = [chair];
+  const ceiling = {axis:"y",sign:1,ref:{kind:"ceiling"},value:0};
+  const key = detectRooms()[0].key;
+  function checkCeiling(gap) {
+    assert.equal(liveClearances(chair).up.find(h=>h.kind==="ceiling").gap,gap);
+    assert.equal(measureKeep(ceiling,keepItem(chair),keepScene()),gap);
+  }
+  checkCeiling(180);
+  for (const wall of S.walls.slice(0,4)) wall.height = 265;
+  checkCeiling(205);
+  S.roomMeta[key] = {noRoom:true}; checkCeiling(260);
+  delete S.roomMeta[key]; checkCeiling(205);
+
+  S.wallTypes = [{id:"custom",name:"Layers",layers:[
+    {id:"a",thickness:2,main:true},{id:"b",thickness:8,main:false}
+  ]}];
+  S.walls[0].wallTypeId = "custom"; S.walls[0].datum = "main-center"; ensureWallTypes(S);
+  function checkFace() {
+    const north = hits => hits.find(h=>h.kind==="wall" && h.id===1).gap;
+    const cached = north(liveClearances(chair).hits);
+    assert.equal(cached,north(measureSides(chair)));
+    return cached;
+  }
+  const first = checkFace(); checkFace();
+  const layers = S.wallTypes.find(t=>t.id==="custom").layers;
+  layers[0].main = false; layers[1].main = true;
+  assert.equal(checkFace()-first,5);
+});
+
+test("cached obstacle outlines follow geometry edits and match fresh physical clearances on a hidden layer", () => {
+  room();
+  const a = {id:10,type:"chair",x:150,z:150,w:40,d:40,h:70,rot:0};
+  const b = {id:11,type:"table",x:280,z:150,w:80,d:80,h:75,rot:0,ulayer:"tables"};
+  S.items = [a,b]; S.workspace = {userLayers:[{id:"tables",vis:"show"}]};
+  const gaps = () => {
+    const hits = liveClearances(a).hits;
+    assert.deepEqual(hits,measureSides(a,{target:"nearest",wallIds:[]}));
+    return hits.find(h=>h.kind==="item" && h.id===b.id)?.gap;
+  };
+  const old = gaps(); b.w = 100; assert.ok(gaps()<old);
+  b.type = "roundTable"; b.rot=15; b.z+=12; const rounded = gaps();
+  S.workspace.userLayers[0].vis = "hide";
+  assert.equal(gaps(),rounded);
 });
 
 test("a side blocked by a piece still reports the wall past it (nearest mode only)", () => {

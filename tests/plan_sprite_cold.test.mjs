@@ -12,6 +12,24 @@ import { rebuildItem } from "../js/core/project.js";
 import { applyTextureToMaterial, loadCustomBitmap } from "../js/primitives.js";
 import { S } from "../js/state.js";
 
+test("plan sprite discovery yields throughout a held item drag and resumes after release", () => {
+  const source = readFileSync(new URL("../js/plan_sprite_prewarm.js", import.meta.url), "utf8");
+  const run = sourceFunctionText(source, "runPrewarmPass");
+  let held = true, scheduled, passes = 0;
+  const prewarm = Function("itemTransformHeld", "prewarmPlanSprites", "isPresentation", "setTimeout", `
+    let initialPrewarmPending = true, timer = 0;
+    const SETTLE_MS = 800;
+    ${run}
+    return runPrewarmPass;
+  `)(() => held, () => { passes++; }, () => false, callback => { scheduled = callback; return 1; });
+  prewarm();
+  for (let i = 0; i < 12; i++) scheduled();
+  assert.equal(passes, 0);
+  held = false;
+  scheduled();
+  assert.equal(passes, 1);
+});
+
 test("a cold plan finishes while unrelated planner bitmaps are still decoding", async t => {
   const src = readFileSync(new URL("../js/plan_sprites.js", import.meta.url), "utf8");
   let clock = 0, builds = 0;
@@ -295,9 +313,10 @@ test("cold technical prewarm drains shared pictures during short idle slots befo
     THREE.MeshStandardMaterial = oldMaterial;
     S.customTexCache = oldCache;
   });
-  const floor = sourceFunctionText(readFileSync(new URL("../js/view3d/items_layers.js", import.meta.url), "utf8"), "fmatFor");
-  const floorMaterial = Function("THREE", "S", "loadCustomBitmap", "matCache", "pbrEntryFor", "getTexturePresetBumpUrl", "fitBounceLights",
-    "return " + floor)(THREE, S, loadCustomBitmap, {}, () => null, () => null, () => {});
+  const layers = readFileSync(new URL("../js/view3d/items_layers.js", import.meta.url), "utf8");
+  const floor = sourceFunctionText(layers, "floorFinishMaterial");
+  const floorMaterial = Function("THREE", "S", "loadCustomBitmap", "pbrEntryFor", "getTexturePresetBumpUrl", "fitBounceLights",
+    "return " + floor)(THREE, S, loadCustomBitmap, () => null, () => null, () => {});
   floorMaterial("tiles", url);
   const pictureDeps = {
     THREE: {

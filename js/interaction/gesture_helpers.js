@@ -12,8 +12,8 @@ import { adoptMergedRoomMeta } from "../interaction/room_tools.js";
 import { agentCommandEnvironment, applyRemove, eraseKey, finishRemove, targetLocked } from "../interaction/wall_edit.js";
 import { snapPoint } from "../interaction/wall_snap.js";
 import { openingDrawDefaults } from "../opening_draw_defaults.js";
-import { plan, render2D, touchLensDistanceMap } from "../plan2d.js";
-import { inputScale, rotatePx, sx, sz, wx, wz } from "../planner_input.js";
+import { plan, render2D, render2DViewport, touchLensDistanceMap } from "../plan2d.js";
+import { inputBounds, inputScale, rotatePx, sx, sz, wx, wz } from "../planner_input.js";
 import { activeEditor } from "../pro_shell.js";
 import { wallSeparates } from "../room_graph.js";
 import { S, clamp } from "../state.js";
@@ -31,7 +31,7 @@ function planPrecisionPoint(e, ox, oy, bounds, begin) {
     return { x: ox, y: oy };
   }
   if (begin || !S.touchContact || S.touchContact.pointerId !== e.pointerId || S.touchContact.kind !== kind)
-    S.touchContact = beginTouchPrecision(e, ox, oy, bounds, kind);
+    S.touchContact = beginTouchPrecision(e, ox, oy, bounds ?? inputBounds(plan), kind);
   else updateTouchPrecision(S.touchContact, ox, oy);
   return touchPrecisionPoint(S.touchContact, ox, oy);
 }
@@ -237,7 +237,7 @@ function updatePinch() {
   S.SC = clamp(interactionLocals.pinch.sc * (dist / interactionLocals.pinch.dist), 0.08, 6);
   S.OX = mx - interactionLocals.pinch.wmx * inputScale();
   S.OY = my - interactionLocals.pinch.wmy * inputScale();
-  render2D();
+  render2DViewport();
 }
 
 export {

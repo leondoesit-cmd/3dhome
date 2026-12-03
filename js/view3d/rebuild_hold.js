@@ -41,15 +41,16 @@ export function takeTextureRefresh(itemGesture) {
   if (!textureRefreshPending || itemGesture) return false;
   const refresh = textureRefreshPending;
   textureRefreshPending = null;
-  refresh();
-  return true;
+  return refresh() !== false;
 }
 
 // The maximise rule hides this entire subtree. Matching the actual ancestry
 // also handles Split moving the pane into the inspector, or a game reparenting
-// the canvas. Other ways of hiding the pane still use its rendered bounds.
-export function plannerCanvasHidden(canvas) {
-  return !!canvas && (!!canvas.closest("#center-canvas.max-view-2d #view-3d") || canvas.getClientRects().length === 0);
+// the canvas. A positive ResizeObserver measurement avoids a layout read on
+// every visible frame. Check the bounds when reopening a previously hidden pane.
+export function plannerCanvasHidden(canvas, observedVisible) {
+  return !!canvas && (!!canvas.closest("#center-canvas.max-view-2d #view-3d") ||
+    (!observedVisible && canvas.getClientRects().length === 0));
 }
 
 /**

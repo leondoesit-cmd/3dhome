@@ -1,11 +1,14 @@
 // Blueprint-to-draft parsers. Automatic analysis combines browser geometry/OCR
 // with the local vision service; the walls-only parser runs in the browser.
-import { blueprintSymbols } from './core/blueprint_symbols.js';
 import { recognizeRaster, rasterWorkingImage, WALL_MATERIAL_WARNING } from './core/blueprint_raster.js';
+import { compileAutomaticBlueprint } from './core/blueprint_vision.js';
 import { readBlueprintText } from './blueprint_ocr.js';
-import { refineBlueprintFurniture } from './core/blueprint_furniture.js';
+import { blueprintVisionSymbols, placeBlueprintVisionSymbols, refineBlueprintFurniture } from './core/blueprint_furniture.js';
 import { refineBlueprintOpenings } from './core/blueprint_openings.js';
+import { BLUEPRINT_INKLING_BUDGET_MS, BLUEPRINT_OCR_BUDGET_MS, BLUEPRINT_VISION_BUDGET_MS, BLUEPRINT_VISION_LOAD_MS,
+  blueprintVisionRoomsToCanvas, blueprintVisionSize } from './core/blueprint_vision_image.js';
 import { straightenCanvas, STRAIGHTENED_WARNING } from './blueprint_straighten.js';
+import { planRectification, scaleRectification } from './core/blueprint_rectify.js';
 export { STRAIGHTENED_WARNING };
 
 export const BP_ENDPOINT = "http://localhost:11434";
@@ -37,14 +40,22 @@ export const BP_ENGINES = [
   })
 );
 
-async function decodeBlueprint(file) {
+async function decodeBlueprint(file, signal, keepVisionSource=false) {
   if (!file || file.size > 20 * 1024 * 1024) throw new Error('Choose a JPG, PNG or WebP smaller than 20 MB.');
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
     await new Promise((resolve, reject) => {
-      image.onload = resolve;
-      image.onerror = () => reject(new Error('This image could not be decoded. Choose a JPG, PNG or WebP.'));
+      const abort=()=>finish(signal.reason);
+      const finish=error=>{
+        signal?.removeEventListener('abort',abort);
+        image.onload=image.onerror=null;
+        if(error)reject(error);else resolve();
+      };
+      if(signal?.aborted){abort();return;}
+      signal?.addEventListener('abort',abort,{once:true});
+      image.onload = () => finish();
+      image.onerror = () => finish(new Error('This image could not be decoded. Choose a JPG, PNG or WebP.'));
       image.src = url;
     });
     const factor = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
@@ -69,7 +80,9 @@ async function decodeBlueprint(file) {
       octx.drawImage(image, 0, 0, ocr.width, ocr.height);
       canvas.ocrSource = ocr;
     }
-    return straightenCanvas(canvas);
+    const straight=straightenCanvas(canvas);
+    if(keepVisionSource)straight.visionSource={image,file,canvas};
+    return straight;
   } finally { URL.revokeObjectURL(url); }
 }
 
@@ -80,62 +93,192 @@ function noteStraightened(canvas, result) {
   return result;
 }
 
-export async function parseBlueprintLocal(file, opts = {}) {
-  const canvas=await decodeBlueprint(file);
-  opts.onProgress?.('vision');
-  let wallCandidates=null,wallMaterials=null,openingCandidates=[],geometryWarning=null;
-  // Prefer actual measured strokes to asking a small vision model to invent a
-  // coordinate grid. Complex/non-orthogonal images can use the full vision path.
-  try{
-    // Our own bilinear downsize, not drawImage: the browser's smoothing bleaches
-    // thin coloured wall pieces (see rasterWorkingImage).
-    const {image:small,factor}=rasterWorkingImage(canvas.getContext('2d',{willReadFrequently:true}).getImageData(0,0,canvas.width,canvas.height));
-    // Measured walls are worth keeping even when no room closes (a cropped
-    // sheet whose living room runs off the photo): the vision step adds the rest.
-    const raster=recognizeRaster(small,{widthCm:opts.widthCm||1000,requireRooms:false});
-    wallMaterials=raster.wallMaterials;
-    wallCandidates=raster.segments.map(s=>s.vertical?[s.c/factor,s.a/factor,s.c/factor,s.b/factor,s.thickness/factor]:[s.a/factor,s.c/factor,s.b/factor,s.c/factor,s.thickness/factor]);
-    const px=raster.layout.w/(raster.bounds.x1-raster.bounds.x0);
-    for(const type of ['door','window'])for(const o of raster.cad[type+'s']){
-      const x=(o.center.x/px+raster.bounds.x0)/factor,y=(o.center.z/px+raster.bounds.y0)/factor;
-      openingCandidates.push({type,x,y,width:o.width/px/factor});
-    }
-  }catch{geometryWarning='Measured wall extraction failed; image-estimated geometry needs manual review.';}
-  let ocr=null;
-  try{ocr=await readBlueprintText(canvas,wallCandidates||[],opts);}
-  catch(error){if(error.name==='AbortError')throw error;ocr={rooms:[],dimensions:[],warnings:['Local text recognition failed; labels and dimensions need extra review.']};}
-  if(geometryWarning)ocr.warnings=[...(ocr.warnings||[]),geometryWarning];
-  const pixels=canvas.getContext('2d',{willReadFrequently:true}).getImageData(0,0,canvas.width,canvas.height);
-  // Raster candidates already passed colour, continuity and junction tests.
-  // A semantic model must not erase a measured bathroom partition.
-  const protectedWalls=(wallCandidates||[]).map((_,i)=>i);
-  const symbols=blueprintSymbols(pixels,wallCandidates||[],ocr?.textBoxes||[]);
-  const symbolBatches=[];
-  function cropFor(s){
-    const size=512,padding=Math.max(12,Math.max(s.w,s.d)*.25);
-    const sx=Math.max(0,s.x-s.w/2-padding),sy=Math.max(0,s.y-s.d/2-padding);
-    const sw=Math.min(canvas.width-sx,s.w+padding*2),sh=Math.min(canvas.height-sy,s.d+padding*2),factor=Math.min((size-12)/sw,(size-12)/sh);
-    const crop=document.createElement('canvas');crop.width=crop.height=size;const mc=crop.getContext('2d');
-    mc.fillStyle='#fff';mc.fillRect(0,0,size,size);const x=(size-sw*factor)/2,y=(size-sh*factor)/2;
-    mc.drawImage(canvas,sx,sy,sw,sh,x,y,sw*factor,sh*factor);
-    const bx=x+(s.x-s.w/2-sx)*factor,by=y+(s.y-s.d/2-sy)*factor,bw=s.w*factor,bh=s.d*factor;
-    mc.fillStyle='rgba(255,255,255,.5)';mc.fillRect(0,0,size,by);mc.fillRect(0,by+bh,size,size-by-bh);
-    mc.fillRect(0,by,bx,bh);mc.fillRect(bx+bw,by,size-bx-bw,bh);
-    mc.strokeStyle='#e000b5';mc.lineWidth=2;mc.strokeRect(bx,by,bw,bh);
-    return crop.toDataURL('image/jpeg',.92);
-  }
-  for(let i=0;i<symbols.length;i+=6){const list=symbols.slice(i,i+6);symbolBatches.push({ids:list.map(s=>s.id),images:list.map(cropFor)});}
-  opts.onProgress?.('vision');
-  const sourceDataUrl=canvas.toDataURL('image/jpeg',.9);
-  const response=await fetch('/api/blueprint',{method:'POST',headers:{'Content-Type':'application/json'},signal:opts.signal,
-    body:JSON.stringify({image:sourceDataUrl,width:canvas.width,height:canvas.height,wallCandidates,wallMaterials,protectedWalls,symbols,symbolImage:symbolBatches[0]?.images[0]||canvas.toDataURL('image/jpeg',.9),symbolBatches,openingCandidates,ocr,widthCm:opts.widthCm||1000,usePrintedScale:opts.usePrintedScale!==false})});
-  let result;
-  try{result=await response.json();}catch{throw new Error('The app server does not support image analysis yet. Restart npm start, then retry.');}
+function measureBlueprint(pixels,widthCm){
+  const {image,factor}=rasterWorkingImage(pixels);
+  const raster=recognizeRaster(image,{widthCm,requireRooms:false});
+  const {bounds}=raster,scale=raster.layout.w/(bounds.x1-bounds.x0);
+  const walls=raster.segments.map(s=>s.vertical?[s.c/factor,s.a/factor,s.c/factor,s.b/factor,s.thickness/factor]
+    :[s.a/factor,s.c/factor,s.b/factor,s.c/factor,s.thickness/factor]);
+  const openings=['door','window'].flatMap(type=>raster.cad[type+'s'].map(o=>{
+    const x=(o.center.x/scale+bounds.x0)/factor,y=(o.center.z/scale+bounds.y0)/factor,width=o.width/scale/factor;
+    const wallIndex=raster.segments.findIndex(s=>Math.abs(s.c-(s.vertical?x:y)*factor)<.1
+      &&(s.vertical?y:x)*factor>=s.a&&(s.vertical?y:x)*factor<=s.b);
+    return {type,x,y,width,wallIndex};
+  }));
+  return {walls,openings,materials:raster.wallMaterials,enclosed:raster.floorplan.rooms.length>0};
+}
+
+function blueprintSymbolSheet(canvas,symbols){
+  const size=128,columns=Math.min(4,symbols.length),sheet=document.createElement('canvas');
+  sheet.width=size*columns;sheet.height=size*Math.ceil(symbols.length/columns);
+  const ctx=sheet.getContext('2d');
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,sheet.width,sheet.height);
+  ctx.font='bold 18px sans-serif';
+  symbols.forEach((s,i)=>{
+    const x=i%columns*size,y=Math.floor(i/columns)*size;
+    const sw=s.w+10,sh=s.d+10,k=Math.min(108/sw,98/sh),w=sw*k,h=sh*k;
+    ctx.drawImage(canvas,s.x-sw/2,s.y-sh/2,sw,sh,x+(size-w)/2,y+23+(98-h)/2,w,h);
+    ctx.strokeStyle='#aaa';ctx.strokeRect(x+.5,y+.5,size-1,size-1);
+    ctx.fillStyle='#111';ctx.fillText(String(i),x+6,y+19);
+  });
+  return sheet.toDataURL('image/jpeg',.87);
+}
+
+async function requestBlueprintFeatures(payload,signal){
+  const response=await fetch('/api/blueprint',{method:'POST',headers:{'Content-Type':'application/json'},signal,
+    body:JSON.stringify({mode:'automatic',...payload})});
+  const result=await response.json();
+  if(response.status===504)throw new DOMException(result.error||'Local vision timed out.','TimeoutError');
   if(!response.ok)throw new Error(result.error||'Image analysis failed.');
+  return result;
+}
+
+function blueprintSignal(parent,ms){
+  const timeout=AbortSignal.timeout(ms);
+  return parent?AbortSignal.any([parent,timeout]):timeout;
+}
+
+export async function warmBlueprintVision({signal,onLoading}={}){
+  const response=await fetch('/api/blueprint',{signal:blueprintSignal(signal,10000)});
+  if(!response.ok)throw new Error('Local vision service is unavailable.');
+  const status=await response.json();
+  if(status.ready)return status;
+  if(!status.installed)throw new Error('Local vision engine is not installed.');
+  onLoading?.();
+  const warm=await fetch('/api/blueprint?warm=1',{method:'POST',signal:blueprintSignal(signal,BLUEPRINT_VISION_LOAD_MS+5000)});
+  const result=await warm.json();
+  if(!warm.ok||!result.ready)throw new Error(result.error||'Local vision engine did not become ready.');
+  return result;
+}
+
+async function blueprintPlanImage({image,file}){
+  const {naturalWidth,naturalHeight}=image;
+  const {width,height}=blueprintVisionSize(naturalWidth,naturalHeight);
+  if(width===naturalWidth&&height===naturalHeight&&/^image\/(png|jpeg|webp)$/.test(file.type)){
+    const data=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result);
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    return {image:data,width,height};
+  }
+  const plan=document.createElement('canvas');
+  plan.width=width;plan.height=height;
+  const ctx=plan.getContext('2d');
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);
+  ctx.imageSmoothingQuality='high';ctx.drawImage(image,0,0,width,height);
+  return {image:plan.toDataURL('image/png'),width,height};
+}
+
+function blueprintVisionProjection({width,height},straightened){
+  if(!straightened)return {width,height};
+  const canvas=straightened.visionSource.canvas,f=Math.min(1,1000/Math.max(width,height));
+  const small=document.createElement('canvas');
+  small.width=Math.round(width*f);small.height=Math.round(height*f);
+  const ctx=small.getContext('2d',{willReadFrequently:true});ctx.drawImage(canvas,0,0,small.width,small.height);
+  const rect=planRectification(ctx.getImageData(0,0,small.width,small.height));
+  return {width,height,H:rect&&scaleRectification(rect,width/small.width).H};
+}
+
+async function analyzeBlueprintVision(canvas,pixels,sourceDataUrl,measured,opts,warnings,startText){
+  let status,loading=false;
+  try{status=await warmBlueprintVision({signal:opts.signal,onLoading:()=>{
+    loading=true;
+    startText();
+    opts.onProgress?.('vision-loading');
+  }});}
+  catch(error){
+    startText();
+    opts.signal?.throwIfAborted();
+    warnings.push(loading&&error.name==='TimeoutError'?'Loading the local vision model reached its time limit. Available walls and printed text were retained.':
+      'Local vision was unavailable. Available walls and printed text were retained.');
+    return {};
+  }
+  const duration=status.roomBoxes?BLUEPRINT_INKLING_BUDGET_MS:BLUEPRINT_VISION_BUDGET_MS;
+  const analysisSignal=blueprintSignal(opts.signal,duration);
+  const deadline=performance.now()+duration;
+  opts.onProgress?.('vision');
+  const {width,height}=canvas,measuredGeometry=!!measured?.enclosed;
+  function readSymbols(signal=analysisSignal){
+    const symbols=measuredGeometry?blueprintVisionSymbols(pixels,measured.walls):[];
+    if(!symbols.length)return null;
+    return requestBlueprintFeatures({task:'symbols',image:blueprintSymbolSheet(canvas,symbols),width,height,
+      measuredGeometry,symbolCount:symbols.length},signal)
+      .then(value=>({...value,furniture:placeBlueprintVisionSymbols(symbols,value.symbols),measuredSymbols:true}));
+  }
+  let vision={},stage='vision';
+  try{
+    if(status.roomBoxes){
+      const plan=await blueprintPlanImage(canvas.visionSource);
+      const rooms=requestBlueprintFeatures({task:'rooms',...plan},analysisSignal);
+      startText();
+      vision=await rooms;
+      vision.rooms=blueprintVisionRoomsToCanvas(vision.rooms,plan,blueprintVisionProjection(canvas.visionSource.canvas,canvas.straightened&&canvas));
+      stage='vision furniture';
+      const symbols=deadline-performance.now()>=25000&&readSymbols(blueprintSignal(analysisSignal,22000));
+      if(symbols){
+        const result=await symbols;
+        vision={...vision,...result,warnings:[...vision.warnings,...result.warnings]};
+      }
+      return vision;
+    }
+    const features=readSymbols()||requestBlueprintFeatures({image:sourceDataUrl,width,height,measuredGeometry},analysisSignal);
+    startText();
+    return await features;
+  }catch(error){
+    startText();
+    opts.signal?.throwIfAborted();
+    warnings.push(error.name==='TimeoutError'?'Local '+stage+' analysis reached its time limit. Available features were retained.':
+      'Local '+stage+' analysis failed. Available walls and printed text were retained.');
+    return vision;
+  }
+}
+
+export async function parseBlueprintLocal(file, opts = {}) {
+  const canvas=await decodeBlueprint(file,opts.signal,true);
+  opts.signal?.throwIfAborted();
+  const {width,height}=canvas;
+  const pixels=canvas.getContext('2d',{willReadFrequently:true}).getImageData(0,0,width,height);
+  const widthCm=opts.widthCm||1000,options={widthCm,usePrintedScale:opts.usePrintedScale!==false};
+  let measured=null,lines=[];
+  const warnings=[];
+  try{measured=measureBlueprint(pixels,widthCm);}
+  catch{warnings.push('Measured wall extraction failed; image-estimated geometry needs manual review.');}
+  const sourceDataUrl=canvas.toDataURL('image/jpeg',.9);
+  // Cached OCR can occupy the browser thread. Dispatch vision before starting
+  // that work, or start OCR immediately when the runtime is still loading.
+  const textReady=Promise.withResolvers();
+  const text=textReady.promise.then(async()=>{
+    const signal=blueprintSignal(opts.signal,BLUEPRINT_OCR_BUDGET_MS);
+    if(signal.aborted)return;
+    let stop;
+    const deadline=new Promise((_,reject)=>{
+      stop=()=>reject(signal.reason);
+      signal.addEventListener('abort',stop,{once:true});
+    });
+    try{lines=await Promise.race([readBlueprintText(canvas,measured?.walls||[],{...opts,signal,returnLines:true,onProgress:undefined,
+      onPartialLines:value=>{lines=value;}}),deadline]);}
+    catch{
+      warnings.push(signal.reason?.name==='TimeoutError'?'OCR reached its time limit. Check partially read labels and dimensions.':
+        'OCR could not finish reading printed labels and dimensions.');
+    }finally{signal.removeEventListener('abort',stop);}
+  });
+  opts.onProgress?.('ocr');
+  const [vision]=await Promise.all([analyzeBlueprintVision(canvas,pixels,sourceDataUrl,measured,opts,warnings,textReady.resolve),text]);
+  opts.signal?.throwIfAborted();
+  const compile=(geometry)=>compileAutomaticBlueprint({image:pixels,measured:geometry,vision,lines,warnings},options);
+  let result;
+  try{result=compile(measured?.enclosed||!vision.walls?.length?measured:null);}
+  catch(error){
+    if(measured?.enclosed&&vision.walls?.length)result=compile(null);
+    else if(measured&&!measured.enclosed&&vision.walls?.length)result=compile(measured);
+    else throw error;
+  }
   result.sourceDataUrl=sourceDataUrl;
-  if(result.recognition&&symbols.length)result.recognition.symbolGeometry='measured';
+  if(vision.measuredSymbols&&result.reconstruction.items.length)result.recognition.symbolGeometry='measured';
   refineBlueprintOpenings(result,pixels);
-  if(wallMaterials?.some(Boolean)&&wallCandidates)result.warnings=[...(result.warnings||[]),WALL_MATERIAL_WARNING];
+  if(result.recognition.geometry==='raster'&&measured?.materials.some(Boolean))result.warnings.push(WALL_MATERIAL_WARNING);
   return noteStraightened(canvas,refineBlueprintFurniture(result,pixels));
 }
 

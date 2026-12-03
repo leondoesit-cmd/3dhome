@@ -99,14 +99,18 @@ function layerOpen(id) {
    be answered from the corner alone. `usedNodes()` — the set snapPoint's corner
    pass reads — is the same set without the hidden filter, so both callers are
    served by one record list. */
-function planIndexRecords() {
+function planIndexRecords(band) {
   var recs = [];
-  if (layerOpen("structure")) {
-    var byNode = {};
+  if (band !== "objects" && layerOpen("structure")) {
+    var byNode = {}, openingHosts = S.openings.length ? new Map() : null;
     S.walls.forEach(function (w, i) {
       var g = wallGeom(w);
+      var box = g && g.a && g.b ? wallBoxOf(w, g) : null;
+      if (openingHosts) {
+        var key = String(w.id);
+        if (!openingHosts.has(key)) openingHosts.set(key, fin(g?.L) ? box : null);
+      }
       if (!g || !g.a || !g.b) return;
-      var box = wallBoxOf(w, g);
       if (box) {
         box.kind = "wall";
         box.id = w.id;
@@ -135,19 +139,12 @@ function planIndexRecords() {
        bulge of a curved wall between them. Openings are few per wall, so the
        coarser box costs a handful of rejected candidates and no scan. */
     S.openings.forEach(function (o, i) {
-      var w = wallById(o.wall);
-      if (!w) return;
-      var g = wallGeom(w);
-      if (!g || !fin(g.L)) return;
-      var box = wallBoxOf(w, g);
+      var box = openingHosts.get(String(o.wall));
       if (!box) return;
-      box.kind = "opening";
-      box.id = o.id;
-      box.ref = o;
-      box.ord = i;
-      recs.push(box);
+      recs.push({ ...box, kind: "opening", id: o.id, ref: o, ord: i });
     });
   }
+  if (band === "structure") return recs;
   if (layerOpen("furniture"))
     S.items.forEach(function (it, i) {
       if (!it || !fin(it.x) || !fin(it.z)) return;
@@ -245,28 +242,20 @@ function hitItem(px, pz) {
      number above root two, and querying wide costs a few rejected candidates
      where querying short would lose a lamp at 45 degrees. */
   var near = nearRecs(px, pz, tolCm(22) * 1.5, "item");
-  // both passes still run newest-first, so the piece drawn on top wins
+  let footprint = null, expandedLamp = null;
   for (i = near.length - 1; i >= 0; i--) {
     it = near[i].ref;
     // hidden pieces, and pieces on a faded user layer, are not there to grab
     if (hid.items[it.id] || itemUserUnpickable(it)) continue;
-    if (
-      isLamp(it) &&
-      inItem(
-        px,
-        pz,
-        it,
-        Math.max(0, tolCm(16) - Math.min(it.w, it.d) / 2) + tolCm(6),
-      )
-    )
-      return it;
+    if (inItem(px, pz, it, 0)) {
+      if (isLamp(it)) return it; // lamps draw above furniture
+      footprint ??= it;
+    } else if (!expandedLamp && isLamp(it)) {
+      const slop = Math.max(0, tolCm(16) - Math.min(it.w, it.d) / 2) + tolCm(6);
+      if (inItem(px, pz, it, slop)) expandedLamp = it;
+    }
   }
-  for (i = near.length - 1; i >= 0; i--) {
-    it = near[i].ref;
-    if (hid.items[it.id] || itemUserUnpickable(it)) continue;
-    if (!isLamp(it) && inItem(px, pz, it, 0)) return it;
-  }
-  return null;
+  return footprint || expandedLamp;
 }
 function hitWall(px, pz) {
   if (layerRank("structure") === Infinity) return null;

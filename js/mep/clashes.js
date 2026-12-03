@@ -254,13 +254,14 @@ export function mepBOM() {
 /* ---- snapping ------------------------------------------------------------ */
 // Snap a placement/route point. Priority: existing MEP node → wall centerline
 // (returns wall + parametric s so the point sits "in" the wall) → 5cm grid.
-export function snapMEPPoint(px, pz) {
+export function snapMEPPoint(px, pz, excludeNode) {
   var m = ensureMEP();
   var tolN = 14 / S.SC; // node snap radius (screen px → world)
   var tolW = 16 / S.SC; // wall snap radius
   // 1) snap to an existing node
   var bestN = null, bd = tolN;
   m.nodes.forEach(function (n) {
+    if (n === excludeNode) return;
     var p = nodePos(n), d = Math.hypot(px - p.x, pz - p.z);
     if (d < bd) { bd = d; bestN = { x: p.x, z: p.z, node: n }; }
   });

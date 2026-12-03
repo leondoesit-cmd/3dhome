@@ -6,7 +6,7 @@ import { wallGeom, wallProject } from "../geometry.js";
 import { weldNodes } from "../interaction/layout_drag.js";
 import { apActive, apAxis } from "../interaction/pointer_down.js";
 import { splitWallAt } from "../interaction/wall_edit.js";
-import { render2D } from "../plan2d.js";
+import { render2DViewport } from "../plan2d.js";
 import { planRotRad } from "../planner_input.js";
 import { S, clamp, fin } from "../state.js";
 import { solveWallCons } from "../wall_constraints.js";
@@ -31,12 +31,16 @@ function apStep(now) {
   S.OX -= dpx * Math.cos(pa) - dpy * Math.sin(pa);
   S.OY -= dpx * Math.sin(pa) + dpy * Math.cos(pa);
   // replay the pointer so the drag/preview follows the scrolled view
-  (0, interactionLocals.planMove)({ offsetX: interactionLocals.apPtr.x, offsetY: interactionLocals.apPtr.y, pointerType: "mouse" });
-  render2D();
+  (0, interactionLocals.planMove)(interactionLocals.apPtr.event);
+  render2DViewport();
   interactionLocals.apRAF = requestAnimationFrame(apStep);
 }
 function autoPanFrom(e) {
-  interactionLocals.apPtr = { x: e.offsetX, y: e.offsetY };
+  interactionLocals.apPtr = { x: e.offsetX, y: e.offsetY, event: {
+    offsetX:e.offsetX, offsetY:e.offsetY, clientX:e.clientX, clientY:e.clientY,
+    pointerType:e.pointerType, pointerId:e.pointerId, buttons:e.buttons, button:e.button,
+    shiftKey:e.shiftKey, altKey:e.altKey, ctrlKey:e.ctrlKey, metaKey:e.metaKey
+  } };
   if (!interactionLocals.apRAF && apActive() && (apAxis(interactionLocals.apPtr.x, S.CW) || apAxis(interactionLocals.apPtr.y, S.CH))) {
     // each time the cursor re-enters the band the ramp starts over
     interactionLocals.apT0 = interactionLocals.apLast = performance.now();

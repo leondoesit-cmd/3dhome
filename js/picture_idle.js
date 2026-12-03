@@ -39,12 +39,21 @@ if (typeof window !== "undefined") {
   const capture = { capture: true, passive: true };
   window.addEventListener("pointerdown", e => { pressed.add(e.pointerId); note(); }, capture);
   window.addEventListener("pointermove", e => {
-    if (!e.buttons) pressed.delete(e.pointerId);
-    if (e.buttons) note();
+    if (e.buttons) {
+      pressed.add(e.pointerId);
+      note();
+    } else {
+      pressed.delete(e.pointerId);
+    }
   }, capture);
-  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  for (const type of ["pointerup", "pointercancel"]) {
     window.addEventListener(type, e => { pressed.delete(e.pointerId); note(); }, capture);
   }
+  // A canvas can lose capture while the button still owns an edit.
+  window.addEventListener("lostpointercapture", e => {
+    if (!e.buttons) pressed.delete(e.pointerId);
+    note();
+  }, capture);
   for (const type of ["keydown", "wheel", "touchstart"]) window.addEventListener(type, note, capture);
   const clear = () => { pressed.clear(); note(); };
   window.addEventListener("blur", clear);

@@ -7,7 +7,7 @@
    - Bilingual search parser (Hebrew / English)
    ========================================================================== */
 
-import { S } from "./state.js";
+import { announceTextureReady, noteTextureMiss } from "./texture_dependencies.js";
 
 // --- HEBREW TO ENGLISH DICTIONARY ---
 const HEBREW_TO_ENGLISH = {
@@ -355,6 +355,8 @@ export function createBumpMapFromImage(imgUrl, callback) {
     return bumpDataUrlCache[imgUrl];
   }
 
+  const textureKey = "bump:" + imgUrl;
+  noteTextureMiss(textureKey);
   if (pendingBumpImages.has(imgUrl)) {
     if (callback) pendingBumpImages.get(imgUrl).push(callback);
     return null;
@@ -364,7 +366,7 @@ export function createBumpMapFromImage(imgUrl, callback) {
   function finish(dataUrl) {
     pendingBumpImages.delete(imgUrl);
     bumpDataUrlCache[imgUrl] = dataUrl;
-    if (dataUrl) S.dirty3D = S.repaint3D = true;
+    if (dataUrl) announceTextureReady(textureKey);
     callbacks.forEach(fn => fn(dataUrl));
   }
 

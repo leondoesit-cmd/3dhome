@@ -113,7 +113,7 @@ test('actual pointerDown arms without snapshots and pointercancel restores the f
   Object.assign(r.context, { plan, hideGripChip: hideGripChipFor(plan), interactionLocals, setPickSlop: noop,
     beginSnapSession: noop, inputBounds: () => ({ left: 0, top: 0 }), isElevation: () => true,
     elevationHit: () => ({ kind: 'marker', ref: { id: 10 } }), select: value => { r.S.sel = value; },
-    canDrag: () => true, dropDragProxy: noop, endSnapSession: noop });
+    canDrag: () => true, dropDragProxy: noop, endSnapSession: noop, finishGestureSave: noop });
   vm.runInContext(down + end, r.context);
   r.H.seed(); r.reset();
   const event = { button: 1, clientX: 0, clientY: 0, preventDefault: noop };

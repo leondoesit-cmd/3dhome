@@ -17,17 +17,18 @@ const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 
 /* ---- 1. updateSeeThrough ---- */
 
-function seeThroughRun(walls, groups) {
+function seeThroughRun(walls, groups, options = {}) {
   const set = [];
   let indexOfCalls = 0;
   const live = walls.slice();
   live.indexOf = function () { indexOfCalls++; return Array.prototype.indexOf.apply(this, arguments); };
   const ctx = {
-    S: { walls: live, edit3D: false },
+    S: { walls: live, edit3D: !!options.nearSideWall, dirty3D: !!options.dirty3D },
     dyn: {}, camera: { position: {} }, tgt: {}, walk: false, extTick: 0, framedInterior: false,
     structureRoot: { children: groups },
-    nearCutOn: () => false, cutH: () => Infinity, seeAim: () => ({}), keptWalls: () => [],
-    wallGeom: () => null, nearSideWall: () => false, wallThickness: () => 12,
+    nearCutOn: () => true, cutH: () => Infinity, seeAim: () => ({}), keptWalls: () => [],
+    wallGeom: () => ({ a: { x: 0, z: 0 }, ux: 1, uz: 0, L: 100 }),
+    nearSideWall: options.nearSideWall || (() => false), wallThickness: options.wallThickness || (() => 12),
     seeOutOfStep: () => false,
     setSeeThrough: (g, cut) => set.push([g.name, cut]),
     set_needsRender: () => {},
@@ -51,6 +52,22 @@ test("the cutaway tests wall membership against one set, not indexOf per wall", 
   // the live walls step back in, the stale group from the old floor is left alone
   assert.deepEqual(set, [["a", false], ["b", false]]);
   assert.equal(indexOfCalls, 0, "membership must not scan S.walls per wall group");
+});
+
+test("cutaway orbit reuses the built wall thickness and measures a pending assembly edit", () => {
+  const wall = { id: "wall", thickness: 24 };
+  const groups = [{ name: "wall", userData: { wall } }];
+  const widths = [];
+  let measurements = 0;
+  const options = {
+    nearSideWall: wall => { widths.push(wall.half); return true; },
+    wallThickness: () => { measurements++; return 40; },
+  };
+  assert.deepEqual(seeThroughRun([wall], groups, options).set, [["wall", true]]);
+  assert.equal(measurements, 0);
+  assert.deepEqual(seeThroughRun([wall], groups, { ...options, dirty3D: true }).set, [["wall", true]]);
+  assert.equal(measurements, 1);
+  assert.deepEqual(widths, [12, 20]);
 });
 
 /* ---- 2. layout paints of a hidden plan ---- */

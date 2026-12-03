@@ -4,7 +4,13 @@
 import { S } from "./state.js";
 import { wallLayerBands } from "./wall_types.js";
 import { doorSwingBand, doorSwingPolys } from "./swing_clearance.js";
-import { SEAT_TYPES, SEAT_TARGETS } from "./item_orient.js";
+
+// Shared by the interactive seat orientation and the layout worker.
+export const SEAT_TYPES = { chair: 1, officeChair: 1, barstool: 1, stool: 1 };
+export const SEAT_TARGETS = {
+  table: 1, roundTable: 1, coffee: 1, island: 1, desk: 1,
+  dressTable: 1, piano: 1, whiteboard: 1,
+};
 
 const COMPASS_ROT = Object.freeze({ north: 180, south: 0, east: 270, west: 90 });
 const PLACEMENT_EPS_CM = 0.1;

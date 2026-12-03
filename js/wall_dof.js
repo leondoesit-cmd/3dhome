@@ -43,7 +43,7 @@ import { wallById, wallGeom, usedNodes, openFaceDist, wallClearLength } from "./
 import {
   wallCons, anchorPos, anchorNode, pinnedNodes, openingById, openingPos, openingCornerCut,
 } from "./wall_constraints.js";
-import { rankOf } from "./sketch_solver.js";
+import { rankOf } from "./sketch_solver/numeric.js";
 
 /* How far a coordinate is nudged to measure a derivative. Big enough that the
    residual moves out of floating-point noise on a plan measured in

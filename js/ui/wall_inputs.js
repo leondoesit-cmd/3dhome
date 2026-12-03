@@ -6,7 +6,7 @@ import { hangStraightRunOnFace, setWallReference, setWallThicknessPreservingClea
 import { applyItemDimension, requestItemDimension } from "../core/project.js";
 import { parseLen } from "../display_units.js";
 import { ceilingHeight } from "../elevation.js";
-import { FURN, clearVSpanCache } from "../furniture.js";
+import { FURN, clearCabinetVSpanCache, clearVSpanCache } from "../furniture.js";
 import { roomByKey, setWallEnd, wallClearLength, wallDimSide, wallGeom } from "../geometry.js";
 import { beginHistory, cancelPending, captureHistorySession, commitPending, currentHistoryId, pushHistory, restoreHistorySession } from "../history.js";
 import { t } from "../i18n.js";
@@ -459,7 +459,7 @@ function wireItemAndRoomInputs(runAction) {
     releaseLockedRiders(S.sel.ref);
     S.sel.ref.variant = this.value;
     var stairReshaped = applyStairVariant(S.sel.ref, this.value); // L / curved reshape a flight
-    clearVSpanCache(); // a shape variant changes how high the piece reaches
+    clearVSpanCache(S.sel.ref.type); // a shape variant changes how high the piece reaches
     restack(S.sel.ref);
     touchItem3D(S.sel.ref, "build");
     render2D();
@@ -656,7 +656,8 @@ function wireItemAndRoomInputs(runAction) {
    Continuous valid edits rebuild immediately; family/module changes wait for
    an explicit choice in this compact proposal dialog. */
 function finishSmartDimension(it, dimension) {
-  clearVSpanCache();
+  if (it.cab) clearCabinetVSpanCache();
+  else clearVSpanCache(it.type);
   if (dimension === "height") restack(it);
   touchItem3D(it, "build");
   fillProps();

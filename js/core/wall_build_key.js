@@ -26,9 +26,9 @@ function texToken(wall) {
 
 export function createWallBuildKeys(state) {
   const phaseView = effectivePhaseView(state.phaseView, state.walls);
-  // Everything below is built on demand: only reuse candidates ask for a key,
-  // and a key reads only the candidate's own arms.
+  // Only reuse candidates ask for a key. Serialize a wall's data at first use.
   let types = null;
+  let openingIndexes = null;
   const data = new Map();
   const dataOf = wall => {
     let json = data.get(wall);
@@ -47,11 +47,19 @@ export function createWallBuildKeys(state) {
   });
   return function key(wall, options) {
     if (types === null) types = JSON.stringify(state.wallTypes);
+    if (openingIndexes === null) {
+      openingIndexes = new Map();
+      state.openings.forEach((opening, index) => {
+        const id = String(opening.wall);
+        if (!openingIndexes.has(id)) openingIndexes.set(id, []);
+        openingIndexes.get(id).push(index);
+      });
+    }
     const indexes = [...new Set([...(incident.get(wall.a) || []), ...(incident.get(wall.b) || [])])].sort((a,b)=>a-b);
     const neighbors = indexes.map(index => state.walls[index]);
     const ids = new Set(neighbors.map(other => String(other.id)));
-    return JSON.stringify([neighbors.map(dataOf),
-      state.openings.filter(opening => ids.has(String(opening.wall))), types, options,
+    const openings = [...ids].flatMap(id => openingIndexes.get(id) || []).sort((a, b) => a - b).map(index => state.openings[index]);
+    return JSON.stringify([neighbors.map(dataOf), openings, types, options,
       phaseWallDemolish(wallPhase(wall), phaseView)]);
   };
 }

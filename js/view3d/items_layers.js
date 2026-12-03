@@ -2,6 +2,7 @@
    sync, split out of js/view3d.js. It shares the editor's state through live
    imports from ../view3d.js. */
 import { itemMeshSignature } from "./item_signature.js";
+import { restoreDoorMotion } from "./door_motion.js";
 import { wallXrayOpacity } from "../build3d_prefs.js";
 import { buildBlueprintUnderlay3D } from "../blueprint_3d.js";
 import { updateCabinetRuntimeMesh } from "../cabinet_mesh.js";
@@ -9,19 +10,20 @@ import { createPreciseBoundsCache } from "../core/precise_bounds_cache.js";
 import { refreshRuntimePlacements } from "../core/runtime.js";
 import { createWallBuildKeys } from "../core/wall_build_key.js";
 import { FURN } from "../furniture.js";
-import { contentBounds, detectRooms, hiddenSets, roomByKey, roomFloor, roomHidden, roomName, wallById, wallGeom, wallPointAt, wallTangentAt } from "../geometry.js";
+import { contentBounds, detectRooms, hiddenSets, jointContext, jointOpenings, roomByKey, roomFloor, roomHidden, roomName, wallById, wallGeom, wallPointAt, wallTangentAt } from "../geometry.js";
 import { bindWindowOccluders, exteriorWindow, followDoorShadow, trackDaylightDoor, windowCasterIndex, WINDOW_ANGLE, WINDOW_PENUMBRA } from "./backdrop.js";
 import { isLayerGhosted, isLayerVisible, layerRank } from "../layers.js";
 import { buildMEP3D } from "../mep.js";
 import { mergeMEPMeshes } from "../mep/merge3d.js";
 import { builtMepCut, mepCutHeight } from "../mep/wall_clip.js";
-import { legacyFloorKey, legacyTextureUrl, materialById, pbrEntryFor, textureMisses } from "../pbr_material.js";
+import { legacyFloorKey, legacyTextureUrl, materialById, pbrEntryFor } from "../pbr_material.js";
 import { clearPhysics, isPhysicsEnabled } from "../physics_facade.js";
 import { box, floorTexture, groundTexture, loadCustomBitmap, polyMesh, worldUVs } from "../primitives.js";
 import { roofMeshTriangles } from "../roof.js";
 import { holesForRoom, openingCorners, slabOpenings } from "../slab_openings.js";
 import { FLOOR, S, TILE, WALLC, clamp } from "../state.js";
 import { buildSurveyGeometry } from "../survey_mesh.js";
+import { captureTextureMisses, matchesTextureRefresh } from "../texture_dependencies.js";
 import { getTexturePresetBumpUrl } from "../textures.js";
 import { THREE } from "../three_lazy.js";
 import { itemUserVis } from "../user_layers.js";
@@ -30,6 +32,7 @@ import { buildBounceLights, fitBounceLights, fitPracticalLights, initPhysicsForS
 import { settleSeeFades, updateSeeThrough, warmFadePipelines } from "../view3d/see_through.js";
 import { cutH, cutH0, makeShadowOnly } from "../view3d/site_cutaway.js";
 import { mepRebuiltEvent } from "../view3d/stack_band.js";
+import { resetSurfaceRefresh, trackSurfaceMaterial } from "./surface_refresh.js";
 import { buildSiteDressing, mepXray } from "../view3d/walk_mode.js";
 import { buildItem, buildWall, hasHeightMismatchedJoin, placeItem, releaseItemLights, releaseLight, takeLight } from "../view3d/wall_build.js";
 import { addXrayEdges } from "../view3d/xray_edges.js";
@@ -51,7 +54,7 @@ import {
 /* Rebuild the walls a dollhouse cut lowered at their full height, into
    shadowRoot. The builders add straight to structureRoot and register door
    pivots, so both are redirected for the duration. */
-function buildShadowWalls(hid) {
+function buildShadowWalls(hid, context) {
   var keepRoot = structureRoot, doorCount = scene.doors ? scene.doors.length : 0;
   var tmp = new THREE.Group();
   set_structureRoot(tmp);
@@ -59,7 +62,7 @@ function buildShadowWalls(hid) {
   try {
     S.walls.forEach(function (w) {
       if (hid.walls[w.id] || !(w.height > cutH0())) return;
-      buildWall(w, WALLC, null);
+      buildWall(w, WALLC, null, context);
     });
   } finally {
     set_buildingShadowWalls(false);
@@ -241,10 +244,9 @@ function dropItem(id) {
 // that a builder which annotates its item doesn't make the entry miss forever.
 function buildAndCache(it) {
   dropItem(it.id);
-  var missed = textureMisses();
-  var g = buildItem(it);
+  const { result: g, keys } = captureTextureMisses(() => buildItem(it));
   if (g) {
-    itemCache.set(it.id, { g: g, sig: itemSig(it), catalogRev: catalogRev, missedTexture: textureMisses() !== missed });
+    itemCache.set(it.id, { g: g, sig: itemSig(it), catalogRev: catalogRev, missingTextures: keys });
     syncUserGhost(g);
   }
   return g;
@@ -326,8 +328,8 @@ function applyItemOps() {
       bounceChanged = true;
       var signature = itemSig(it);
       if (signature != null && signature === c.sig) placeItem(c.g, it);
-      else if (c.catalogRev === catalogRev && updateCabinetRuntimeMesh(c.g, it)) {
-        placeItem(c.g, it);
+      else if (!c.textureRefresh && c.catalogRev === catalogRev && updateCabinetRuntimeMesh(c.g, it)) {
+        placeItem(c.g, it, !isPhysicsEnabled());
         c.sig = itemSig(it);
       } else if (!buildAndCache(it)) escalate = true;
       else materialsChanged = true;
@@ -396,13 +398,12 @@ function renewWallMaterials(group) {
   });
   group.parent.add(retiredMaterials);
 }
-function reusableWallKey(w, color, texture, keyForWall) {
+function reusableWallKey(w, color, texture, keyForWall, context) {
   // Openings, framing, curved/profiled walls, live physics and textured finishes
   // retain the established builder until their additional lifecycles are covered.
   if (isPhysicsEnabled() || gameRendererLock || texture ||
       normalizeWallKind(w) !== 'normal' || wallGeom(w).kind !== 'line' ||
-      normalizeWallProfile(w).length || hasHeightMismatchedJoin(w) ||
-      S.openings.some(function (o) { return String(o.wall) === String(w.id); })) return null;
+      normalizeWallProfile(w).length || hasHeightMismatchedJoin(w, context) || jointOpenings(context, w.id).length) return null;
   var type = S.wallTypes.find(function (entry) { return entry.id === w.wallTypeId; });
   var bands = w.layers && w.layers.length ? w.layers : type && type.layers;
   if (!bands) return null;
@@ -412,21 +413,41 @@ function reusableWallKey(w, color, texture, keyForWall) {
 // The ground, site dressing and sun camera depend on the bounds at the last
 // structural build. A move wholly inside them leaves all three in place.
 var builtContentBounds;
-let missingStructureTexture = false;
-export function structureTexturePending() { return missingStructureTexture; }
+let missingStructureTextures;
+export function structureTexturePending(completed) {
+  return completed ? matchesTextureRefresh(missingStructureTextures, completed) : !!missingStructureTextures?.size;
+}
+
+function rebuildWithTextureTracking(relight) {
+  if (!ready3D) return;
+  resetSurfaceRefresh();
+  const { result: externalRelight, keys } = captureTextureMisses(() => rebuild3D(relight));
+  missingStructureTextures = keys;
+  // External modes rebuild their collision snapshot before their relight.
+  window.dispatchEvent(new Event("scene3d:rebuilt"));
+  if (externalRelight) externalRelight();
+}
+export { rebuildWithTextureTracking as rebuild3D };
 
 export function finishItemDrop3D() {
   if (S.dirty3D) return;
-  var item = S.sel?.kind === "item" && S.sel.ref;
-  var fixture = item && itemCache.get(item.id)?.g.fixture;
-  if (fixture && builtContentBounds && !extTick && !gameRendererLock && !isPhysicsEnabled()) {
+  const moved = S.sel?.kind === "item" ? [S.sel.ref] : S.sel?.kind === "items" ? S.sel.refs : [];
+  if (moved.length && builtContentBounds && !extTick && !gameRendererLock && !isPhysicsEnabled()) {
     var bounds = contentBounds(), old = builtContentBounds;
     if (bounds.minx === old.minx && bounds.maxx === old.maxx &&
         bounds.minz === old.minz && bounds.maxz === old.maxz) {
       var hidden = hiddenSets().items;
-      if (S.items.every(it => itemCache.has(it.id) === !hidden[it.id])) {
-        // Kept distances and mounts queue any final transforms themselves.
-        // The selected piece also sets the aim point of the near-wall cut.
+      const visibleItems = S.items.filter(it => !hidden[it.id]);
+      const definitions = new Map();
+      // A drag can reseat an unselected rider or a piece kept to another one.
+      // Its transform queue may already have drained by pointer-up.
+      if (visibleItems.length === itemCache.size && moved.every(it => itemCache.has(it.id)) &&
+          visibleItems.every(it => {
+            const cached = itemCache.get(it.id);
+            return cached && cached.sig != null && cached.sig === itemSig(it, definitions);
+          })) {
+        // Keep pending item, service and texture-completion updates. A missing
+        // bitmap is rebuilt when its load completes, independently of a drop.
         updateSeeThrough(true);
         return;
       }
@@ -434,9 +455,8 @@ export function finishItemDrop3D() {
   }
   S.dirty3D = true;
 }
-export function rebuild3D(relight) {
+function rebuild3D(relight) {
   if (!ready3D) return;
-  const texturesBeforeStructure = textureMisses();
   const plannerRelight = relight && !extTick && !gameRendererLock && !relightHooks.length;
   refreshRuntimePlacements(S);
   ensureWallTypes(S);
@@ -482,8 +502,9 @@ export function rebuild3D(relight) {
   itemsRoot.userData.layerRoot = "furniture";
   mepRoot.userData.layerRoot = "mep";
   dyn.add(structureRoot);
+  const previousDoors = scene.doors || [];
   scene.doors = [];
-  var bb = builtContentBounds = contentBounds();
+  var wallJoints = jointContext(), bb = builtContentBounds = contentBounds(wallJoints);
   /* The lawn grows in 10 m steps, not with every wall move: its texture repeat
      is part of the material, so each new size was a new shader (the lit one
      and one per shadow pass, ~200 ms of every rebuild while a wall was
@@ -496,8 +517,8 @@ export function rebuild3D(relight) {
   var lawn = materialById("ground_lawn");
   var gp = new THREE.Mesh(
     new THREE.PlaneGeometry(gw, gd),
-    surfaceMaterial(lawn, { repeat: [gw / lawn.sizeCm, gd / lawn.sizeCm] }) ||
-      new THREE.MeshStandardMaterial({ map: gt, roughness: 0.97, metalness: 0 }),
+    trackSurfaceMaterial(() => surfaceMaterial(lawn, { repeat: [gw / lawn.sizeCm, gd / lawn.sizeCm] }) ||
+      new THREE.MeshStandardMaterial({ map: gt, roughness: 0.97, metalness: 0 })),
   );
   gp.rotation.x = -Math.PI / 2;
   gp.position.set(bb.cx, -2.5, bb.cz);
@@ -517,106 +538,103 @@ export function rebuild3D(relight) {
     matCache = {};
   function fmatFor(t, customTex, customBump) {
     var key = customTex ? "custom_" + customTex : t;
-    if (!matCache[key]) {
-      // Library material first: a "mat:<id>" finish, or the baked version of
-      // this floor type. Not ready yet → the procedural floor below, which a
-      // finished load replaces on the rebuild it triggers.
-      var floorPbr = customTex ? pbrEntryFor(customTex) : pbrEntryFor("floor:" + t);
-      if (floorPbr) {
-        var pbrFloor = surfaceMaterial(floorPbr, { side: THREE.DoubleSide });
-        if (pbrFloor) {
-          matCache[key] = pbrFloor;
-          return pbrFloor;
-        }
-        if (customTex) {
-          var legacyKey = legacyFloorKey(floorPbr);
-          if (legacyKey) { t = legacyKey; customTex = null; }
-          else customTex = legacyTextureUrl(floorPbr);
-        }
-      }
-      // Surface roughness sets the reflection lobe; all finishes see the same sky.
-      var FLOOR_ROUGH = {
-        epoxy: 0.12,
-        marble: 0.18,
-        marbleDark: 0.2,
-        porcelain: 0.28,
-        granite: 0.3,
-        // oiled/matte boards: a lacquer-bright sky reflection seen from above
-        // bleaches the grain out of a wood floor
-        wood: 0.62,
-        laminate: 0.6,
-        darkwood: 0.58,
-        parquet: 0.55,
-        tiles: 0.25,
-        terrazzo: 0.25,
-        slate: 0.62,
-        pebble: 0.7,
-        brick: 0.8,
-        deck: 0.8,
-        concrete: 0.75,
-        pavers: 0.85,
-        balcony: 0.7,
-        carpet: 0.95,
-        carpetGrey: 0.95,
-      };
-      var mat = new THREE.MeshStandardMaterial({
-        roughness: customTex ? 0.55 : FLOOR_ROUGH[t] != null ? FLOOR_ROUGH[t] : 0.65,
-        metalness: 0.04,
-        side: THREE.DoubleSide,
-      });
-      var bumpScale = customBump != null ? customBump : 0.20;
-
+    const build = () => floorFinishMaterial(t, customTex, customBump);
+    return matCache[key] ||= xrayFloor ? build() : trackSurfaceMaterial(build);
+  }
+  function floorFinishMaterial(t, customTex, customBump) {
+    // Library material first: a "mat:<id>" finish, or the baked version of
+    // this floor type. Use the procedural floor until its texture is ready.
+    var floorPbr = customTex ? pbrEntryFor(customTex) : pbrEntryFor("floor:" + t);
+    if (floorPbr) {
+      var pbrFloor = surfaceMaterial(floorPbr, { side: THREE.DoubleSide });
+      if (pbrFloor) return pbrFloor;
       if (customTex) {
-        if (!S.customTexCache) S.customTexCache = {};
-        if (!S.customTexCache[customTex]) {
-          var tx = loadCustomBitmap(new THREE.TextureLoader(), customTex, function() { fitBounceLights(); S.repaint3D = true; });
-          tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
-          tx.colorSpace = THREE.SRGBColorSpace;
-          S.customTexCache[customTex] = tx;
-        }
-        mat.map = S.customTexCache[customTex];
-        mat.color.setHex(0xffffff);
-
-        try {
-          var bumpUrl = getTexturePresetBumpUrl(customTex);
-          if (bumpUrl) {
-            if (!S.customBumpCache) S.customBumpCache = {};
-            if (!S.customBumpCache[bumpUrl]) {
-              var bloader = new THREE.TextureLoader();
-              bloader.setCrossOrigin("anonymous");
-              var btx = loadCustomBitmap(bloader, bumpUrl, function() { S.repaint3D = true; });
-              btx.wrapS = btx.wrapT = THREE.RepeatWrapping;
-              S.customBumpCache[bumpUrl] = btx;
-            }
-            mat.bumpMap = S.customBumpCache[bumpUrl];
-            mat.bumpScale = bumpScale;
-          }
-        } catch (e) {
-          console.warn("Custom texture bump load error:", e);
-        }
-      } else {
-        mat.map = floorTexture(t);
-        try {
-          var bUrl2 = getTexturePresetBumpUrl(t);
-          if (bUrl2) {
-            if (!S.customBumpCache) S.customBumpCache = {};
-            if (!S.customBumpCache[bUrl2]) {
-              var bloader2 = new THREE.TextureLoader();
-              bloader2.setCrossOrigin("anonymous");
-              var btx2 = loadCustomBitmap(bloader2, bUrl2, function() { S.repaint3D = true; });
-              btx2.wrapS = btx2.wrapT = THREE.RepeatWrapping;
-              S.customBumpCache[bUrl2] = btx2;
-            }
-            mat.bumpMap = S.customBumpCache[bUrl2];
-            mat.bumpScale = bumpScale;
-          }
-        } catch (e) {
-          console.warn("Floor bump load error:", e);
-        }
+        var legacyKey = legacyFloorKey(floorPbr);
+        if (legacyKey) { t = legacyKey; customTex = null; }
+        else customTex = legacyTextureUrl(floorPbr);
       }
-      matCache[key] = mat;
     }
-    return matCache[key];
+    // Surface roughness sets the reflection lobe; all finishes see the same sky.
+    var FLOOR_ROUGH = {
+      epoxy: 0.12,
+      marble: 0.18,
+      marbleDark: 0.2,
+      porcelain: 0.28,
+      granite: 0.3,
+      // oiled/matte boards: a lacquer-bright sky reflection seen from above
+      // bleaches the grain out of a wood floor
+      wood: 0.62,
+      laminate: 0.6,
+      darkwood: 0.58,
+      parquet: 0.55,
+      tiles: 0.25,
+      terrazzo: 0.25,
+      slate: 0.62,
+      pebble: 0.7,
+      brick: 0.8,
+      deck: 0.8,
+      concrete: 0.75,
+      pavers: 0.85,
+      balcony: 0.7,
+      carpet: 0.95,
+      carpetGrey: 0.95,
+    };
+    var mat = new THREE.MeshStandardMaterial({
+      roughness: customTex ? 0.55 : FLOOR_ROUGH[t] != null ? FLOOR_ROUGH[t] : 0.65,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+    var bumpScale = customBump != null ? customBump : 0.20;
+
+    if (customTex) {
+      if (!S.customTexCache) S.customTexCache = {};
+      if (!S.customTexCache[customTex]) {
+        var tx = loadCustomBitmap(new THREE.TextureLoader(), customTex, function() { fitBounceLights(); S.repaint3D = true; });
+        tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
+        tx.colorSpace = THREE.SRGBColorSpace;
+        S.customTexCache[customTex] = tx;
+      }
+      mat.map = S.customTexCache[customTex];
+      mat.color.setHex(0xffffff);
+
+      try {
+        var bumpUrl = getTexturePresetBumpUrl(customTex);
+        if (bumpUrl) {
+          if (!S.customBumpCache) S.customBumpCache = {};
+          if (!S.customBumpCache[bumpUrl]) {
+            var bloader = new THREE.TextureLoader();
+            bloader.setCrossOrigin("anonymous");
+            var btx = loadCustomBitmap(bloader, bumpUrl, function() { S.repaint3D = true; });
+            btx.wrapS = btx.wrapT = THREE.RepeatWrapping;
+            S.customBumpCache[bumpUrl] = btx;
+          }
+          mat.bumpMap = S.customBumpCache[bumpUrl];
+          mat.bumpScale = bumpScale;
+        }
+      } catch (e) {
+        console.warn("Custom texture bump load error:", e);
+      }
+    } else {
+      mat.map = floorTexture(t);
+      try {
+        var bUrl2 = getTexturePresetBumpUrl(t);
+        if (bUrl2) {
+          if (!S.customBumpCache) S.customBumpCache = {};
+          if (!S.customBumpCache[bUrl2]) {
+            var bloader2 = new THREE.TextureLoader();
+            bloader2.setCrossOrigin("anonymous");
+            var btx2 = loadCustomBitmap(bloader2, bUrl2, function() { S.repaint3D = true; });
+            btx2.wrapS = btx2.wrapT = THREE.RepeatWrapping;
+            S.customBumpCache[bUrl2] = btx2;
+          }
+          mat.bumpMap = S.customBumpCache[bUrl2];
+          mat.bumpScale = bumpScale;
+        }
+      } catch (e) {
+        console.warn("Floor bump load error:", e);
+      }
+    }
+    return mat;
   }
   var xrayFloor = mepXray("floor");
   var xrayCeiling = mepXray("ceiling");
@@ -775,7 +793,7 @@ export function rebuild3D(relight) {
       // Cover passage bridges as well as the enclosed rooms. Built even with
       // ceilings off (at opacity 0, like the rooms'): it still shades the floor.
       {
-        var cMat = plannerCeilingMaterial(xrayCeiling);
+        var cMat = trackSurfaceMaterial(() => plannerCeilingMaterial(xrayCeiling));
         var cm = polyMesh(pts, jH, 160, cMat);
         if (cm) {
           cm.receiveShadow = S.showCeiling && !xrayCeiling;
@@ -787,7 +805,7 @@ export function rebuild3D(relight) {
     });
     rooms.forEach(function (r) {
       if (roomHidden(r.key)) return;
-      var rmat = plannerCeilingMaterial(xrayCeiling);
+      var rmat = trackSurfaceMaterial(() => plannerCeilingMaterial(xrayCeiling));
       /* A void cuts the FLOOR SLAB it sits on, not the ceiling above it. Only
          the active storey renders, so punching the ceiling too opened the room
          to empty sky instead of to the floor above. Floor-only is the honest
@@ -886,7 +904,7 @@ export function rebuild3D(relight) {
   S.walls.forEach(function (w) {
     if (hid.walls[w.id]) return;
     wallBuildArgs[w.id] = [wallColorMap[w.id] != null ? wallColorMap[w.id] : S.wallColor, w.tex];
-    var args = wallBuildArgs[w.id], key = reusableWallKey(w, args[0], args[1], keyForWall);
+    var args = wallBuildArgs[w.id], key = reusableWallKey(w, args[0], args[1], keyForWall, wallJoints);
     var cached = reusableWalls.get(w.id);
     if (key && cached && cached.wall === w && cached.key === key &&
         cached.group.parent && !cached.group.userData.seeThrough && !seeStubs.has(cached.group)) {
@@ -895,7 +913,7 @@ export function rebuild3D(relight) {
       nextReusableWalls.set(w.id, cached);
     } else {
       var count = structureRoot.children.length;
-      buildWall(w, args[0], args[1]);
+      buildWall(w, args[0], args[1], wallJoints);
       // Only the single-group straight-wall builder is eligible.
       if (key && structureRoot.children.length === count + 1) {
         nextReusableWalls.set(w.id, { wall: w, key: key, group: structureRoot.children[count] });
@@ -903,8 +921,9 @@ export function rebuild3D(relight) {
     }
   });
   set_reusableWalls(nextReusableWalls);
+  restoreDoorMotion(scene.doors, previousDoors);
   // the walls a dollhouse cut lowered still throw their full-height shadows
-  if (isFinite(cutH())) buildShadowWalls(hid);
+  if (isFinite(cutH())) buildShadowWalls(hid, wallJoints);
   // an invisible roof is still built, as a shadow caster only
   if (S.roof) {
     var roofTriangles = roofMeshTriangles(S.roof), roofPositions = [];
@@ -915,8 +934,8 @@ export function rebuild3D(relight) {
       roofGeo.computeVertexNormals();
       var roofEntry = materialById(S.roof.finish) || materialById("roof_clay_tile");
       worldUVs(roofGeo, roofEntry.sizeCm);
-      var roofMesh = new THREE.Mesh(roofGeo, surfaceMaterial(roofEntry, { side: THREE.DoubleSide }) ||
-        new THREE.MeshStandardMaterial({ color: 0x725b50, roughness: 0.82, side: THREE.DoubleSide }));
+      var roofMesh = new THREE.Mesh(roofGeo, trackSurfaceMaterial(() => surfaceMaterial(roofEntry, { side: THREE.DoubleSide }) ||
+        new THREE.MeshStandardMaterial({ color: 0x725b50, roughness: 0.82, side: THREE.DoubleSide })));
       roofMesh.castShadow = true;
       roofMesh.receiveShadow = true;
       roofMesh.userData.role = "roof";
@@ -955,7 +974,6 @@ export function rebuild3D(relight) {
     dyn.add(pl);
   });
   dyn.add(itemsRoot);
-  missingStructureTexture = textureMisses() !== texturesBeforeStructure;
   syncItems(hid);
   if (!plannerRelight) fitPracticalLights();
   buildBounceLights(rooms, !!plannerRelight);
@@ -983,13 +1001,11 @@ export function rebuild3D(relight) {
       else o.visible = false;
     });
   // the wall groups are brand new: re-apply the cut as it stood, without a fade
-  updateSeeThrough(true);
+  updateSeeThrough(true, wallJoints);
   warmFadePipelines();
   applyLayers3D(); // the roots are brand new too: re-apply hide/ghost to them
   if (plannerRelight) relight();
-  // external modes (RC race) rebuild their collision snapshot off this event
-  window.dispatchEvent(new Event("scene3d:rebuilt"));
-  if (relight && !plannerRelight) relight(); // external rigs listen to both events in this order
+  return !plannerRelight && relight;
 }
 
 /* The infrastructure changed and nothing else did (a system shown or hidden,

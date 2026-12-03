@@ -113,19 +113,20 @@ export function initPlannerWorkflow() {
     if (c.b.title !== title) c.b.title = title;
   }
   function update() {
-    bar.setAttribute('aria-label', t('workflow_title'));
+    const title = t('workflow_title');
+    if (bar.getAttribute('aria-label') !== title) bar.setAttribute('aria-label', title);
     label('workflowUnits', t('workflow_units') + ': ' + unitLabel('plan'),
       ['rooms', 'openings', 'furniture'].map(d => t('workflow_' + d) + ': ' + unitLabel(d)).join(' · '));
     label('workflowFit', t(document.getElementById('center-canvas')?.classList.contains('max-view-3d') ? 'frame' : 'workflow_fit'));
     const layersHidden = document.body.classList.contains('workflow-hide-layers');
     label('workflowLayers', t(layersHidden ? 'workflow_show_layers' : 'workflow_hide_layers'));
-    controls.workflowLayers.b.setAttribute('aria-expanded', String(!layersHidden));
+    if (controls.workflowLayers.b.ariaExpanded !== String(!layersHidden)) controls.workflowLayers.b.ariaExpanded = String(!layersHidden);
     const moreSpace = document.body.classList.contains('workflow-more-space');
     label('workflowSpace', t(moreSpace ? 'workflow_restore' : 'workflow_space'));
-    controls.workflowSpace.b.setAttribute('aria-pressed', String(moreSpace));
+    if (controls.workflowSpace.b.ariaPressed !== String(moreSpace)) controls.workflowSpace.b.ariaPressed = String(moreSpace);
     const active = !!S.placeType || (S.tool && S.tool !== 'select');
     const values = openingDrawDefaults(S.tool);
-    sizes.hidden = !values;
+    if (sizes.hidden !== !values) sizes.hidden = !values;
     const nextKey = values ? S.tool + ':' + unitLabel('openings') : '';
     if (values) {
       for (const field of Object.keys(fields)) {
@@ -139,7 +140,7 @@ export function initPlannerWorkflow() {
       }
     }
     entryKey = nextKey;
-    controls.workflowDone.b.disabled = !active;
+    if (controls.workflowDone.b.disabled !== !active) controls.workflowDone.b.disabled = !active;
     label('workflowDone', t('workflow_done'));
     const message = t(active ? 'workflow_drawing_hint' : 'workflow_select_hint');
     if (hint.textContent !== message) hint.textContent = message;

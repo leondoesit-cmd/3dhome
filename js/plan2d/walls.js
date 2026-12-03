@@ -3,7 +3,7 @@
    editor's state through live imports from ../plan2d.js. */
 import { activeWarnings } from "../constraint_engine.js";
 import { isElevation } from "../elevation.js";
-import { detectRooms, hiddenSets, roomFloor, roomHidden, roomsTopologyKey, wallBandOutline, wallById, wallGeom, wallOutline, wallPointAt, wallTangentAt } from "../geometry.js";
+import { detectRooms, hiddenSets, jointContext, roomFloor, roomHidden, roomsTopologyKey, wallBandOutline, wallById, wallGeom, wallOutline, wallPointAt, wallTangentAt } from "../geometry.js";
 import { t } from "../i18n.js";
 import { itemCorners } from "../measure.js";
 import { effectivePhaseView, phaseWallDemolish, phaseWallShown } from "../phase_view.js";
@@ -12,6 +12,7 @@ import { patternFill } from "../plan_patterns.js";
 import { isPresentation, planStyle, planTheme } from "../plan_style.js";
 import { sx, sz } from "../plan_view.js";
 import { label } from "../plan2d/constraints.js";
+import { render2D, requestRenderHUD } from "../plan2d/paint_requests.js";
 import { drawRefFloorOverlay } from "../plan2d/reference_floor.js";
 import { warnLabel } from "../plan2d/items.js";
 import { eraseHover } from "../plan2d/overlays.js";
@@ -23,9 +24,9 @@ import { normalizeWall, wallPhase } from "../wall_types.js";
 import { wallInkAll } from "../wall_ink.js";
 import {
   LAWN_MARGIN, PAVE_CM, WARN_COL, angleGuideAnimOn, angleGuideLastFrame,
-  chromeOn, pc, plan, proxied, render2D, requestRenderHUD, roomLayer,
-  set_angleGuideAnimOn, set_angleGuideLastFrame, set_roomLayer,
-  set_snapFlashT, snapFlashT, warnPhase,
+  chromeOn, pc, plan, proxied, roomLayer, set_angleGuideAnimOn,
+  set_angleGuideLastFrame, set_roomLayer, set_snapFlashT, snapFlashT,
+  warnPhase,
 } from "../plan2d.js";
 
 /* ---- presentation walls ----
@@ -37,9 +38,9 @@ import {
    style's knockout rectangle is a flat colour that would sit on top of a
    textured floor like a sticker. Canvas shadows ignore the transform, so the
    light stays in the same screen corner however the plan is rotated. */
-function wallPath(w) {
+function wallPath(w, context) {
   var path = new Path2D(),
-    out = wallOutline(w);
+    out = wallOutline(w, undefined, context);
   if (!out || out.length < 3) return path;
   out.forEach(function (p, i) {
     if (i) path.lineTo(sx(p.x), sz(p.z)); else path.moveTo(sx(p.x), sz(p.z));
@@ -90,10 +91,10 @@ function drawPresentationWalls(walls) {
     return normalizeWallKind(w) !== "roomDivider" && phaseWallShown(phase, view) && !phaseWallDemolish(phase, view);
   });
   if (!list.length) return;
-  var th = planTheme(), dpr = canvasDpr(), mass = new Path2D();
+  var th = planTheme(), dpr = canvasDpr(), mass = new Path2D(), context = jointContext();
   list.forEach(function (w) {
     normalizeWall(w, S);
-    mass.addPath(wallPath(w));
+    mass.addPath(wallPath(w, context));
   });
   pc.save();
   clipOutsideOpenings(list);
@@ -132,15 +133,15 @@ function traceWallCentre(w) {
   }
 }
 
-function wallBandPolygon(w, from, to) {
+function wallBandPolygon(w, from, to, context) {
   var g = wallGeom(w),
     h = (w.thickness || 0) / 2;
   if (g.kind !== "arc" && Math.abs(from + h) < 0.05 && Math.abs(to - h) < 0.05) {
-    var outline = wallOutline(w);
+    var outline = wallOutline(w, undefined, context);
     if (outline && outline.length >= 4) return outline;
   }
   if (g.kind !== "arc") {
-    var band = wallBandOutline(w, from, to);
+    var band = wallBandOutline(w, from, to, undefined, false, context);
     if (band) return [band.a0, band.b0, band.b1, band.a1];
   }
   var steps = g.kind === "arc" ? arcPaintSteps(g.L) : 1,

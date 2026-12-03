@@ -2,7 +2,7 @@
 
 import { clamp, fin } from "./state.js";
 import { buildItem } from "./furniture.js";
-import { updateCabinetRuntimeMesh } from "./cabinet_mesh.js";
+import { cabinetMeshNeedsTextureRefresh, updateCabinetRuntimeMesh } from "./cabinet_mesh.js";
 import { THREE, loadThree, threeLoaded } from "./three_lazy.js";
 import { createEditorView, createViewportSwap } from "./editor_view.js";
 import { frameCabinetPreview, resetCabinetPreview, watchCabinetPreview } from "./cabinet/preview_fit.js";
@@ -1734,7 +1734,7 @@ export function queueRuntimePreview() {
 
 if (typeof window !== "undefined") {
   window.addEventListener("customTextureLoaded", function () {
-    if (E.open && E.pv && E.it) queueRuntimePreview();
+    if (E.open && E.it && cabinetMeshNeedsTextureRefresh(E.pv?.grp)) queueRuntimePreview();
   });
 }
 

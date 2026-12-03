@@ -265,7 +265,7 @@ test("select-tool idle hover lights focused layers only", () => {
   assert.match(hover, /structure: layerRank\("structure"\) === 0/);
   assert.match(hover, /furniture: layerRank\("furniture"\) === 0/);
   assert.match(hover, /annotations: layerRank\("annotations"\) === 0/);
-  assert.match(hover, /S\.hoverItem = focus\.furniture \? hitItem\(px, pz\) : null;/);
+  assert.match(hover, /S\.hoverItem = focus\.furniture \? furniturePickAt\(px, pz\) : null;/);
   assert.match(hover, /S\.hoverMarker = focus\.annotations \? hitMarker\(px, pz, inputScale\(\)\) : null;/);
   assert.match(hover, /S\.hoverNode = focus\.structure && S\.hoverMarker == null/);
   assert.match(hover, /var hoverCon = focus\.annotations \? pickCon\(/);

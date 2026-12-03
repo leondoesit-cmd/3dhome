@@ -21,6 +21,7 @@ test("visible sketch overlays are not lost behind their supporting face", () => 
 
 test("the aligned 2D sketch repaints with the live 3D camera", () => {
   assert.match(source, /if \(E\.mode === "3d" && E\.modelPlaneActive && E\.cv\) drawSketch\(\)/);
-  assert.match(source, /var planeCorners = \[toPx\(-reach,-reach\),toPx\(reach,-reach\),toPx\(reach,reach\),toPx\(-reach,reach\)\]/);
+  // the plane tint is clipped at the camera's near plane (js/core/near_clip.js)
+  assert.match(source, /var planeCorners = clip\.polygon\(\[\[-reach,-reach\],\[reach,-reach\],\[reach,reach\],\[-reach,reach\]\]\)/);
   assert.match(source, /c\.shadowBlur = 3/);
 });

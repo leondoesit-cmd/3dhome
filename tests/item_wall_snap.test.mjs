@@ -2,7 +2,7 @@
    (FURNITURE_PLACEMENT_PLAN.md Stage 1c). */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveItemDrag, footReach, CAPTURE, RELEASE_MUL } from "../js/item_wall_snap.js";
+import { prepareWallDrag, resolveItemDrag, footReach, CAPTURE, RELEASE_MUL } from "../js/item_wall_snap.js";
 import { S } from "../js/state.js";
 import { wallSnapSegments, seatNewPiece } from "../js/item_orient.js";
 
@@ -91,6 +91,25 @@ test("an oblique (45°) wall with a rotated piece: flush by the rotated footprin
   assert.ok(near((q.x * n.x + q.z * n.z), 5 + 75 * Math.SQRT1_2));
 });
 
+test("an oblique thick wall captures beside the extended end of its face", () => {
+  const wall = { id: 7, a: { x: 0, z: 0 }, b: { x: 400, z: 400 }, t: 100 };
+  const at = (s, d) => ({ x: (s - d) * Math.SQRT1_2, z: (s + d) * Math.SQRT1_2 });
+  const item = { ...at(-49.5, 80), w: 6, d: 6, rot: 45 };
+  const r = resolveItemDrag({ item, walls: [wall], target: at(-49.5, 57), mode: "seat", collide: false });
+  const expected = at(-49.5, 53);
+  assert.equal(r.wallId, 7);
+  assert.ok(near(r.x, expected.x) && near(r.z, expected.z));
+});
+
+test("the swept footprint catches a crossing beside a wall end even when the target is clear", () => {
+  const item = { ...shelf(630, 100), w: 70 };
+  const move = z => resolveItemDrag({ item, walls: [W1], target: { x: 630, z }, snap: false });
+  const held = move(-45);
+  assert.deepEqual([held.x, held.z, held.blocked], [630, 25, true]);
+  const crossed = move(-90);
+  assert.deepEqual([crossed.x, crossed.z, crossed.blocked], [630, -90, false]);
+});
+
 test("a wall with physical:false neither captures nor blocks", () => {
   const ghost = { ...W1, physical: false };
   const r = resolveItemDrag({ item: tv(300, 100), target: { x: 300, z: 0 }, walls: [ghost], mode: "hung" });
@@ -132,6 +151,21 @@ test("wallSnapSegments: straight walls on their line, thickness and physical car
   assert.equal(segs[3].physical, false);
 });
 
+test("only a sufficiently tall and wide open passage clears a furniture drag", () => {
+  planRoom();
+  const item = { id: 30, type: "chair", x: 300, z: 35, w: 48, d: 40, h: 80, rot: 0 };
+  const opening = { id: 10, wall: 1, type: "passage", s: 300, width: 160, sill: 0, height: 220 };
+  S.openings = [opening];
+  const move = () => resolveItemDrag({ item, walls: wallSnapSegments(item), target: { x: 300, z: 0 }, snap: false });
+  assert.equal(move().z, 0);
+  opening.width = 36;
+  assert.ok(move().z >= 25);
+  opening.width = 160; opening.height = 60;
+  assert.ok(move().z >= 25);
+  opening.height = 220; opening.type = "door"; opening.open = false;
+  assert.ok(move().z >= 25);
+});
+
 test("seatNewPiece: a TV placed 1.5 m out lands on the wall; a piece clicked into a wall is pushed out", () => {
   planRoom();
   const tvIt = { id: 1, type: "tvWall", w: 120, d: 10, h: 70, rot: 0, x: 300, z: 160 };
@@ -151,8 +185,13 @@ test("a held hung piece still crosses into the next room on a clear move", () =>
 
 test("a capture pass's face survives a separate collision-only pass (moveItemTo's order)", () => {
   const base = { item: tv(300, 10), walls: [W1], mode: "hung", prev: { wallId: 1, side: 1 } };
-  const w = resolveItemDrag({ ...base, target: { x: 300, z: -150 }, collide: false });
-  const c = resolveItemDrag({ ...base, target: { x: w.x, z: w.z }, snap: false, keep: { wallId: w.wallId, side: w.side } });
+  const walls = prepareWallDrag(base.walls);
+  const capture = { ...base, target: { x: 300, z: -150 }, collide: false };
+  const w = resolveItemDrag(capture, walls);
+  assert.deepEqual(w, resolveItemDrag(capture));
+  const collision = { ...base, target: { x: w.x, z: w.z }, snap: false, keep: { wallId: w.wallId, side: w.side } };
+  const c = resolveItemDrag(collision, walls);
+  assert.deepEqual(c, resolveItemDrag(collision));
   assert.deepEqual([c.z, c.blocked], [-10, false]);
   // aimed at the face from the camera's side: that face, even coming from the other room
   const a = resolveItemDrag({ item: tv(300, -10), target: { x: 300, z: 400 }, walls: [W1], mode: "hung",

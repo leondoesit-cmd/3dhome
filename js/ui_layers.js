@@ -756,7 +756,8 @@ function buildPhaseRow() {
 
 function syncPhaseRow() {
   if (!phaseRow) return;
-  phaseRow.hidden = !isRenovation(S.walls);
+  const hidePhase = !isRenovation(S.walls);
+  if (phaseRow.hidden !== hidePhase) phaseRow.hidden = hidePhase;
   if (phaseRow.hidden || phaseRow.dataset.view === S.phaseView) return;
   phaseRow.dataset.view = S.phaseView;
   for (const [id, button] of phaseButtons) {
@@ -860,7 +861,8 @@ function syncRefRow() {
   if (!refRow) return;
   var ws = S.workspace,
     floors = (ws && ws.floors) || [];
-  refRow.hidden = floors.length < 2;
+  const hideRefs = floors.length < 2;
+  if (refRow.hidden !== hideRefs) refRow.hidden = hideRefs;
   if (refRow.hidden) return;
   var on = refShown(),
     f = on ? floorById(ws.referenceFloor) : refTarget(),

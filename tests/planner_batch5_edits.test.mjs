@@ -33,7 +33,7 @@ test("tree lock and rename controls snapshot model state before each change", ()
     reconcileRoomMeta: () => [{key: "r", area: 100}], seedKnownRooms: noop,
     roomDeclined: () => false, updateCost: noop, roomHidden: () => false,
     itemsInRoom: () => [S.items[0]], roomName: key => S.roomMeta[key].name,
-    roomClearArea: () => ({area: 100}), fmtAreaM2: String, flabel: String, partCode: String,
+    roomAreaPass: () => () => ({area: 100}), fmtAreaM2: String, flabel: String, partCode: String,
     treeRow: (_label, _locked, _selected, _select, lock) => {
       rows.push(lock);
       return { ...element(), querySelector: () => ({}) };

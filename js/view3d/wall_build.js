@@ -4,8 +4,10 @@
    ../view3d.js. */
 import { wallXrayOpacity } from "../build3d_prefs.js";
 import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
-import { FURN, buildItem as buildFurn, elevOffset, itemVSpan } from "../furniture.js";
-import { tJoinStep, wallBandOutline, wallGeom, wallPointAt, wallSolidAtNode, wallSolidTop, wallTangentAt } from "../geometry.js";
+import { FURN, buildItem as buildFurn, elevOffset, itemVSpan, knownVSpan } from "../furniture.js";
+import { rememberVSpan } from "../furniture_api.js";
+import { initializeDoorPose } from "./door_motion.js";
+import { jointContext, jointOpenings, tJoinStep, wallBandOutline, wallGeom, wallPointAt, wallSolidAtNode, wallSolidTop, wallTangentAt } from "../geometry.js";
 import { fixtureLamp, fixtureOptics } from "../primitives.js";
 import { driveFixture, installFixture } from "./lighting.js";
 import { GLASS, MAT_PROPS, S, WALLC, WOOD, clamp, fin } from "../state.js";
@@ -14,7 +16,7 @@ import { isPhysicsEnabled } from "../physics_facade.js";
 import { limitPaintReflectance } from "../primitives.js";
 import { mergeItemMeshes } from "../view3d/item_merge.js";
 import { tagItemPhysicsRole } from "../view3d/lighting.js";
-import { addWallCaps, buildStraightWall, clipBelow, cutH, frameSpec, localBox } from "../view3d/site_cutaway.js";
+import { addWallCaps, buildStraightWall, clipBelow, cutH, frameSpec, localBox, relMatrix } from "../view3d/site_cutaway.js";
 import { mepXray } from "../view3d/walk_mode.js";
 import { addXrayEdges } from "../view3d/xray_edges.js";
 import { HALF_WALL_HEIGHT, normalizeWallKind, normalizeWallProfile, verticalSegments, wallProfileHeight } from "../wall_curves.js";
@@ -28,13 +30,13 @@ import {
    straight extrusion.  Build them as short, watertight prisms along arc length.
    Breakpoints are inserted at opening jambs and editable profile controls, so
    openings stay exact and a sloped top does not become a coarse staircase. */
-function sampledWallBreaks(w, gm) {
+function sampledWallBreaks(w, gm, openings) {
   var values = [0, gm.L];
   var maxStep = gm.kind === "arc" ? Math.max(8, Math.min(30, gm.curve.radius * Math.PI / 24)) : 80;
   var count = Math.max(1, Math.ceil(gm.L / maxStep));
   for (var i = 1; i < count; i++) values.push((gm.L * i) / count);
   normalizeWallProfile(w).forEach(function (p) { values.push(clamp(p.s, 0, gm.L)); });
-  S.openings.forEach(function (o) {
+  openings.forEach(function (o) {
     if (o.wall !== w.id) return;
     values.push(clamp(o.s - o.width / 2, 0, gm.L));
     values.push(clamp(o.s + o.width / 2, 0, gm.L));
@@ -43,11 +45,11 @@ function sampledWallBreaks(w, gm) {
   return values.filter(function (v, i) { return !i || v - values[i - 1] > 0.01; });
 }
 
-function sampledEndCorners(w, s, offset0, offset1, atHeight) {
+function sampledEndCorners(w, s, offset0, offset1, atHeight, context) {
   var gm = wallGeom(w);
   var nearA = s <= 0.01, nearB = gm && s >= gm.L - 0.01;
   if (gm && gm.kind === "line" && (nearA || nearB)) {
-    var step = tJoinStep(w, nearA ? "a" : "b", atHeight);
+    var step = tJoinStep(w, nearA ? "a" : "b", atHeight, context);
     if (step) {
       var shift = (offset0 + offset1) / 2 >= -0.01 ? step.tp : step.tm;
       var node = nearA ? (S.nodes[w.a] || gm.a) : (S.nodes[w.b] || gm.b);
@@ -61,7 +63,7 @@ function sampledEndCorners(w, s, offset0, offset1, atHeight) {
       }
       return [pt(offset0), pt(offset1)];
     }
-    var band = wallBandOutline(w, offset0, offset1, atHeight);
+    var band = wallBandOutline(w, offset0, offset1, atHeight, false, context);
     if (band) {
       return nearA
         ? [[band.a0.x, band.a0.z], [band.a1.x, band.a1.z]]
@@ -77,13 +79,13 @@ function sampledEndCorners(w, s, offset0, offset1, atHeight) {
   ];
 }
 
-function sampledPrismGeometry(w, s0, s1, offset0, offset1, bottom0, bottom1, top0, top1) {
+function sampledPrismGeometry(w, s0, s1, offset0, offset1, bottom0, bottom1, top0, top1, context) {
   top0 = Math.max(bottom0, top0);
   top1 = Math.max(bottom1, top1);
   if (s1 - s0 <= 0.001 || (top0 - bottom0 <= 0.001 && top1 - bottom1 <= 0.001)) return null;
   var atHeight = Math.min(bottom0, bottom1);
-  var c0 = sampledEndCorners(w, s0, offset0, offset1, atHeight);
-  var c1 = sampledEndCorners(w, s1, offset0, offset1, atHeight);
+  var c0 = sampledEndCorners(w, s0, offset0, offset1, atHeight, context);
+  var c1 = sampledEndCorners(w, s1, offset0, offset1, atHeight, context);
   if (!c0 || !c1) return null;
   var footprint = [c0[0], c0[1], c1[0], c1[1]];
   var pos = [];
@@ -116,15 +118,14 @@ function sampledLayerMaterial(w, band, fallbackColor, xray, demolish) {
   return limitPaintReflectance(new (isGlass ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)(opts));
 }
 
-function openingAtSample(w, s) {
-  for (var i = 0; i < S.openings.length; i++) {
-    var o = S.openings[i];
-    if (String(o.wall) === String(w.id) && s > o.s - o.width / 2 + 0.001 && s < o.s + o.width / 2 - 0.001) return o;
+function openingAtSample(openings, s) {
+  for (var o of openings) {
+    if (s > o.s - o.width / 2 + 0.001 && s < o.s + o.width / 2 - 0.001) return o;
   }
   return null;
 }
 
-function addSampledSolid(group, w, gm, vertical, col, xray, demolish) {
+function addSampledSolid(group, w, gm, vertical, col, xray, demolish, context) {
   var typedWall = Object.assign({}, w);
   if (vertical.wallTypeId && vertical.wallTypeId !== w.wallTypeId) {
     typedWall.wallTypeId = vertical.wallTypeId;
@@ -132,7 +133,7 @@ function addSampledSolid(group, w, gm, vertical, col, xray, demolish) {
   }
   normalizeWall(typedWall, S);
   var bands = wallLayerBands(typedWall, S);
-  var breaks = sampledWallBreaks(w, gm);
+  var openings = jointOpenings(context, w.id), breaks = sampledWallBreaks(w, gm, openings);
   bands.forEach(function (band) {
     if (band.airGap && band.framing) return;
     var mat = sampledLayerMaterial(typedWall, band, col, xray, demolish);
@@ -143,7 +144,7 @@ function addSampledSolid(group, w, gm, vertical, col, xray, demolish) {
       var lo0 = vertical.bottom, lo1 = vertical.bottom;
       var hi0 = Math.min(vertical.top, profile0), hi1 = Math.min(vertical.top, profile1);
       if (hi0 <= lo0 && hi1 <= lo1) continue;
-      var opening = openingAtSample(w, mid);
+      var opening = openingAtSample(openings, mid);
       var ranges;
       if (!opening) ranges = [{ b0: lo0, b1: lo1, t0: hi0, t1: hi1 }];
       else {
@@ -157,11 +158,11 @@ function addSampledSolid(group, w, gm, vertical, col, xray, demolish) {
       ranges.forEach(function (range) {
         var slices = [{ o0: band.start, o1: band.end }];
         if (band.start < -0.01 && band.end > 0.01 &&
-            (tJoinStep(w, "a", range.b0) || tJoinStep(w, "b", range.b0))) {
+            (tJoinStep(w, "a", range.b0, context) || tJoinStep(w, "b", range.b0, context))) {
           slices = [{ o0: band.start, o1: 0 }, { o0: 0, o1: band.end }];
         }
         slices.forEach(function (slice) {
-          var geo = sampledPrismGeometry(w, s0, s1, slice.o0, slice.o1, range.b0, range.b1, range.t0, range.t1);
+          var geo = sampledPrismGeometry(w, s0, s1, slice.o0, slice.o1, range.b0, range.b1, range.t0, range.t1, context);
           if (!geo) return;
           var mesh = new THREE.Mesh(geo, mat);
           mesh.castShadow = !xray;
@@ -301,17 +302,17 @@ function addSampledOpening(group, w, o) {
       pivot.position.x = left ? -half + jamb : half - jamb;
       localBox(pivot, left ? 0 : -o.width + 2 * jamb, left ? o.width - 2 * jamb : 0, 1, Math.max(2, top - FR.head), 2, o.color ? parseInt(o.color.slice(1), 16) : WOOD, { rough: 0.6 });
     }
+    initializeDoorPose(pivot);
     holder.add(pivot);
     if (scene && scene.doors) scene.doors.push(pivot);
   }
 }
 
-function neighborJoinHeights(w) {
+function neighborJoinHeights(w, context) {
   var cuts = [];
   [w.a, w.b].forEach(function (nodeId) {
-    S.walls.forEach(function (ow) {
-      if (ow === w || (ow.a !== nodeId && ow.b !== nodeId)) return;
-      if (!wallSolidAtNode(ow, nodeId)) return;
+    (context.arms.get(nodeId) || []).forEach(function (ow) {
+      if (ow === w || !wallSolidAtNode(ow, nodeId, undefined, context)) return;
       var top = wallSolidTop(ow);
       if (top > 0.5) cuts.push(top);
     });
@@ -319,13 +320,13 @@ function neighborJoinHeights(w) {
   return cuts;
 }
 
-function hasHeightMismatchedJoin(w) {
+function hasHeightMismatchedJoin(w, context) {
   var my = wallSolidTop(w);
-  return neighborJoinHeights(w).some(function (h) { return Math.abs(h - my) > 1; });
+  return neighborJoinHeights(w, context).some(function (h) { return Math.abs(h - my) > 1; });
 }
 
-function splitVerticalForJoins(w, segments) {
-  var cuts = neighborJoinHeights(w);
+function splitVerticalForJoins(w, segments, context) {
+  var cuts = neighborJoinHeights(w, context);
   if (!cuts.length) return segments;
   var out = [];
   segments.forEach(function (seg) {
@@ -344,7 +345,7 @@ function splitVerticalForJoins(w, segments) {
   return out.length ? out : segments;
 }
 
-function buildSampledWall(w, col, demolish) {
+function buildSampledWall(w, col, demolish, context) {
   normalizeWall(w, S);
   var gm = wallGeom(w), kind = normalizeWallKind(w);
   if (!gm || gm.L < 1 || kind === "roomDivider") return;
@@ -357,40 +358,40 @@ function buildSampledWall(w, col, demolish) {
   if (cutting) renderWall.height = Hc;
   if (kind === "half" && renderWall.halfHeight == null && renderWall.capHeight == null) renderWall.halfHeight = Math.min(renderWall.height, HALF_WALL_HEIGHT);
   if (kind === "railing" && renderWall.railingHeight == null && renderWall.railHeight == null) renderWall.railingHeight = Math.min(renderWall.height, 100);
-  var segments = splitVerticalForJoins(renderWall, verticalSegments(renderWall, function (id) { return wallTypeById(S, id); }));
+  var segments = splitVerticalForJoins(renderWall, verticalSegments(renderWall, function (id) { return wallTypeById(S, id); }), context);
   var xray = mepXray("walls");
   segments.forEach(function (vertical) {
-    if (vertical.solid) addSampledSolid(group, renderWall, gm, vertical, col, xray, demolish);
+    if (vertical.solid) addSampledSolid(group, renderWall, gm, vertical, col, xray, demolish, context);
     else addSampledRailing(group, renderWall, gm, vertical, col, xray);
   });
   addWallFraming(group, renderWall, xray);
-  S.openings.filter(function (o) { return String(o.wall) === String(w.id); }).forEach(function (o) { addSampledOpening(group, renderWall, o); });
+  jointOpenings(context, w.id).forEach(function (o) { addSampledOpening(group, renderWall, o); });
   if (cutting) {
     clipBelow(group, Hc);
     addWallCaps(group, Hc); // curved and profiled walls get their cut tops too
   } else addWallCaps(group, renderWall.height, true);
 }
 
-function buildWall(w, col, tex) {
+function buildWall(w, col, tex, context = jointContext([w.a, w.b])) {
   // structureRoot is read now: see_through.js builds stubs into a swapped root
   var root = structureRoot, before = root ? root.children.length : 0;
-  buildWallGeometry(w, col, tex);
+  buildWallGeometry(w, col, tex, context);
   // see-through walls get crease lines so they stay legible (xray_edges.js)
   if (root && mepXray("walls")) for (var i = before; i < root.children.length; i++) addXrayEdges(THREE, root.children[i]);
 }
 
-function buildWallGeometry(w, col, tex) {
+function buildWallGeometry(w, col, tex, context) {
   normalizeWall(w, S);
   var kind = normalizeWallKind(w), gm = wallGeom(w), phase = wallPhase(w);
   if (kind === "roomDivider") return;
   var demolish = phase === "demolition" && phaseWallDemolish(phase, effectivePhaseView(S.phaseView, S.walls));
-  if (gm.kind === "line" && kind === "normal" && normalizeWallProfile(w).length === 0 && !hasHeightMismatchedJoin(w)) {
+  if (gm.kind === "line" && kind === "normal" && normalizeWallProfile(w).length === 0 && !hasHeightMismatchedJoin(w, context)) {
     var index = structureRoot.children.length;
-    buildStraightWall(w, col, demolish ? null : tex);
+    buildStraightWall(w, col, demolish ? null : tex, context);
     if (demolish) styleStraightDemolition(structureRoot.children[index]);
     return;
   }
-  return buildSampledWall(w, col == null ? WALLC : col, demolish);
+  return buildSampledWall(w, col == null ? WALLC : col, demolish, context);
 }
 
 function styleStraightDemolition(group) {
@@ -405,15 +406,34 @@ function styleStraightDemolition(group) {
   });
 }
 
+function needsItemSpan(it, cutHeight) {
+  return fin(cutHeight) || fin(it.elev) || fin(it.configuration?.ceilingTop);
+}
+
+function rememberPivotedItemSpan(g, it) {
+  const bounds = new THREE.Box3(), part = new THREE.Box3(), matrix = new THREE.Matrix4();
+  // Match the span probe in the item's own frame, including the new pivots.
+  g.traverse(object => {
+    const geometry = object.geometry;
+    if (!geometry) return;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    part.copy(geometry.boundingBox).applyMatrix4(relMatrix(object, g, matrix));
+    bounds.union(part);
+  });
+  rememberVSpan(it, bounds);
+}
+
 /* Where a piece SITS, as opposed to what it looks like. Split out of buildItem
    so a drag can re-place an existing group instead of regenerating it.
    elevOffset re-hangs a piece whose `elev` was set (a placeholder point on a
    wall or ceiling does exactly that); it is 0 for everything else. */
-function placeItem(g, it) {
+function placeItem(g, it, cabinetPivotsChanged = false) {
   // undo/redo swaps in fresh item objects with the same ids and the same
   // signature, so a reused group must be re-pointed at the live one — rc.js and
   // modeler.js both read back through userData.item.
   g.userData.item = it;
+  var hc = cutH(), hideForCut = false;
+  if (cabinetPivotsChanged && needsItemSpan(it, hc) && !knownVSpan(it)) rememberPivotedItemSpan(g, it);
   g.position.set(it.x, elevOffset(it), it.z);
   g.rotation.y = (-it.rot * Math.PI) / 180;
   /* Ceiling fittings would float in the sky over a cut house, and wall-hung
@@ -421,7 +441,6 @@ function placeItem(g, it) {
      cut wall they hang on: both hide while the cutaway is on. Anything that
      stands on the floor stays whole, however tall — a wardrobe rising past
      the cut is how a dollhouse render shows it. */
-  var hc = cutH(), hideForCut = false;
   if (isFinite(hc)) {
     var vs = null;
     try { vs = itemVSpan(it); } catch (e) { vs = null; }
@@ -504,8 +523,10 @@ function buildItem(it) {
   var f = FURN[it.type];
   if (!f) return null;
   var g = new THREE.Group();
-  itemsRoot.add(g);
   buildFurn(g, it);
+  // Measure in the builder's frame before placement or draw-call merging.
+  if (needsItemSpan(it, cutH()) && !knownVSpan(it)) rememberVSpan(it, new THREE.Box3().setFromObject(g));
+  itemsRoot.add(g);
   const lamp = fixtureLamp(f);
   const optics = lamp && fixtureOptics(g, it, THREE, lamp);
   // a few draw calls per piece; the sandbox breaks a piece into its meshes

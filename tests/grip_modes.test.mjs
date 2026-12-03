@@ -119,6 +119,7 @@ test("Move followed by Tab captures far locks and publishes the settled corners 
       finishGripDrag: grip.finishGripDrag, publishGripNodes: grip.publishGripNodes, hideGripChip: grip.hideGripChip,
       interactionLocals: { cancelLongPress: noOp, stopAutoPan: noOp }, dropDragProxy: noOp, endSnapSession: noOp,
       fillProps: noOp, render2D: noOp, refreshTree: noOp, flash: noOp, cancelPending: noOp, disarmHistoryGesture: noOp,
+      finishGestureSave: noOp,
       touchPrecisionTrialOwns: () => false, reseatHeldItems: () => 0, reseatKeptItems: () => [],
       syncStructureIfChanged() {
         snapshots.push({ action: S.action, joint: adjacent.a, xs: S.nodes.map(({ x }) => x) });
@@ -143,7 +144,7 @@ test("pointer cancellation and Escape hide the chip, including before the first 
     const interactionLocals = { cancelLongPress: noOp, stopAutoPan: noOp, gestureSession: null };
     const bindings = {
       S, plan, interactionLocals, hideGripChip: grip.hideGripChip, dropDragProxy: noOp,
-      endSnapSession: noOp, disarmHistoryGesture: noOp, render2D: noOp,
+      endSnapSession: noOp, disarmHistoryGesture: noOp, finishGestureSave: noOp, render2D: noOp,
       throttledPlanMove: { cancel: noOp }, cancelTouchPrecisionTrial: noOp,
     };
     const window = { dispatchEvent: () => cancelAction({ type: "pointercancel" }) };

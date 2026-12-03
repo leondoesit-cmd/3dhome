@@ -21,10 +21,11 @@
 // before any of these edits.
 import { S, fin } from "./state.js";
 import { itemVSpan } from "./furniture.js";
-import { itemCorners } from "./measure.js";
+import { obstacleOutline } from "./item_outline.js";
+import { hiddenSets } from "./geometry.js";
 import { restoreLayoutSets } from "./group_frame.js";
 import { tabletopPlacement } from "./placement_resolver.js";
-import { refLocked } from "./user_layers.js";
+import { itemUserUnpickable, refLocked } from "./user_layers.js";
 
 /* A host has to be something you could actually put a thing ON: it needs a top
    that is off the floor and within reach. Below MIN_TOP a "host" is a rug or a
@@ -35,8 +36,37 @@ import { refLocked } from "./user_layers.js";
 const MIN_TOP = 8,
   MAX_TOP = 230;
 
+let stackIndex;
+export function withStackIndex(work) {
+  if (stackIndex) return work();
+  const ids = new Map(), children = new Map();
+  for (const it of S.items) {
+    const id = it.id;
+    if (!ids.has(id)) ids.set(id, it);
+    if (it.on == null) continue;
+    if (!children.has(it.on)) children.set(it.on, []);
+    children.get(it.on).push(it);
+  }
+  stackIndex = {ids, children};
+  try { return work(); } finally { stackIndex = null; }
+}
+
+function changeParent(it, id) {
+  if (it.on === id) return;
+  if (stackIndex) {
+    const old = stackIndex.children.get(it.on);
+    if (old) stackIndex.children.set(it.on, old.filter(child => child !== it));
+    if (id != null) {
+      if (!stackIndex.children.has(id)) stackIndex.children.set(id, []);
+      stackIndex.children.get(id).push(it);
+    }
+  }
+  if (id == null) delete it.on; else it.on = id;
+}
+
 export function itemById(id) {
   if (id == null) return null;
+  if (stackIndex) return stackIndex.ids.get(id) || null;
   for (var i = 0; i < S.items.length; i++)
     if (S.items[i].id === id) return S.items[i];
   return null;
@@ -52,9 +82,25 @@ export function hostOf(it) {
   return it && it.on != null ? itemById(it.on) : null;
 }
 
+// Only these selected pieces move under their own power. Selected descendants
+// follow the same translation as any other rider, including across intermediate hosts.
+export function selectedStackRoots(items) {
+  if (!stackIndex && items.some(it => it.on != null)) return withStackIndex(() => selectedStackRoots(items));
+  const selected = new Set(items);
+  return items.filter(it => {
+    const seen = new Set([it]);
+    for (let host = hostOf(it); host && !seen.has(host); host = hostOf(host)) {
+      if (selected.has(host)) return false;
+      seen.add(host);
+    }
+    return true;
+  });
+}
+
 // direct children only
 export function childrenOf(it) {
   if (!it) return [];
+  if (stackIndex) return stackIndex.children.get(it.id) || [];
   return S.items.filter(function (o) {
     return o.on === it.id;
   });
@@ -64,6 +110,7 @@ export function childrenOf(it) {
    Remember visited IDs so an already-corrupt pile cannot loop forever or
    accept another piece into its cycle. */
 export function wouldCycle(it, host) {
+  if (!stackIndex && host?.on != null) return withStackIndex(() => wouldCycle(it, host));
   var p = host;
   const seen = new Set();
   while (p) {
@@ -88,9 +135,9 @@ export function inLockedStack(it, released) {
 
 // standard even-odd point-in-polygon against a piece's (rotated) footprint
 function inFootprint(x, z, it) {
-  var cs = itemCorners(it),
+  var cs = obstacleOutline(it),
     inside = false;
-  for (var i = 0, j = 3; i < 4; j = i++) {
+  for (var i = 0, j = cs.length - 1; i < cs.length; j = i++) {
     if (
       cs[i].z > z !== cs[j].z > z &&
       x <
@@ -112,14 +159,16 @@ function inFootprint(x, z, it) {
    lands on the pile rather than tunnelling into the bottom of it. */
 export function findSupport(it, x, z, released) {
   if (!it || S.snapObj === false) return null;
+  const hidden = hiddenSets().items;
   var best = null,
     bestTop = -Infinity;
   for (var i = 0; i < S.items.length; i++) {
     var o = S.items[i];
-    if (o === it || o.locked) continue;
+    if (o === it) continue;
     // never stand a piece on something that (directly or not) stands on it
-    if (wouldCycle(it, o)) continue;
     if (!inFootprint(x, z, o)) continue;
+    if (refLocked(o) || (it.on !== o.id && (hidden[o.id] || itemUserUnpickable(o)))) continue;
+    if (wouldCycle(it, o)) continue;
     if (released && inLockedStack(o, released)) continue;
     var top = topOf(o);
     if (!fin(top) || top < MIN_TOP || top > MAX_TOP) continue;
@@ -141,18 +190,18 @@ export function attach(it, host) {
     return;
   }
   if (wouldCycle(it, host)) return;
-  it.on = host.id;
+  changeParent(it, host.id);
   it.elev = topOf(host);
 }
 export function detach(it) {
   if (!it) return;
-  delete it.on;
+  changeParent(it, undefined);
   delete it.elev;
 }
 
 function releaseInPlace(it) {
   if (!fin(it.elev)) it.elev = itemVSpan(it).lo;
-  delete it.on;
+  changeParent(it, undefined);
 }
 
 /* A locked rider keeps its own stack. Only traverse through riders that

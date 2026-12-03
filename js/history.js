@@ -171,10 +171,14 @@ export function onAfterRestore(fn) {
   if (typeof fn === "function") afterRestore.push(fn);
 }
 
+let sharedHistoryHooks = null;
+export function setSharedHistoryHooks(hooks) { sharedHistoryHooks = hooks; }
+export function resetSharedDocumentHistory() { H.clear().seed(); }
 function snap() {
   var m = S.mep;
   const project = ensureParametricProject(S);
   return JSON.stringify({
+    sharedMoveVersion: sharedHistoryHooks?.version() || undefined,
     spatial: exportSpatialProject(S, { detached: false }),
     workspace: floorPack(S.workspace),
     // acknowledged constraint warnings: "ignore this one" is an edit like any
@@ -204,6 +208,7 @@ function apply(str, selection, restoreHistory) {
     return false;
   }
   if (!s || typeof s !== "object") return false;
+  const previousMoves = sharedHistoryHooks && !restoreHistory && !rollingBackBaseline ? sharedHistoryHooks.beforeRestore() : null;
   if (s.workspace && typeof s.workspace === "object") {
     const previous = S.workspace;
     S.workspace = floorUnpack(JSON.parse(JSON.stringify(s.workspace)));
@@ -220,7 +225,9 @@ function apply(str, selection, restoreHistory) {
   S.conHover = null;
   S.idc = s.idc || 1;
   importParametricProject(S, s.parametric || {});
+  sharedHistoryHooks?.restore(s.sharedMoveVersion || 0);
   rebuildProject(S, FURN);
+  if (previousMoves) sharedHistoryHooks.publish(previousMoves);
   /* The active storey's scene was left out of the entry (it is `spatial`), so
      put it back from the model that was just restored — anything reading the
      workspace before the next floor switch, an export most of all, must see a
@@ -731,12 +738,13 @@ export function pushHistory(label, tag) {
 // drag pattern: capture on pointerdown, commit only if a move actually happens
 export function beginHistory() {
   requireNoCommandTransaction("begin history");
+  gestureCommitted = false;
   if (gestureCapture && !H.isPending()) { gestureBegin = true; return; }
   H.begin();
 }
 // Arm without reading the model or changing the history tree. Drag begin is
 // deferred until commitPending (which callers invoke BEFORE changing geometry).
-let gestureCapture = null, gestureBegin = false;
+let gestureCapture = null, gestureBegin = false, gestureCommitted = false;
 export function hasActiveHistoryOwner() {
   return !!(activeTransaction || H.isPending() || gestureCapture || gestureBegin);
 }
@@ -744,16 +752,18 @@ export function armHistoryGesture(capture) {
   const before = gestureSelection();
   gestureCapture = capture && (() => capture(before));
   gestureBegin = false;
+  gestureCommitted = false;
 }
 export function disarmHistoryGesture() {
   gestureCapture = null;
   gestureBegin = false;
+  gestureCommitted = false;
 }
 export function prepareHistoryGesture() {
   const capture = gestureCapture;
   gestureCapture = null; // captureHistorySession itself reads/synchronizes H
-  if (capture) capture();
-  if (gestureBegin) { gestureBegin = false; H.begin(); }
+  const checkpoint = capture?.();
+  if (gestureBegin) { gestureBegin = false; H.begin(undefined, checkpoint?.model); return checkpoint?.model; }
 }
 /* Every drag in the plan goes through one commit, and the gesture already
    knows what it is (S.action). Naming the step here is what saves sprinkling a
@@ -773,8 +783,9 @@ const DRAG_LABEL = {
 };
 export function commitPending(label) {
   requireNoCommandTransaction("commit pending history");
-  prepareHistoryGesture();
-  H.commit(label || (DRAG_LABEL[S.action] ? t(DRAG_LABEL[S.action]) : ""));
+  const before = prepareHistoryGesture();
+  if (H.commit(label || (DRAG_LABEL[S.action] ? t(DRAG_LABEL[S.action]) : ""), before)) gestureCommitted = true;
+  else if (gestureCommitted) markDirty();
 }
 export function cancelPending() {
   requireNoCommandTransaction("cancel pending history");

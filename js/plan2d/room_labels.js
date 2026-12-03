@@ -65,15 +65,29 @@ function focusedRoomLabels(rooms) {
   return rooms.map(function (r) { return roomLabelFocused(r, pts, keys); });
 }
 
-function drawRoomLabels(rooms) {
+let areaGeometryKey, cachedAreas;
+function drawRoomLabels(rooms, paintKey) {
   var focused = focusedRoomLabels(rooms);
   var badges = mepStampObstacles();
-  var areaFor = roomAreaPass(S);
+  const areaKey = paintKey == null ? null : paintKey + JSON.stringify(S.slabOpenings || []);
+  if (!cachedAreas || areaGeometryKey !== areaKey || areaKey == null) {
+    areaGeometryKey = areaKey;
+    cachedAreas = new WeakMap();
+  }
+  let areaFor;
   rooms.forEach(function (r, i) {
     if (focused[i]) return;
+    let clearArea;
+    if (S.showDims) {
+      clearArea = cachedAreas.get(r);
+      if (!clearArea) {
+        areaFor ||= roomAreaPass(S);
+        clearArea = areaFor(r);
+        cachedAreas.set(r, clearArea);
+      }
+    }
     var nm = roomName(r.key),
-      clearArea = areaFor(r),
-      areaText = clearArea.area == null
+      areaText = !clearArea ? "" : clearArea.area == null
         ? t("room_area_reference_short", { area: fmtAreaM2(r.area / 10000) })
         : t("room_area_usable_short", { area: fmtAreaM2(clearArea.area) }),
       isHid = roomHidden(r.key),

@@ -216,10 +216,21 @@ function planLabelFree(x, y, w, h) {
    the first free one wins and is reserved. Nothing free: the label keeps its
    own spot — a number that wanders far from what it measures is worse than one
    that overlaps. */
-function placePlanLabel(x, y, w, h, steps) {
+function placePlanLabel(x, y, w, h, steps, avoid) {
   var pick = { x: x, y: y };
   for (var i = -1; i < steps.length; i++) {
     var cx = i < 0 ? x : x + steps[i][0], cy = i < 0 ? y : y + steps[i][1];
+    if (avoid) {
+      // Reserve the full touch target around the visible label as well as
+      // the furniture itself. Slide to the nearest available side.
+      const ax = (avoid.w + Math.max(w + 4, 44)) / 2 + 1, ay = (avoid.h + Math.max(h + 4, 44)) / 2 + 1;
+      const dx = cx - avoid.x, dy = cy - avoid.y;
+      if (Math.abs(dx) < ax && Math.abs(dy) < ay) {
+        if (ax - Math.abs(dx) < ay - Math.abs(dy)) cx = avoid.x + (dx < 0 ? -ax : ax);
+        else cy = avoid.y + (dy <= 0 ? -ay : ay);
+      }
+      if (i < 0) pick = { x: cx, y: cy };
+    }
     if (planLabelFree(cx, cy, w, h)) { pick = { x: cx, y: cy }; break; }
   }
   planLabelBoxes.push({ x: pick.x, y: pick.y, w: w, h: h });
@@ -273,7 +284,7 @@ function label(wx_, wz_, txt, color, big, shift) {
     h = big ? 22 : 20,
     dy = h + 3, dx = w + 4;
   var at = placePlanLabel(scr.x, scr.y, w, h,
-    [[0, -dy], [0, dy], [dx, 0], [-dx, 0], [0, -2 * dy], [0, 2 * dy]]);
+    [[0, -dy], [0, dy], [dx, 0], [-dx, 0], [0, -2 * dy], [0, 2 * dy]], shift?.avoid);
   var base = unrotatePx(at.x, at.y), x = base.x, y = base.y;
   if (a) { pc.translate(x, y); pc.rotate(-a); pc.translate(-x, -y); } // keep text upright
   color = color || "#33312c";

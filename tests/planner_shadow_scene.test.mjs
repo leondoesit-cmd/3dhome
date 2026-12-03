@@ -563,3 +563,66 @@ test("a moving fixture's changing reach respects the region cadence and release 
   assert.equal(ranges.size,30);
   assert.deepEqual(counts,[5,5]);
 });
+
+test("both spot beams of a selected fixture refresh in the same paced frame", () => {
+  const scene = v.set_scene(new THREE.Scene());
+  const fixture = new THREE.Group(), item = { type: "floorLamp" };
+  fixture.userData.item = item;
+  fixture.fixture = { lights: [] };
+  const sun = new THREE.DirectionalLight(), first = new THREE.SpotLight(), second = new THREE.SpotLight();
+  scene.add(sun, fixture);
+  fixture.add(first, second);
+  for (const light of [sun, first, second]) light.castShadow = true;
+  const previousSelection = S.sel;
+  try {
+    S.sel = { kind: "item", ref: item };
+    const region = new THREE.Box3(new THREE.Vector3(-15, 0, -15), new THREE.Vector3(15, 150, 15));
+    v.syncShadowUpdates(true, null, false);
+    v.syncShadowUpdates(false, region, false, true);
+    assert.deepEqual([sun, first, second].map(l => l.shadow.autoUpdate), [true, false, false]);
+    v.syncShadowUpdates(false, null, false, true);
+    assert.deepEqual([sun, first, second].map(l => l.shadow.autoUpdate), [false, true, true]);
+    v.syncShadowUpdates(false, null, false, true);
+    assert.deepEqual([sun, first, second].map(l => l.shadow.autoUpdate), [false, false, false]);
+
+    for (const light of [sun, first, second]) light.shadow.map = new THREE.RenderTarget(512, 512);
+    v.syncShadowUpdates(true, null, false, true);
+    assert.deepEqual([sun, first, second].map(l => l.shadow.autoUpdate), [false, true, true]);
+    v.syncShadowUpdates(false, null, false, false);
+    assert.deepEqual([sun, first, second].map(l => l.shadow.autoUpdate), [true, false, false]);
+  } finally {
+    S.sel = previousSelection;
+  }
+});
+
+test("a whole-scene refresh during a drag paces cached maps and draws a fresh map immediately", () => {
+  const scene = v.set_scene(new THREE.Scene());
+  v.set_camera(new THREE.PerspectiveCamera());
+  const sun = new THREE.DirectionalLight();
+  const windows = [new THREE.SpotLight(), new THREE.SpotLight()];
+  const fresh = new THREE.SpotLight();
+  const lights = [sun, ...windows, fresh];
+  for (const light of lights) {
+    light.castShadow = true;
+    scene.add(light);
+    if (light === fresh) continue;
+    light.shadow.map = new THREE.RenderTarget(512, 512);
+    v.drawnShadows.add(light.shadow);
+  }
+  const redraws = () => lights.map(light => light.shadow.autoUpdate);
+  v.syncShadowUpdates(true, null, false, true);
+  assert.deepEqual(redraws(), [true, false, false, true]);
+  fresh.shadow.map = new THREE.RenderTarget(512, 512);
+
+  const region = new THREE.Box3(new THREE.Vector3(-15, 0, -15), new THREE.Vector3(15, 150, 15));
+  v.syncShadowUpdates(false, region, false, true);
+  assert.deepEqual(redraws(), [false, true, false, false]);
+  assert.equal(windows[0].shadow.plannerRegion, null, "a later region cannot replace a pending full refresh");
+
+  v.syncShadowUpdates(false, null, false, false);
+  assert.deepEqual(redraws(), [true, false, true, true], "release drains both kinds of pending work");
+  assert.deepEqual(sun.shadow.plannerRegion, region);
+  assert.equal(windows[1].shadow.plannerRegion, null);
+  v.syncShadowUpdates(false, null, false, false);
+  assert.deepEqual(redraws(), [false, false, false, false]);
+});

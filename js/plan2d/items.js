@@ -76,6 +76,15 @@ export function drawCabinetPlanSwings(context,P,sx,sz) {
 
 /* A piece on a faded user layer (js/user_layers.js) draws at a third of its
    strength; the hidden ones never get here (hiddenSets). */
+export function itemInPlanView(it, ext) {
+  // These glyphs and their decorations are bounded relative to the footprint.
+  // Motion cones and lights can extend well past their owner's geometry.
+  if ((it.type !== "chair" && it.type !== "stool") || it.cab) return true;
+  const margin = Math.hypot(it.w, it.d) * S.SC + 72;
+  const x = sx(it.x), y = sz(it.z);
+  return !(x < ext.bxmin - margin || x > ext.bxmax + margin || y < ext.bymin - margin || y > ext.bymax + margin);
+}
+
 function drawItem(it) {
   if (it && itemUserVis(it) === "ghost") {
     pc.save();

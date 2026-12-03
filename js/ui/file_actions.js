@@ -9,7 +9,7 @@ import { pushHistory, redo, undo } from "../history.js";
 import { t } from "../i18n.js";
 import { setTool } from "../interaction.js";
 import { loadMEP } from "../mep.js";
-import { getDirtyRevision, markSaved } from "../persist.js";
+import { getDirtyRevision, markSaved, rememberGestureSave } from "../persist.js";
 import { fitView, planImageCanvas, render2D, updatePlanGizmo } from "../plan2d.js";
 import { waitForPlanPictures } from "../plan2d/items.js";
 import { S, DEFAULT_HOUR } from "../state.js";
@@ -83,7 +83,9 @@ async function runFileAction(act, ev) {
   } else if (act === "save") {
     try {
       var savingRevision = getDirtyRevision();
-      await saveLocalProject(serialize());
+      const json = serialize();
+      if (S.action) rememberGestureSave(json);
+      await saveLocalProject(json);
       markSaved(savingRevision);
       flash(t("f_saved"), "success");
     } catch (err) {

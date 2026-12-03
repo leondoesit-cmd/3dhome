@@ -338,7 +338,45 @@ export function createSpatialIndex(source) {
   };
 }
 
-/* The planner's own index. One shared instance so a hit test and the snap
-   resolver in the same pointermove reuse one build; the wiring that fills it
-   and invalidates it lives with the callers, not here. */
-export const planIndex = createSpatialIndex([]);
+/* The wall probe runs even while furniture moves. Keep its walls, nodes
+   and openings in a grid that can outlive an item or attached marker move. */
+let planRecords = () => [];
+const structureGrid = createSpatialIndex(() => planRecords("structure"));
+const objectGrid = createSpatialIndex(() => planRecords("objects"));
+
+function queryPlanGrids(kinds, query) {
+  let structure = kinds == null, objects = kinds == null;
+  for (const kind of kinds || []) {
+    if (kind === "wall" || kind === "node" || kind === "opening") structure = true;
+    if (kind === "item" || kind === "marker") objects = true;
+  }
+  if (structure && objects) return query(structureGrid).concat(query(objectGrid));
+  if (structure) return query(structureGrid);
+  return objects ? query(objectGrid) : [];
+}
+
+export const planIndex = {
+  setSource(source) {
+    planRecords = source;
+    this.invalidate();
+  },
+  query(x, z, radius, kinds) {
+    return queryPlanGrids(kinds, grid => grid.query(x, z, radius, kinds));
+  },
+  queryBox(minx, minz, maxx, maxz, kinds) {
+    return queryPlanGrids(kinds, grid => grid.queryBox(minx, minz, maxx, maxz, kinds));
+  },
+  invalidate() {
+    structureGrid.invalidate();
+    objectGrid.invalidate();
+  },
+  invalidateObjects() {
+    objectGrid.invalidate();
+  },
+  isStale() {
+    return structureGrid.isStale() || objectGrid.isStale();
+  },
+  stats() {
+    return { structure: structureGrid.stats(), objects: objectGrid.stats() };
+  },
+};

@@ -251,7 +251,7 @@ function baseProfileEnds(wall, length) {
   return [at(0), at(length)];
 }
 
-export function select(s) {
+export function select(s, { selectionOnly = false } = {}) {
   // a new selection drops the per-wall "which half do I edit" pick
   if (!s || s.kind !== "wall" || !S.sel || S.sel.ref !== s.ref) {
     S.wallEditEnd = null;
@@ -268,7 +268,7 @@ export function select(s) {
   // Selection is shared between the plan and 3D panes. Repaint is enough: the
   // 3D scene keeps a lightweight outline helper and does not need a rebuild.
   S.repaint3D = true;
-  fillProps();
+  fillProps({ selectionOnly });
   // the history panel is scoped to the selection: picking an object is also
   // the gesture that asks "what happened to this one?"
   refreshHistoryPanel();

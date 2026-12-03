@@ -6,6 +6,7 @@ let page;test.after(async()=>page?.close());
 test('real GPU survey handles commit once, cancel and undo in orbit and walk',opts,async()=>{
  page=await openPage({width:1440,height:1000});await page.goto('/');await page.eval(()=>document.querySelector('[data-start="recreate"]')?.click());
  await page.eval(async()=>{const {S}=await import('/js/state.js');const ui=await import('/js/ui.js');await ui.applyData({nodes:[],walls:[],items:[],openings:[],surveyFeatures:[{id:'roof',kind:'face',points:[{x:0,y:200,z:0},{x:150,y:200,z:0},{x:150,y:200,z:150},{x:0,y:200,z:150}]}]});S.structLocked=false;(await import('/js/interaction.js')).setTool('select');window.__setViewMode('3d');});
+ await page.eval(async()=>{const {S}=await import('/js/state.js');S.workSet='structure';S.workspace.survey.enabled=true;});
  await page.waitUntil(async()=> (await import('/js/view3d.js')).has3D(),{ms:30000,what:'GPU renderer'});
  await page.eval(async()=>{const v=await import('/js/view3d.js');await (await import('/js/gpu.js')).ready(v.getRenderer());while((await import('/js/state.js')).S.dirty3D)await new Promise(requestAnimationFrame);});
  for(const walk of [false,true]){

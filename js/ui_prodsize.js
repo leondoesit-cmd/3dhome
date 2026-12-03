@@ -10,7 +10,7 @@
 // (server/relay.mjs → /api/prodsize): retailer pages send no CORS headers, so
 // the browser can never read them directly.
 import { S } from "./state.js";
-import { flabel, clearVSpanCache } from "./furniture.js";
+import { flabel, clearCabinetVSpanCache, clearVSpanCache } from "./furniture.js";
 import { pushHistory } from "./history.js";
 import { t, getLang } from "./i18n.js";
 import { render2D } from "./plan2d.js";
@@ -416,7 +416,8 @@ export function openProdSizeDialog() {
         w: d.w, d: d.d, h: d.h,
         at: Date.now(),
       };
-    clearVSpanCache(); // the piece now reaches a different height
+    if (it.cab) clearCabinetVSpanCache();
+    else clearVSpanCache(it.type);
     S.dirty3D = true;
     render2D();
     fillProps();

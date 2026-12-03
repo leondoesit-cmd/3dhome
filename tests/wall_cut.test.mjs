@@ -4,7 +4,7 @@ import { sourceFunctionText } from "./helpers/source_function.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
-  classifyOpeningCut, clipTrianglesBelowY, topFaceTriangles, cutHeightFor, normalizeCutaway, CUT_MIN,
+  classifyOpeningCut, clipTrianglesBelowY, cutGeometrySide, topFaceTriangles, cutHeightFor, normalizeCutaway, CUT_MIN,
   nearSideWall, NEAR_FACING_CUT, NEAR_FACING_KEEP,
 } from "../js/wall_cut.js";
 import en from "../js/i18n/en.js";
@@ -42,6 +42,16 @@ test("clipping keeps what is below the plane and nothing above it", () => {
   for (let i = 0; i < c.pos.length / 3; i++) if (Math.abs(c.pos[i * 3 + 1] - 40) < 1e-9) assert.ok(Math.abs(c.uv[i * 2 + 1] - 0.4) < 1e-9);
   assert.equal(clipTrianglesBelowY(pos, null, null, -1).pos.length, 0);
   assert.deepEqual(clipTrianglesBelowY(pos, null, null, 500).pos, pos);
+});
+
+test("cut bounds cull whole meshes only when their transformed extent clears the cut", () => {
+  const bounds = { min: { x: -10, y: -20, z: 0 }, max: { x: 10, y: 20, z: 12 } };
+  const row = offset => [0.8, -0.6, 0, 0, 0.6, 0.8, 0, 0, 0, 0, 1, 0, 0, offset, 0, 1];
+  assert.equal(cutGeometrySide(bounds, row(60), 100), "below");
+  assert.equal(cutGeometrySide(bounds, row(140), 100), "above");
+  assert.equal(cutGeometrySide(bounds, row(100), 100), "intersect");
+  assert.equal(cutGeometrySide(bounds, row(78.005), 100), "below");
+  assert.equal(cutGeometrySide(bounds, row(122.005), 100), "intersect");
 });
 
 test("the cap is the up-facing faces lying on the cut plane", () => {
@@ -124,8 +134,9 @@ test("near side: view3d fades walls through the shared rule and keeps cut walls 
   assert.match(see, /o\.userData\.seeBase = o\.material/);
   assert.match(see, /o\.material = o\.userData\.seeBase/);
   // a rebuild re-applies the cut without a fade, and settles fades before disposal
-  assert.match(src, /updateSeeThrough\(true\)/);
-  assert.match(src, /settleSeeFades\(\);[^\n]*\n\s*ghostRoot\(structureRoot, false\)/);
+  const rebuild = sourceFunctionText(src, "rebuild3D");
+  assert.match(rebuild, /updateSeeThrough\(true, wallJoints\)/);
+  assert.match(rebuild, /settleSeeFades\(\);[^\n]*\n\s*ghostRoot\(structureRoot, false\)/);
   // a hidden wall's doors and windows no longer answer the 3D pick
   const pick = sourceFunctionText(src, "pickEditTarget");
   assert.match(pick, /cutAway\(h\.object\)/);

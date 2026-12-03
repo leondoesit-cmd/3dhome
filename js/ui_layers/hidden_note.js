@@ -86,7 +86,7 @@ export function initHiddenNote() {
   function syncHiddenNote() {
     const text = hiddenNoteText(noteSummary());
     for (const { button, message, action } of notes) {
-      button.hidden = !text;
+      if (button.hidden !== !text) button.hidden = !text;
       if (!text) continue;
       if (message.textContent !== text[0]) message.textContent = text[0];
       if (action.textContent !== text[1]) action.textContent = text[1];

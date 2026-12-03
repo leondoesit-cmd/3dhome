@@ -4,7 +4,8 @@ import { THREE, ADDONS } from "./three_lazy.js";
 import { S, fin, PHYSICS_MATS, MAT_PROPS, FABRIC, WOOD, TOP, BEDC, RUGC, STEEL, ISL, GREEN, CAB } from "./state.js";
 import { pbrPixels } from "./pbr_textures.js";
 import { getTexturePresetBumpUrl } from "./textures.js";
-import { pbrEntryFor, pbrTextures, pbrDeferFallback, applyPbrMaps, legacyTextureUrl, sharedRepeat, noteTextureMiss, trackPictureMaterialLoad, trackPictureMaterialFailure } from "./pbr_material.js";
+import { pbrEntryFor, pbrTextures, pbrDeferFallback, applyPbrMaps, legacyTextureUrl, sharedRepeat, trackPictureMaterialLoad, trackPictureMaterialFailure } from "./pbr_material.js";
+import { announceTextureReady, noteTextureMiss } from "./texture_dependencies.js";
 
 // Classify a part's physical material from how it is actually rendered:
 // transmissive/transparent → glass, high metalness → metal, then the
@@ -110,7 +111,7 @@ export function loadCustomBitmap(loader, url, onLoad) {
       state.loading = null;
       settle(true);
       if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("customTextureLoaded"));
+        announceTextureReady(texture);
         if (window.cadUpdatePreview !== onLoad && typeof window.cadUpdatePreview === "function") window.cadUpdatePreview();
       }
       onLoad?.();
@@ -132,7 +133,7 @@ export function loadCustomBitmap(loader, url, onLoad) {
 export function usePendingBitmap(texture) {
   const state = customBitmapLoads.get(texture);
   if (state && (state.loading || state.failed)) {
-    noteTextureMiss();
+    noteTextureMiss(texture);
     state.retry();
     if (state.loading) {
       trackPictureMaterialLoad(state.loading);
@@ -322,6 +323,36 @@ function crownGeometry(g, bw, bh, bd, amt, axis) {
   g.computeVertexNormals();
 }
 
+const roundedBoxTemplates = new Map();
+const roundedBoxVertexLimit = 100000;
+let roundedBoxVertices = 0;
+
+function roundedBoxShape(w, h, d, segments, radius, crown = 0, axis = "y") {
+  const RoundedBox = ADDONS.RoundedBoxGeometry;
+  const key = [w, h, d, segments, radius, crown, axis].join("|");
+  let shape = roundedBoxTemplates.get(key);
+  if (shape) {
+    roundedBoxTemplates.delete(key);
+  } else {
+    shape = new RoundedBox(w, h, d, segments, radius);
+    if (crown) crownGeometry(shape, w, h, d, crown, axis);
+    const vertices = shape.attributes.position.count;
+    if (vertices > roundedBoxVertexLimit) return shape;
+    while (roundedBoxVertices + vertices > roundedBoxVertexLimit) {
+      const oldest = roundedBoxTemplates.keys().next().value;
+      roundedBoxVertices -= roundedBoxTemplates.get(oldest).attributes.position.count;
+      roundedBoxTemplates.delete(oldest);
+    }
+    roundedBoxVertices += vertices;
+  }
+  roundedBoxTemplates.set(key, shape);
+  // Initialise the subclass without rounding its vertices. BoxGeometry.copy
+  // then copies the full shape and keeps the mesh's mutable buffers private.
+  const geometry = new RoundedBox(1, 1, 1, 0, 0).copy(shape);
+  geometry.userData = {};
+  return geometry;
+}
+
 export function box(parent, x0, x1, y0, y1, z0, z1, color, opt) {
   opt = opt || {};
   if (!(fin(x0) && fin(x1) && fin(y0) && fin(y1) && fin(z0) && fin(z1)))
@@ -356,12 +387,12 @@ export function box(parent, x0, x1, y0, y1, z0, z1, color, opt) {
     var rr = Math.max(0.4, Math.min(opt.radius, Math.min(bw, bh, bd) / 2 - 0.05));
     // segments by need: a crowned cushion needs a face grid to dome; a
     // softened edge needs only enough to catch a highlight
-    g = new ADDONS.RoundedBoxGeometry(bw, bh, bd, opt.crown ? 4 : rr < 1.5 ? 2 : 3, rr);
-    if (opt.crown) crownGeometry(g, bw, bh, bd, opt.crown, opt.crownAxis || "y");
+    g = roundedBoxShape(bw, bh, bd, opt.crown ? 4 : rr < 1.5 ? 2 : 3, rr,
+      opt.crown || 0, opt.crownAxis === "z" ? "z" : "y");
   } else if (opt.sharp || br < 0.35 || !ADDONS.RoundedBoxGeometry) {
     g = new THREE.BoxGeometry(bw, bh, bd);
   } else {
-    g = new ADDONS.RoundedBoxGeometry(bw, bh, bd, 2, br);
+    g = roundedBoxShape(bw, bh, bd, 2, br);
   }
   var m;
   if (opt.transmission != null && THREE.MeshPhysicalMaterial) {

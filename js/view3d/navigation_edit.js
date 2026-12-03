@@ -147,8 +147,7 @@ function pxScaleAt(dist) {
   return pxScale() * (dist / Math.max(1, radius));
 }
 // where the pointer ray meets a horizontal plane at height y
-function rayAtHeight(cx, cy, y) {
-  var ray = pointerRay(cx, cy);
+function rayAtHeight(cx, cy, y, ray = pointerRay(cx, cy)) {
   if (!navPlane) set_navPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0));
   navPlane.constant = -y;
   if (!navHit) set_navHit(new THREE.Vector3());

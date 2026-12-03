@@ -209,7 +209,7 @@ function openingOf(scene, id) {
 }
 function moved(item, dx, dz, dy) {
   return {
-    id: item.id, outline: shift(item.outline, dx, dz),
+    id: item.id, ceiling: item.ceiling, outline: shift(item.outline, dx, dz),
     x: num(item.x, 0) + dx, z: num(item.z, 0) + dz,
     lo: num(item.lo, NaN) + dy, hi: num(item.hi, NaN) + dy,
   };
@@ -302,10 +302,10 @@ export function describeKeep(keep) {
 /* ---- measuring ---------------------------------------------------------- */
 
 // the vertical reference height, or null
-function refY(k, scene) {
+function refY(k, scene, item) {
   var r = k.ref;
   if (r.kind === "floor") return 0;
-  if (r.kind === "ceiling") return fin(num(scene && scene.ceiling, NaN)) ? Number(scene.ceiling) : null;
+  if (r.kind === "ceiling") return item.ceiling ?? scene?.ceiling ?? null;
   if (r.kind === "item") {
     var o = findIn(scene && scene.items, r.id);
     var y = o ? num(k.sign > 0 ? o.lo : o.hi, NaN) : NaN;
@@ -332,13 +332,22 @@ function resolve(k, item, scene) {
   var r = k.ref;
   if (r.kind === "item" && sameId(r.id, item.id)) return null;
   if (k.axis === "y") {
-    var y = refY(k, scene), lo = num(item.lo, NaN), hi = num(item.hi, NaN);
+    var y = refY(k, scene, item), lo = num(item.lo, NaN), hi = num(item.hi, NaN);
     if (y == null || !fin(lo) || !fin(hi)) return null;
     return { gap: k.sign > 0 ? y - hi : lo - y, axis: null, sign: k.sign };
   }
   var poly = item.outline, g, P, a;
   if (r.kind === "wall") {
-    g = wallGeo(wallOf(scene, r.id));
+    const wall = wallOf(scene, r.id);
+    if (wall?.parts) {
+      let gap = Infinity;
+      for (const part of wall.parts) {
+        const hit = sweep(poly, part.poly, k.axis);
+        if (hit != null && hit < gap) gap = hit;
+      }
+      return fin(gap) ? { gap, axis: k.axis, wall: r.id } : null;
+    }
+    g = wallGeo(wall);
     if (!g) return null;
     var side = r.side || sideOf(g, poly), N = { x: g.nx * side, z: g.nz * side };
     a = { x: -N.x, z: -N.z };
@@ -388,9 +397,12 @@ function blocked(poly, dir, dist, scene, skip) {
   var small = shrink(poly), step = shift(small, dir.x * 0.5, dir.z * 0.5);
   return ((scene && scene.walls) || []).some(function (w) {
     if (!w || (skip != null && sameId(w.id, skip))) return false;
-    var g = wallGeo(w);
+    return w.parts ? w.parts.some(hitsPart) : hitsPart(w);
+  });
+  function hitsPart(part) {
+    var g = wallGeo(part);
     if (!g) return false;
-    var P = wallPoly(g);
+    var P = part.poly || wallPoly(g);
     if (overlap(small, P)) {
       // already in it: only heading further in counts
       var into = { x: g.nx, z: g.nz };
@@ -401,7 +413,7 @@ function blocked(poly, dir, dist, scene, skip) {
     if (t == null) return false;
     if (t <= TOL) return overlap(step, P);
     return t < dist - TOL;
-  });
+  }
 }
 
 /** applyKeep(keep, value, item, scene) -> { dx, dz, dy } the translation that
@@ -422,7 +434,7 @@ export function applyKeep(keep, value, item, scene) {
   if (k.axis === "y") {
     var dy = k.sign > 0 ? r.gap - v : v - r.gap, lo = num(item.lo, 0) + dy, hi = num(item.hi, 0) + dy;
     if (lo < -TOL) return { error: "below-floor" };
-    var ceil = num(scene && scene.ceiling, NaN);
+    var ceil = num(item.ceiling ?? scene?.ceiling, NaN);
     if (fin(ceil) && hi > ceil + TOL) return { error: "above-ceiling" };
     return { dx: 0, dz: 0, dy: clean(dy) };
   }
@@ -689,14 +701,16 @@ export function keepFromFloorHit(hit, item, ctx) {
   var scene = ctx && ctx.scene, k;
   if (hit.dir === "up" || hit.dir === "down" || hit.kind === "ceiling" || hit.kind === "floor") {
     var sign = hit.dir === "up" || hit.kind === "ceiling" ? 1 : -1;
-    var kind = hit.kind === "item" || hit.kind === "ceiling" || hit.kind === "floor" ? hit.kind : null;
+    var kind = ["item", "opening", "ceiling", "floor"].includes(hit.kind) ? hit.kind : null;
     if (!kind) return null;
-    k = { axis: "y", sign: sign, ref: kind === "item" ? { kind: "item", id: hit.id } : { kind: kind }, src: "vertical" };
+    k = { axis: "y", sign: sign, ref: kind === "item" || kind === "opening" ? { kind, id: hit.id } : { kind }, src: "vertical" };
   } else if (hit.kind === "wall") {
-    var g = wallGeo(wallOf(scene, hit.id));
+    const wall = wallOf(scene, hit.id);
+    var g = wallGeo(wall);
     if (!g || !item || !okPoly(item.outline)) return null;
     var side = sideOf(g, item.outline);
-    k = { axis: { x: -g.nx * side, z: -g.nz * side }, sign: 1, ref: { kind: "wall", id: hit.id, side: side }, src: "side" };
+    const axis = wall.parts && hit.from && hit.to ? unit(hit.to.x - hit.from.x, hit.to.z - hit.from.z) : { x: -g.nx * side, z: -g.nz * side };
+    k = { axis, sign: 1, ref: { kind: "wall", id: hit.id, side: side }, src: "side" };
   } else if (hit.kind === "item" || hit.kind === "near") {
     var a = hit.from && hit.to ? unit(num(hit.to.x, 0) - num(hit.from.x, 0), num(hit.to.z, 0) - num(hit.from.z, 0)) : null;
     if (!a && ctx && ctx.dir) a = unit(num(ctx.dir.x, 0), num(ctx.dir.z, 0));

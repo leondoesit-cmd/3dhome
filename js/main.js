@@ -1,4 +1,5 @@
 import { initSurvey } from "./ui_survey.js";
+import { select } from "./ui.js";
 import { initPlanner3D, syncPlannerViewport } from "./planner_3d.js";
 import { registerPlannerActions } from "./ui/action_registry.js";
 // Entry point: wires the modules together and boots the app.
@@ -39,7 +40,7 @@ import { onWallByType } from "./item_orient.js";
 import { wallPlaneText } from "./wall_plane_strings.js";
 import { initModeler, ensureModelLibrary } from "./modeler_launch.js";
 import { refreshCatalogSelect } from "./model_catalog.js";
-import { initCabinetUI } from "./ui_cabinet.js";
+import { initCabinetUI } from "./cabinet_launch.js";
 import { layoutCab, doorSweeps } from "./cabinet.js";
 import { bindCabinetHelpers } from "./swing_clearance.js";
 import { initPlanSync } from "./plan_sync.js";
@@ -924,8 +925,12 @@ if (planCanvas) {
      same selection step — only the trigger differs. */
   planCanvas.addEventListener("plan-longpress", function (e) {
     if (S.tool && S.tool !== "select") return;
-    var r = planCanvas.getBoundingClientRect();
-    selectAtScreen(e.detail.clientX - r.left, e.detail.clientY - r.top);
+    if ("hit" in e.detail) {
+      if (e.detail.hit && !S.sel?.refs?.includes(e.detail.hit.ref)) select(e.detail.hit);
+    } else {
+      var r = planCanvas.getBoundingClientRect();
+      selectAtScreen(e.detail.clientX - r.left, e.detail.clientY - r.top);
+    }
     showCtxMenu(e.detail.clientX, e.detail.clientY);
     if (navigator.vibrate) navigator.vibrate(12); // the press "landed" cue
   });

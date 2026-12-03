@@ -19,7 +19,7 @@ import { S } from "./state.js";
 import { fmtLen, parseLen, unitLabel } from "./display_units.js";
 import { hitPill, nextPill, onPillsBegin, pillsOf } from "./distance_pills.js";
 import { keepItem, keepScene } from "./item_keep_scene.js";
-import { removeKeep, setDistance, setKeepValue } from "./item_keep_edit.js";
+import { canEditDistance, removeKeep, setDistance, setKeepValue } from "./item_keep_edit.js";
 import { matchKeep, parseDistanceInput, toKeep } from "./item_keep_plan.js";
 import { measureKeep, normalizeKeeps } from "./item_keep.js";
 import { distanceError, distanceText } from "./distance_strings.js";
@@ -81,12 +81,21 @@ function close() {
 }
 export function closeDistanceEditor() { close(); }
 
+function editablePill(it, src) {
+  if (!canEditDistance(it)) return false;
+  if (!src?.groupIds) return true;
+  const refs = S.sel?.kind === "items" && S.sel.refs;
+  return !!refs && refs.length === src.groupIds.length &&
+    src.groupIds.every(id => { const member = itemById(id); return refs.includes(member) && canEditDistance(member); });
+}
+
 function currentOf(it, src) {
-  var scene = keepScene(), me = keepItem(it), k = toKeep(src, me, scene);
+  const group = src?.groupIds?.map(itemById);
+  var scene = keepScene(), me = keepItem(it, group), k = toKeep(src, me, scene);
   if (!k) return null;
   var v = measureKeep(k, me, scene);
   if (v == null) v = src.gap != null ? src.gap : src.dim ? src.dim.value : k.value;
-  return { keep: k, value: Math.max(0, Number(v) || 0), index: matchKeep(normalizeKeeps(it.keep), k) };
+  return { keep: k, group, value: Math.max(0, Number(v) || 0), index: group ? -1 : matchKeep(normalizeKeeps(it.keep), k) };
 }
 
 function place(view, pill) {
@@ -111,7 +120,7 @@ export function openDistanceEditor(view, pill) {
   close();
   showRing(null, null);
   var it = pill && itemById(pill.itemId);
-  if (!it || !editable()) return false;
+  if (!editable() || !editablePill(it, pill?.src)) return false;
   var cur = currentOf(it, pill.src);
   if (!cur) return false;
   var text = fmtLen(cur.value, { domain: "furniture", suffix: false });
@@ -135,7 +144,8 @@ export function openDistanceEditor(view, pill) {
   var lockText = el("span", null, distanceText("keep"));
   lockText.setAttribute("dir", "auto");
   lockRow.append(lock, lockText);
-  pop.append(row, lockRow);
+  pop.append(row);
+  if (!cur.group) pop.append(lockRow);
   if (cur.index >= 0) {
     var unl = el("button", "dist-pop-unlock");
     unl.type = "button";
@@ -182,7 +192,7 @@ function applyDistance(it, cur, cm, lockOn) {
     if (r.error || same) return r;
     return setDistance(it, cur.keep, cm);
   }
-  return setDistance(it, cur.keep, cm, { keep: lockOn });
+  return setDistance(it, cur.keep, cm, { keep: lockOn, group: cur.group });
 }
 
 /* ---- pointer ---- */
@@ -191,7 +201,7 @@ function onDown(e) {
   var view = viewOf(e.target);
   if (!view || (e.pointerType === "mouse" && e.button !== 0) || !editable()) return;
   var p = local(view, e), pill = p && hitPill(pillsOf(view), p.x, p.y, { touch: e.pointerType === "touch" });
-  if (!pill) return;
+  if (!pill || !editablePill(itemById(pill.itemId), pill.src)) return;
   press = { id: e.pointerId, x: e.clientX, y: e.clientY, view: view, pill: pill, moved: false };
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -204,7 +214,8 @@ function onMove(e) {
   }
   if (e.buttons || e.pointerType === "touch") return;
   var view = viewOf(e.target), p = view && editable() ? local(view, e) : null;
-  showRing(view, p ? hitPill(pillsOf(view), p.x, p.y) : null);
+  const hover = p && hitPill(pillsOf(view), p.x, p.y);
+  showRing(view, hover && editablePill(itemById(hover.itemId), hover.src) ? hover : null);
 }
 function onUp(e) {
   if (!press || press.id !== e.pointerId) return;
@@ -224,7 +235,9 @@ function onClick(e) {
 function checkStale() {
   if (!state) return;
   var r = originOf(state.view);
-  if (selRef() !== state.sel || S.tool !== state.tool || !r || !r.width || !itemById(state.it.id)) close();
+  const group = state.cur.group;
+  if (group && (S.sel?.kind !== "items" || S.sel.refs.length !== group.length || group.some(o => !S.sel.refs.includes(o)))) return close();
+  if (selRef() !== state.sel || S.tool !== state.tool || !r || !r.width || itemById(state.it.id) !== state.it) close();
 }
 
 if (typeof window !== "undefined" && window.addEventListener && typeof document !== "undefined") {

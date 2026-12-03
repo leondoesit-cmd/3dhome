@@ -18,6 +18,7 @@ import { addMarker, hitMarker } from "../markers.js";
 import { addNode, conduitsChanged, ensureMEP, hitMEP, mepXrayKey, snapMEPPoint, wallPath } from "../mep.js";
 import { openingDrawDefaults } from "../opening_draw_defaults.js";
 import { dropPoint, plan, render2D } from "../plan2d.js";
+import { render2DItemSelection } from "../plan2d/paint_requests.js";
 import { inputBounds, inputIs3D, inputScale, plannerInputView, wx, wz } from "../planner_input.js";
 import { itemRotateDown } from "../interaction/item_rotate.js";
 import { hitSlabOpening } from "../slab_openings.js";
@@ -42,7 +43,7 @@ function furniturePickAt(px, pz) {
 // lifted out of initInteraction()
 function pointerDown(e) {
   interactionLocals.gestureSession = null;
-  armHistoryGesture(selection => { interactionLocals.gestureSession = captureHistorySession(false, selection); });
+  armHistoryGesture(selection => (interactionLocals.gestureSession = captureHistorySession(false, selection)));
   // a finger from the 3D pane arrives as a "mouse" (no 2D loupe) marked coarse
   setPickSlop(e.coarse ? "touch" : e.pointerType);
   /* Open a snap session for the gesture. It pins which layers may contribute
@@ -596,6 +597,7 @@ function pointerDown(e) {
         var w2 = wallById(ho.wall),
           gm2 = wallGeom(w2);
         S.dragOff.s = openingDragStation(w2, px, pz, gm2) - ho.s;
+        S.dragOff.startStation = ho.s;
         render2D();
         return true;
       }
@@ -611,22 +613,23 @@ function pointerDown(e) {
           });
         }
 
+        const previous = S.sel;
         if (e.shiftKey) {
           var cur = (S.sel && S.sel.kind === "items") ? S.sel.refs.slice() : (S.sel && S.sel.kind === "item" ? [S.sel.ref] : []);
           toSelect.forEach(function(it) {
             if (cur.indexOf(it) === -1) cur.push(it);
           });
           if (cur.length > 1) {
-            select({ kind: "items", refs: cur });
+            select({ kind: "items", refs: cur }, { selectionOnly: true });
           } else {
-            select({ kind: "item", ref: cur[0] });
+            select({ kind: "item", ref: cur[0] }, { selectionOnly: true });
           }
           S.action = "item";
         } else {
           var inCur = (S.sel && S.sel.kind === "items" && S.sel.refs.indexOf(hi) !== -1);
           if (!inCur) {
-            if (toSelect.length > 1) select({ kind: "items", refs: toSelect });
-            else select({ kind: "item", ref: hi });
+            if (toSelect.length > 1) select({ kind: "items", refs: toSelect }, { selectionOnly: true });
+            else select({ kind: "item", ref: hi }, { selectionOnly: true });
           }
           S.action = "item";
         }
@@ -647,7 +650,7 @@ function pointerDown(e) {
           blockedDrag(pinned ? { kind: "item", ref: pinned } : S.sel);
         }
         if (S.action) beginHistory();
-        render2D();
+        render2DItemSelection(previous, S.action === "item" && inputIs3D());
         return true;
       }
     }
@@ -870,4 +873,4 @@ function apActive() {
   );
 }
 
-export { apActive, apAxis, pointerDown };
+export { apActive, apAxis, furniturePickAt, pointerDown };

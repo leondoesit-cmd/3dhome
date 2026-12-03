@@ -18,9 +18,10 @@
 
    The top part is pure (plain data in, numbers out; tests/wall_plane_drag
    .test.mjs); the planner adapter below it reads the plan. */
-import { S, touchItem3D } from "../state.js";
-import { wallById } from "../geometry.js";
-import { wallElevationSpan } from "../elevation.js";
+import { S, WALL_H, touchItem3D } from "../state.js";
+import { wallById, wallGeom } from "../geometry.js";
+import { wallElevationSamples } from "../elevation.js";
+import { normalizeWallProfile } from "../wall_curves.js";
 import { findWallGap, rotFacing } from "../fit_cabinet.js";
 import { itemVSpan, knownVSpan } from "../furniture.js";
 import { holdToWall } from "../item_align.js";
@@ -56,7 +57,8 @@ export function wallSegs(walls) {
     var dx = w.b.x - w.a.x, dz = w.b.z - w.a.z, L = Math.hypot(dx, dz);
     if (!(L > 0.5)) return;
     out.push({ key: String(w.id) + "#" + i, id: w.id, a: { x: w.a.x, z: w.a.z }, b: { x: w.b.x, z: w.b.z },
-      t: Math.max(0, num(w.t, 0)), L: L, ux: dx / L, uz: dz / L });
+      t: Math.max(0, num(w.t, 0)), L: L, ux: dx / L, uz: dz / L,
+      station: w.station ?? 0, endStation: w.endStation ?? L });
   });
   return out;
 }
@@ -258,11 +260,12 @@ export function solveWallDrag(o) {
   var ext = outlineExtent(itemOutline(it, { x: 0, z: 0, rot: rot }), 0, 0, frame.ux, frame.uz),
     off = (ext.lo + ext.hi) / 2, wAlong = ext.hi - ext.lo;
   var run = runLimits(segs, cur, frame, want.s, depth),
-    top = typeof o.top === "function" ? o.top(cur.id) : o.top;
+    topAt = typeof o.top === "function" ? (a,b) => o.top(cur.id,
+      cur.station + a*(cur.endStation-cur.station)/cur.L, cur.station + b*(cur.endStation-cur.station)/cur.L) : null;
   var snap = snapOnWall({
     rect: { s: want.s + off, y: want.y, w: wAlong, h: h, id: it.id },
-    wall: { left: run.left, right: run.right, top: num(top, Infinity) },
-    items: wallRects(o.others, cur, side, frame),
+    wall: { left: run.left, right: run.right, top: num(o.top, Infinity), topAt },
+    items: wallRects(typeof o.others === "function" ? o.others(cur, frame) : o.others, cur, side, frame),
     openings: runOpenings(o.openings, segs, cur, frame, run),
     points: wallPoints(o.points, cur, frame),
     tol: o.tol, free: !!o.free,
@@ -312,6 +315,33 @@ function vspanOf(o) {
   return { lo: lo, hi: lo + num(o.h, 0) };
 }
 
+function wallNeighbors(skip, wall, frame) {
+  const out = [];
+  for (const it of S.items) {
+    if (!it || skip.has(it.id)) continue;
+    // Sectional returns project beyond their nominal rectangle.
+    if (String(it.hold?.wall) !== String(wall.id) && it.type !== "sofa" && it.type !== "armchair") {
+      const radius = Math.hypot(it.w, it.d)/2;
+      const normal = (it.x-frame.ox)*frame.nx + (it.z-frame.oz)*frame.nz;
+      if (normal-radius > FACE_BAND || normal+radius < -2) continue;
+    }
+    const span = vspanOf(it);
+    out.push({ id: it.id, poly: itemOutline(it), y: span.lo, h: span.hi - span.lo, hold: it.hold });
+  }
+  return out;
+}
+
+function cabinetWallTop(id, start, end) {
+  const wall = wallById(id);
+  if (!wall) return Infinity;
+  if (!wall.profile && !wall.heightProfile && !wall.wallProfile && !wall.baseProfile)
+    return num(wall.height, WALL_H);
+  const length = wallGeom(wall).L;
+  const knots = normalizeWallProfile({ ...wall, length }).filter(p => p.s > start && p.s < end);
+  const distances = [start, end, ...knots.map(p => p.s)];
+  return Math.min(...wallElevationSamples("front", wall, { distances }).map(p => p.top));
+}
+
 /** One frame of the drag. false: not an on-wall piece (or Alt, or no walls):
  *  moveItemTo carries on as for any piece. */
 export function wallPlaneDrag(it, nx, nz, hooks) {
@@ -327,12 +357,9 @@ export function wallPlaneDrag(it, nx, nz, hooks) {
   var r = solveWallDrag({
     item: { id: it.id, type: it.type, variant: it.variant, w: it.w, d: it.d, x: it.x, z: it.z, y: span ? span.lo : num(it.elev, 0), h: h },
     walls: wallSnapSegments(),
-    others: (S.items || []).filter(function (o) { return o && !skip.has(o.id); }).map(function (o) {
-      var sp = vspanOf(o);
-      return { id: o.id, poly: itemOutline(o), y: sp.lo, h: sp.hi - sp.lo, hold: o.hold };
-    }),
+    others: (wall, frame) => wallNeighbors(skip, wall, frame),
     openings: S.openings, points: markers(),
-    top: function (id) { var w = wallById(id); return w ? wallElevationSpan(w).top : Infinity; },
+    top: cabinetWallTop,
     is3D: is3D, ray: drag && drag.ray, aim: aim,
     point: { x: nx + num(off.x, 0), z: nz + num(off.z, 0) },
     held: m ? null : it.hold ? { wallId: it.hold.wall, side: it.hold.side } : null,

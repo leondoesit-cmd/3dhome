@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as THREE from "../vendor/three/three.core.js";
 import { S } from "../js/state.js";
 import { spotFlux } from "../js/room_bounce.js";
+import { advanceDoorPoses, initializeDoorPose, restoreDoorMotion } from "../js/view3d/door_motion.js";
 import {
   admittedSunFlux, backdropLook, bindWindowOccluders, CLEAR_GLASS, clearWindowSize, daylightCalibration,
   exteriorWindow, followDoorShadow, openingTransmittance, plannerTracerSky, solarState,
@@ -11,6 +12,55 @@ import {
 
 const rect = (z0, z1) => ({ pts: [{ x: 0, z: z0 }, { x: 400, z: z0 }, { x: 400, z: z1 }, { x: 0, z: z1 }] });
 const opening = { type: "window", width: 120, height: 130, sill: 80, s: 160 };
+
+test("saved doors start settled and live door motion survives a rebuild", () => {
+  const source = { id: 1, open: true };
+  function swing(opening, maxOpen = -Math.PI / 2) {
+    const pivot = new THREE.Group();
+    pivot.userData = { opening, type: "swing", open: opening.open, maxOpen };
+    initializeDoorPose(pivot);
+    return pivot;
+  }
+  const before = swing(source);
+  assert.equal(before.rotation.y, -Math.PI / 2);
+  assert.equal(advanceDoorPoses([before], 250), false);
+
+  source.open = false;
+  before.userData.open = false;
+  assert.equal(advanceDoorPoses([before], 200), true);
+  const fraction = before.rotation.y / before.userData.maxOpen;
+  const rebuilt = swing(source, Math.PI / 2);
+  const replacement = swing({ ...source }, Math.PI / 2);
+  restoreDoorMotion([rebuilt, replacement], [before]);
+  assert.equal(rebuilt.rotation.y, fraction * Math.PI / 2);
+  assert.equal(replacement.rotation.y, 0);
+  assert.equal(advanceDoorPoses([rebuilt], 5000), true, "the final snap also changes the shadow");
+  assert.equal(rebuilt.rotation.y, 0);
+  assert.equal(advanceDoorPoses([rebuilt], 200), false);
+});
+
+test("double and sliding doors ease by elapsed time rather than rendered frames", () => {
+  const makeDoors = () => {
+    const double = new THREE.Group(), slide = new THREE.Group();
+    const left = new THREE.Group(), right = new THREE.Group();
+    left.userData.maxOpen = Math.PI / 2; right.userData.maxOpen = -Math.PI / 2;
+    double.userData = { type: "double", open: true, leaves: [left, right] };
+    slide.userData = { type: "slide", open: true, width: 100, slideDir: -1 };
+    initializeDoorPose(double);
+    initializeDoorPose(slide);
+    assert.equal(left.rotation.y, Math.PI / 2);
+    assert.equal(right.rotation.y, -Math.PI / 2);
+    assert.equal(slide.position.x, -90);
+    double.userData.open = slide.userData.open = false;
+    return [double, slide];
+  };
+  const fast = makeDoors(), slow = makeDoors();
+  for (let i = 0; i < 30; i++) advanceDoorPoses(fast, 500 / 30);
+  for (let i = 0; i < 5; i++) advanceDoorPoses(slow, 100);
+  assert.ok(Math.abs(slow[0].userData.leaves[0].rotation.y - fast[0].userData.leaves[0].rotation.y) < 1e-10);
+  assert.ok(Math.abs(slow[1].position.x - fast[1].position.x) < 1e-10);
+  assert.equal(slow[0].userData.leaves[0].rotation.y, -slow[0].userData.leaves[1].rotation.y);
+});
 
 test("nearby windows share caster scans while retaining distinct views of the sun", async () => {
   // Isolate this simulated door clock from the independent door animation test.

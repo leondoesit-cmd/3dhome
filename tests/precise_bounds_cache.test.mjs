@@ -22,7 +22,23 @@ test('cached bounds match precise vertices under nested transforms and edits', (
   mesh.geometry = new THREE.BoxGeometry(20, 30, 40); compare();
   parent.add(new THREE.Mesh(new THREE.BoxGeometry(100, 100, 100))); compare();
   parent.remove(mesh); compare(); compare();
-  assert.equal(cache.stats.hits, 2);
+  assert.equal(cache.stats.hits, 4); // steady views, translation, and removing a child
+});
+
+test('rigid translations reuse vertex extrema at both large and small world coordinates', () => {
+  const root = new THREE.Group(), parent = new THREE.Group();
+  root.add(parent); parent.rotation.set(.2, -.3, .8); parent.scale.set(2, .8, 1.1);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(3, 32, 16));
+  parent.add(mesh); mesh.position.set(.7, -1.1, .3);
+  const cache = createPreciseBoundsCache(THREE);
+  for (const x of [1e16, 45, 2.5, -450, 0]) {
+    root.position.set(x, -x/3, x*2);
+    assert.deepEqual(cache.bounds(root), new THREE.Box3().setFromObject(root, true));
+  }
+  assert.equal(cache.stats.scans, 1);
+  mesh.rotation.y = .03;
+  assert.deepEqual(cache.bounds(root), new THREE.Box3().setFromObject(root, true));
+  assert.equal(cache.stats.scans, 2);
 });
 
 test('morphs and custom vertex readers are never served stale', () => {

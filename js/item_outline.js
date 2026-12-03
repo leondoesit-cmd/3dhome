@@ -53,6 +53,18 @@ function safeSpec(it) {
   try { return vspec(it); } catch (_) { return null; }
 }
 
+// Measurements only read obstacle polygons. Retain them across moving-source
+// samples, without sharing mutable arrays with callers of itemOutline.
+const obstacleOutlines = new WeakMap();
+export function obstacleOutline(it) {
+  const old = obstacleOutlines.get(it);
+  if (old && old.x === it.x && old.z === it.z && old.rot === it.rot &&
+      old.w === it.w && old.d === it.d && old.type === it.type && old.variant === it.variant) return old.poly;
+  const poly = itemOutline(it);
+  obstacleOutlines.set(it, { x: it.x, z: it.z, rot: it.rot, w: it.w, d: it.d, type: it.type, variant: it.variant, poly });
+  return poly;
+}
+
 /** True for a piece whose own axes mean nothing (a round one). */
 export function isRoundItem(it) {
   return !!(it && (CIRCLE_MIN_TYPES[it.type] || ELLIPSE_TYPES[it.type]));

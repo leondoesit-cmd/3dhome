@@ -29,8 +29,8 @@ import { markers, markerDesc, deleteMarker } from "./markers.js";
 import { slabOpenings, removeSlabOpening } from "./slab_openings.js";
 import { broadcastPlanOp } from "./plan_sync.js";
 import { syncLocks, syncClears, pruneIgnored } from "./constraint_engine.js";
-import { renderWarnPanel } from "./ui_warn.js";
-import { roomClearArea } from "./room_area.js";
+import { renderWarnPanel, syncConstraintHighlight, syncWarnHighlight } from "./ui_warn.js";
+import { roomAreaPass, roomClearArea } from "./room_area.js";
 import { refLocked } from "./user_layers.js";
 
 function treeRow(label, locked, isSel, onSel, onLock, onDelete, onFrame, code) {
@@ -115,13 +115,34 @@ function deleteItem(it) {
 
 const itemDeleteControls = new Map();
 
+export function refreshTreeItemSelection() {
+  const body = document.getElementById("treeBody");
+  if (!body) return;
+  const selection = S.sel;
+  const rows = [];
+  if (selection?.kind === "item") {
+    itemDeleteControls.forEach((item, button) => {
+      if (item === selection.ref) rows.push(button.parentElement);
+    });
+    if (!rows.length || !body.contains(rows[0])) return refreshTree();
+  }
+  for (const row of body.querySelectorAll(".trItem.sel, .trRoom.sel")) {
+    if (rows.includes(row)) continue;
+    row.classList.remove("sel");
+    row.querySelector("button.trName[aria-pressed]")?.setAttribute("aria-pressed", "false");
+  }
+  for (const row of rows) row.classList.add("sel");
+  syncWarnHighlight();
+  syncConstraintHighlight();
+}
+
 function itemTreeRow(it) {
   var row = treeRow(
     flabel(it.type),
     !!it.locked,
     S.sel && S.sel.kind === "item" && S.sel.ref === it,
     function () {
-      select({ kind: "item", ref: it });
+      select({ kind: "item", ref: it }, { selectionOnly: true });
       render2D();
     },
     function () {
@@ -451,6 +472,7 @@ export function refreshTree() {
   if (!body) return;
   body.innerHTML = "";
   var assigned = {};
+  const readRoomArea = roomAreaPass(S);
   rs.forEach(function (r) {
     var lockedR = !!(S.roomMeta[r.key] && S.roomMeta[r.key].locked);
     var hiddenR = roomHidden(r.key);
@@ -518,7 +540,7 @@ export function refreshTree() {
     head.appendChild(nm);
     var meta = document.createElement("span");
     meta.className = "trMeta";
-    var displayArea = roomClearArea(S, r);
+    var displayArea = readRoomArea(r);
     meta.textContent = (displayArea.area == null
       ? t("room_area_reference_short", { area: fmtAreaM2(r.area / 10000) })
       : t("room_area_usable_short", { area: fmtAreaM2(displayArea.area) })) + " · " + inR.length;

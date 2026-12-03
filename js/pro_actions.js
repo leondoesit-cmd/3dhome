@@ -2,7 +2,6 @@
  * in the app but had no command of their own (they lived inside the Workspace
  * dialog or ran only as automatic checks). Each is a thin call into the real
  * implementation. */
-import { downloadText, toSVG, toDXF, toIFC, toScheduleCSV, toConstructionSVG } from "./exports_pro.js";
 import { printSheetSVG } from "./sheet_print.js";
 import { checkSwingConflicts } from "./swing_clearance.js";
 import { t } from "./i18n.js";
@@ -21,7 +20,6 @@ import { render2D } from "./plan2d.js";
 import { roofFromWalls } from "./roof.js";
 import { attach as stackAttach, releaseLockedRiders, wouldCycle as stackWouldCycle, reseat as stackReseat } from "./stack.js";
 import { refLocked } from "./user_layers.js";
-import { sectionDrawingSVG } from "./section_drawing.js";
 import { mkItem } from "./furniture_api.js";
 import { makeSpec, defaultPreset, cabRun, STD } from "./cabinet.js";
 import { SHEETS, PROFILES } from "./stock.js";
@@ -29,6 +27,17 @@ import { refreshTree, updateCost } from "./ui_tree.js";
 import { fillProps, select } from "./ui_props.js";
 import { itemPlaceCommand, executeCommand } from "./commands/index.js";
 import { togglePartCodes } from "./part_code_labels.js";
+
+function runPlanExport(action) {
+  return import("./exports_pro.js").then(action).catch(error => reportDialog(t("f_exportFail"), [error.message]));
+}
+
+function downloadSection(annotation) {
+  return runPlanExport(async ({ downloadText }) => {
+    const { sectionDrawingSVG } = await import("./section_drawing.js");
+    downloadText(`section-${annotation.text || "A"}.svg`, sectionDrawingSVG(S, annotation), "image/svg+xml");
+  });
+}
 
 function commitCabinetItems(items) {
   for (const item of items) {
@@ -191,10 +200,7 @@ function openAnnotation(kind) {
     dialog.close();
     window.__setViewMode?.("plan");
     const { setTool } = await import("./interaction.js"); setTool("annotation");
-    if (kind === "section") window.addEventListener("planner-annotation-created", event => {
-      const svg = sectionDrawingSVG(S, event.detail.annotation);
-      downloadText(`section-${event.detail.annotation.text || "A"}.svg`, svg, "image/svg+xml");
-    }, { once: true });
+    if (kind === "section") window.addEventListener("planner-annotation-created", event => downloadSection(event.detail.annotation), { once: true });
   };
   dialog.appendChild(place);
   const listHeading = document.createElement("h3"); listHeading.textContent = "Placed annotations"; dialog.appendChild(listHeading);
@@ -206,7 +212,7 @@ function openAnnotation(kind) {
       edit.onclick = () => { const next = prompt("Annotation text", annotation.text || ""); if (next == null) return; pushHistory(); annotation.text = next.slice(0, 500); render2D(); label.textContent = `${annotation.text || annotation.symbol || kind} · (${Math.round(annotation.x)}, ${Math.round(annotation.z)})`; };
       row.appendChild(edit);
     }
-    if (kind === "section") { const exportButton = document.createElement("button"); exportButton.type = "button"; exportButton.textContent = "Export SVG"; exportButton.onclick = () => downloadText(`section-${annotation.text || "A"}.svg`, sectionDrawingSVG(S, annotation), "image/svg+xml"); row.appendChild(exportButton); }
+    if (kind === "section") { const exportButton = document.createElement("button"); exportButton.type = "button"; exportButton.textContent = "Export SVG"; exportButton.onclick = () => downloadSection(annotation); row.appendChild(exportButton); }
     const del = document.createElement("button"); del.type = "button"; del.textContent = "Delete"; del.onclick = () => { pushHistory(); S.annotations = S.annotations.filter(a => a.id !== annotation.id); render2D(); row.remove(); }; row.appendChild(del);
     dialog.appendChild(row);
   }
@@ -423,12 +429,12 @@ export const PRO_ACTIONS = {
   codeCheck: () => import("./ui_code_check.js").then((m) => m.openCodeCheck()),
   // the construction sheet to the project's regional drafting standard, previewed
   proDrawing: () => import("./ui_pro_drawing.js").then((m) => m.openProDrawing()),
-  sheetSvg: () => downloadText("home3d-construction-plan.svg", toConstructionSVG(), "image/svg+xml"),
-  sheetPrint: () => printSheetSVG(toConstructionSVG(), t("sheet_floor_plan")),
-  planSvg: () => downloadText("home3d-plan.svg", toSVG(), "image/svg+xml"),
-  dxf: () => downloadText("home3d-plan.dxf", toDXF(), "application/dxf"),
-  ifc: () => downloadText("home3d-model.ifc", toIFC(), "application/x-step"),
-  schedules: () => downloadText("home3d-schedules.csv", toScheduleCSV(), "text/csv"),
+  sheetSvg: () => runPlanExport(m => m.downloadText("home3d-construction-plan.svg", m.toConstructionSVG(), "image/svg+xml")),
+  sheetPrint: () => runPlanExport(m => printSheetSVG(m.toConstructionSVG(), t("sheet_floor_plan"))),
+  planSvg: () => runPlanExport(m => m.downloadText("home3d-plan.svg", m.toSVG(), "image/svg+xml")),
+  dxf: () => runPlanExport(m => m.downloadText("home3d-plan.dxf", m.toDXF(), "application/dxf")),
+  ifc: () => runPlanExport(m => m.downloadText("home3d-model.ifc", m.toIFC(), "application/x-step")),
+  schedules: () => runPlanExport(m => m.downloadText("home3d-schedules.csv", m.toScheduleCSV(), "text/csv")),
   /* Door and window swings that hit furniture or other openings. Returns the
      count so the caller can say it; the Warnings panel lists each one. */
   clearances: () => checkSwingConflicts().length,

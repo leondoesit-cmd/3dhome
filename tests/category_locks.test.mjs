@@ -3,8 +3,8 @@ import test, { beforeEach } from "node:test";
 import { runInNewContext } from "node:vm";
 import { detectRooms, hiddenSets, itemsInRoom, roomByKey, usedNodes } from "../js/geometry.js";
 import { categoryState, itemCategory, itemCategoryLocked } from "../js/item_categories.js";
-import { isLayerLocked, layerOf, layerRank, resetLayers } from "../js/layers.js";
-import { carryChildren, orphanChildren, refreshSupport, releaseLockedRiders, rotateWith } from "../js/stack.js";
+import { canDrag, isLayerLocked, layerOf, layerRank, resetLayers } from "../js/layers.js";
+import { carryChildren, inLockedStack, orphanChildren, refreshSupport, releaseLockedRiders, rotateWith } from "../js/stack.js";
 import { S } from "../js/state.js";
 import { itemUserUnpickable, itemUserVis, refLocked, userLayerOf } from "../js/user_layers.js";
 import { moduleSource } from "./helpers/module_source.mjs";
@@ -80,13 +80,14 @@ test("arrow nudges and keyboard rotation refuse group-locked items before taking
     refLocked, releaseLockedRiders, rotateWith, markManualRot: noop, syncStairVoids: noop, touchItem3D: noop,
   });
   readFunction(interaction, "wirePlanListeners", {
-    S, refLocked, interactionLocals, carryChildren, refreshSupport, releaseLockedRiders, turnItem,
+    S, refLocked, canDrag, inLockedStack, interactionLocals, carryChildren, refreshSupport, releaseLockedRiders, turnItem,
     plan: { addEventListener: noop },
     window: { addEventListener: (_, handler) => { keydown = handler; } },
     document: { activeElement: { tagName: "BODY" } },
     isWalk: () => false, isElevation: () => false, hudKeydown: () => false, gripModeKey: () => false,
     pushHistory: () => snapshots++, rotStep: () => 15,
     releaseIfMoved: noop, fillProps: noop, render2D: noop,
+    touchItem3D: noop, syncStairVoids: noop, broadcastItemDrag: noop,
   })();
   const press = key => keydown({ key, preventDefault: noop });
   const lighting = categoryState("lighting");

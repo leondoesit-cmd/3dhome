@@ -1,4 +1,4 @@
-import { layerRank } from './layers.js';
+import { canDrag, isLayerVisible, layerRank } from './layers.js';
 import { anchorPos, conSatisfied } from './wall_constraints.js';
 import { wallPointAt } from './geometry.js';
 import { pushHistory } from './history.js';
@@ -9,7 +9,7 @@ import { hideBuildGhost, syncBuildGhost } from './view3d/build_ghost.js';
 import { build3dPrefs } from './build3d_prefs.js';
 import { placementPose } from './build3d_pose.js';
 import { groundSampleOk, isCabinetItem, planBounds, touchCommitsOnRelease, aimCounts, dragPlanPoint, dragSamplePlan, itemDragGrabY, viewScale } from './build3d_input.js';
-import { dragProbe3D } from './view3d/drag_probe.js';
+import { dragProbe3D, samplePlannerRay } from './view3d/drag_probe.js';
 import { initBuild3DUI, openDesigner, updateBuild3DUI } from './build3d_ui.js';
 import { openingDrawDefaults } from './opening_draw_defaults.js';
 import { fitCabDraftView } from './interaction/fit_cabinet_tool.js';
@@ -19,7 +19,7 @@ import { FURN, knownVSpan } from './furniture.js';
 import { S, SNAP_GRID } from './state.js';
 import { THREE } from './three_lazy.js';
 import { getMainCamera, has3D, plannerPointer3D, plannerPlanePoint3D, requestRender, toggleWalk, isWalk, toggleWalkView, walkViewMode, setPlannerRenderHook, setLegacyTouchEdit } from './view3d.js';
-import { previewSurveyVertex, surveyVertexPlane, snapSurveyVertex } from './survey_vertex.js';
+import { editableSurveyFeature, previewSurveyVertex, surveyVertexPlane, snapSurveyVertex } from './survey_vertex.js';
 import { st } from './survey_strings.js';
 import { dispatchPlannerInput, cancelPlannerGesture, setPlannerInputView } from './planner_input.js';
 import { itemTransformHeld } from './picture_idle.js';
@@ -71,17 +71,18 @@ function set3DChrome(active){
 function cancelVertex(){vertexDrag=null;requestRender();}
 function vertexInput(phase,e){
   if(phase==='down'){
-    if(S.tool!=='select')return false;
+    if(!vertexHits.length||S.tool!=='select'||!S.workspace?.survey?.enabled||!isLayerVisible('structure')||layerRank('structure')!==0)return false;
     const r=pane.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
     const hit=vertexHits.map(h=>({...h,distance:Math.hypot(h.x-x,h.y-y)})).filter(h=>h.distance<=(e.pointerType==='touch'?22:12)).sort((a,b)=>a.distance-b.distance)[0];
     const f=hit&&S.surveyFeatures.find(f=>f.id===hit.id);
-    if(!f||!previewSurveyVertex(S,f.id,hit.index,f.points[hit.index]))return false;
+    if(!editableSurveyFeature(S,f)||!f.points[hit.index])return false;
     vertexDrag={id:f.id,index:hit.index,plane:surveyVertexPlane(f,hit.index),original:JSON.stringify(f),floor:S.workspace?.activeFloor,preview:f};
     return true;
   }
   if(!vertexDrag)return false;
   const d=vertexDrag,current=S.surveyFeatures.find(f=>f.id===d.id);
-  if(phase==='cancel'||S.tool!=='select'||d.floor!==S.workspace?.activeFloor||JSON.stringify(current)!==d.original){cancelVertex();return true;}
+  if(phase==='cancel'||S.tool!=='select'||!S.workspace?.survey?.enabled||layerRank('structure')!==0||
+      !editableSurveyFeature(S,current)||d.floor!==S.workspace?.activeFloor||JSON.stringify(current)!==d.original){cancelVertex();return true;}
   const p=plannerPlanePoint3D(e.clientX,e.clientY,d.plane.origin,d.plane.normal);
   const candidate=p&&previewSurveyVertex(S,d.id,d.index,snapSurveyVertex(p,d.plane,S.gsnap?SNAP_GRID:0));
   if(candidate)d.preview=candidate;
@@ -91,7 +92,7 @@ function vertexInput(phase,e){
   }
   requestRender();paintPlanner3D();return true;
 }
-function gameActive() { return !!document.querySelector('body.zombies-on,body.lava-on,body.rc-on'); }
+function gameActive() { return !!document.body?.matches('.zombies-on,.lava-on,.rc-on'); }
 function activate() {
   if(gameActive()) return;
   /* Split is an editing plan with a live 3D preview. Keep its shared command
@@ -118,45 +119,60 @@ const hover=e=>({clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId,point
 function cabinetAt(e){
   if((S.tool&&S.tool!=='select')||S.placeType||S.workspace?.role==='viewer')return null;
   const hit=plannerPointer3D(e.clientX,e.clientY)?.hit;
-  return hit?.kind==='item'&&isCabinetItem(hit.ref)&&!hit.ref.locked?hit.ref:null;
+  return hit?.kind==='item'&&isCabinetItem(hit.ref)&&canDrag(hit)?hit.ref:null;
 }
 /* A piece drag samples the ray against the horizontal plane through the
    grabbed point (dragGrab = its height, set by a press that started a
    one-piece drag) and carries the ray and the aimed wall face as `drag`; the
    fit-cabinet tool gets `drag` with its usual point (build3d_input.js). */
 let dragGrab=null;
-function dragInput(e,plan){
-  const base=plan.plane?null:plannerPointer3D(e.clientX,e.clientY);
+function dragInput(e,plan,viewport,bounds){
+  const base=plan.plane?null:plannerPointer3D(e.clientX,e.clientY,viewport);
   const roots=S.sel?.kind==='items'?S.sel.refs:S.sel?.ref?[S.sel.ref]:[];
-  const probe=dragProbe3D(e.clientX,e.clientY,plan.plane?roots:[]);
+  const probe=dragProbe3D(e.clientX,e.clientY,plan.plane?roots:[],viewport);
   if(!probe)return base;
-  const {ray,wall}=probe,flat=plannerPlanePoint3D(e.clientX,e.clientY,{x:0,y:plan.grabY,z:0},{x:0,y:1,z:0});
+  const {ray,wall}=probe,flat=plannerPlanePoint3D(e.clientX,e.clientY,{x:0,y:plan.grabY,z:0},{x:0,y:1,z:0},viewport);
   const aim=wall&&aimCounts(flat,ray.o,wall)?{wallId:wall.id,nx:wall.nx,nz:wall.nz,x:wall.point.x,y:wall.point.y,z:wall.point.z}:null;
   const drag={ray,aim,grabY:plan.grabY};
   if(!plan.plane)return base?{...base,drag}:null;
-  const point=dragPlanPoint(flat,aim,planBounds(S));
+  const point=dragPlanPoint(flat,aim,bounds);
   if(!point)return null;
-  const r=canvas.getBoundingClientRect(),y=aim?aim.y:plan.grabY;
+  const r=viewport.rect,y=aim?aim.y:plan.grabY;
   const scale=viewScale(r.height,getMainCamera()?.fov,Math.hypot(point.x-ray.o.x,y-ray.o.y,point.z-ray.o.z));
   return {point,hit:null,scale,width:r.width,height:r.height,drag};
 }
 function sample(e) {
+  const viewport=samplePlannerRay(e.clientX,e.clientY);
+  if(!viewport)return null;
   const plan=dragSamplePlan(S,dragGrab);
-  const input=plan?dragInput(e,plan):plannerPointer3D(e.clientX,e.clientY);
+  const bounds=plan?.plane?planBounds(S):null;
+  const input=plan?dragInput(e,plan,viewport,bounds):plannerPointer3D(e.clientX,e.clientY,viewport);
   // a ray near the horizon meets the ground far past the plan: keep the last good sample
-  if(input&&!input.hit&&!groundSampleOk(input.point,planBounds(S)))return null;
+  if(!input||(!input.hit&&!groundSampleOk(input.point,plan?.plane?bounds:planBounds(S))))return null;
+  if(!constraintHits.length)return {...input,event:e,constraint:null};
   const r=pane.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
   const constraint=constraintHits.find(h=>Math.abs(h.x-x)<=h.w/2&&Math.abs(h.y-y)<=14)?.con||null;
-  return input ? {...input,event:e,constraint} : null;
+  return {...input,event:e,constraint};
 }
 function send(phase,e) {
+  if (phase === 'down' && queuedOverlay) {
+    cancelAnimationFrame(queuedOverlay); queuedOverlay = 0;
+    paintPlanner3D();
+  }
   if(vertexInput(phase,e))return true;
   const input=sample(e) || ((phase==='up'||phase==='cancel') && lastInput ? {...lastInput,event:e} : null);
   if(!input){if(phase!=='move')dragGrab=null;return false;}
   lastInput=input;
+  const itemDrop = phase === 'up' && S.action === 'item';
   const sent=dispatchPlannerInput(phase,input);
   dragGrab=phase==='down'?itemDragGrabY(S,input.hit):phase==='move'?dragGrab:null;
-  requestRender(); paintPlanner3D(); return sent;
+  const selectMove = phase === 'move' && S.tool === 'select' && (!S.action || S.action === 'item');
+  const itemPress = phase === 'down' && S.tool === 'select' && S.action === 'item';
+  if (!selectMove || S.items3D.size || S.dirty3D || S.repaint3D) requestRender();
+  // After picking up or dropping an item, paint its clearances with the
+  // first scene frame. The pre-pick flush above still keeps hit boxes current.
+  if(selectMove || itemPress || itemDrop) queueOverlayPaint(); else paintPlanner3D();
+  return sent;
 }
 /* Each button is a toggle with a fixed name and an on-state. The names used to
    flip to the other mode ("Walk" became "Orbit", "Look" became "Build / edit"),
@@ -232,7 +248,7 @@ export function initPlanner3D() {
       if(touchIds.size>1){
         // second finger: abandon any edit so the pinch/pan below gets both
         // (a held preview committed nothing yet, so there is nothing to cancel)
-        if(dragId!=null){if(!holdCommit)send('cancel',e);if(canvas.hasPointerCapture(dragId))canvas.releasePointerCapture(dragId);dragId=null;}
+        if(dragId!=null){if(!holdCommit){cancelVertex();cancelPlannerGesture();}if(canvas.hasPointerCapture(dragId))canvas.releasePointerCapture(dragId);dragId=null;}
         holdCommit=false;touchTap=null;touchDown=null;dragGrab=null;return;
       }
       touchDown={id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now()};
@@ -301,8 +317,41 @@ export function initPlanner3D() {
      view through S.dirty3D / S.repaint3D on their own; what a 2D paint can
      change unannounced is the selection (its outline and the cut it keeps), so
      a new selection is the one thing that asks for a frame here. */
-  onAfterRender(()=>{paintPlanner3D();if(selectionChanged())requestRender();});
-  setPlannerRenderHook(paintPlanner3D);
+  onAfterRender(()=>{queueOverlayPaint();if(selectionChanged())requestRender();});
+  setPlannerRenderHook(()=>paintOverlayFrame(document.timeline?.currentTime));
+}
+let queuedOverlay = 0, overlayFallback = 0, lastOverlayTime = null;
+function paintOverlayFrame(time) {
+  if (queuedOverlay) cancelAnimationFrame(queuedOverlay);
+  if (overlayFallback) clearTimeout(overlayFallback);
+  queuedOverlay = overlayFallback = 0;
+  if (time != null && time === lastOverlayTime) return;
+  lastOverlayTime = time;
+  paintPlanner3D();
+}
+function queueOverlayPaint() {
+  if (queuedOverlay || overlayFallback) return;
+  queuedOverlay = requestAnimationFrame(time => {
+    queuedOverlay = 0;
+    // The scene may still render later in this same frame. Its hook paints the
+    // final camera pose immediately; an idle scene paints after its RAF callbacks.
+    overlayFallback = setTimeout(() => paintOverlayFrame(time), 0);
+  });
+}
+// Clip homogeneous coordinates before division, so a point behind the eye
+// cannot remove a visible neighboring edge or mirror it across the canvas.
+function clipOverlayEdge(a,b,webgpu){
+  let enter=0,leave=1;
+  const test=(da,db)=>{
+    if(da<0&&db<0)return false;
+    if(da<0)enter=Math.max(enter,da/(da-db));
+    if(db<0)leave=Math.min(leave,da/(da-db));
+    return enter<=leave;
+  };
+  if(!test(a.w+a.x,b.w+b.x)||!test(a.w-a.x,b.w-b.x)||
+     !test(a.w+a.y,b.w+b.y)||!test(a.w-a.y,b.w-b.y)||
+     !test(webgpu?a.z:a.w+a.z,webgpu?b.z:b.w+b.z)||!test(a.w-a.z,b.w-b.z))return null;
+  return [enter===0?a:a.clone().lerp(b,enter),leave===1?b:a.clone().lerp(b,leave)];
 }
 let seenSel=null,seenKind,seenRef,seenRefs,seenCount=0;
 function selectionChanged(){
@@ -317,31 +366,52 @@ function selectionChanged(){
    the plan is previewed from its own state. */
 function ghostDeps(){
   const in3D=document.documentElement.dataset.plannerViewport==='3d'&&lastInput?.point;
-  return {wallDefaults:resolveWallDrawDefaults(),openingDefaults:openingDrawDefaults,catalog:FURN,placePose:placementPose,
+  let wallDefaults;
+  return {get wallDefaults(){return wallDefaults??=resolveWallDrawDefaults();},openingDefaults:openingDrawDefaults,catalog:FURN,placePose:placementPose,
     fitCabDraft:fitCabDraftView,cursor:in3D?{x:lastInput.point.x,z:lastInput.point.z}:null,itemSpan:it=>knownVSpan(it),
     mepRunY:r=>layerRunY(r.sys,r.layer),
     mepNodeAt:(x,z)=>{const m=ensureMEP(),p=m.place&&snapMEPPoint(x,z),k=p&&nodeKindDef(m.place.sys,m.place.kind);return p?{x:p.x,z:p.z,y:layerNodeY({layer:m.layer,elev:k?k.elev:30})}:null;}};
 }
 export function paintPlanner3D() {
-  if(!hud||!has3D()||gameActive()||!pane.clientWidth||!pane.clientHeight){hideBuildGhost();updateBuild3DUI(true);return;}
-  const w=pane.clientWidth,h=pane.clientHeight,dpr=Math.min(devicePixelRatio||1,2);
+  const active=hud&&has3D()&&!gameActive(),w=active?pane.clientWidth:0,h=active?pane.clientHeight:0;
+  if(!w||!h){hideBuildGhost();updateBuild3DUI(true);return;}
+  const dpr=Math.min(devicePixelRatio||1,2);
   if(hud.width!==Math.round(w*dpr)||hud.height!==Math.round(h*dpr)){hud.width=Math.round(w*dpr);hud.height=Math.round(h*dpr);}
   const c=hud.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,w,h);
   constraintHits=[];
   const camera=getMainCamera();if(!camera)return;
-  const project=p=>{const v=new THREE.Vector3(p.x,p.y??2,p.z).project(camera);return v.z>=-1&&v.z<=1?{x:(v.x+1)*w/2,y:(1-v.y)*h/2}:null;};
-  function path(points,color='#26b99a',closed=false){const ps=points.map(project);if(ps.some(p=>!p))return;c.strokeStyle=color;c.lineWidth=2;c.beginPath();ps.forEach((p,i)=>i?c.lineTo(p.x,p.y):c.moveTo(p.x,p.y));if(closed)c.closePath();c.stroke();}
+  const matrix=new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+  const webgpu=camera.coordinateSystem===THREE.WebGPUCoordinateSystem;
+  const toClip=p=>new THREE.Vector4(p.x,p.y??2,p.z,1).applyMatrix4(matrix);
+  const toScreen=v=>({x:(v.x/v.w+1)*w/2,y:(1-v.y/v.w)*h/2});
+  const project=p=>{const v=toClip(p);return v.w>0&&v.z>=(webgpu?0:-v.w)&&v.z<=v.w?toScreen(v):null;};
+  function path(points,color='#26b99a',closed=false){
+    if(points.length<2)return;
+    const ps=points.map(toClip);let last=null;
+    c.strokeStyle=color;c.lineWidth=2;c.beginPath();
+    if(ps.every(v=>v.w>0&&Math.abs(v.x)<=v.w&&Math.abs(v.y)<=v.w&&v.z>=(webgpu?0:-v.w)&&v.z<=v.w)){
+      ps.forEach((v,i)=>{const p=toScreen(v);if(i)c.lineTo(p.x,p.y);else c.moveTo(p.x,p.y);});
+      if(closed)c.closePath();
+      c.stroke();return;
+    }
+    for(let i=1;i<ps.length+(closed?1:0);i++){
+      const edge=clipOverlayEdge(ps[i-1],ps[i%ps.length],webgpu);
+      if(!edge){last=null;continue;}
+      if(last!==edge[0]){const a=toScreen(edge[0]);c.moveTo(a.x,a.y);}
+      const b=toScreen(edge[1]);c.lineTo(b.x,b.y);last=edge[1];
+    }
+    c.stroke();
+  }
   function label(p,text){const q=project(p);if(!q)return;c.font='12px system-ui';const tw=c.measureText(text).width;c.fillStyle='#10212ded';c.fillRect(q.x-tw/2-5,q.y-16,tw+10,22);c.fillStyle='#fff';c.textAlign='center';c.fillText(text,q.x,q.y);}
   /* The volumes (js/view3d/build_ghost.js) show what each tool will build;
      in Outline mode, and while walking, the thin lines below do it alone. */
   const prefs=build3dPrefs(),deps=ghostDeps(),wire=prefs.mode==='outline'||isWalk();
   syncBuildGhost(wire?[]:ghostSpecs(S,deps),prefs);
   updateBuild3DUI(isWalk());
-  const wallH=deps.wallDefaults.height;
   const end=S.previewPt;
   if(end){const p=project(end);if(p){c.strokeStyle='#26b99a';c.beginPath();c.arc(p.x,p.y,5,0,Math.PI*2);c.stroke();}}
   const start=S.nodes[S.drawFrom];
-  if(start&&end&&S.drawing){if(wire){path([start,end]);path([{...start,y:wallH},{...end,y:wallH}]);path([end,{...end,y:wallH}]);}label({x:(start.x+end.x)/2,z:(start.z+end.z)/2},fmtLen(Math.hypot(end.x-start.x,end.z-start.z)));}
+  if(start&&end&&S.drawing){if(wire){const wallH=deps.wallDefaults.height;path([start,end]);path([{...start,y:wallH},{...end,y:wallH}]);path([end,{...end,y:wallH}]);}label({x:(start.x+end.x)/2,z:(start.z+end.z)/2},fmtLen(Math.hypot(end.x-start.x,end.z-start.z)));}
   if(wire&&S.rectDraft&&end)path([S.rectDraft,{x:end.x,z:S.rectDraft.z},end,{x:S.rectDraft.x,z:end.z}],undefined,true);
   if(wire&&S.roomGhost){const r=S.roomGhost.rect;path([{x:r.x0,z:r.z0},{x:r.x1,z:r.z0},{x:r.x1,z:r.z1},{x:r.x0,z:r.z1}],S.roomGhost.blocked?'#ed705a':'#26b99a',true);}
   if(wire&&S.arcDraft&&end){const a=S.nodes[S.arcDraft.startNode]||S.arcDraft.startPoint,arc=a&&S.arcDraft.through?makeArcFromThreePoints(a,S.arcDraft.through,end):null;if(arc){const n=arcPaintSteps(arc.L);path(Array.from({length:n+1},(_,i)=>pointAtWall(arc,arc.L*i/n)));}else if(a)path([a,end]);}
@@ -372,11 +442,12 @@ export function paintPlanner3D() {
     const q=project(at);if(q){label(at,text);constraintHits.push({con,x:q.x,y:q.y-5,w:Math.max(28,c.measureText(text).width+14)});}
   }
   vertexHits=[];
-  for(const original of S.surveyFeatures||[]){
-    if(!Number.isFinite(layerRank('structure')))continue;
+  const surveyVisible = S.workspace?.survey?.enabled && isLayerVisible('structure');
+  const surveyEditable = surveyVisible && S.tool==='select' && layerRank('structure')===0;
+  for(const original of surveyVisible ? S.surveyFeatures||[] : []){
     const f=vertexDrag?.id===original.id?vertexDrag.preview:original;
     path(f.points,'#93a9fb',f.kind==='face');
-    if(S.tool==='select'&&previewSurveyVertex(S,f.id,0,f.points[0]))for(let index=0;index<f.points.length;index++){
+    if(surveyEditable&&editableSurveyFeature(S,f))for(let index=0;index<f.points.length;index++){
       const q=project(f.points[index]);if(!q)continue;
       c.fillStyle='#f8be49';c.fillRect(q.x-5,q.y-5,10,10);vertexHits.push({...q,id:f.id,index});
     }

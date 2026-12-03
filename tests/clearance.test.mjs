@@ -7,6 +7,45 @@ import { itemOutline, isRoundItem, OUTLINE_SEGS } from "../js/item_outline.js";
 import { floorClearances, labelSpots, minSeparation, sideDirs, sweepGap, verticalClearances, wallGap } from "../js/clearance.js";
 import { measure4, measureSides, measureVertical } from "../js/measure.js";
 import { seedVSpan, vSpanKeyOf } from "../js/furniture_api.js";
+import { obstacleOutline } from "../js/item_outline.js";
+import { wallGeom } from "../js/geometry.js";
+import { buildKeepScene, planDistance, toKeep } from "../js/item_keep_plan.js";
+import { measureKeep } from "../js/item_keep.js";
+
+test("curved faces give the same distance on screen and in the numeric solver", () => {
+  S.nodes = [{ x:0,z:0 }, { x:520,z:0 }, { x:520,z:400 }, { x:0,z:400 }];
+  S.walls = S.nodes.map((_, i) => ({ id:i+1,a:i,b:(i+1)%4,thickness:10,height:250 }));
+  const chair = { id:10,type:"chair",x:260,z:200,w:48,d:40,h:80,rot:0 };
+  S.items = [chair]; S.openings = [];
+  for (const bulge of [-0.5,0.5,0]) {
+    S.walls[0].geometry = { type:bulge ? "arc" : "line", bulge };
+    const scene = buildKeepScene(S, { geom:wallGeom, outline:itemOutline, span:() => ({lo:0,hi:80}) });
+    const me = scene.items[0], hits = measureSides(chair,{ target:"wall" });
+    const front = hits.find(h => h.id === 1), keep = toKeep(front, me, scene);
+    assert.ok(keep);
+    near(measureKeep(keep, me, scene), front.gap, 0.001);
+    if (bulge <= 0) near(front.gap, bulge ? 45 : 175);
+    const moved = planDistance([],keep,30,me,scene);
+    near(measureKeep(keep, moved.me, scene),30);
+    if (bulge < 0) {
+      const far = hits.find(h => h.id === 3);
+      assert.equal(planDistance([],toKeep(far, me, scene),300,me,scene).error, "blocked");
+    }
+  }
+});
+
+test("repeated clearance measurements share only unchanged obstacle footprints", () => {
+  const stool = { type:"stool",x:20,z:40,w:40,d:40,rot:0 };
+  const baseline = obstacleOutline(stool);
+  assert.strictEqual(obstacleOutline(stool),baseline);
+  for (const [field, value] of [["x",25],["z",50],["rot",35],["w",60],["d",70],["type","chair"],["variant","new"]]) {
+    const before = obstacleOutline(stool);
+    stool[field] = value;
+    const next = obstacleOutline(stool);
+    assert.notStrictEqual(next,before);
+    assert.deepEqual(next,itemOutline(stool));
+  }
+});
 
 function near(a, b, tol, msg) {
   assert.ok(Math.abs(a - b) <= (tol || 0.01), (msg || "") + " expected " + b + " got " + a);

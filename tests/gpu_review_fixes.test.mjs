@@ -71,12 +71,12 @@ test("the GPU benchmark compiles the planner's lights and rejects fallback runs"
 test("the inspector's stand-in shadows follow in-place moves, not only rebuilds", () => {
   const view = stripComments(moduleSource("js/view3d.js"));
   assert.match(view, /export function shadowRevision\(\)/);
-  const mark = view.match(/function markShadowRegion\(box, requeue\) \{[\s\S]*?\n}\n/);
+  const mark = view.match(/function markShadowRegion\(box\) \{[\s\S]*?\n}\n/);
   assert.ok(mark, "markShadowRegion exists");
-  assert.match(mark[0], /if \(!requeue\) bumpShadowRevision\(\);/);
+  assert.match(mark[0], /bumpShadowRevision\(\);/);
   assert.match(view, /function bumpShadowRevision\(\) \{\s*shadowRev\+\+;[\s\S]{0,120}dispatchEvent\(new Event\("scene3d:shadows"\)\)/);
   // the paced redraw putting a region back is no new change
-  assert.match(view, /markShadowRegion\(shadowBox, true\);\s*shadowBox = null;/);
+  assert.match(view, /set_shadowDirtyBox\(shadowBox\);\s*shadowBox = null;/);
   assert.match(view, /export function requestShadowUpdate\(\) \{ bumpShadowRevision\(\);/);
   const insp = read("js/inspector_preview.js");
   // a change that lands after the last paint schedules one (trailing)

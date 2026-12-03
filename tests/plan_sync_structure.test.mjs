@@ -277,6 +277,46 @@ test("adopting a peer's structure does not post it straight back", () => {
   });
 });
 
+test("a peer's absolute structure during a room drag preserves both independent corner edits", () => {
+  blank(S);
+  room(S, 0, 0, 400, 300, 1);
+  shared(() => {
+    syncStructureIfChanged();
+    const incoming = structurePlanOp();
+    S.sel = {kind:"wall", ref:S.walls[0]};
+    S.action = "room";
+    S.nodes[0].x -= 90;
+    incoming.nodes[2].z += 25;
+    assert.ok(applyPlanOp(incoming, S));
+    assert.equal(S.nodes[0].x, -90);
+    assert.equal(S.nodes[2].z, incoming.nodes[2].z);
+    assert.equal(S.sel.ref, S.walls[0]);
+    S.action = null;
+    S.sel = null;
+    assert.equal(syncStructureIfChanged(), true);
+    assert.equal(syncStructureIfChanged(), false);
+  });
+});
+
+test("granular peer edits during a room drag advance the common baseline before the next full structure", () => {
+  blank(S);
+  room(S,0,0,400,300,1);
+  S.openings.push({id:20,wall:2,s:100,width:80});
+  shared(() => {
+    syncStructureIfChanged();
+    const reverted = structurePlanOp();
+    S.action = "room";
+    try {
+      S.nodes[0].x = -90;
+      S.nodes[2].x += 10;
+      assert.ok(applyPlanOp({type:"nodeMove",index:2,n:4,z:345},S));
+      assert.ok(applyPlanOp({type:"openingSet",id:20,fields:{s:135}},S));
+      assert.ok(applyPlanOp(reverted,S));
+      assert.deepEqual([S.nodes[0].x,S.nodes[2].x,S.nodes[2].z,S.openings[0].s],[-90,410,300,100]);
+    } finally { S.action=null; }
+  });
+});
+
 test("project guide and semantic room types synchronize without sharing references", () => {
   blank(S);
   room(S, 0, 0, 400, 300, 1);

@@ -1,4 +1,5 @@
 // Narrow r185 renderer hooks. Only the planner opts in after backend selection.
+import { installPlanarShadowRegions } from "./view3d/planar_shadow.js";
 const plannerRenderers = new WeakSet();
 const shadowPrototypes = new WeakSet();
 const textureUtilities = new WeakSet();
@@ -17,6 +18,7 @@ export function installPlannerGpuPatches(three, renderer) {
   plannerRenderers.add(renderer);
   normalizeShadowDrawKey(renderer);
   reuseOpaqueShadowDepth(renderer);
+  installPlanarShadowRegions(three, plannerRenderers);
   const proto = three.PointShadowNode?.prototype;
   if (typeof proto?.renderShadow === "function" && !shadowPrototypes.has(proto)) {
     installPointShadows(three, proto);

@@ -35,6 +35,7 @@ var host = null,
   syncPending = false,
   resetPending = false,
   renderQueued = false,
+  drawRetries = 0,
   paintSince = null,
   heldPaint = false,
   selectionKey = "",
@@ -122,14 +123,19 @@ function ensureElements() {
     resizeObserver.observe(host);
     resizeObserver.observe(canvas);
   }
-  window.addEventListener("scene3d:rebuilt", function () {
+  // A drawer slides into view without changing the canvas dimensions.
+  if (typeof IntersectionObserver === "function")
+    new IntersectionObserver(canvasResized).observe(canvas);
+  function syncPreviewMaterials() {
     sceneRevision++;
-    ownLights.invalidate();
     overlayDirty = true;
-    if (!visible) return;
-    fitSelection(false);
-    scheduleRender();
+    if (visible) scheduleRender();
+  }
+  window.addEventListener("scene3d:rebuilt", function () {
+    ownLights.invalidate();
+    syncPreviewMaterials();
   });
+  window.addEventListener("scene3d:surfaces", syncPreviewMaterials);
   window.addEventListener("customTextureLoaded", scheduleRender);
   // the main view marked shadows stale (a piece moved or resized in place):
   // with shadows on, repaint once things settle so the stand-ins redraw
@@ -143,11 +149,14 @@ function ensureElements() {
 }
 
 function canvasDisplayed() {
-  return visible && canvas.getClientRects().length > 0;
+  if (!visible) return false;
+  const rect = canvas.getClientRects()[0];
+  return !!rect && rect.right - rect.left > 2 && rect.bottom - rect.top > 2 &&
+    rect.right > 0 && rect.bottom > 0 && rect.left < window.innerWidth && rect.top < window.innerHeight;
 }
 
 function canvasResized() {
-  if (syncPending && canvasDisplayed()) syncInspectorPreview();
+  if (syncPending && canvasDisplayed()) { drawRetries = 0; syncInspectorPreview(); }
   else scheduleRender();
 }
 
@@ -194,7 +203,6 @@ function ensureRenderer() {
         return scene === getMainScene() ? null : environment.call(this, scene);
       };
       initialized = true;
-      fitSelection(false);
       scheduleRender();
     }).catch(function (error) {
       if (window.console && console.error) console.error("Inspector 3D preview failed:", error);
@@ -218,7 +226,6 @@ function fitSelection(resetAngles) {
     theta = front.theta;
     phi = front.phi;
   }
-  if (stateEl) stateEl.classList.add("ready");
   return true;
 }
 
@@ -275,13 +282,25 @@ function updateCamera(width, height) {
 }
 
 function scheduleRender() {
-  if (renderQueued || !canvasDisplayed()) return;
+  if (!visible) {
+    syncPending = false;
+    paintSince = null;
+    return;
+  }
+  if (renderQueued) return;
   paintSince ??= performance.now();
   renderQueued = true;
   const frame = () => requestAnimationFrame(function () {
     renderQueued = false;
-    if (canvasDisplayed()) paint();
-    else paintSince = null;
+    if (!canvasDisplayed()) { syncPending = visible; paintSince = null; return; }
+    syncPending = false;
+    // Selection can change before the same pointerdown establishes its drag.
+    // Wait for that gesture to settle before starting a cold backend.
+    if (itemTransformHeld()) heldPaint = true;
+    if (heldPaint && pictureIdleStep(false, paintSince).waitMs) { scheduleRender(); return; }
+    if (!threeHere()) { paintSince = null; return; }
+    ensureRenderer();
+    paint();
   });
   if (itemTransformHeld()) heldPaint = true;
   const wait = heldPaint ? pictureIdleStep(false, paintSince).waitMs : 0;
@@ -297,12 +316,13 @@ function paint() {
   // Warm-up completion always replays the latest paint request.
   if (shadersWarming) return;
   var scene = getMainScene();
-  if (!scene) return;
-  if (!fitSelection(false)) return;
+  if (!scene) { paintSince = null; return; }
   var rect = host.getBoundingClientRect(),
     width = Math.max(2, Math.round(rect.width)),
     height = Math.max(2, Math.round(rect.height));
-  if (width <= 2 || height <= 2) return;
+  if (width <= 2 || height <= 2) { syncPending = true; paintSince = null; return; }
+  if (!fitSelection(resetPending)) { paintSince = null; return; }
+  resetPending = false;
   // the selection's own copy follows a rebuild even while the draw waits below
   if (overlayDirty) rebuildSelectionOverlay();
   // Give the interactive preview priority over main-view background builds.
@@ -357,9 +377,15 @@ function paint() {
     // The held-gesture check above also covers that first synchronous draw.
     occluders = previewOccluders();
     occluders.forEach(function (object) { object.visible = false; });
-    renderGPU(renderer, scene, camera);
-    drawn = true;
+    drawn = renderGPU(renderer, scene, camera);
+    if (!drawn) {
+      paintSince = null;
+      if (drawRetries++ < 2) scheduleRender();
+      return;
+    }
+    drawRetries = 0;
     if (!shadows) renderSelectionOverlay();
+    stateEl?.classList.add("ready");
     paintSince = null;
   } finally {
     occluders.forEach(function (object) { object.visible = true; });
@@ -376,13 +402,22 @@ function pendingVariants(scene, known) {
   const frustum = new THREE.Frustum().setFromProjectionMatrix(matrix, camera.coordinateSystem, camera.reversedDepth);
   const entries = [];
   scene.traverseVisible(object => {
-    if (!object.material || !object.geometry || !camera.layers.test(object.layers)) return;
-    if (object.frustumCulled && !frustum.intersectsObject(object)) return;
-    const materials = Array.isArray(object.material) ? object.material : [object.material];
-    const key = [object.geometry.id, object.receiveShadow, object.matrixWorld.determinant() < 0,
-      ...materials.map(m => m.id + ":" + m.version)].join(",");
+    const material = object.material, geometry = object.geometry;
+    if (!material || !geometry || !camera.layers.test(object.layers)) return;
     const previous = known.get(object);
+    // A compiled material stays compiled when the camera moves. Its mesh
+    // need not run a frustum test or rebuild a string key on every warm draw.
+    if (previous?.material === material && previous.version === material.version &&
+        previous.geometry === geometry && previous.receiveShadow === object.receiveShadow &&
+        previous.mirrored === (object.matrixWorld.determinant() < 0) && previous.failures !== 1) return;
+    if (object.frustumCulled && !frustum.intersectsObject(object)) return;
+    const materials = Array.isArray(material) ? material : [material];
+    const mirrored = object.matrixWorld.determinant() < 0;
+    const key = [geometry.id, object.receiveShadow, mirrored,
+      ...materials.map(m => m.id + ":" + m.version)].join(",");
     if (previous?.key !== key || previous.failures === 1) entries.push([object, key]);
+    else if (!Array.isArray(material))
+      Object.assign(previous, { material, version: material.version, geometry, receiveShadow: object.receiveShadow, mirrored });
   });
   return entries;
 }
@@ -546,8 +581,9 @@ function previewOccluders() {
   var corridor = selectionBox.clone().expandByPoint(camera.position),
     bounds = new THREE.Sphere(), candidates = [], custom = [];
   function collect(node) {
+    if (!node.visible) return;
     if (node.raycast === THREE.Mesh.prototype.raycast && !node.morphTargetInfluences) {
-      if (node.visible && !belongsToSelection(node)) {
+      if (!belongsToSelection(node)) {
         if (!node.geometry.boundingSphere) node.geometry.computeBoundingSphere();
         bounds.copy(node.geometry.boundingSphere).applyMatrix4(node.matrixWorld);
         if (corridor.intersectsSphere(bounds)) candidates.push(node);
@@ -583,7 +619,8 @@ function previewOccluders() {
     if (custom.length) raycaster.intersectObjects(custom, true, hits);
     hits.forEach(function (hit) {
       var object = hit.object;
-      if (!object || !object.isMesh || !object.visible || belongsToSelection(object)) return;
+      if (!object || !object.isMesh || belongsToSelection(object)) return;
+      for (let ancestor = object; ancestor; ancestor = ancestor.parent) if (!ancestor.visible) return;
       if (S.invisibleRoof && object.userData.role === "ceilingHidden") return;
       blocked.add(object);
     });
@@ -639,7 +676,9 @@ function onPointerUp(event) {
    promise, so repeated selections while it is in flight cost nothing. */
 function threeHere() {
   if (!threeLoaded() || !getDynGroup()) {
-    init3D().then(function () { syncInspectorPreview(); }, function () {});
+    init3D().then(function () {
+      if (threeLoaded() && getDynGroup()) syncInspectorPreview();
+    }, function () {});
     return false;
   }
   if (!selectionBox) {
@@ -671,20 +710,17 @@ export function syncInspectorPreview() {
     host.classList.remove("dragging");
     return;
   }
-  // A hidden canvas (collapsed phone preview) waits for canvasResized(); past
-  // the threeHere() check nothing runs without three, and everything before it does.
+  // Track the latest selection even when a collapsed preview has deferred its first frame.
   var nextKey = keyForSelection(), changed = nextKey !== selectionKey;
   selectionKey = nextKey;
   if (changed) {
+    drawRetries = 0;
     overlayDirty = true;
     sceneRevision++;
   }
   if (changed && stateEl) stateEl.classList.remove("ready");
   resetPending ||= changed;
-  syncPending = !canvasDisplayed();
-  if (syncPending || !threeHere()) return;
-  ensureRenderer();
-  fitSelection(resetPending);
-  resetPending = false;
+  // Selection updates the inspector DOM during pointer-down. Read the
+  // canvas bounds in its scheduled frame, after those changes can lay out.
   scheduleRender();
 }

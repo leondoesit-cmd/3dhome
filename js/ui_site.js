@@ -12,6 +12,7 @@ import { buildIconSettingsPane, initIconSettings } from "./icon_settings.js";
 import { buildTouchPrecisionSettings } from "./touch_precision_ui.js";
 import { buildGridSettings } from "./plan_grid_ui.js";
 import { buildUnitSettingsPane } from "./unit_settings.js";
+import { loadLeaflet } from "./leaflet_loader.js";
 import { updateCost } from "./ui_tree.js";
 import { applySite, setStreetViewCube } from "./view3d.js";
 import {
@@ -537,10 +538,6 @@ function attachAutocomplete(input, anchor, onPick) {
 }
 
 function openMapModal() {
-  if (typeof L === "undefined") {
-    status(t("site_no_leaflet"), true);
-    return;
-  }
   var st = S.site;
   var overlay = el("div", "bp-overlay");
   var modal = el("div", "bp-modal site-map-modal");
@@ -556,6 +553,7 @@ function openMapModal() {
   searchIn.setAttribute("autocomplete", "off");
 
   var searchBtn = el("button", "btn-accent", t("site_go"));
+  searchIn.disabled = searchBtn.disabled = true;
   searchRow.appendChild(searchIn);
   searchRow.appendChild(searchBtn);
   modal.appendChild(searchRow);
@@ -566,6 +564,7 @@ function openMapModal() {
   var btnRow = el("div", "bp-btnrow");
   var btnCancel = el("button", null, t("cancel"));
   var btnOk = el("button", "btn-accent", t("site_use_here"));
+  btnOk.disabled = true;
   btnRow.appendChild(btnCancel);
   btnRow.appendChild(btnOk);
   modal.appendChild(btnRow);
@@ -576,7 +575,7 @@ function openMapModal() {
   var startZoom = st.lat != null ? st.zoom : 18;
 
   // Esri World Imagery + faint OSM street overlay (the free default base).
-  function addEsriBase(map) {
+  function addEsriBase(L, map) {
     L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       { maxZoom: 20, attribution: "Esri World Imagery" },
@@ -589,9 +588,10 @@ function openMapModal() {
   }
 
   // Leaflet needs a laid-out container; defer init to next frame.
-  var map, marker;
+  var map, marker, initFrame;
+  var closed = false;
   var markerMoved = false;
-  var initFrame = requestAnimationFrame(function () {
+  function initMap(L) {
     map = L.map(mapDiv).setView([startLat, startLon], startZoom);
     // Google imagery only when the user chose it AND has a key; the Map Tiles
     // session is async, so add Esri first and swap on success (fall back to it
@@ -608,10 +608,10 @@ function openMapModal() {
         .catch(function () {
           if (!map) return; // modal closed before the token failed
           status(t("site_gmap_failed"), true);
-          addEsriBase(map);
+          addEsriBase(L, map);
         });
     } else {
-      addEsriBase(map);
+      addEsriBase(L, map);
     }
     marker = L.marker([startLat, startLon], { draggable: true }).addTo(map);
     marker.on("dragend", function() {
@@ -621,9 +621,12 @@ function openMapModal() {
       marker.setLatLng(e.latlng);
       markerMoved = true;
     });
-  });
+    searchIn.disabled = searchBtn.disabled = btnOk.disabled = false;
+  }
 
   function close() {
+    if (closed) return;
+    closed = true;
     cancelAnimationFrame(initFrame);
     detach();
     if (map) {
@@ -682,6 +685,14 @@ function openMapModal() {
     var lbl = markerMoved ? "" : searchIn.value.trim();
     setLocation(ll.lat, ll.lng, lbl, z);
   };
+
+  loadLeaflet().then(function (L) {
+    if (!closed) initFrame = requestAnimationFrame(function () { initMap(L); });
+  }).catch(function () {
+    if (closed) return;
+    close();
+    status(t("site_no_leaflet"), true);
+  });
 }
 
 // ---- panel <-> state sync --------------------------------------------------

@@ -1,3 +1,61 @@
+import {blueprintSymbols} from './blueprint_symbols.js';
+import {blueprintRoomKind} from './blueprint_text.js';
+
+// Send only a bounded set of isolated, usable shapes to the classifier.
+// Their measured dimensions and positions stay in the browser.
+export function blueprintVisionSymbols(image,walls){
+  const side=Math.min(image.width,image.height);
+  const candidates=blueprintSymbols(image,walls).filter(s=>{
+    const lo=Math.min(s.w,s.d),hi=Math.max(s.w,s.d);
+    return lo>=Math.max(13,side*.035)&&hi<=side*.30&&hi<=lo*4&&s.area>=s.w*s.d*.38;
+  }).sort((a,b)=>b.area-a.area);
+  const out=[];
+  for(const symbol of candidates){
+    if(out.some(s=>Math.abs(s.x-symbol.x)<Math.max(s.w,symbol.w)*.35
+      &&Math.abs(s.y-symbol.y)<Math.max(s.d,symbol.d)*.35))continue;
+    out.push(symbol);
+    if(out.length===8)break;
+  }
+  return out;
+}
+
+export function placeBlueprintVisionSymbols(symbols,classified=[]){
+  const seen=new Set();
+  return classified.flatMap(({id,type,rot})=>{
+    const s=symbols[id];
+    if(!s||seen.has(id))return [];
+    seen.add(id);
+    const quarter=rot%180===90;
+    return [{type,x:s.x,y:s.y,w:quarter?s.d:s.w,d:quarter?s.w:s.d,rot}];
+  });
+}
+
+// An unlabeled seating group can occupy part of an otherwise labeled open
+// room. Look for a broad, partly open symbol with several compact components,
+// away from the printed kitchen and dining anchors.
+export function blueprintLoungeFromSymbols(symbols,labels,regionAt,regions){
+  const kitchens=labels.filter(r=>blueprintRoomKind(r.label)==='kitchen');
+  const dining=labels.filter(r=>blueprintRoomKind(r.label)==='dining');
+  const common=kitchens.flatMap(k=>dining.map(d=>({k,d,id:regionAt(k.x,k.y)})))
+    .find(({d,id})=>id&&regionAt(d.x,d.y)===id&&!labels.some(r=>blueprintRoomKind(r.label)==='living'&&regionAt(r.x,r.y)===id));
+  if(!common)return null;
+  const {k,d,id}=common,area=regions[id-1].area;
+  const seated=symbols.filter(s=>{
+    const footprint=s.w*s.d,short=Math.min(s.w,s.d),long=Math.max(s.w,s.d);
+    if(regionAt(s.x,s.y)!==id||footprint<area*.07||footprint>area*.45||long>short*1.7||s.area/footprint>.6||s.greenSurface)return false;
+    if([k,d].some(r=>Math.hypot(r.x-s.x,r.y-s.y)<short*.45))return false;
+    const compact=symbols.filter(p=>p.parent===s.id&&p.w>=short*.12&&p.d>=short*.12&&p.w<=short*.45&&p.d<=short*.45
+      &&Math.max(p.w,p.d)<=Math.min(p.w,p.d)*1.7);
+    return compact.length>=2;
+  }).sort((a,b)=>b.w*b.d-a.w*a.d)[0];
+  return seated?{label:labels.some(r=>/[א-ת]/.test(r.label))?'סלון':'Living',x:seated.x,y:seated.y}:null;
+}
+
+export function recoverBlueprintLounge(image,walls,text,{regionAt,regions}){
+  if(!text.rooms.some(r=>blueprintRoomKind(r.label)==='dining')||!text.rooms.some(r=>blueprintRoomKind(r.label)==='kitchen'))return null;
+  return blueprintLoungeFromSymbols(blueprintSymbols(image,walls,text.textBoxes),text.rooms,regionAt,regions);
+}
+
 // Refine vision proposals against connected visible symbols. No catalogue
 // furnishing rules or image-specific layouts: geometry must exist in pixels.
 export function refineBlueprintFurniture(result,image){

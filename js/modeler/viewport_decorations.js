@@ -775,14 +775,14 @@ export function registerCustomModel(def) {
             var target = groupFor(p), q = cloneData(p);
             if (target.off) movePart(q, -(target.off.px || 0), -(target.off.py || 0), -(target.off.pz || 0));
             else if (yo) movePart(q, 0, yo, 0);
-            buildPart(target.parent, q);
+            buildPart(target.parent, q, undefined, true);
           });
         }
       : function (g, it) { activeParts(def).forEach(function (p) {
           var q=p;
           if (p.parametricEnvelope === "box" && it) q=Object.assign({},p,{x0:-it.w/2,x1:it.w/2,y0:0,y1:it.h,z0:-it.d/2,z1:it.d/2});
           else if (p.parametricEnvelope === "cylinder" && it) q=Object.assign({},p,{x:0,y:0,z:0,r:it.w/2,r2:it.w/2,h:it.h});
-          buildPart(g, q);
+          buildPart(g, q, undefined, true);
         }); },
   };
   PRICE[def.key] = fin(def.price) ? def.price : 0;

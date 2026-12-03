@@ -11,7 +11,7 @@ import { weldNodes } from "../interaction/layout_drag.js";
 import { adoptMergedRoomMeta } from "../interaction/room_tools.js";
 import { applyRemove, getOrMakeNode, healDrawnWallEnds, materializePlannerWall, resolveLanding, splitWallAt } from "../interaction/wall_edit.js";
 import { isLayerLocked } from "../layers.js";
-import { cancelMEP, cancelRoute, conduitsChanged, ensureMEP, finishRoute, mepXrayKey, nodePos, runCrossesOpening, snapMEPPoint } from "../mep.js";
+import { cancelMEP, cancelRoute, conduitsChanged, ensureMEP, finishRoute, linkRunEndpoints, mepXrayKey, nodePos, runCrossesOpening, snapMEPPoint } from "../mep.js";
 import { plan, render2D } from "../plan2d.js";
 import { wallSeparates } from "../room_graph.js";
 import { roomPreset } from "../room_presets.js";
@@ -134,36 +134,54 @@ function beginMEPDrag(hm, px, pz) {
     };
   }
 }
-function dragMEP(px, pz) {
+function dragMEP(px, pz, beforeChange) {
   var d = S.mepDrag;
-  if (!d) return;
+  if (!d) return false;
   if (d.mode === "node") {
-    var sp = snapMEPPoint(px - d.ox, pz - d.oz);
+    var sp = snapMEPPoint(px - d.ox, pz - d.oz, d.ref);
     // only wall-plane devices ride a wall; ceiling/floor devices stay free
     var onWall = d.ref.layer === "wall" && sp.wall != null;
+    if (d.ref.x === sp.x && d.ref.z === sp.z && (d.ref.wall ?? null) === (onWall ? sp.wall : null) &&
+        (d.ref.s ?? null) === (onWall ? sp.s : null)) return false;
+    beforeChange?.();
     d.ref.wall = onWall ? sp.wall : null;
     d.ref.s = onWall ? sp.s : null;
     d.ref.x = sp.x;
     d.ref.z = sp.z;
+    for (const run of ensureMEP().runs) {
+      if (!run.pts?.length) continue;
+      if (run.a === d.ref.id) Object.assign(run.pts[0], { x: sp.x, z: sp.z });
+      if (run.b === d.ref.id) Object.assign(run.pts[run.pts.length - 1], { x: sp.x, z: sp.z });
+    }
   } else if (d.mode === "vertex") {
     var sp2 = snapMEPPoint(px, pz);
-    var oldX = d.ref.pts[d.vi].x, oldZ = d.ref.pts[d.vi].z;
-    d.ref.pts[d.vi].x = sp2.x;
-    d.ref.pts[d.vi].z = sp2.z;
-    if (runCrossesOpening(d.ref)) {
-      d.ref.pts[d.vi].x = oldX;
-      d.ref.pts[d.vi].z = oldZ;
+    const point = d.ref.pts[d.vi];
+    if (point.x === sp2.x && point.z === sp2.z) return false;
+    const pts = d.ref.pts.slice();
+    pts[d.vi] = { ...point, x: sp2.x, z: sp2.z };
+    if (runCrossesOpening({ ...d.ref, pts })) return false;
+    beforeChange?.();
+    point.x = sp2.x;
+    point.z = sp2.z;
+    if (d.vi === 0 || d.vi === d.ref.pts.length - 1) {
+      if (d.ref.explicit) {
+        const id = sp2.node?.sys === d.ref.sys ? sp2.node?.id ?? null : null;
+        if (d.vi === 0) d.ref.a = id;
+        if (d.vi === d.ref.pts.length - 1) d.ref.b = id;
+      } else linkRunEndpoints(d.ref);
     }
   } else if (d.mode === "run") {
     var dx = Math.round((px - d.sx) / SNAP_GRID) * SNAP_GRID;
     var dz = Math.round((pz - d.sz) / SNAP_GRID) * SNAP_GRID;
-    d.orig.forEach(function (o, i) {
-      d.ref.pts[i].x = o.x + dx;
-      d.ref.pts[i].z = o.z + dz;
-    });
-    if (runCrossesOpening(d.ref))
-      d.orig.forEach(function (o, i) { d.ref.pts[i].x = o.x; d.ref.pts[i].z = o.z; });
-  }
+    if (!d.orig.length || (d.ref.pts[0].x === d.orig[0].x + dx && d.ref.pts[0].z === d.orig[0].z + dz)) return false;
+    const pts = d.orig.map((p, i) => ({ ...d.ref.pts[i], x: p.x + dx, z: p.z + dz }));
+    if (runCrossesOpening({ ...d.ref, pts })) return false;
+    beforeChange?.();
+    d.ref.pts = pts;
+    if (d.ref.explicit) d.ref.a = d.ref.b = null;
+    else linkRunEndpoints(d.ref);
+  } else return false;
+  return true;
 }
 export function finishDraw() {
   healDrawnWallEnds();

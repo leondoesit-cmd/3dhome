@@ -82,10 +82,8 @@ test("the dev server compresses off the request thread, once per file", () => {
   assert.doesNotMatch(relay, /brotliCompressSync|gzipSync/);
 });
 
-test("the exact CAD kernel and its worker client are not on the boot graph", async () => {
-  // Walk main.js's static imports. A debug switch (window.__mfTrace) once pulled
-  // the worker client, and with it the kernel and feature tree, into boot.
-  const seen = new Set(), stack = ["js/main.js"];
+async function staticModules(entry) {
+  const seen = new Set(), stack = [entry];
   const pattern = /^\s*(?:import|export)\s+(?:[^'";]*?\sfrom\s+)?["'](\.[^"']+)["']/gm;
   while (stack.length) {
     const file = stack.pop();
@@ -101,8 +99,33 @@ test("the exact CAD kernel and its worker client are not on the boot graph", asy
       stack.push(parts.join("/"));
     }
   }
+  return seen;
+}
+
+test("room layout workers start without loading the furniture renderer", async () => {
+  const modules = await staticModules("js/layout_worker.js");
+  assert.ok(modules.has("js/placement_resolver.js"));
+  for (const renderer of ["js/furniture_api.js", "js/furniture_models.js", "js/gpu.js"]) {
+    assert.ok(!modules.has(renderer), "Layout analysis loaded " + renderer);
+  }
+});
+
+test("the exact CAD kernel and its worker client are not on the boot graph", async () => {
+  const seen = await staticModules("js/main.js");
   assert.ok(seen.has("js/core/trace_console.js"), "the walk reaches the trace switch main.js installs");
   for (const heavy of ["js/cad_kernel.js", "js/core/cad_worker_client.js", "js/cad_feature_tree.js"]) {
     assert.equal(seen.has(heavy), false, heavy + " must load lazily, not at boot");
   }
+});
+
+test("Planner starts without the Cabinet Designer or Leaflet assets", async () => {
+  assert.ok((await staticModules("js/main.js")).has("js/cabinet_launch.js"));
+  for (const entry of ["js/main.js", "js/planner_chrome.js"]) {
+    const modules = await staticModules(entry);
+    for (const optional of ["js/ui_cabinet.js", "js/ui_nest.js", "js/cabinet_production_workflow.js"]) {
+      assert.ok(!modules.has(optional), entry + " eagerly imports " + optional);
+    }
+  }
+  const html = await read("index.html");
+  assert.doesNotMatch(html, /(?:src|href)="[^"]*vendor\/leaflet\//i);
 });

@@ -19,7 +19,7 @@ test("one label pass serializes solid geometry at most once, without wall images
   const src = readFileSync(new URL("../js/plan2d/room_labels.js", import.meta.url), "utf8");
   const code = ["labelFocusPoints", "selectedRoomKeys", "roomLabelFocused", "focusedRoomLabels", "drawRoomLabels"]
     .map(name => sourceFunctionText(src, name)).join("\n");
-  const draw = Function(...Object.keys(bindings), code + "\nreturn drawRoomLabels;")(...Object.values(bindings));
+  const draw = Function(...Object.keys(bindings), "let areaGeometryKey, cachedAreas;\n" + code + "\nreturn drawRoomLabels;")(...Object.values(bindings));
   const stringify = JSON.stringify;
   let signatures = 0, images = 0;
   try {
@@ -29,13 +29,17 @@ test("one label pass serializes solid geometry at most once, without wall images
       if (json?.includes(wallTex)) images++;
       return json;
     };
-    draw([room, room, { key: "missing", pts: nodes, area: 120000 }]);
+    draw([room, room, { key: "missing", pts: nodes, area: 120000 }], "first structure");
     assert.deepEqual(labels, [["room_area_usable_short", 11.31], ["room_area_usable_short", 11.31],
       ["room_area_reference_short", 12]]);
     assert.equal(signatures, 1);
     assert.equal(images, 0);
+    state.OX = 37;
+    draw([room], "first structure");
+    assert.deepEqual(labels.at(-1), ["room_area_usable_short", 11.31]);
+    assert.equal(signatures, 1, "panning reuses the same world area");
     state.slabOpenings = [{ x: 200, z: 150, w: 10, d: 10 }];
-    draw([room]);
+    draw([room], "first structure");
     assert.deepEqual(labels.at(-1), ["room_area_reference_short", 12]);
     assert.equal(signatures, 1, "a void needs no solid index");
   } finally { JSON.stringify = stringify; }

@@ -31,7 +31,7 @@ import { refLocked } from "../user_layers.js";
    under the boot work set, while the identical click in 2D fills the panel. */
 export function select3DTarget(sel) {
   if (!sel || !sel.ref) return false;
-  select(sel);
+  select(sel, { selectionOnly: true });
   S.action = "item";
   render2D();
   return true;
@@ -56,7 +56,7 @@ export function begin3DItemDrag(it) {
     blockedDrag(sel);
     return false;
   }
-  select(sel);
+  select(sel, { selectionOnly: true });
   S.action = "item";
   S.itemSnapWall = null;
   S.orientHold = false;

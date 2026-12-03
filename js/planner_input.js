@@ -30,6 +30,7 @@ export function dispatchPlannerInput(phase, input) {
   const x = input.point.x * scale, y = input.point.z * scale;
   const event = { type:phase === 'down' ? 'pointerdown' : phase === 'up' ? 'pointerup' : phase === 'cancel' ? 'pointercancel' : 'pointermove',
     clientX:x, clientY:y, offsetX:x, offsetY:y, pointerId:raw.pointerId || 1,
+    perspectiveAnchor: {clientX:raw.clientX, clientY:raw.clientY, hit:input.hit || null},
     // touch only for the select tool (long-press menu): the drawing tools'
     // touch loupe is a 2D-plan overlay with no 3D meaning, and so is it for a
     // library piece being placed (S.placeType rides on the select tool).

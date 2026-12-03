@@ -509,13 +509,15 @@ export function updateCadHud() {
   }
   main = selectionName ? selectionName + (selectionDetail ? " · " + selectionDetail : "") : main;
   lastMain = setText(elName, selectionName || main, lastMain);
-  setText(elDetail, selectionName ? selectionDetail : "", null);
+  setText(elDetail, selectionName ? selectionDetail : "", elDetail.textContent);
   elMain.classList.toggle("is-selection", !!selectionName);
-  elProps.hidden = !selectionName;
+  if (elProps.hidden !== !selectionName) elProps.hidden = !selectionName;
   if (selectionName) {
     var propsLabel = t("m_a_props");
-    elProps.querySelector("span").textContent = propsLabel;
-    elProps.setAttribute("aria-label", propsLabel + ": " + selectionName);
+    const caption = elProps.querySelector("span");
+    setText(caption, propsLabel, caption.textContent);
+    const name = propsLabel + ": " + selectionName;
+    if (elProps.getAttribute("aria-label") !== name) elProps.setAttribute("aria-label", name);
   }
   /* On a phone this bar is reduced to the instruction alone (css: the chips it
      used to carry moved into the mobile shell's contextual row). An empty

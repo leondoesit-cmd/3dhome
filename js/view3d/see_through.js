@@ -2,10 +2,11 @@
    cutaway and framing, split out of js/view3d.js. It shares the editor's state
    through live imports from ../view3d.js. */
 import { ceilingHeight } from "../elevation.js";
-import { contentBounds, roomByKey, wallById, wallGeom } from "../geometry.js";
+import { contentBounds, jointContext, roomByKey, wallById, wallGeom } from "../geometry.js";
 import { spawnHangingCloth } from "../physics_facade.js";
 import { S, clamp, fin } from "../state.js";
 import { THREE } from "../three_lazy.js";
+import { setCutawayStubVisible } from "./cutaway_batches.js";
 import { ghostSwap } from "../view3d/items_layers.js";
 import { cutH, makeShadowOnly, shadowCopy } from "../view3d/site_cutaway.js";
 import { buildWall } from "../view3d/wall_build.js";
@@ -88,7 +89,7 @@ function upd() {
      user's choice (cutStyle), and walls fade over SEE_FADE_MS rather than pop.
 
    No rebuild is triggered, so this is safe to run on every camera move. */
-function updateSeeThrough(instant) {
+function updateSeeThrough(instant, joints) {
   if (!dyn || !camera || !tgt) return;
   // the dollhouse cut already opens every room; hiding whole walls on top of
   // it would take their caps away too
@@ -102,7 +103,7 @@ function updateSeeThrough(instant) {
   var cam = camera.position, aim = on ? seeAim() : tgt, keep = on ? keptWalls() : null;
   // one identity set per pass: an indexOf per wall group was quadratic on
   // every orbit step
-  var live = new Set(S.walls);
+  var live = new Set(S.walls), stubBuild = { joints };
   structureRoot.children.forEach(function (g) {
     var w = g.userData && g.userData.wall;
     if (!w) return;
@@ -116,10 +117,13 @@ function updateSeeThrough(instant) {
     if (on && keep.indexOf(w) < 0) {
       var gm = wallGeom(w);
       if (!gm || gm.L < 1) return;
-      cut = nearSideWall({ ax: gm.a.x, az: gm.a.z, ux: gm.ux, uz: gm.uz, L: gm.L, half: wallThickness(w, S) / 2 }, cam, aim, was);
+      // Built wall groups have a normalized thickness. A pending structural edit
+      // can change the assembly before its replacement mesh has been built.
+      var thickness = S.dirty3D ? wallThickness(w, S) : w.thickness;
+      cut = nearSideWall({ ax: gm.a.x, az: gm.a.z, ux: gm.ux, uz: gm.uz, L: gm.L, half: thickness / 2 }, cam, aim, was);
     }
     if (cut === was && !seeOutOfStep(g, cut)) return;
-    setSeeThrough(g, cut, instant);
+    setSeeThrough(g, cut, instant, stubBuild);
     changed = true;
   });
   /* Visibility is a render input just like camera position. toggleEdit3D()
@@ -144,7 +148,7 @@ function seeOutOfStep(g, cut) {
   return rest === 1 ? !g.visible : rest === 0 ? g.visible : true;
 }
 
-function setSeeThrough(g, cut, instant) {
+function setSeeThrough(g, cut, instant, stubBuild) {
   g.userData.seeThrough = cut;
   // the wall stepped out of the view, not out of the sunlight
   var standIn = shadowStandIns.get(g);
@@ -156,15 +160,15 @@ function setSeeThrough(g, cut, instant) {
   if (standIn) standIn.visible = cut;
   // a wall coming back loses its stub at once; one going away gets it when it
   // lands (endSeeFade), so the two never stand in the same place
-  if (!cut && seeStubs.has(g)) seeStubs.get(g).visible = false;
-  fadeWall(g, seeRest(cut), instant);
-  if (!g.userData.seeFade) syncStub(g);
+  if (!cut) setCutawayStubVisible(seeStubs.get(g), false);
+  fadeWall(g, seeRest(cut), instant, stubBuild);
+  if (!g.userData.seeFade) syncStub(g, stubBuild);
 }
 
-function syncStub(g) {
+function syncStub(g, stubBuild) {
   var want = !!g.userData.seeThrough && cutStyle() === "stub";
-  var stub = want ? stubFor(g) : seeStubs.get(g);
-  if (stub) stub.visible = want;
+  var stub = want ? stubFor(g, stubBuild) : seeStubs.get(g);
+  setCutawayStubVisible(stub, want);
 }
 
 /* The walls the cut leaves alone whatever the camera does: the one being
@@ -205,7 +209,7 @@ function selectionAim() {
   return { x: x / pts.length, z: z / pts.length };
 }
 
-function stubFor(g) {
+function stubFor(g, stubBuild) {
   if (seeStubs.has(g)) return seeStubs.get(g);
   var w = g.userData.wall;
   if (!stubRoot || !w) return null;
@@ -214,7 +218,7 @@ function stubFor(g) {
   set_structureRoot(tmp);
   set_stubBuildH(STUB_HEIGHT);
   try {
-    buildWall(w, args[0], args[1]);
+    buildWall(w, args[0], args[1], stubBuild.joints ||= jointContext());
   } finally {
     set_stubBuildH(0);
     set_structureRoot(keepRoot);
@@ -225,6 +229,8 @@ function stubFor(g) {
   stub.traverse(function (o) {
     o.userData = {};
   });
+  var origin = S.nodes[w.a];
+  if (origin) stub.userData.cutawayOrigin = { x: origin.x, z: origin.z };
   stub.visible = false;
   // built after the structure layer was ghosted: ghost it too, as the rest are
   if (structureRoot.userData.ghostHeld) ghostSwap(stub, true);
@@ -233,14 +239,14 @@ function stubFor(g) {
   return stub;
 }
 
-function fadeWall(g, to, instant) {
+function fadeWall(g, to, instant, stubBuild) {
   var f = g.userData.seeFade;
   var from = f ? f.k : g.visible ? 1 : 0;
   if (!f && from === to) return;
   var mode = (to > 0 && to < 1) || (from > 0 && from < 1 && !f) || cutStyle() === "fade" ? "alpha" : "sink";
   if (f && f.mode !== mode) {
     // the style changed mid-way: land where this one was going, then move anew
-    endSeeFade(g);
+    endSeeFade(g, stubBuild);
     f = null;
     from = g.visible ? 1 : 0;
     if (from === to) return;
@@ -250,7 +256,7 @@ function fadeWall(g, to, instant) {
     // drawn yet has a movement to watch
     if (f) {
       f.to = to > 0 ? 1 : 0;
-      endSeeFade(g);
+      endSeeFade(g, stubBuild);
     }
     if (to === 0 || to === 1) {
       g.visible = to > 0;
@@ -282,19 +288,20 @@ function holdSeeFade(g, k, mode) {
   seeHeld.add(g);
   return f;
 }
+export function makeSeeFadeMaterial(material) {
+  const fade = material.clone();
+  fade.userData.seeOpacity = fade.transparent ? fade.opacity : 1;
+  fade.transparent = true;
+  fade.depthWrite = false; // a fading wall must not hide what it is uncovering
+  return fade;
+}
 function seeMaterials(g, on) {
   g.traverse(function (o) {
     if (!o.isMesh || !o.material) return;
     if (on) {
       if (o.userData.seeBase) return;
       o.userData.seeBase = o.material;
-      var fades = [].concat(o.material).map(function (m) {
-        var c = m.clone();
-        c.userData.seeOpacity = c.transparent ? c.opacity : 1;
-        c.transparent = true;
-        c.depthWrite = false; // a fading wall must not hide what it is uncovering
-        return c;
-      });
+      var fades = [].concat(o.material).map(makeSeeFadeMaterial);
       o.material = Array.isArray(o.userData.seeBase) ? fades : fades[0];
     } else {
       if (!o.userData.seeBase) return;
@@ -321,7 +328,7 @@ function paintSeeFade(g) {
     });
   });
 }
-function endSeeFade(g) {
+function endSeeFade(g, stubBuild) {
   var f = g.userData.seeFade;
   seeFading.delete(g);
   seeHeld.delete(g);
@@ -330,17 +337,17 @@ function endSeeFade(g) {
   else g.position.y = f.y0;
   delete g.userData.seeFade;
   g.visible = f.to > 0;
-  syncStub(g);
+  syncStub(g, stubBuild);
 }
 // Advance every running movement by one frame; true while any is still running.
 function stepSeeFades(delta) {
-  var step = delta / SEE_FADE_MS;
+  var step = delta / SEE_FADE_MS, stubBuild = {};
   Array.from(seeFading).forEach(function (g) {
     var f = g.userData.seeFade;
     if (!f) return void seeFading.delete(g);
     f.k = f.to > f.k ? Math.min(f.to, f.k + step) : Math.max(f.to, f.k - step);
     if (f.k !== f.to) paintSeeFade(g);
-    else if (f.to === 0 || f.to === 1) endSeeFade(g);
+    else if (f.to === 0 || f.to === 1) endSeeFade(g, stubBuild);
     else {
       paintSeeFade(g);
       seeFading.delete(g); // resting faded: clones stay, frames stop
@@ -352,10 +359,11 @@ function stepSeeFades(delta) {
    same materials, and before a rebuild disposes them. A resting faded wall
    comes back shown; updateSeeThrough(true) puts it back afterwards. */
 function settleSeeFades() {
+  var stubBuild = {};
   Array.from(seeHeld).forEach(function (g) {
     var f = g.userData.seeFade;
     if (f) f.to = f.to > 0 ? 1 : 0;
-    endSeeFade(g);
+    endSeeFade(g, stubBuild);
   });
 }
 
@@ -508,16 +516,15 @@ function panPixels(dx, dy) {
   upd();
 }
 // normalized device coords for a client point inside the canvas
-function ndc(cx, cy) {
-  var r = renderer.domElement.getBoundingClientRect();
+function ndc(cx, cy, r = renderer.domElement.getBoundingClientRect()) {
   return {
     x: ((cx - r.left) / Math.max(1, r.width)) * 2 - 1,
     y: -((cy - r.top) / Math.max(1, r.height)) * 2 + 1,
   };
 }
-function pointerRay(cx, cy) {
+function pointerRay(cx, cy, rect) {
   if (!navRay) set_navRay(new THREE.Raycaster());
-  var n = ndc(cx, cy);
+  var n = ndc(cx, cy, rect);
   navRay.setFromCamera(new THREE.Vector2(n.x, n.y), camera);
   return navRay;
 }

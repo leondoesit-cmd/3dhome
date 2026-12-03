@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import * as THREE from "../vendor/three/three.core.js";
+import { jointContext, jointOpenings } from "../js/geometry.js";
 import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText, withSetters } from "./helpers/source_function.mjs";
@@ -10,6 +11,7 @@ const view3dDeclarationNames = [
   "setupSkyAndWalkControls",
   "setOrbitCamera",
   "buildStraightWall",
+  "wallBandFinish",
   "addWallFraming",
   "framingColor",
   "disposeStorey",
@@ -40,6 +42,38 @@ test("inspector sight lines keep both ordinary and custom obstructions after a m
   assert.deepEqual(new Set(ctx.previewOccluders()), new Set([wall, custom]));
   wall.position.x = 20;
   assert.deepEqual(new Set(ctx.previewOccluders()), new Set([custom]));
+  const hidden = new THREE.Group();
+  dyn.add(hidden); hidden.add(custom); hidden.visible = false;
+  custom.raycast = () => { throw new Error("hidden mesh was ray-tested"); };
+  assert.equal(ctx.previewOccluders().length, 0);
+});
+test("wall drag rays prune moving and faded pieces before triangle tests", () => {
+  const root = new THREE.Group(), ray = new THREE.Raycaster(new THREE.Vector3(0,0,20), new THREE.Vector3(0,0,-1));
+  const wall = { id:1 }, chair = { id:2 }, rider = { id:3 }, faded = { id:4 }, other = { id:5 };
+  const calls = [];
+  function block(z, data) {
+    const group = new THREE.Group(); group.position.z = z; Object.assign(group.userData, data); root.add(group);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(4,4,1));
+    mesh.raycast = function(r, hits) {calls.push(data.item || data.wall); THREE.Mesh.prototype.raycast.call(this, r, hits);};
+    group.add(mesh);
+    return group;
+  }
+  block(4, {wall}); block(7, {item:chair}); block(9, {item:rider}); block(12, {item:faded});
+  const blocker = block(14, {item:other});
+  root.updateMatrixWorld(true);
+  const ctx = {THREE, camera:{}, ready3D:true, extTick:null, pointerRay:()=>ray,
+    xyz:v=>({x:v.x,y:v.y,z:v.z}), descendantsOf:(it,set)=>set.add(rider),
+    itemUserUnpickable:it=>it===faded, pickableRoots:rank=>rank?[]:[root], cutAway:()=>false,
+    targetOf:o=>o.parent.userData.wall ? {kind:"wall",ref:wall} : {kind:"item",ref:o.parent.userData.item}};
+  const src = moduleSource("js/view3d/drag_probe.js");
+  vm.runInNewContext(["faceNormal","dragProbe3D"].map(name=>sourceFunctionText(src, name)).join("\n"),ctx);
+  assert.equal(ctx.dragProbe3D(0,0,[chair]).wall, null, "solid furniture blocks the wall");
+  assert.deepEqual(calls,[wall,other]);
+  blocker.userData.seeThrough = true;
+  calls.length = 0;
+  ctx.pointerRay = () => { throw new Error("prepared pointer ray was rebuilt"); };
+  assert.equal(ctx.dragProbe3D(0,0,[chair],{ caster:ray }).wall.id,1);
+  assert.deepEqual(calls,[wall]);
 });
 function harness(names, context) {
   const code = names.map(n => view3dDeclarations.get(n)).join("\n");
@@ -65,20 +99,22 @@ test("orbit requested before 3D startup retains the queued pose", () => {
 });
 
 test("straight wall and skirt respect display opacity and contain their correctly positioned studs", () => {
-  const w = {id: 8, wallTypeId: "generic", height: 240};
+  const w = {id: 8, a: 0, b: 1, wallTypeId: "generic", height: 240};
   const band = {start: -5, end: 5, center: 0, id: "frame", material: "generic-masonry"};
   const studs = [20, 40].map(s => ({s, layerId: band.id, point: {x: 10, z: 70+s},
     material: "wood", tangent: {x: 0, z: 1}, bottom: 0, length: 240, width: 5, depth: 8}));
   const structureRoot = new THREE.Group();
-  const api = harness(["buildStraightWall", "addWallFraming", "framingColor"], {
-    THREE, S: {walls: [w], openings: []}, structureRoot, normalizeWall: noop,
+  const api = harness(["buildStraightWall", "wallBandFinish", "addWallFraming", "framingColor"], {
+    THREE, S: {walls: [w], openings: []}, structureRoot, normalizeWall: noop, jointOpenings,
     wallGeom: () => ({L: 100, dx: 0, dz: 100, ux: 0, uz: 1, a: {x: 10, z: 70}}),
     wallThickness: () => 10, tJoinStep: () => null, cutH: () => Infinity,
     wallLayerBands: () => [band], wallFraming: () => ({members: studs}), addWallCaps: noop,
     mepXray: () => true, wallXrayOpacity: () => 0.43, isSharedSurface: () => false,
     pbrEntryFor: () => null, limitPaintReflectance: noop, MAT_PROPS: {},
   });
-  api.buildStraightWall(w, 0xffffff);
+  const joints = jointContext(undefined, [w]);
+  joints.openings = new Map();
+  api.buildStraightWall(w, 0xffffff, null, joints);
   const [wall] = structureRoot.children, meshes = wall.children.filter(c => c.isMesh);
   assert.equal(meshes.length, 2);
   for (const mesh of meshes) {

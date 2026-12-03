@@ -22,7 +22,7 @@ import { markers } from "./markers.js";
 import { planIndex } from "./spatial_index.js";
 import { activeWarnings } from "./constraint_engine.js";
 import "./wall_constraints.js";
-import { sx, sz, planRotRad, boundsInCanvas, toBasePx, fitPlanTransform } from "./plan_view.js";
+import { sx, sz, planRotRad, boundsInCanvas, toBasePx, fitPlanTransform, rememberModelViewport, modelViewportChanged } from "./plan_view.js";
 import { canvasToneIsDark, getGridPrefs, gridPalette, onGridChange, paintGrid } from "./plan_grid.js";
 import { blueprintBounds, drawBlueprintUnderlay, drawBlueprintLinework } from "./blueprint_trace.js";
 import "./slab_openings.js";
@@ -47,11 +47,11 @@ import { beginPlanLabels, conHitTargets, keepModelPlanLabels, label, pickCon } f
 import { drawLiveJointAngles } from "./plan2d/joint_angles.js";
 import { OVERALL_DIM_PX, drawDimChains, refreshDimChains } from "./plan2d/dim_chains.js";
 import { drawRoomLabels } from "./plan2d/room_labels.js";
-import { drawHUDWalls, drawPlanWalls } from "./plan2d/wall_ink_draw.js";
+import { drawHUDWalls, drawPlanWalls, structurePaintKey } from "./plan2d/wall_ink_draw.js";
 import { rememberModelHover } from "./plan2d/select_hover.js";
 import {
   doorsGlyph, drawCabinetPlanSwings, drawItem, drawPresentationRoomLabels,
-  drawStairsUp, drawSymbolPrims, drawWallCons, gCirc, gStroke, warnLabel,
+  drawStairsUp, drawSymbolPrims, drawWallCons, gCirc, gStroke, itemInPlanView, warnLabel,
 } from "./plan2d/items.js";
 import {
   drawCachedRooms, drawNodes, drawOpening, drawPresentationWalls,
@@ -66,6 +66,11 @@ import {
   drawTouchGuide, drawWalker, markerCard, nodeCard, onAfterRender,
   planLen, segBearing, touchLensDistanceMap,
 } from "./plan2d/overlays.js";
+import {
+  render2D, render2DObjectMove, render2DViewport, requestRender2D,
+  requestRenderHUD, requestRenderHUDVisual,
+} from "./plan2d/paint_requests.js";
+export { render2D, render2DObjectMove, render2DViewport, requestRender2D, requestRenderHUD, requestRenderHUDVisual };
 export { onAfterRender, segBearing, touchLensDistanceMap };
 export { drawCabinetPlanSwings, warnLabel };
 export { conHitTargets, pickCon };
@@ -84,6 +89,8 @@ export {
 };
 // for js/plan2d/overlays.js (live bindings: it sees every reassignment)
 export { MK_COL, afterRender, planViewReady };
+// for js/plan2d/paint_requests.js (live bindings: it sees every reassignment)
+export { dragProxy, schedulePaint };
 
 export {
   sx, sz, wx, wz, planRotRad, toBasePx, rotatePx, dropPoint, centerOn, isOnScreen,
@@ -478,10 +485,11 @@ function rr(x, y, w, h, r) {
 // Real-world aerial + footprint underlay beneath the plan (js/site.js).
 // The aerial is centered on the pin (= content center + offset) and shares the
 // site's ground rotation; the footprint polygon is anchored at the same pin.
-function drawSiteUnderlay(bb) {
+function drawSiteUnderlay() {
   var st = S.site;
   if (!st || !st.enabled || !st.show2D) return;
   if (!(S.SC > 0) || !isFinite(S.SC)) return;
+  var bb = contentBounds();
   var cx = bb.cx + (st.offX || 0),
     cz = bb.cz + (st.offZ || 0);
   pc.save();
@@ -571,33 +579,13 @@ function schedulePaint(level, modelSame) {
     paintLevel = 0;
     // Showing the pane requests a full paint in syncSurfaces. Exports use render2DNow.
     if (plan && plan.offsetParent !== null) {
-      if (lv >= 3 || (lv >= 2 && !dragProxy)) renderModel();
+      if (lv >= 3 || (lv >= 2 && !dragProxy) || (dragProxy && modelViewportChanged())) renderModel();
       renderHUD();
     }
     for (var ei = 0; ei < afterRender.length; ei++) afterRender[ei]();
   };
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
   else setTimeout(run, 16);
-}
-export function render2D() {
-  schedulePaint(dragProxy ? 1 : 2);
-}
-// Historical name for the same thing: before the default was inverted this was
-// the only coalescing entry point, and five call sites inside this file use it.
-export function requestRender2D() {
-  schedulePaint(dragProxy ? 1 : 2);
-}
-// A HUD-only frame for geometry edits drawn on the HUD, such as dragging an
-// animated MEP run. Invalidate the spatial index at request time so the next
-// pointer query sees the edit, even if the paint is coalesced with an earlier
-// animation request.
-export function requestRenderHUD() {
-  schedulePaint(1);
-}
-// A HUD frame for visual changes that leave the spatial index valid, such as
-// animation phases, drafting rubber bands, snap marks and the wall probe.
-export function requestRenderHUDVisual() {
-  schedulePaint(1, true);
 }
 /* Model + HUD flattened into one offscreen canvas, for the callers that read
    the plan's pixels back (the 2D PNG export, the video studio's frame grabs).
@@ -705,7 +693,8 @@ export function setDragProxy(sel) {
   var p = normalizeProxy(sel);
   if (!p || (!p.item.length && !p.wall.length && !p.node.length)) return clearDragProxy();
   dragProxy = p;
-  schedulePaint(3);
+  // Furniture movement invalidates object records when the pose is applied.
+  schedulePaint(3, !p.wall.length && !p.node.length);
 }
 export function clearDragProxy() {
   if (!dragProxy) return;
@@ -738,6 +727,7 @@ export function mepOverlayOnHud() {
 function renderModel() {
   rememberModelHover(null);
   if (!mc || !plan) return;
+  rememberModelViewport();
   pc = mc;
   pc.clearRect(0, 0, S.CW, S.CH);
   if (!planViewReady()) return;
@@ -757,9 +747,9 @@ function renderModel() {
   chromeOn = false;
   beginPlanLabels(false);
   var rotated = pushPlan(); // rotate the whole plan view (CAD N/E/S/W-up)
-  var bb = contentBounds(), ext = viewExtents();
+  var ext = viewExtents();
   band("underlay", function () {
-    drawSiteUnderlay(bb);
+    drawSiteUnderlay();
     drawBlueprintUnderlay(pc, sx, sz);
   });
   // a presentation plan is a picture of the house, not a drafting surface
@@ -785,12 +775,13 @@ function renderModel() {
   }
   lastRoomPass = roomPass;
   var hid = roomPass.hid;
-  refreshDimChains(hid, roomPass.rooms); // before drawWall, which leaves off what a chain or room size states
+  const paintKey = structurePaintKey(hid.walls);
+  if (S.showDims) refreshDimChains(hid, roomPass.rooms, paintKey);
   // items: rugs/island first, lamps on top
   band("furniture", function () {
     S.items
       .filter(function (it) {
-        return !hid.items[it.id] && !proxied("item", it);
+        return !hid.items[it.id] && !proxied("item", it) && itemInPlanView(it, ext);
       })
       .sort(function (a, b) {
         return drawRank(a) - drawRank(b);
@@ -798,13 +789,11 @@ function renderModel() {
       .forEach(function (it) { drawItem(it); });
   });
   band("structure", function () {
+    var visible = S.walls.filter(w => !hid.walls[w.id]);
+    var painted = dragProxy?.wall.length ? visible.filter(w => !proxied("wall", w)) : visible;
     if (isPresentation())
-      drawPresentationWalls(S.walls.filter(function (w) {
-        return !hid.walls[w.id] && !proxied("wall", w);
-      }));
-    drawPlanWalls(S.walls.filter(function (w) {
-      return !hid.walls[w.id] && !proxied("wall", w);
-    }), S.walls.filter(function (w) { return !hid.walls[w.id]; }));
+      drawPresentationWalls(painted);
+    drawPlanWalls(painted, visible, paintKey);
     S.openings.forEach(function (o) {
       if (!hid.walls[o.wall] && !proxied("opening", o)) drawOpening(o);
     });
@@ -822,7 +811,7 @@ function renderModel() {
     drawWallCons();
     // room name + area labels
     if (isPresentation()) { drawPresentationRoomLabels(roomPass.rooms); focused = null; }
-    else focused = drawRoomLabels(roomPass.rooms);
+    else focused = drawRoomLabels(roomPass.rooms, paintKey);
     if (S.showDims) {
       var wb = wallBounds();
       if (wb) { drawDimChains(wb); drawOverallDims(wb); }

@@ -1,5 +1,8 @@
 import { requestSurveyPhotos, handleSurveyPhoto, forgetSurveyPhotoPeer } from './survey_photo_sync.js';
 import { normalizeSurvey, normalizeSurveyFeatures } from "./survey.js";
+import { markDirty } from "./persist.js";
+import { createPlanAcknowledgments, createSharedPlanHistory, sameSharedTopology } from "./core/shared_plan_history.js";
+import { syncStairVoids } from "./stair_floors.js";
 import { normalizeNavigationProfile } from "./navigation_profile.js";
 import { normalizeBaselines, normalizeRedesign, mergeBaselineArchives } from "./redesign.js";
 /* Live shared plan over the existing WebSocket relay.
@@ -29,6 +32,8 @@ export const cursors = {}; // peerCode -> {x, z, name, at}
 var planRev = 0;
 var listening = false;
 var applyingRemote = false;
+const sharedHistory = createSharedPlanHistory();
+const acknowledgments = createPlanAcknowledgments();
 
 /* Fields a peer is allowed to set on an opening. The transport is
    JSON.parse (js/net.js), which creates `__proto__` as a real own enumerable
@@ -145,17 +150,29 @@ function applyScene(scene, from) {
        before Promise.resolve() existed to attach the finally — leaving
        applyingRemote stuck true, which silently stops every local edit from
        reaching peers for the rest of the session. */
-    return Promise.resolve().then(function () {
+    return Promise.resolve().then(async function () {
       applyingRemote = true;
       if (!acceptRemote("plan_sync", from, remoteContext())) return false;
       // Document metadata travels with the snapshot; access and display preferences stay local.
       const incoming = scene.workspace ? { ...scene, workspace: { ...scene.workspace, role: S.workspace?.role || "editor", quality: S.workspace?.quality || "auto" } } : scene;
-      return ui.applyData(incoming);
+      const previousId = S.workspace?.id, previousKey = S.workspace?.documentKey, previousFloor = S.workspace?.activeFloor;
+      const snapshot = { type:"snapshot" };
+      const before = sharedHistory.capture(S, snapshot);
+      const result = await ui.applyData(incoming);
+      if (result === false) return false;
+      const changedDocument = previousId !== S.workspace?.id || previousKey !== S.workspace?.documentKey;
+      if (changedDocument || previousFloor !== S.workspace?.activeFloor) {
+        if (changedDocument) sharedHistory.clear();
+        acknowledgments.reset();
+        const { resetSharedDocumentHistory } = await import("./history.js");
+        resetSharedDocumentHistory();
+        markDirty();
+      } else if (sharedHistory.record(S, snapshot, before)) markDirty();
+      return result;
     }).finally(function () {
       applyingRemote = false;
       // the adopted scene is the baseline, for the same reason as applyIncoming
-      lastStructure = structureSignature();
-      lastRedesign = redesignSignature();
+      rebaseStructure();
     });
   });
 }
@@ -163,18 +180,46 @@ function applyScene(scene, from) {
 export function applyPlanOp(op, state) {
   var st = state || S;
   if (!op || typeof op !== "object") return false;
+  const structural = ["structSet", "openingSet", "nodeMove"].includes(op.type);
+  const pending = structural && st === S && S.action && commonStructure && structureDiffers(structureSignature());
+  const base = commonStructure;
+  let local;
+  if (pending && op.type === "structSet" && sameSharedTopology(base, st)) {
+    local = createSharedPlanHistory();
+    local.record(st, fullStructure, base);
+  }
   var applied = applyPlanOpTo(op, st);
-  /* Whatever an op just did to the LIVE plan is the new baseline.
-   *
-     Without this the render that follows an incoming op sees a structure that
-     differs from the last one this peer sent, concludes it is a local edit,
-     and posts the whole thing back where it came from — a wasted round trip
-     per edit, in both directions, for ever.
-
-     It belongs here rather than in the transport wrapper because the wrapper
-     can be bypassed: anything holding a reference to applyPlanOp can change
-     the live plan, and the invariant is about the plan, not about who asked. */
-  if (applied && st === S) { lastStructure = structureSignature(); lastRedesign = redesignSignature(); }
+  // Advance the last received state while keeping any unsent local edits
+  // visible to the release-time broadcaster.
+  if (applied && st === S) {
+    if (op.type === "structSet") {
+      rememberStructure();
+      if (local && sameSharedTopology(base, st)) {
+        // A concurrent peer's full packet includes unchanged corners of our
+        // room. Keep our in-flight edits and let actual peer conflicts win.
+        const peer = createSharedPlanHistory();
+        peer.record(st, fullStructure, base);
+        local.restore(st);
+        peer.restore(st);
+      }
+      if (st.sel?.kind === "opening" || st.sel?.kind === "wall") {
+        const list = st.sel.kind === "opening" ? st.openings : st.walls;
+        const ref = list.find(e => e.id === st.sel.ref?.id);
+        st.sel = ref ? {...st.sel, ref} : null;
+      }
+    } else if (structural) {
+      if (!pending) lastStructure = structureSignature();
+      if (commonStructure) {
+        for (const [key, next] of sharedHistory.capture(S, op).records) {
+          const existing = commonStructure.records.get(key);
+          if (!existing) continue;
+          const fields = op.type === "nodeMove" ? ["x","z"].filter(f => Number.isFinite(op[f])) : Object.keys(next.value);
+          for (const field of fields) existing.value[field] = structuredClone(next.value[field]);
+        }
+      }
+    }
+    if (op.type === "structSet" || op.type === "redesignSet") lastRedesign = redesignSignature();
+  }
   return applied;
 }
 
@@ -215,6 +260,7 @@ function applyPlanOpTo(op, st) {
       if (op.rotUser != null) it.rotUser = op.rotUser;
       else delete it.rotUser;
     }
+    if (st === S && it.type === "stairs") syncStairVoids(it);
     return true;
   }
   if (op.type === "openingSet") {
@@ -373,7 +419,7 @@ function paint() {
 
 // Snapshot application is asynchronous. Buffering spans both transport and apply,
 // so a host edit can never be written to the old scene and then overwritten.
-export function createPlanFollower({ applyScene, applyOp, sendHello, paint = () => {},
+export function createPlanFollower({ applyScene, applyOp, sendHello, covered = () => {}, paint = () => {},
   getRev, setRev, now = () => Date.now(), maxBuffered = 2000 }) {
   let revision = 0, phase = null, waitingAt = 0, buffer = [], overflow = false, generation = 0;
   getRev = getRev || function() { return revision; };
@@ -390,9 +436,9 @@ export function createPlanFollower({ applyScene, applyOp, sendHello, paint = () 
   }
   function apply(d, from, replay) {
     const next = Number(d.rev);
-    if (replay && Number.isFinite(next) && next <= getRev()) return true;
+    if (replay && Number.isFinite(next) && next <= getRev()) { covered(d); return true; }
     if (Number.isFinite(next) && next !== getRev() + 1) return false;
-    try { if (!applyOp(d.op, from)) return false; } catch (_) { return false; }
+    try { if (!applyOp(d.op, from, d)) return false; } catch (_) { return false; }
     if (Number.isFinite(next)) setRev(next);
     return true;
   }
@@ -436,6 +482,7 @@ export function createPlanFollower({ applyScene, applyOp, sendHello, paint = () 
 export function createPlanSyncTriggers({ guestRoom, owner, request, changed = () => {} }) {
   let previous = null;
   return {
+    disconnected() { previous = null; changed(); },
     room() {
       const current = guestRoom();
       if (current === previous) return;
@@ -446,17 +493,50 @@ export function createPlanSyncTriggers({ guestRoom, owner, request, changed = ()
   };
 }
 
-const follower = createPlanFollower({ applyScene, applyOp: function(op, from) {
-  const applied = applyIncoming(op);
-  if (applied) requestSurveyPhotos(S.workspace?.survey, from, projectId(), sendData).catch(function() {});
-  return applied;
-}, sendHello: function() { sendData({ k: "plan_hello", projectId: projectId() }, roomOwner()); },
+const follower = createPlanFollower({ applyScene, applyOp: applyIncoming,
+  covered(d) { if (d.origin === NET.code) acknowledgments.take(d.requestSequence); },
+  sendHello: function() { sendData({ k: "plan_hello", projectId: projectId(), requestSequence:acknowledgments.version() }, roomOwner()); },
   paint, getRev: function() { return planRev; }, setRev: function(value) { planRev = value; } });
 function requestResync() { return follower.request(); }
 
-function applyIncoming(op) {
+function applyIncoming(op, from, packet) {
+  const arrival = acknowledgments.classify(NET.code, packet);
+  if (arrival !== "remote") {
+    const sent = acknowledgments.take(packet.requestSequence);
+    if (arrival === "echo") {
+      const structural = ["structSet","openingSet","nodeMove"].includes(op.type);
+      const pending = structural && S.action && structureDiffers(structureSignature());
+      const touched = sharedHistory.acknowledge(S, op, sent, (key,field,value,row) => {
+        if (!structural || !commonStructure) return;
+        if (field === null) {
+          if (row) commonStructure.records.set(key,structuredClone(row));
+          else commonStructure.records.delete(key);
+        } else {
+          const existing = commonStructure.records.get(key);
+          if (existing) existing.value[field] = structuredClone(value);
+        }
+      });
+      if (touched.size) {
+        if (structural && !pending) lastStructure = structureSignature();
+        if (op.type === "itemMove") syncStairVoids(S.items.find(it => it.id === op.id));
+        markDirty();
+      }
+    }
+    return true;
+  }
+  const photos = op.type === "structSet" && op.survey ? S.workspace?.survey?.photos || [] : null;
+  const before = sharedHistory.capture(S, op);
   applyingRemote = true;
-  try { return applyPlanOp(op, S); }
+  try {
+    if (!applyPlanOp(op, S)) return false;
+    if (sharedHistory.record(S, op, before)) markDirty();
+    if (photos) {
+      const known = new Set(photos.map(photo => photo.attachmentId));
+      if (S.workspace?.survey?.photos?.some(photo => !known.has(photo.attachmentId)))
+        requestSurveyPhotos(S.workspace.survey, from, projectId(), sendData).catch(() => {});
+    }
+    return true;
+  }
   finally { applyingRemote = false; }
 }
 
@@ -479,31 +559,34 @@ function onData(ev) {
     if (!isHome()) return;
     sceneGetter().then(function (scene) {
       if (!sameProject(d) || !acceptRemote(d.k, from, remoteContext())) return;
-      sendLarge({ k: "plan_sync", projectId: projectId(), rev: planRev, scene: scene }, from);
+      sendLarge({ k: "plan_sync", projectId: projectId(), rev: planRev, throughRequest:d.requestSequence, scene: scene }, from);
     });
     return;
   }
 
   if (d.k === "plan_sync") {
     if (!d.scene || isHome()) return; // the host never adopts someone else's scene
-    follower.snapshot(d, from).then(function (applied) { if (applied) requestSurveyPhotos(S.workspace?.survey,from,projectId(),sendData).catch(()=>{}); });
+    follower.snapshot(d, from).then(function (applied) {
+      if (!applied) return;
+      acknowledgments.discardThrough(d.throughRequest);
+      requestSurveyPhotos(S.workspace?.survey,from,projectId(),sendData).catch(()=>{});
+    });
     return;
   }
 
   /* A guest's edit. Only the host acts on it: apply, stamp, rebroadcast. */
   if (d.k === "plan_op_req") {
     if (!isHome() || !d.op) return;
-    if (!applyIncoming(d.op)) {
+    if (!applyIncoming(d.op, from)) {
       // the host could not apply it, so the guest is out of date — resync them
       sceneGetter().then(function (scene) {
         if (!sameProject(d) || !acceptRemote(d.k, from, remoteContext())) return;
-        sendLarge({ k: "plan_sync", projectId: projectId(), rev: planRev, scene: scene }, from);
+        sendLarge({ k: "plan_sync", projectId: projectId(), rev: planRev, throughRequest:d.requestSequence, scene: scene }, from);
       });
       return;
     }
-    requestSurveyPhotos(S.workspace?.survey,from,projectId(),sendData).catch(()=>{});
     planRev += 1;
-    sendData({ k: "plan_op", projectId: projectId(), rev: planRev, op: d.op });
+    sendData({ k: "plan_op", projectId: projectId(), rev: planRev, origin: from, requestSequence: d.requestSequence, op: d.op });
     paint();
     return;
   }
@@ -524,6 +607,26 @@ function forgetPeer(code) {
 export function initPlanSync() {
   if (listening) return;
   listening = true;
+  import("./history.js").then(({setSharedHistoryHooks}) => setSharedHistoryHooks({
+    version: () => ({remote:sharedHistory.version(), local:acknowledgments.version()}),
+    beforeRestore() {
+      if (!NET.connected) return null;
+      return new Map(S.items.map(it => [it.id, JSON.stringify(itemMovePlanOp(it))]));
+    },
+    restore(version) {
+      const moved = sharedHistory.restore(S, version);
+      if (S.workspace?.baselines && !Object.isFrozen(S.workspace.baselines))
+        S.workspace.baselines = normalizeBaselines(S.workspace.baselines);
+      for (const it of S.items) if (moved.has(it.id)) syncStairVoids(it);
+    },
+    publish(previous) {
+      if (!previous) return;
+      for (const it of S.items) {
+        const op = itemMovePlanOp(it);
+        if (previous.has(it.id) && previous.get(it.id) !== JSON.stringify(op)) broadcastPlanOp(op);
+      }
+    }
+  }));
   let photoPeerIndex=0,photoRetryBusy=false;
   setInterval(async()=>{
     if(photoRetryBusy||!NET.connected||!S.workspace?.survey?.photos?.length)return;
@@ -540,9 +643,9 @@ export function initPlanSync() {
     if (ev.kind === "plan_sync" && ev.from === roomOwner() && NET.joined && !isHome()) follower.transfer(ev);
   });
   const triggers = createPlanSyncTriggers({ guestRoom: function() { return NET.joined && !isHome() ? NET.room : null; },
-    owner: roomOwner, request: requestResync, changed: function() { follower.reset(); } });
+    owner: roomOwner, request: requestResync, changed: function() { acknowledgments.reset(); follower.reset(); } });
   on("room", triggers.room);
-  on("status", function (connected) { if (connected) rebaseStructure(); });
+  on("status", function (connected) { if (connected) rebaseStructure(); else triggers.disconnected(); });
   /* Imported lazily, and only here: plan2d pulls in most of the planner, and
      this module is loaded by anything that touches a plan op. */
   import("./plan2d.js").then(function (p) { p.onAfterRender(syncStructureIfChanged); });
@@ -572,7 +675,8 @@ export function broadcastPlanOp(op) {
     planRev += 1;
     sendData({ k: "plan_op", projectId: projectId(), rev: planRev, op: op });
   } else {
-    sendData({ k: "plan_op_req", projectId: projectId(), op: op }, roomOwner());
+    const requestSequence = acknowledgments.sent(op, sharedHistory.capture(S,op), sharedHistory.version());
+    sendData({ k: "plan_op_req", projectId: projectId(), requestSequence, op: op }, roomOwner());
   }
 }
 
@@ -594,10 +698,21 @@ export function broadcastPlanOp(op) {
    describe one wall sliding would be indefensible. */
 var lastStructure = [], lastRedesign = "";
 var baselineStale = false;
+// A locally moving room needs its geometry baseline. The survey, archive
+// and other project metadata do not take part in that gesture.
+const fullStructure = {type:"gestureStructure"};
+let commonStructure;
+function structureDiffers(signature) {
+  return signature.length !== lastStructure.length || signature.some((value, i) => !Object.is(value, lastStructure[i]));
+}
+function rememberStructure(signature = structureSignature()) {
+  lastStructure = signature;
+  commonStructure = structuredClone(sharedHistory.capture(S, fullStructure));
+}
 /* The plan as it stands is what peers already have: taken when the socket
    opens, and on the first connected paint if that came first. */
 export function rebaseStructure() {
-  lastStructure = structureSignature();
+  rememberStructure();
   lastRedesign = redesignSignature();
   baselineStale = false;
 }
@@ -677,8 +792,8 @@ export function syncStructureIfChanged() {
   const redesignNow = redesignSignature();
   const redesignChanged = redesignNow !== lastRedesign;
   var now = structureSignature();
-  const structureChanged = now.length !== lastStructure.length || now.some((value, i) => !Object.is(value, lastStructure[i]));
-  if (structureChanged) { lastStructure = now; broadcastPlanOp(structurePlanOp()); }
+  const structureChanged = structureDiffers(now);
+  if (structureChanged) { rememberStructure(now); broadcastPlanOp(structurePlanOp()); }
   // Adopt a new document identity before sending its archive and permissions.
   if (redesignChanged) { lastRedesign = redesignNow; broadcastPlanOp(redesignPlanOp()); }
   return structureChanged || redesignChanged;

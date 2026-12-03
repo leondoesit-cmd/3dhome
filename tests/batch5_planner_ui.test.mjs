@@ -40,7 +40,7 @@ test("frame throttle delivers the latest move and remains usable after a failed 
   assert.deepEqual(received, [2, 3]);
 });
 
-test("plan pointer moves measure once per frame and cancellation drops the touch and queued move", () => {
+test("plan pointer moves retain canvas offsets and cancellation drops the touch and queued move", () => {
   const handlers = {}, locals = { pointers: { 7: {}, 8: {} }, cancelLongPress: noop, stopAutoPan: noop };
   let rects = 0, cancelledAll = 0;
   const moves = [], released = [], clock = frames(), S = { touchDrag: true };
@@ -56,7 +56,8 @@ test("plan pointer moves measure once per frame and cancellation drops the touch
     ...clock, S, interactionLocals: locals, window: new EventTarget(), setPlannerInputView: noop,
     plan, hideGripChip: hideGripChipFor(plan),
     registerPlannerController: noop, syncElevationTools: noop, render2D: noop, dropDragProxy: noop,
-    endSnapSession: noop, disarmHistoryGesture: noop, releaseTouchPrecisionTrial: (...args) => released.push(args),
+    endSnapSession: noop, disarmHistoryGesture: noop, finishGestureSave: noop,
+    releaseTouchPrecisionTrial: (...args) => released.push(args),
     cancelTouchPrecisionTrial: () => { cancelledAll++; },
   };
   load("state", ["throttle"], context);
@@ -64,6 +65,11 @@ test("plan pointer moves measure once per frame and cancellation drops the touch
   handlers.pointermove({clientX: 13}); handlers.pointermove({clientX: 19});
   clock.tick();
   assert.deepEqual(moves, [9]); assert.equal(rects, 1);
+  let offset = 12;
+  handlers.pointermove({target: plan, clientX: 22, offsetY: 6, get offsetX() { return offset; }});
+  offset = 900; // Browser offsets stop being target-relative after dispatch.
+  clock.tick();
+  assert.deepEqual(moves, [9, 12]); assert.equal(rects, 1);
   handlers.pointermove({clientX: 21});
   handlers.pointercancel({type: "pointercancel", pointerId: 7});
   clock.tick();
@@ -85,10 +91,12 @@ test("CAD owns the C accelerator until the planner is active", () => {
   assert.deepEqual(actions, ["rc"]);
 });
 
-test("site picker installs one autocomplete and can close before Leaflet starts", () => {
+test("site picker installs one autocomplete and can close before Leaflet starts", async () => {
   const clock = frames(), nodes = [];
   let detached = 0, attached = 0, maps = 0;
-  const c = load("ui_site", ["openMapModal"], { ...clock, L: {map() { maps++; }}, t: k => k,
+  let resolveLeaflet;
+  const leaflet = new Promise(resolve => { resolveLeaflet = resolve; });
+  const c = load("ui_site", ["openMapModal"], { ...clock, loadLeaflet: () => leaflet, t: k => k,
     S: {site: {}}, document: {body: {appendChild: noop}},
     el(tag, cls, text) {
       const node = { tag, text, style: {}, appendChild: noop, setAttribute: noop, remove: noop };
@@ -98,6 +106,8 @@ test("site picker installs one autocomplete and can close before Leaflet starts"
   });
   c.openMapModal();
   assert.equal(attached, 1); nodes.find(n => n.text === "cancel").onclick();
+  resolveLeaflet({map() { maps++; }});
+  await leaflet;
   clock.tick(); assert.equal(maps, 0); assert.equal(detached, 1);
 });
 
