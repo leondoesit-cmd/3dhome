@@ -1,6 +1,7 @@
 import { S, fin } from "./state.js";
 import { wallGeom, detectRooms } from "./geometry.js";
 import { constraintIssues } from "./constraints.js";
+import { itemVSpan } from "./furniture_api.js";
 import { layerAllowed, runCrossesOpening, routingPolicy } from "./mep.js";
 import { checkSwingConflicts } from "./swing_clearance.js";
 import { t } from "./i18n.js";
@@ -20,13 +21,16 @@ function overlap(a, b, margin) {
 export function validateDesign() {
   const issues = [];
   const bounds = S.items.map(rotatedBounds);
+  const heights = [];
   for (let i = 0; i < S.items.length; i++) {
     const a = S.items[i];
     if (![a.x, a.z, a.w, a.d, a.h].every(fin) || a.w <= 0 || a.d <= 0 || a.h <= 0)
       issues.push({ severity: "error", kind: "item", ref: a.id, message: "An item has invalid dimensions or position." });
     for (let j = i + 1; j < S.items.length; j++) {
       const b = S.items[j];
-      if (overlap(bounds[i], bounds[j], 2))
+      if (!overlap(bounds[i], bounds[j], 2)) continue;
+      const first = heights[i] ??= itemVSpan(a), second = heights[j] ??= itemVSpan(b);
+      if (Math.min(first.hi, second.hi) - Math.max(first.lo, second.lo) > 2)
         issues.push({ severity: "warning", kind: "items", refs: [a.id, b.id], message: "Furniture overlaps by more than 2 cm." });
     }
   }
@@ -38,7 +42,11 @@ export function validateDesign() {
     openings.forEach((o, i) => {
       if (!fin(o.s) || !fin(o.width) || o.width < 30 || o.s - o.width / 2 < 0 || o.s + o.width / 2 > g.L)
         issues.push({ severity: "error", kind: "opening", ref: o.id, message: "Opening falls outside its wall or is too narrow." });
-      if (i && openings[i - 1].s + openings[i - 1].width / 2 + 5 > o.s - o.width / 2)
+      const bottom = Number(o.sill) || 0, top = bottom + Number(o.height);
+      if (openings.some((previous, j) => j < i &&
+          previous.s + previous.width / 2 + 5 > o.s - o.width / 2 &&
+          Math.min(top, (Number(previous.sill) || 0) + Number(previous.height)) >
+            Math.max(bottom, Number(previous.sill) || 0)))
         issues.push({ severity: "error", kind: "opening", ref: o.id, message: "Openings overlap or have less than 5 cm structure between them." });
     });
   });

@@ -16,6 +16,7 @@ import {renderAgentPreview,clearAgentPreview} from './agent_preview.js';
 import {onAfterRender} from './plan2d.js';
 import {roomTypeOf} from './room_types.js';
 import {LAYOUT_TYPES,LAYOUT_ACCESS,defaultRequiredItems} from './layout_preferences.js';
+import {toDisp,fromDisp} from './display_units.js';
 let worker=null,revision=0,pending=null,result=null,selectedOption=0,lastRoom=null;
 const required=new Map(),optional=new Map(),preferences=new Map();
 const fingerprint=()=>JSON.stringify([currentHistoryId(),S.workspace?.activeFloor,S.workspace?.documentKey,S.workspace?.role,S.workspace?.guidance,S.nodes,S.walls,S.wallTypes,S.openings,S.items,S.slabOpenings,S.roomMeta,S.workspace?.redesign]);
@@ -32,11 +33,11 @@ function present(){
    const ids=new Set(pending.roomKey.split(','));
    const points=S.walls.filter(w=>ids.has(String(w.id))).flatMap(w=>[w.a,w.b]).map(i=>moved.get(i)||S.nodes[i]);
    const x0=Math.min(...points.map(p=>p.x)),x1=Math.max(...points.map(p=>p.x)),z0=Math.min(...points.map(p=>p.z)),z1=Math.max(...points.map(p=>p.z));
-   renderAgentPreview({kind:'room',outline:[{x:x0,z:z0},{x:x1,z:z0},{x:x1,z:z1},{x:x0,z:z1}]});
+   pending.preview=renderAgentPreview({kind:'room',outline:[{x:x0,z:z0},{x:x1,z:z0},{x:x1,z:z1},{x:x0,z:z1}]});
   }
  }
  const option=result?.options?.[selectedOption];
- if(option)renderAgentPreview({kind:'items',items:option.moves.map(i=>({center:{x:i.x,z:i.z},width:i.w,depth:i.d,rotation:i.rot}))});
+ if(option&&pending)pending.preview=renderAgentPreview({kind:'items',items:option.moves.map(i=>({center:{x:i.x,z:i.z},width:i.w,depth:i.d,rotation:i.rot}))});
 }
 export function roomFitSnapshot(roomKey){
  const scene=planningPlacementScene();
@@ -100,8 +101,9 @@ export function layoutToolsSection(room,helpers){
  optionalSelect.addEventListener('change',()=>{optional.set(room.key,[...optionalSelect.selectedOptions].map(o=>o.value));cancelLayoutAnalysis();save();});node.append(field('layout_optional',optionalSelect));
  const accessSection=section('layout-access','layout_access_title');
  for(const [type,defaultDepth]of Object.entries(LAYOUT_ACCESS)){
-  const input=el('input');input.type='number';input.min='0';input.max='200';input.step='any';input.value=preferences.get(room.key)?.[type]??defaultDepth;
-  input.addEventListener('change',()=>{if(input.reportValidity()){preferences.set(room.key,{...(preferences.get(room.key)||{}),[type]:Number(input.value)});cancelLayoutAnalysis();save();}});
+  // shown in the display unit its label names ({u}); preferences stay in cm (0-200)
+  const input=el('input');input.type='number';input.min='0';input.max=String(Number(toDisp(200).toFixed(4)));input.step='any';input.value=Number(toDisp(preferences.get(room.key)?.[type]??defaultDepth).toFixed(4));
+  input.addEventListener('change',()=>{if(input.reportValidity()){preferences.set(room.key,{...(preferences.get(room.key)||{}),[type]:fromDisp(Number(input.value))});cancelLayoutAnalysis();save();}});
   const row=field('layout_access',input);row.firstChild.textContent=t('layout_access').replace('{type}',flabel(type));input.dataset.guideField='layout_access_'+type;accessSection.append(row);
  }
  node.append(accessSection);
@@ -127,8 +129,8 @@ export function layoutToolsSection(room,helpers){
 }
 onAfterRender(()=>{
  if(!pending)return;
- const host=document.getElementById('planningGuide');
- if(host?.getClientRects().length)pending.seenVisible=true;
- if((pending.seenVisible&&!host?.getClientRects().length)||S.sel?.kind!=='room'||S.sel.ref!==pending.roomKey||fingerprint()!==pending.fingerprint){cancelLayoutAnalysis();return;}
- if(result?.options||result?.size)present();
+ const host=document.getElementById('planningGuide'),visible=!!host?.getClientRects().length;
+ if(visible)pending.seenVisible=true;
+ if((pending.seenVisible&&!visible)||S.sel?.kind!=='room'||S.sel.ref!==pending.roomKey||fingerprint()!==pending.fingerprint){cancelLayoutAnalysis();return;}
+ if((result?.options||result?.size)&&!pending.preview?.isCurrent())present();
 });

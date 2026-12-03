@@ -26,6 +26,7 @@
  */
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { readFile, writeFile, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, extname, normalize } from "node:path";
@@ -68,6 +69,14 @@ const MIME = {
   ".wasm": "application/wasm", ".glb": "model/gltf-binary", ".gz": "application/gzip",
 };
 
+/* The css/styles_NN_<area>.css pieces of the planner stylesheet, in the order
+   index.html links them (read from it, so the list cannot drift). */
+function stylesPieces() {
+  const html = readFileSync(join(ROOT, "index.html"), "utf8");
+  return [...html.matchAll(/<link\b[^>]*\bhref="(css\/styles_\d+_[a-z0-9_]+\.css)(?:\?[^"]*)?"/g)]
+    .map((m) => "/" + m[1]);
+}
+
 /* The assets deliverable (a) reports on. */
 const DELIVERY_ASSETS = [
   "/index.html",
@@ -76,7 +85,7 @@ const DELIVERY_ASSETS = [
   "/js/icon_theme_assets.js",
   "/js/i18n.js",
   "/js/view3d.js",
-  "/css/styles.css",
+  ...stylesPieces(),
 ];
 
 /* Modules that are lazily imported by the game/extra modes. Anything matching
@@ -126,21 +135,21 @@ const INSTRUMENT = [
        because the interesting ratio is requests-asked vs. model-paints-served.
        Traced, since a paint's own stack always roots at the rAF callback and
        only the request says who wanted it. */
-    file: "/js/plan2d.js",
+    file: "/js/plan2d/paint_requests.js",
     needle: "export function render2D() {",
     inject:
       "export function render2D() { if (window.__perf) { window.__perf.request2D++; " +
       "if (window.__perfTrace) window.__perfTrace.push(new Error().stack); }",
   },
   {
-    file: "/js/plan2d.js",
+    file: "/js/plan2d/paint_requests.js",
     needle: "export function requestRender2D() {",
     inject:
       "export function requestRender2D() { if (window.__perf) { window.__perf.request2D++; " +
       "if (window.__perfTrace) window.__perfTrace.push(new Error().stack); }",
   },
   {
-    file: "/js/plan2d.js",
+    file: "/js/plan2d/paint_requests.js",
     needle: "export function requestRenderHUD() {",
     inject: "export function requestRenderHUD() { if (window.__perf) window.__perf.requestHUD++;",
   },
@@ -445,6 +454,10 @@ async function probeServer() {
 async function probeBoot() {
   const page = await openPerfPage({ gpu: false });
   try {
+    // Startup exceeds Chrome's default 250-entry Resource Timing buffer.
+    await page.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: "performance.setResourceTimingBufferSize(4096)",
+    });
     page.requests.clear();
     const t0 = Date.now();
     await page.goto("/");

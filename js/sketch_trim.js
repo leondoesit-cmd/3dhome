@@ -157,14 +157,21 @@ function extendEntityRaw(sketch, entityId, pickPt) {
   const clickT = ((pickPt.x - pa.x) * dx + (pickPt.y - pa.y) * dy) / len2;
   const hits = crossings(sketch, entity, points);
 
-  if (clickT > 0.5) {
-    const beyond = hits.filter((h) => h.t > 1 + 1e-6).sort((m, n) => m.t - n.t)[0];
-    if (!beyond) return false;
-    pb.x = beyond.x; pb.y = beyond.y;
+  const end = clickT > 0.5 ? "b" : "a";
+  const hit = end === "b" ? hits.find(h => h.t > 1 + 1e-6) : hits.findLast(h => h.t < -1e-6);
+  if (!hit) return false;
+  const point = points.get(entity[end]);
+  const shared = sketch.entities.some(other => other !== entity &&
+    ["a", "b", "c", "center", "p", "h1", "h2"].some(key => other[key] === point.id));
+  const anchored = point.fixed || sketch.constraints.some(c => !c.suppressed && c.type === "fixed" && c.point === point.id);
+  if (shared || anchored) {
+    const existing = sketch.points.find(p => p.id !== entity.a && p.id !== entity.b && Math.hypot(p.x-hit.x, p.y-hit.y) < 1e-9);
+    const target = existing || {id:uid("pt"), x:hit.x, y:hit.y};
+    if (!existing) sketch.points.push(target);
+    entity[end] = target.id;
   } else {
-    const before = hits.filter((h) => h.t < -1e-6).sort((m, n) => n.t - m.t)[0];
-    if (!before) return false;
-    pa.x = before.x; pa.y = before.y;
+    point.x = hit.x;
+    point.y = hit.y;
   }
   sketch.constraints = sketch.constraints.filter((c) => !(c.entity === entityId && c.type === "distance"));
   return true;

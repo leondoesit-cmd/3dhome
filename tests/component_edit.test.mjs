@@ -1,15 +1,17 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { componentEditCopy, commitComponentEdit } from "../js/core/component_edit.js";
 import {createNestedComponentEdit,nestedComponentOccurrence,nestedEditStillCurrent,commitNestedComponentEdit} from "../js/core/nested_component_edit.js";
 import { createHistory } from "../js/edit_history.js";
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 import {interferenceDocument} from '../js/core/worker_interference.js';
 import {captureExactTopology,verifiedFinalTopology} from '../js/core/exact_topology_cache.js';
 import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js';
 import {exactMateReferenceChoices} from '../js/cad_mate_reference_choices.js';
+
+const [clearContextPartInteractionSource, finishContextPartSource] = modelerFunctionTexts(["clearContextPartInteraction", "finishContextPart"]);
 
 test("component material and properties commit atomically and Undo restores source and placement", () => {
   let assembly={components:[{id:1,name:"Bar",modelKey:"saved-bar",transform:{x:3,y:2,z:1,ry:165},def:{name:"Bar",material:{name:"1060",density:2.7},metadata:{customProperties:{PartNumber:"B-1"}},features:[{id:"boss",params:{depth:7}}]}}]};
@@ -47,8 +49,7 @@ function finishFixture(working,regenerate){
     regenerateExactModel:regenerate,setDocumentType:type=>{events.push(type);E.docType=type;},
     H:{clear(){return this;},seed(){}},pushUndo:()=>events.push('undo'),commitComponentEdit,
     solveAssembly:()=>events.push('solve'),refreshAll:()=>{},fitPreview:()=>{}};
-  const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
-  const finish=new Function(...Object.keys(context),sourceFunctionText(source,'clearContextPartInteraction')+'\n'+sourceFunctionText(source,'finishContextPart')+';return finishContextPart;')(...Object.values(context));
+  const finish=new Function(...Object.keys(context),clearContextPartInteractionSource+'\n'+finishContextPartSource+';return finishContextPart;')(...Object.values(context));
   return{E,component,events,finish,edit};
 }
 

@@ -20,6 +20,7 @@ import { FRIENDS } from "./friends.js";
 import * as net from "./net.js";
 import { startRace, startTaxi, isDriving } from "./drive.js";
 import { fetchRoadRoute } from "./road_route.js";
+import { loadLeaflet } from "./leaflet_loader.js";
 
 function uidRace() {
   return "r" + Date.now().toString(36) + Math.floor(Math.random() * 1e4);
@@ -70,10 +71,6 @@ function myHomePoint() {
 // ---- multi-point Leaflet picker -------------------------------------------
 // Every click adds a numbered marker; Done returns them in click order.
 function openMultiMapPicker(onDone, single, initial) {
-  if (typeof L === "undefined") {
-    flash(t("site_no_leaflet"), "error");
-    return;
-  }
   const dlg = openModal(t(single ? "mr_pickArea" : "mr_pickPoints"));
   dlg.overlay.querySelector(".bp-modal").classList.add("race-map-modal");
   dlg.body.innerHTML =
@@ -92,7 +89,8 @@ function openMultiMapPicker(onDone, single, initial) {
   const home = myHomePoint();
   const lat0 = home ? home.lat : 32.0853,
     lon0 = home ? home.lon : 34.7818;
-  requestAnimationFrame(() => {
+  undo.disabled = clear.disabled = true;
+  function initMap(L) {
     map = L.map(mapDiv).setView([lat0, lon0], 16);
     L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -217,21 +215,22 @@ function openMultiMapPicker(onDone, single, initial) {
     else if (picked.length > 1)
       map.fitBounds(picked.map((p) => [p.lat, p.lon]), { padding: [36, 36], maxZoom: 17 });
     syncMap(true);
-  });
+    done.disabled = false;
+  }
   const cancel = document.createElement("button");
   cancel.textContent = t("cancel");
   const done = document.createElement("button");
   done.className = "btn-accent";
   done.textContent = t("mr_done");
-  const close = () => {
+  done.disabled = true;
+  dlg.onClose(() => {
     clearTimeout(routeTimer);
     if (routeAbort) routeAbort.abort();
     routeSeq++;
     if (map) map.remove();
     map = null;
-    dlg.close();
-  };
-  cancel.onclick = close;
+  });
+  cancel.onclick = dlg.close;
   done.onclick = () => {
     if (!picked.length) {
       flash(t(single ? "mr_needArea" : "mr_needPoints"), "error");
@@ -243,11 +242,21 @@ function openMultiMapPicker(onDone, single, initial) {
       count: picked.length,
     };
     const result = picked.map((p) => ({ lat: p.lat, lon: p.lon, label: p.label }));
-    close();
+    dlg.close();
     onDone(result, info);
   };
   dlg.actions.appendChild(cancel);
   dlg.actions.appendChild(done);
+  loadLeaflet().then(L => {
+    if (!dlg.overlay.isConnected) return;
+    requestAnimationFrame(() => {
+      if (dlg.overlay.isConnected) initMap(L);
+    });
+  }).catch(() => {
+    if (!dlg.overlay.isConnected) return;
+    dlg.close();
+    flash(t("site_no_leaflet"), "error");
+  });
 }
 
 // ---- setup modal -----------------------------------------------------------

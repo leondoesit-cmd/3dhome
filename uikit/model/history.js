@@ -134,7 +134,7 @@ export function createHistory(opts) {
       const node = current();
       if (!node) return api.reset(next, label);
       if (next === node.doc) return api;
-      if (tag && node.tag === tag && node.parent != null) {
+      if (tag && node.tag === tag && node.parent != null && !node.children.length) {
         node.doc = next;
         if (label) node.label = label;
         fire();
@@ -184,13 +184,12 @@ export function createHistory(opts) {
     jump(id) {
       if (!nodes.has(id)) return null;
       const from = current();
-      if (from) {
-        // keep redo meaningful when the jump is a straight walk upwards
-        for (let cursor = id; cursor != null; ) {
-          const node = nodes.get(cursor);
-          if (!node) break;
-          if (node.children.indexOf(from.id) >= 0) node.redo = from.id;
-          cursor = node.parent;
+      const path = [];
+      for (let child = from; child && child.id !== id && child.parent != null; child = nodes.get(child.parent)) {
+        path.push(child);
+        if (child.parent === id) {
+          for (const step of path) nodes.get(step.parent).redo = step.id;
+          break;
         }
       }
       marker = id;

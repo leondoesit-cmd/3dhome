@@ -12,9 +12,16 @@ function normalizedStamp(value) {
     return item;
   };
   value=normalizeFrames(value);
-  for(const feature of value.features || [])if(feature.params?.sketchSources){
-    const derived=feature.type==='loft'?['sections','sectionSegments']:feature.type==='sweep'?['profile','profileSegments','path','pathSegments']:[];
-    derived.forEach(key=>delete feature.params[key]);
+  for(const feature of value.features || []){
+    if(feature.params?.sketchSources){
+      const derived=feature.type==='loft'?['sections','sectionSegments']:feature.type==='sweep'?['profile','profileSegments','path','pathSegments']:[];
+      derived.forEach(key=>delete feature.params[key]);
+    }
+    // Hole tools began stamping holeOffsetNormal, which only moves a reversed
+    // cut off a support face (alignExtrusionToSupport). Anywhere else it is
+    // the same geometry as none and must not expire Holes saved before it.
+    const params=feature.params;
+    if(params?.holeOffsetNormal && !(Number(params.baseOffset) && params.direction==='reverse'))delete params.holeOffsetNormal;
   }
   // Frame resolution can leave signed zero and round-off at the origin after
   // a JSON reopen. This threshold is far below the kernel modeling tolerance;
@@ -29,9 +36,25 @@ function savedStamp(signature) {
   try{return normalizedStamp(JSON.parse(signature));}catch{return null;}
 }
 
+function prefixStamp(document, prefix, sketchIds) {
+  const sketches=(document.sketches || []).filter(sketch=>sketchIds.has(sketch.id)).map(sketch=>({
+    id:sketch.id,points:sketch.points,entities:sketch.entities,
+    // A dimension label is an address for equations, not geometry. Renaming
+    // it must not hide a verified loft face from the lightweight rebuild
+    // while the exact kernel catches up. The resolved value and expression
+    // remain in the stamp, so changes that move geometry still expire it.
+    constraints:(sketch.constraints || []).map(({name,exprError,...constraint})=>constraint),
+    plane:sketch.plane,offset:sketch.offset,frame:sketch.frame,frameSpace:sketch.frameSpace,
+    support:sketch.support,supportOffset:sketch.supportOffset,
+  }));
+  // Shared frame/vector object identity is not geometry. A saved JSON clone
+  // must receive the same stamp as the live authoring document.
+  return normalizedStamp(JSON.parse(JSON.stringify({features:prefix,sketches,parameters:document.parameters,variables:document.variables})));
+}
+
 // Exact generated edges cannot be inferred by the lightweight history pass.
 // Reuse verified topology only while every preceding modeling input matches.
-function signatures(document, features) {
+function signatures(document, features, ids) {
   const prefix=[],sketchIds=new Set(),result=new Map();
   for(const feature of features) {
     const params={...feature.params};
@@ -50,23 +73,11 @@ function signatures(document, features) {
       };
       visit(params.sketchSources);
     }
-    const kernelRevision=nativeOperationRevision(feature);
+    const kernelRevision=nativeOperationRevision(feature,document);
     prefix.push({id:feature.id,type:feature.type,params,inputs:feature.inputs,references:feature.references,suppressed:feature.suppressed,...(kernelRevision?{kernelRevision}:{})});
     if(feature.params?.sketchId)sketchIds.add(feature.params.sketchId);
     for(const id of feature.references?.sketches || [])sketchIds.add(id);
-    const sketches=(document.sketches || []).filter(sketch=>sketchIds.has(sketch.id)).map(sketch=>({
-      id:sketch.id,points:sketch.points,entities:sketch.entities,
-      // A dimension label is an address for equations, not geometry. Renaming
-      // it must not hide a verified loft face from the lightweight rebuild
-      // while the exact kernel catches up. The resolved value and expression
-      // remain in the stamp, so changes that move geometry still expire it.
-      constraints:(sketch.constraints || []).map(({name,exprError,...constraint})=>constraint),
-      plane:sketch.plane,offset:sketch.offset,frame:sketch.frame,frameSpace:sketch.frameSpace,
-      support:sketch.support,supportOffset:sketch.supportOffset,
-    }));
-    // Shared frame/vector object identity is not geometry. A saved JSON clone
-    // must receive the same stamp as the live authoring document.
-    result.set(feature.id,normalizedStamp(JSON.parse(JSON.stringify({features:prefix,sketches,parameters:document.parameters,variables:document.variables}))));
+    if(!ids || ids.has(feature.id))result.set(feature.id,prefixStamp(document,prefix,sketchIds));
   }
   return result;
 }
@@ -80,15 +91,17 @@ export function captureExactTopology(document, features, run) {
   }
   for(const [id,result] of run.results || []) {
     if(result.invalid || result.approximate){delete cache[id];continue;}
-    const exact=!!result.shape || result.verifiedSerializedExact===true;
+    const exact=!!result.shape || result.verifiedSerializedExact===true || result.topologyOnly===true;
     if(exact && result.topology?.length && stamps.has(id))cache[id]={signature:stamps.get(id),topology:structuredClone(result.topology)};
   }
   return cache;
 }
 
 export function verifiedExactTopology(document, features) {
-  const stamps=signatures(document,features),topology=new Map();
-  for(const [id,entry] of Object.entries(document.exactTopologyCache || {})) {
+  const entries=Object.entries(document.exactTopologyCache || {}),topology=new Map();
+  if(!entries.length)return topology;
+  const stamps=signatures(document,features,new Set(entries.map(([id])=>id)));
+  for(const [id,entry] of entries) {
     if(savedStamp(entry.signature)===stamps.get(id) && Array.isArray(entry.topology))topology.set(id,entry.topology);
   }
   return topology;

@@ -166,8 +166,14 @@ export function defaultLayers() {
       autoLock: id === "furniture" || id === "mep",
     };
   });
+  t.furniture.sub = {};
   return t;
 }
+
+/* A new plan opens at golden hour: a low, warm sun (the rig in
+   js/view3d/gizmo_env.js sets sunrise 6, sunset 18) that models the rooms
+   with long soft shadows instead of the flat white of midday. */
+export const DEFAULT_HOUR = 17;
 
 export const S = {
   // model
@@ -277,6 +283,9 @@ export const S = {
      then stays wrong for everything afterwards. Cleared at endAction(). */
   snapOnly: null,
   snapCycle: 0,
+  /* transient: Shift is held, which flips ORTHO for as long as it is down
+     (js/cad_hud.js keeps it; snapPoint() reads it). */
+  orthoHold: false,
   /* transient: the ranked alternatives under the cursor, so the HUD can say
      how many there are and Tab has something to cycle through. */
   snapAlts: [],
@@ -318,6 +327,8 @@ export const S = {
      `workSetPinned` is the user pinning the work set by hand, which stops
      setTool() from moving it for them. */
   layers: defaultLayers(),
+  phaseView: "all",
+  layerSolo: null,
   workSet: "furniture",
   workSetPinned: false,
   // 3D edit mode: left-drag in the 3D view moves the piece under the cursor
@@ -343,7 +354,7 @@ export const S = {
   roof: null,
   floorTex: "wood",
   wallColor: 0xefe9dd,
-  hour: 13,
+  hour: DEFAULT_HOUR,
   northAngle: 0,
   dayK: 1,
   artK: 0.25,
@@ -380,6 +391,10 @@ export const S = {
   // falls back to a full rebuild for anything it can't do piecewise.
   // S.dirty3D always wins over this.
   items3D: new Map(),
+  // transient: only the infrastructure (MEP) changed — the 3D loop swaps the
+  // conduits and device markers instead of rebuilding the house
+  // (view3d/items_layers.js rebuildMEP3D). S.dirty3D always wins over this.
+  mep3D: false,
   // real-world site / mapping overlay (see js/site.js). null image caches are
   // rebuilt at runtime — only the params below are persisted.
   site: {
@@ -434,6 +449,7 @@ export const S = {
   // in the plan, so a point can be read without selecting it
   hoverMarker: null,
   hoverNode: null, // corner under the cursor -> its own read-out card
+  hoverWall: null, // wall under the cursor -> its numbers lit in the outside dimension chains
   // which half of the selected wall a typed length/angle edit grows or shrinks:
   // "a" | "b" (that end moves, the other stays put) | "mid" (both, symmetric) |
   // null = auto (move the freer end). Set by hovering/clicking a half in 2D.
@@ -585,13 +601,28 @@ export function hexStr(n) {
   return "#" + ("000000" + ((n >>> 0) & 0xffffff).toString(16)).slice(-6);
 }
 export function throttle(fn) {
-  let p = false;
-  return (...args) => {
-    if (!p) {
-      p = true;
-      requestAnimationFrame(() => { fn(...args); p = false; });
-    }
+  let frame = null, latest;
+  function run() {
+    const args = latest;
+    frame = null;
+    latest = undefined;
+    fn(...args);
+  }
+  function schedule(...args) {
+    latest = args;
+    if (frame === null) frame = requestAnimationFrame(run);
+  }
+  schedule.flush = () => {
+    if (frame === null) return;
+    cancelAnimationFrame(frame);
+    run();
   };
+  schedule.cancel = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    latest = undefined;
+  };
+  return schedule;
 }
 
 /* Cancel every in-progress plan gesture and drop every transient reference INTO
@@ -641,6 +672,7 @@ export function cancelDraftGestures() {
   S.panStart = null;
   S.wallProbe = null;
   S.hoverItem = null;
+  S.hoverWall = null;
   S.stackHost = null;
   S.eraseHover = null;
 }

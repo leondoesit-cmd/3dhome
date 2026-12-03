@@ -16,13 +16,14 @@
  * These assertions are the only thing standing between that and a quiet
  * reversal, so they are deliberately about SHAPE, not behaviour.
  */
+import { moduleSource } from "./helpers/module_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 
 const read = (p) => readFile(new URL("../" + p, import.meta.url), "utf8");
 const main = await read("js/main.js");
-const ui = await read("js/ui.js");
+const ui = moduleSource("js/ui.js");
 const relay = await read("server/relay.mjs");
 const i18n = await read("js/i18n.js");
 const iconIndex = await read("js/icon_theme_assets.js");
@@ -45,8 +46,12 @@ test("the CAD editor is not on the boot graph", async () => {
 });
 
 test("three.js is not statically imported outside game modules", async () => {
-  const files = (await readdir(new URL("../js", import.meta.url)))
-    .filter((f) => f.endsWith(".js") && !GAME.test(f) && f !== "three_lazy.js");
+  // recursive: split modules keep their pieces in js/<name>/; a game module's
+  // pieces are game code too, so GAME tests the first path segment. js/physics/
+  // is reached only through physics_facade.js's dynamic import("./physics.js").
+  const files = (await readdir(new URL("../js", import.meta.url), { recursive: true }))
+    .map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => f.endsWith(".js") && !GAME.test(f.split("/")[0]) && !f.startsWith("physics/") && f !== "three_lazy.js");
   const offenders = [];
   for (const f of files) {
     const src = await read("js/" + f);
@@ -75,4 +80,52 @@ test("the dev server compresses off the request thread, once per file", () => {
   // and N concurrent requests for one cold file share a single compression
   assert.match(relay, /const pendingStatic = new Map\(\)/);
   assert.doesNotMatch(relay, /brotliCompressSync|gzipSync/);
+});
+
+async function staticModules(entry) {
+  const seen = new Set(), stack = [entry];
+  const pattern = /^\s*(?:import|export)\s+(?:[^'";]*?\sfrom\s+)?["'](\.[^"']+)["']/gm;
+  while (stack.length) {
+    const file = stack.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    let source;
+    try { source = await read(file); } catch { continue; }
+    for (const match of source.matchAll(pattern)) {
+      const parts = file.split("/").slice(0, -1);
+      for (const step of match[1].split("/")) {
+        if (step === "..") parts.pop(); else if (step !== ".") parts.push(step);
+      }
+      stack.push(parts.join("/"));
+    }
+  }
+  return seen;
+}
+
+test("room layout workers start without loading the furniture renderer", async () => {
+  const modules = await staticModules("js/layout_worker.js");
+  assert.ok(modules.has("js/placement_resolver.js"));
+  for (const renderer of ["js/furniture_api.js", "js/furniture_models.js", "js/gpu.js"]) {
+    assert.ok(!modules.has(renderer), "Layout analysis loaded " + renderer);
+  }
+});
+
+test("the exact CAD kernel and its worker client are not on the boot graph", async () => {
+  const seen = await staticModules("js/main.js");
+  assert.ok(seen.has("js/core/trace_console.js"), "the walk reaches the trace switch main.js installs");
+  for (const heavy of ["js/cad_kernel.js", "js/core/cad_worker_client.js", "js/cad_feature_tree.js"]) {
+    assert.equal(seen.has(heavy), false, heavy + " must load lazily, not at boot");
+  }
+});
+
+test("Planner starts without the Cabinet Designer or Leaflet assets", async () => {
+  assert.ok((await staticModules("js/main.js")).has("js/cabinet_launch.js"));
+  for (const entry of ["js/main.js", "js/planner_chrome.js"]) {
+    const modules = await staticModules(entry);
+    for (const optional of ["js/ui_cabinet.js", "js/ui_nest.js", "js/cabinet_production_workflow.js"]) {
+      assert.ok(!modules.has(optional), entry + " eagerly imports " + optional);
+    }
+  }
+  const html = await read("index.html");
+  assert.doesNotMatch(html, /(?:src|href)="[^"]*vendor\/leaflet\//i);
 });

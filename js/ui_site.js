@@ -5,12 +5,14 @@
 import { S, uid, WALL_T, WALL_H } from "./state.js";
 import { t, getLang } from "./i18n.js";
 import { pushHistory } from "./history.js";
+import { buildStatusPaletteSetting } from "./color_vision.js";
 import { render2D, fitView } from "./plan2d.js";
 import { flash, openModal } from "./ui.js";
 import { buildIconSettingsPane, initIconSettings } from "./icon_settings.js";
 import { buildTouchPrecisionSettings } from "./touch_precision_ui.js";
-import { buildAgentSettingsPane } from "./ui_agent.js";
+import { buildGridSettings } from "./plan_grid_ui.js";
 import { buildUnitSettingsPane } from "./unit_settings.js";
+import { loadLeaflet } from "./leaflet_loader.js";
 import { updateCost } from "./ui_tree.js";
 import { applySite, setStreetViewCube } from "./view3d.js";
 import {
@@ -256,6 +258,11 @@ export function openSettings(initialPane) {
   touchTab.setAttribute("role", "tab");
   touchTab.setAttribute("aria-selected", "false");
   touchTab.innerHTML = '<i class="ph ph-hand-tap"></i><span>' + t("settings_touch_tab") + "</span>";
+  var gridTab = el("button");
+  gridTab.type = "button";
+  gridTab.setAttribute("role", "tab");
+  gridTab.setAttribute("aria-selected", "false");
+  gridTab.innerHTML = '<i class="ph ph-grid-four"></i><span>' + t("settings_grid_tab") + "</span>";
   var agentTab = el("button");
   agentTab.type = "button";
   agentTab.setAttribute("role", "tab");
@@ -263,6 +270,7 @@ export function openSettings(initialPane) {
   agentTab.innerHTML = '<i class="ph ph-robot"></i><span>' + t("settings_agent_tab") + "</span>";
   tabs.appendChild(generalTab);
   tabs.appendChild(unitsTab);
+  tabs.appendChild(gridTab);
   tabs.appendChild(agentTab);
   tabs.appendChild(touchTab);
   tabs.appendChild(iconsTab);
@@ -282,12 +290,17 @@ export function openSettings(initialPane) {
   touchPane.setAttribute("role", "tabpanel");
   touchPane.hidden = true;
   touchPane.appendChild(buildTouchPrecisionSettings());
+  var gridPane = el("section", "settings-pane settings-grid-pane");
+  gridPane.setAttribute("role", "tabpanel");
+  gridPane.hidden = true;
+  gridPane.appendChild(buildGridSettings());
   var agentPane = el("section", "settings-pane settings-agent-pane");
   agentPane.setAttribute("role", "tabpanel");
   agentPane.hidden = true;
-  agentPane.appendChild(buildAgentSettingsPane());
+  var agentSettingsLoading = null;
   panes.appendChild(generalPane);
   panes.appendChild(unitsPane);
+  panes.appendChild(gridPane);
   panes.appendChild(agentPane);
   panes.appendChild(touchPane);
   panes.appendChild(iconsPane);
@@ -298,30 +311,40 @@ export function openSettings(initialPane) {
     var showIcons = which === "icons";
     var showTouch = which === "touch";
     var showAgent = which === "agent";
+    if (showAgent && !agentSettingsLoading) {
+      agentSettingsLoading = import('./ui_agent.js').then(function (module) {
+        agentPane.appendChild(module.buildAgentSettingsPane());
+      }).catch(function (error) { agentSettingsLoading = null; console.error('Agent settings failed to load', error); });
+    }
     var showUnits = which === "units";
-    generalPane.hidden = showIcons || showTouch || showAgent || showUnits;
+    var showGrid = which === "grid";
+    generalPane.hidden = showIcons || showTouch || showAgent || showUnits || showGrid;
     unitsPane.hidden = !showUnits;
+    gridPane.hidden = !showGrid;
     agentPane.hidden = !showAgent;
     touchPane.hidden = !showTouch;
     iconsPane.hidden = !showIcons;
-    generalTab.classList.toggle("active", !showIcons && !showTouch && !showAgent && !showUnits);
+    generalTab.classList.toggle("active", !showIcons && !showTouch && !showAgent && !showUnits && !showGrid);
     unitsTab.classList.toggle("active", showUnits);
+    gridTab.classList.toggle("active", showGrid);
     agentTab.classList.toggle("active", showAgent);
     touchTab.classList.toggle("active", showTouch);
     iconsTab.classList.toggle("active", showIcons);
-    generalTab.setAttribute("aria-selected", showIcons || showTouch || showAgent || showUnits ? "false" : "true");
+    generalTab.setAttribute("aria-selected", showIcons || showTouch || showAgent || showUnits || showGrid ? "false" : "true");
     unitsTab.setAttribute("aria-selected", showUnits ? "true" : "false");
+    gridTab.setAttribute("aria-selected", showGrid ? "true" : "false");
     agentTab.setAttribute("aria-selected", showAgent ? "true" : "false");
     touchTab.setAttribute("aria-selected", showTouch ? "true" : "false");
     iconsTab.setAttribute("aria-selected", showIcons ? "true" : "false");
     m.modal.classList.toggle("showing-icon-settings", showIcons);
-    var activeTab = showUnits ? unitsTab : (showAgent ? agentTab : (showTouch ? touchTab : (showIcons ? iconsTab : generalTab)));
+    var activeTab = showGrid ? gridTab : showUnits ? unitsTab : (showAgent ? agentTab : (showTouch ? touchTab : (showIcons ? iconsTab : generalTab)));
     if (activeTab && typeof activeTab.scrollIntoView === "function") {
       activeTab.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
     }
   }
   generalTab.onclick = function () { showPane("general"); };
   unitsTab.onclick = function () { showPane("units"); };
+  gridTab.onclick = function () { showPane("grid"); };
   agentTab.onclick = function () { showPane("agent"); };
   touchTab.onclick = function () { showPane("touch"); };
   iconsTab.onclick = function () { showPane("icons"); };
@@ -399,7 +422,7 @@ export function openSettings(initialPane) {
   var mapHint = el("span", "t", t("settings_map_hint"));
   mapHint.style.cssText = "font-size:max(10px, var(--fs-floor, 0px)); opacity:0.75;";
 
-  [keyLbl, keyRow, keyHint, mapLbl, mapSel, mapHint].forEach(function (n) {
+  [keyLbl, keyRow, keyHint, mapLbl, mapSel, mapHint].concat(buildStatusPaletteSetting()).forEach(function (n) {
     generalPane.appendChild(n);
   });
 
@@ -419,7 +442,7 @@ function el(tag, cls, text) {
 // Attach a debounced address-autocomplete dropdown to a text input.
 //   anchor : positioned (relative) element the dropdown is appended to.
 //   onPick : fn({lat,lon,label}) called when a suggestion is chosen.
-// Returns a detach() to clean up the outside-click listener.
+// Detaching cancels pending suggestions when the picker closes.
 function attachAutocomplete(input, anchor, onPick) {
   var box = el("div", "site-ac");
   box.style.display = "none";
@@ -511,14 +534,10 @@ function attachAutocomplete(input, anchor, onPick) {
     // delay so a suggestion mousedown can complete first
     setTimeout(hide, 150);
   });
-  return hide;
+  return function detach() { clearTimeout(timer); reqSeq++; hide(); };
 }
 
 function openMapModal() {
-  if (typeof L === "undefined") {
-    status(t("site_no_leaflet"), true);
-    return;
-  }
   var st = S.site;
   var overlay = el("div", "bp-overlay");
   var modal = el("div", "bp-modal site-map-modal");
@@ -534,18 +553,10 @@ function openMapModal() {
   searchIn.setAttribute("autocomplete", "off");
 
   var searchBtn = el("button", "btn-accent", t("site_go"));
+  searchIn.disabled = searchBtn.disabled = true;
   searchRow.appendChild(searchIn);
   searchRow.appendChild(searchBtn);
   modal.appendChild(searchRow);
-
-  // Live suggestions: picking one moves the map + marker straight to it.
-  attachAutocomplete(searchIn, searchRow, function (r) {
-    if (map) {
-      map.setView([r.lat, r.lon], 18);
-      marker.setLatLng([r.lat, r.lon]);
-    }
-    searchIn.style.borderColor = "";
-  });
 
   var mapDiv = el("div", "site-map");
   modal.appendChild(mapDiv);
@@ -553,6 +564,7 @@ function openMapModal() {
   var btnRow = el("div", "bp-btnrow");
   var btnCancel = el("button", null, t("cancel"));
   var btnOk = el("button", "btn-accent", t("site_use_here"));
+  btnOk.disabled = true;
   btnRow.appendChild(btnCancel);
   btnRow.appendChild(btnOk);
   modal.appendChild(btnRow);
@@ -563,7 +575,7 @@ function openMapModal() {
   var startZoom = st.lat != null ? st.zoom : 18;
 
   // Esri World Imagery + faint OSM street overlay (the free default base).
-  function addEsriBase(map) {
+  function addEsriBase(L, map) {
     L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       { maxZoom: 20, attribution: "Esri World Imagery" },
@@ -576,9 +588,10 @@ function openMapModal() {
   }
 
   // Leaflet needs a laid-out container; defer init to next frame.
-  var map, marker;
+  var map, marker, initFrame;
+  var closed = false;
   var markerMoved = false;
-  requestAnimationFrame(function () {
+  function initMap(L) {
     map = L.map(mapDiv).setView([startLat, startLon], startZoom);
     // Google imagery only when the user chose it AND has a key; the Map Tiles
     // session is async, so add Esri first and swap on success (fall back to it
@@ -595,10 +608,10 @@ function openMapModal() {
         .catch(function () {
           if (!map) return; // modal closed before the token failed
           status(t("site_gmap_failed"), true);
-          addEsriBase(map);
+          addEsriBase(L, map);
         });
     } else {
-      addEsriBase(map);
+      addEsriBase(L, map);
     }
     marker = L.marker([startLat, startLon], { draggable: true }).addTo(map);
     marker.on("dragend", function() {
@@ -608,14 +621,19 @@ function openMapModal() {
       marker.setLatLng(e.latlng);
       markerMoved = true;
     });
-  });
+    searchIn.disabled = searchBtn.disabled = btnOk.disabled = false;
+  }
 
   function close() {
+    if (closed) return;
+    closed = true;
+    cancelAnimationFrame(initFrame);
+    detach();
     if (map) {
       map.remove();
       map = null; // so a late Google-tiles callback becomes a no-op
     }
-    document.body.removeChild(overlay);
+    overlay.remove();
   }
   btnCancel.onclick = close;
   overlay.onclick = function (e) {
@@ -645,11 +663,8 @@ function openMapModal() {
       });
   }
   searchBtn.onclick = doSearch;
-  searchIn.onkeydown = function (e) {
-    if (e.key === "Enter") doSearch();
-  };
 
-  attachAutocomplete(searchIn, searchRow, function (r) {
+  var detach = attachAutocomplete(searchIn, searchRow, function (r) {
     if (map) {
       map.setView([r.lat, r.lon], 18);
       marker.setLatLng([r.lat, r.lon]);
@@ -657,6 +672,10 @@ function openMapModal() {
     }
     searchIn.style.borderColor = "";
   });
+
+  searchIn.onkeydown = function (e) {
+    if (e.key === "Enter" && !e.defaultPrevented) doSearch();
+  };
 
   btnOk.onclick = function () {
     if (!marker) return;
@@ -666,6 +685,14 @@ function openMapModal() {
     var lbl = markerMoved ? "" : searchIn.value.trim();
     setLocation(ll.lat, ll.lng, lbl, z);
   };
+
+  loadLeaflet().then(function (L) {
+    if (!closed) initFrame = requestAnimationFrame(function () { initMap(L); });
+  }).catch(function () {
+    if (closed) return;
+    close();
+    status(t("site_no_leaflet"), true);
+  });
 }
 
 // ---- panel <-> state sync --------------------------------------------------

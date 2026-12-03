@@ -165,7 +165,7 @@ function openingRecord(surface, scale, type) {
     center: { x: frame.center.x * scale, z: frame.center.z * scale },
     width: Math.max(20, (d.width || (type === "window" ? 120 : 90) / scale) * scale),
     height: Math.max(20, (d.height || (type === "window" ? 120 : 205) / scale) * scale),
-    sill: type === "window" ? number(surface.sillHeight != null ? surface.sillHeight : surface.sill, measuredSill || 90 / scale) * scale : 0,
+    sill: type === "window" ? number(surface.sillHeight != null ? surface.sillHeight : surface.sill, d.height > 0 ? measuredSill : 90 / scale) * scale : 0,
   };
 }
 
@@ -408,7 +408,7 @@ export function parseRoomScan(input) {
   }
   const room = roomPayload(data);
   if (!room) throw new RoomScanError("bad-json", "The scan file has no room data");
-  const scale = unitScale(room.unit ? room : data);
+  const scale = unitScale(room.unit || room.units || room.measurementUnit ? room : data);
   const rawWalls = Array.isArray(room.walls) ? room.walls : [];
   const lines = dropDegenerateLines(
     rawWalls.map((wall) => directLine(wall, scale) || surfaceLine(wall, scale)).filter(Boolean));
@@ -572,12 +572,16 @@ export function insetScan(result, sign) {
   });
   if (chain) {
     // re-close the loop on the offset edges so corners stay sharp
-    moved.forEach((cur, i) => {
+    const corners = moved.map((cur, i) => {
       const prev = moved[(i - 1 + moved.length) % moved.length];
       const hit = intersect(prev.a, prev.b, cur.a, cur.b);
-      if (!hit) return; // parallel neighbours have no corner; keep the offsets
-      prev.b = { x: hit.x, z: hit.z };
-      cur.a = { x: hit.x, z: hit.z };
+      const limit = 4 * Math.max(Math.hypot(prev.normal.x, prev.normal.z), Math.hypot(cur.normal.x, cur.normal.z));
+      if (hit && Math.hypot(hit.x - cur.src.a.x, hit.z - cur.src.a.z) <= limit) return hit;
+      return { x: (prev.b.x + cur.a.x) / 2, z: (prev.b.z + cur.a.z) / 2 };
+    });
+    moved.forEach((cur, i) => {
+      cur.a = { ...corners[i] };
+      cur.b = { ...corners[(i + 1) % moved.length] };
     });
   }
   /* An opening lives in the same face as its wall. Left where it was, it ends

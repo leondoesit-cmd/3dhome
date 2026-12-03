@@ -6,20 +6,28 @@ import { S, CAB, TOP, STEEL, DARK, GLASS, WOOD, FABRIC } from "./state.js";
 import { box, cyl, sph, applyTextureToMaterial } from "./primitives.js";
 import { layoutCab, HW, FINISH } from "./cabinet.js";
 import { slabWithHoles } from "./furniture_helpers.js";
+import { textureMisses } from "./pbr_material.js";
 import { cabinetRuntimeMeshKey, placeCabinetUnit } from "./core/cabinet_mesh_reuse.js";
 
 const runtimeMeshes = new WeakMap();
-let runtimeMeshRevision = 0;
+let catalogRevision = 0;
+let textureRevision = 0;
 if (typeof window !== "undefined") {
-  for (const event of ["catalogUpdated", "customTextureLoaded"]) window.addEventListener(event, () => { runtimeMeshRevision++; });
+  window.addEventListener("catalogUpdated", () => { catalogRevision++; });
+  window.addEventListener("customTextureLoaded", () => { textureRevision++; });
+}
+
+export function cabinetMeshNeedsTextureRefresh(group) {
+  const cached = runtimeMeshes.get(group);
+  return !!cached?.missedTexture && cached.textureRevision !== textureRevision;
 }
 
 // Reuse only a mesh built from the same complete structural input. Runtime
 // thresholds may reveal garments or other parts, so compare the fresh layout
-// as well as the item. Unready/custom textures retain the normal rebuild path.
+// as well as the item's finishes and definition.
 export function updateCabinetRuntimeMesh(group, item) {
   const cached = runtimeMeshes.get(group);
-  if (!cached || cached.revision !== runtimeMeshRevision || item.tex || Object.values(item.texParts || {}).some(Boolean)) return false;
+  if (!cached || cached.catalogRevision !== catalogRevision || cabinetMeshNeedsTextureRefresh(group)) return false;
   if (group.children.length !== cached.children.length || group.children.some((child, index) => child !== cached.children[index])) return false;
   const layout = layoutCab(item), key = cabinetRuntimeMeshKey(item, layout, S.parametric?.definitions?.[item.definitionId]);
   if (!key || key !== cached.key) return false;
@@ -104,6 +112,7 @@ function polyBoard(parent, p, o, dy, m, opt) {
 }
 
 export function buildCab(g, it) {
+  const missesBefore = textureMisses();
   var L = layoutCab(it),
     sp = L.sp,
     groups = {},
@@ -176,5 +185,12 @@ export function buildCab(g, it) {
       sph(gr, p.x - o.x, p.y - o.y + dy, p.z - o.z, p.r, m.col, opt);
     }
   });
-  runtimeMeshes.set(g, { key: cabinetRuntimeMeshKey(it, L, S.parametric?.definitions?.[it.definitionId]), groups, children: g.children.slice(), revision: runtimeMeshRevision });
+  runtimeMeshes.set(g, {
+    key: cabinetRuntimeMeshKey(it, L, S.parametric?.definitions?.[it.definitionId]),
+    groups,
+    children: g.children.slice(),
+    catalogRevision,
+    textureRevision,
+    missedTexture: textureMisses() !== missesBefore,
+  });
 }

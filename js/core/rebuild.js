@@ -1,14 +1,14 @@
 import { cylinderBounds } from "./cylinder_axis.js";
 import { materializeCabinetDefinition } from "./cabinet_definition.js";
 import { evaluateExpression, resolveEquations } from "../sketch_equations.js";
-import { resolveProfilePoints, solveSketch } from "../sketch_solver.js";
+import { resolveProfilePoints, solveSketch } from "../sketch_solver/numeric.js";
 import { buildDependencyGraph, featureDependencies, stableStringify } from "./dependency_graph.js";
+import { isHoleWizardSketch, solveHoleWizardSketch } from "./hole_wizard_sketch_solver.js";
 import { validateDefinition } from "./schema.js";
 import { faceFrameOrigin, realignFrame } from "./frame.js";
 import {offsetSketchFrame} from './sketch_offset.js';
 import { aabbFromBox, aabbFromTopology, resolveExtrudeExtent, resolvedEndFace } from "./extrude_extent.js";
 import { supportsSurfaceUV } from "./surface_uv.js";
-import {solveHoleWizardSketch,isHoleWizardSketch} from './hole_wizard_sketches.js';
 import {
   createTopologyRegistry,
   resolveTopologyReference,
@@ -93,15 +93,14 @@ export function sketchDiagnostics(definition, parameters) {
   try {
     const equations = resolveEquations(document);
     equations.errors.forEach((error) => {
-      const sketch=(document.sketches || []).find(s=>(s.constraints || []).some(c=>c.name===error.name || c.id===error.name));
-      issues.push({severity:"error",code:"sketch-equation",sketchId:sketch?.id,reference:error.name,message:error.message});
+      issues.push({severity:"error",code:"sketch-equation",sketchId:error.sketchId,reference:error.name,message:error.message});
     });
   } catch (error) {
     issues.push({ severity: "error", code: "sketch-equation", message: String(error.message || error) });
   }
   (document.sketches || []).forEach((sketch) => {
+    if(sketch.suppressed)return;
     if(isHoleWizardSketch(sketch)){
-      if(sketch.suppressed)return;
       try{
         const result=solveHoleWizardSketch(sketch,document);
         if(result.status==='inconsistent')issues.push({severity:'error',code:'sketch-solve-failed',sketchId:sketch.id,message:result.error || sketch.name+' is inconsistent'});
@@ -184,9 +183,9 @@ function alignRebuildExtrudeExtent(feature, params, topologyResolutions, previou
    rebuild for everything after it. That is what "Extrude / Boss 2 has a missing
    topology reference" was, on a model where nothing was actually wrong. */
 function resolveProfileParams(params, sketches) {
-  if (!params?.profileEntityIds?.length || (params.points || []).length >= 3) return params;
+  if (!params?.profileEntityIds?.length) return params;
   const list = Array.isArray(sketches) ? sketches : [];
-  const sketch = (params.sketchId && list.find((item) => item.id === params.sketchId)) || list[0] || null;
+  const sketch = params.sketchId ? list.find((item) => item.id === params.sketchId) : list[0];
   const points = sketch ? resolveProfilePoints(sketch, params.profileEntityIds) : null;
   return points && points.length >= 3 ? { ...params, points } : params;
 }
@@ -393,6 +392,7 @@ export function rebuildDefinition(definition, overrides = {}, options = {}) {
   }
   if (!hardFailure()) {
     (definition.sketches || []).forEach((sketch) => {
+      if (sketch.suppressed) return;
       const support = sketch.support && sketch.support.type === "topology-reference" ? sketch.support : null;
       if (!support) return;
       const resolution = resolveTopologyReference(support, topology);

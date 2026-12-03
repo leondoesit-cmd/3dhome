@@ -25,6 +25,7 @@ import { t } from "./i18n.js";
 import { markers, markerItem, markerLabel } from "./markers.js";
 import { measure4, markerOrigin } from "./measure.js";
 import { layerRank } from "./layers.js";
+import { itemUserUnpickable, itemUserVis } from "./user_layers.js";
 
 export const ELEV_VIEWS = ["front", "back", "left", "right"];
 export function isElevation() {
@@ -580,10 +581,12 @@ function drawItemElev(pc, view, it) {
   var x0 = X(r.lo), x1 = X(r.hi), yTop = Y(sp.hi), yBot = Y(sp.lo);
   var sel = (S.sel && S.sel.kind === "item" && S.sel.ref === it) ||
     (S.sel && S.sel.kind === "items" && S.sel.refs.indexOf(it) !== -1);
+  var baseAlpha = pc.globalAlpha;
+  var alpha = baseAlpha * (itemUserVis(it) === "ghost" ? 0.35 : 1);
   pc.fillStyle = fcolor(it);
-  pc.globalAlpha = it.type === "rug" ? 0.85 : 0.96;
+  pc.globalAlpha = alpha * (it.type === "rug" ? 0.85 : 0.96);
   pc.fillRect(x0, yTop, x1 - x0, yBot - yTop);
-  pc.globalAlpha = 1;
+  pc.globalAlpha = alpha;
   pc.lineWidth = sel ? 3 : 1.3;
   pc.strokeStyle = sel ? "#3f6b78" : "#8a7f68";
   pc.strokeRect(x0, yTop, x1 - x0, yBot - yTop);
@@ -599,6 +602,7 @@ function drawItemElev(pc, view, it) {
     pc.fillStyle = "#2f2d28";
     pc.fillText(nm, cx, cy);
   }
+  pc.globalAlpha = baseAlpha;
 }
 
 function openingContains(w, s, y) {
@@ -807,10 +811,10 @@ export function elevNudge(m, du, dv) {
   return { x: p.x, y: Math.max(0, (m.y || 0) + dv), z: p.z };
 }
 
-function elevPointerUV(px, py) {
+function elevPointerUV(px, py, frame = TF) {
   return {
-    u: (px - TF.ox) / TF.sc,
-    v: (TF.y0 - py) / TF.sc,
+    u: (px - frame.ox) / frame.sc,
+    v: (frame.y0 - py) / frame.sc,
   };
 }
 
@@ -872,12 +876,13 @@ export function elevItemGrab(it, px, py) {
   return {
     du: uv.u - projU(view, it.x, it.z),
     vRel: uv.v - span.lo,
+    frame: {ox: TF.ox, y0: TF.y0, sc: TF.sc},
   };
 }
 
 export function elevDragItemTo(it, px, py, grab) {
   var view = S.viewAxis,
-    uv = elevPointerUV(px, py);
+    uv = elevPointerUV(px, py, grab?.frame);
   if (!isFinite(uv.u) || !isFinite(uv.v) || !it) return null;
   var u = uv.u - (grab && grab.du ? grab.du : 0);
   var v = uv.v - (grab && grab.vRel != null ? grab.vRel : 0);
@@ -903,13 +908,13 @@ export function elevOpeningGrab(o, px, py) {
     uv = elevPointerUV(px, py);
   var p = w && wallPointAt(w, o.s);
   var u0 = p ? projU(view, p.x, p.z) : uv.u;
-  return { du: uv.u - u0, vRel: uv.v - (o.sill || 0) };
+  return { du: uv.u - u0, vRel: uv.v - (o.sill || 0), frame: {ox: TF.ox, y0: TF.y0, sc: TF.sc} };
 }
 
 export function elevDragOpeningTo(o, px, py, grab) {
   var w = wallById(o.wall);
   if (!w || !o) return null;
-  var uv = elevPointerUV(px, py);
+  var uv = elevPointerUV(px, py, grab?.frame);
   var u = uv.u - (grab && grab.du ? grab.du : 0);
   var v = uv.v - (grab && grab.vRel != null ? grab.vRel : 0);
   var hit = wallElevationIntersection(S.viewAxis, w, u, v, { throughOpenings: true });
@@ -957,6 +962,7 @@ export function elevationHit(px, py) {
   var u = (px - TF.ox) / TF.sc, v = (TF.y0 - py) / TF.sc;
   var best = null, bestDepth = -Infinity;
   if (layerRank("furniture") !== Infinity) vis.items.forEach(function (it) {
+    if (itemUserUnpickable(it)) return;
     var r = itemURange(view, it), sp = itemVSpan(it);
     if (u >= r.lo && u <= r.hi && v >= sp.lo && v <= sp.hi) {
       var d = projDepth(view, it.x, it.z);

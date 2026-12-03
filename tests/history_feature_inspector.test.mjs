@@ -1,9 +1,21 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 
-const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+const modelerDeclarationNames = [
+  "partBelongsToFeature",
+  "partsForFeature",
+  "topologySelectionFeature",
+  "inspectorHistoryFeature",
+  "fillShape",
+  "selectTreeNode",
+  "pickAssemblyComponent",
+  "clearMobileSelection",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 function harness(part) {
   const base={id:'boss',type:'extrude',name:'Base extrude',params:{depth:8}};
   const hole={id:'holes',type:'hole',name:'Hole wizard 1',params:{diameter:4.5}};
@@ -15,8 +27,8 @@ function harness(part) {
     el:(tag,cls,text)=>({tag,cls,text,children:[],appendChild(node){this.children.push(node);}}),
     btn:(text,click)=>({text,click}),openFeatureEditor:feature=>{context.opened=feature;},
     refreshAll(){},cutTargetFeatureId:p=>p.head};
-  for(const name of ['topologySelectionFeature','inspectorHistoryFeature','fillShape','selectTreeNode']) {
-    context[name]=Function(...Object.keys(context),'return ('+sourceFunctionText(source,name)+')')(...Object.values(context));
+  for(const name of ['partBelongsToFeature','partsForFeature','topologySelectionFeature','inspectorHistoryFeature','fillShape','selectTreeNode']) {
+    context[name]=Function(...Object.keys(context),'return ('+modelerDeclarations.get(name)+')')(...Object.values(context));
   }
   return {E,host,context,hole,base};
 }
@@ -45,7 +57,7 @@ test('canvas part pick replaces explicit history intent while additive picks ret
     const h=harness({kind:'ext',featureId:'boss'});
     h.E.docType='part';h.E.authoring.featureSelection=['holes'];
     const pick=Function('E','resolveTopologyPick','chooseSketchReference','refreshSelection','commandSelectionPrefer',
-      'return ('+sourceFunctionText(source,'pickAssemblyComponent')+')')(h.E,
+      'return ('+modelerDeclarations.get('pickAssemblyComponent')+')')(h.E,
         ()=>({helixId:'reference'}),()=>{},()=>{},()=> 'all');
     pick({ctrlKey:additive},{grp:{}});
     assert.deepEqual(h.E.authoring.featureSelection,additive?['holes']:[]);
@@ -54,7 +66,7 @@ test('canvas part pick replaces explicit history intent while additive picks ret
 
 test('clear selection also clears a history feature without its own projection',()=>{
   const h=harness(null);h.E.authoring.featureSelection=['holes'];
-  const clear=Function('E','refreshAll','return ('+sourceFunctionText(source,'clearMobileSelection')+')')(h.E,()=>{});
+  const clear=Function('E','refreshAll','return ('+modelerDeclarations.get('clearMobileSelection')+')')(h.E,()=>{});
   clear();assert.deepEqual(h.E.authoring.featureSelection,[]);
 });
 

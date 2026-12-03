@@ -1,3 +1,4 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -9,13 +10,20 @@ import {createHistory} from '../js/edit_history.js';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js';
 import {shapeMassProperties} from '../js/cad_kernel.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {canonicalFeatureTopologyReferences} from '../js/core/feature_input_stage.js';
 
-const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+const modelerDeclarationNames = [
+  "addThinExtrudeChainChoices",
+  "extrusionSketchAreas",
+  "cutTargetFeatureId",
+  "extrudeClosedSketch",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 function sketch(){return {id:'guides',plane:'top',offset:.5,points:[{id:'a',x:.5,y:-1},{id:'b',x:2.5,y:-1},{id:'c',x:.5,y:1},{id:'d',x:2.5,y:1}],entities:[{id:'lower',type:'line',a:'a',b:'b'},{id:'upper',type:'line',a:'c',b:'d'}],constraints:[]};}
 const params={thinFeature:true,thickness:.3,thinMode:'forward',thinChainModes:{lower:'reverse',upper:'forward'}};
-const load=(name,context)=>new Function(...Object.keys(context),sourceFunctionText(source,name)+';return '+name+';')(...Object.values(context));
+const load=(name,context)=>new Function(...Object.keys(context),modelerDeclarations.get(name)+';return '+name+';')(...Object.values(context));
 
 test('independent Thin Extrude chains retain explicit sides, selected subsets and legacy single-chain geometry',()=>{
  const s=sketch(),areas=thinExtrudeAreas(s,params);

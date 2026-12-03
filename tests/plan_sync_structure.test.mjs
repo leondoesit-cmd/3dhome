@@ -215,10 +215,24 @@ function shared(run) {
   try { return run(); } finally { NET.connected = was; }
 }
 
-test("the structure is sent once per change, not once per render", () => {
+test("connecting takes the plan as it stands as the baseline", () => {
   blank(S);
   room(S, 0, 0, 400, 300, 1);
+  assert.equal(syncStructureIfChanged(), false, "offline");
+  S.walls.pop();                            // an offline edit
   shared(() => {
+    assert.equal(syncStructureIfChanged(), false,
+      "what was drawn while alone is not posted as an edit on connecting");
+    S.nodes[0].x += 50;
+    assert.equal(syncStructureIfChanged(), true, "an edit after connecting is");
+  });
+});
+
+test("the structure is sent once per change, not once per render", () => {
+  blank(S);
+  shared(() => {
+    syncStructureIfChanged();               // baseline: an empty plan
+    room(S, 0, 0, 400, 300, 1);
     assert.equal(syncStructureIfChanged(), true, "the new room is news");
     assert.equal(syncStructureIfChanged(), false, "the same plan, twice, is not");
     assert.equal(syncStructureIfChanged(), false);
@@ -263,12 +277,54 @@ test("adopting a peer's structure does not post it straight back", () => {
   });
 });
 
+test("a peer's absolute structure during a room drag preserves both independent corner edits", () => {
+  blank(S);
+  room(S, 0, 0, 400, 300, 1);
+  shared(() => {
+    syncStructureIfChanged();
+    const incoming = structurePlanOp();
+    S.sel = {kind:"wall", ref:S.walls[0]};
+    S.action = "room";
+    S.nodes[0].x -= 90;
+    incoming.nodes[2].z += 25;
+    assert.ok(applyPlanOp(incoming, S));
+    assert.equal(S.nodes[0].x, -90);
+    assert.equal(S.nodes[2].z, incoming.nodes[2].z);
+    assert.equal(S.sel.ref, S.walls[0]);
+    S.action = null;
+    S.sel = null;
+    assert.equal(syncStructureIfChanged(), true);
+    assert.equal(syncStructureIfChanged(), false);
+  });
+});
+
+test("granular peer edits during a room drag advance the common baseline before the next full structure", () => {
+  blank(S);
+  room(S,0,0,400,300,1);
+  S.openings.push({id:20,wall:2,s:100,width:80});
+  shared(() => {
+    syncStructureIfChanged();
+    const reverted = structurePlanOp();
+    S.action = "room";
+    try {
+      S.nodes[0].x = -90;
+      S.nodes[2].x += 10;
+      assert.ok(applyPlanOp({type:"nodeMove",index:2,n:4,z:345},S));
+      assert.ok(applyPlanOp({type:"openingSet",id:20,fields:{s:135}},S));
+      assert.ok(applyPlanOp(reverted,S));
+      assert.deepEqual([S.nodes[0].x,S.nodes[2].x,S.nodes[2].z,S.openings[0].s],[-90,410,300,100]);
+    } finally { S.action=null; }
+  });
+});
+
 test("project guide and semantic room types synchronize without sharing references", () => {
   blank(S);
   room(S, 0, 0, 400, 300, 1);
   S.roomMeta["1,2,3,4"] = { hid: "r5", name: "Guest", roomType: "bedroom" };
   S.workspace.guidance = { version: 1, enabled: true, intention: "recreate", details: { displayUnit: "m", entrances: {"floor-1":"9"}, routeWidth: 90, propertyType: "apartment", usableAreaTarget: 80 },
-    rooms: [{ id: "wanted-1", type: "bedroom", name: "Guest", width: 181.25, depth: 202.75, floorId: "floor-1", roomHid: "r5", skipped: false }] };
+    rooms: [{ id: "wanted-1", type: "bedroom", name: "Guest", width: 181.25, depth: 202.75, floorId: "floor-1", roomHid: "r5", skipped: false }],
+    stages: { status: { site: "done", structure: "skipped", services: "todo", interior: "todo", present: "todo" },
+      siteDocs: ["survey", "photos"], siteNote: "Survey received" } };
   const target = peer();
   target.workspace = { activeFloor: "floor-1" };
   const op = structurePlanOp();
@@ -316,4 +372,12 @@ test('room finish metadata synchronizes including custom-image removal',()=>{
   assert.equal(peer.roomMeta['1,2,3,4'].floorTex,undefined);
   assert.equal(peer.roomMeta['1,2,3,4'].floor,'tiles');
  }finally{S.roomMeta=previous;}
+});
+
+test("a remote cursor repaints the HUD only, where drawPlanCursors draws it", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../js/plan_sync.js", import.meta.url), "utf8");
+  const branch = src.slice(src.indexOf('if (d.k === "plan_cursor")'), src.indexOf('if (d.k === "plan_hello")'));
+  assert.match(branch, /p\.requestRenderHUD\(\)/);
+  assert.doesNotMatch(branch, /p\.render2D\(\)/);
 });

@@ -15,8 +15,12 @@ export function printMeshFromPositions(positions) {
     if (point.some(x => !Number.isFinite(x))) throw new Error('Print mesh contains nonfinite coordinates');
     const cell = point.map(x => Math.floor(x / tolerance));
     for (let x=-1;x<=1;x++) for(let y=-1;y<=1;y++) for(let z=-1;z<=1;z++) {
-      const candidates = buckets.get([cell[0]+x,cell[1]+y,cell[2]+z].join(',')) || [];
-      for(const index of candidates) if(Math.hypot(...point.map((v,i)=>v-vertices[index][i])) <= tolerance) return index;
+      const candidates = buckets.get((cell[0]+x)+','+(cell[1]+y)+','+(cell[2]+z));
+      if (!candidates) continue;
+      for (const index of candidates) {
+        const p = vertices[index];
+        if (Math.hypot(point[0]-p[0],point[1]-p[1],point[2]-p[2]) <= tolerance) return index;
+      }
     }
     const key=cell.join(','), index=vertices.length;
     vertices.push(point); if(!buckets.has(key)) buckets.set(key,[]); buckets.get(key).push(index); return index;
@@ -43,9 +47,15 @@ export function threeMfModelXml(mesh, name='ModelForge') {
   return '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Title">'+xmlText(name)+'</metadata><resources><object id="1" type="model" name="'+xmlText(name)+'"><mesh><vertices>'+mesh.vertices.map(p=>'<vertex x="'+p[0]+'" y="'+p[1]+'" z="'+p[2]+'"/>').join('')+'</vertices><triangles>'+mesh.triangles.map(t=>'<triangle v1="'+t[0]+'" v2="'+t[1]+'" v3="'+t[2]+'"/>').join('')+'</triangles></mesh></object></resources><build><item objectid="1"/></build></model>';
 }
 
+const crcTable = Uint32Array.from({length:256}, (_, byte) => {
+  let crc = byte;
+  for (let bit=0; bit<8; bit++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+  return crc;
+});
+
 function crc32(bytes) {
   let crc=0xffffffff;
-  for(const byte of bytes) {crc^=byte;for(let j=0;j<8;j++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}
+  for(const byte of bytes) crc=(crc>>>8)^crcTable[(crc^byte)&255];
   return (crc^0xffffffff)>>>0;
 }
 
@@ -87,6 +97,6 @@ export function threeMfFromMeshes(meshes,name='ModelForge') {
 
 export async function exportThreeMf(brep,name,settings) {
   await validateBrepForExport(brep);
-  const mesh=await shapeToMeshData(brep,stlMeshOptions(settings));
+  const mesh=await shapeToMeshData(brep,{...stlMeshOptions(settings),manufacturing:true});
   return threeMfFromPositions(prepareNativePrintPositions(mesh.positions,settings?.printSetup),name);
 }

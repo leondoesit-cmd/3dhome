@@ -1,9 +1,11 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {topologyReference,solveTopologyMates} from '../js/cad_mates.js';
 import {setConcentricAxisDirection} from '../js/cad_screw_controls.js';
+
+const [concentricAxisDirectionControlSource] = modelerFunctionTexts(["concentricAxisDirectionControl"]);
 const p=(x,y,z)=>({x,y,z}),axis=p(0,1,0);
 const cylinder=id=>topologyReference(id,'face',id+'-cylinder',{surface:'cylinder',origin:p(0,0,0),axis,radius:.2});
 const plane=id=>topologyReference(id,'face',id+'-plane',{surface:'plane',origin:p(0,0,0),normal:axis});
@@ -26,9 +28,9 @@ test('direction conflict with retained axial face rejects without mutation or Un
 });
 
 test('actual inspector control directly selects Aligned/Opposed/Automatic with an accessible stable name',()=>{
- const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8'),a=fixture(true),mate=a.topologyMates[0];let undo=0,refresh=0;
+ const a=fixture(true),mate=a.topologyMates[0];let undo=0,refresh=0;
  const context={E:{assembly:a},setConcentricAxisDirection,pushUndo:()=>undo++,flash:()=>{throw new Error('unexpected rejection');},solveAssembly:()=>solveTopologyMates(a),refreshAll:()=>refresh++,el:(tag,cls,label)=>({tag,label,children:[],appendChild(c){this.children.push(c);},setAttribute(k,v){this[k]=v;},addEventListener(k,fn){this[k]=fn;}})};
- const make=new Function(...Object.keys(context),sourceFunctionText(source,'concentricAxisDirectionControl')+';return concentricAxisDirectionControl;')(...Object.values(context));
+ const make=new Function(...Object.keys(context),concentricAxisDirectionControlSource+';return concentricAxisDirectionControl;')(...Object.values(context));
  for(const value of ['aligned','opposed','automatic']){const control=make(mate).children[1];assert.equal(control['aria-label'],'Concentric axis direction');assert.deepEqual(control.children.map(o=>o.label),['Automatic','Aligned','Opposed']);control.value=value;control.change();}
  assert.equal(undo,3);assert.equal(refresh,3);assert.equal(mate.axisOpposed,undefined);
 });

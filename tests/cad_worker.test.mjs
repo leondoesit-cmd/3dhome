@@ -14,6 +14,40 @@ function fakeWorkers(options){
   },options);
   return {client,workers};
 }
+
+test('a native finish retry pumps cancellation before another kernel attempt',async()=>{
+  const execute=createCadWorkerExecutor(),controller=new AbortController();
+  const document={features:[{id:'base',type:'box',params:{w:2,h:2,d:2}}]};
+  const base=await execute({kind:'regenerate',document,head:'base'});
+  const edge=base.results[0][1].topology.find(item=>item.kind==='edge');
+  const amount=1280;
+  let searching=false;
+  const request={kind:'finish',document,head:'base',type:'fillet',params:{radius:amount},amount,targets:[edge]};
+  await assert.rejects(execute(request,event=>{
+    if(event.name==='fillet (largest that fits)'){
+      searching=true;
+      setTimeout(()=>controller.abort(),0);
+    }
+  },{
+    signal:controller.signal,
+    cancellationCheckpoint:()=>searching ? new Promise(resolve=>setTimeout(resolve,0)) : undefined,
+  }),{kind:'Cancelled'});
+  assert.equal(searching,true);
+});
+test('a retired worker messageerror leaves the replacement and its request alive', async () => {
+  const {client,workers}=fakeWorkers();
+  const original=client.request({kind:'regenerate'});
+  const cancelled=assert.rejects(original,{name:'AbortError'});
+  client.cancel();
+  await cancelled;
+  const request=client.request({kind:'regenerate'});
+  workers[0].onmessageerror();
+  const replacement=workers[1];
+  replacement.emit({id:replacement.messages[0].id,result:{ok:true}});
+  assert.deepEqual(await request,{ok:true});
+  assert.equal(replacement.terminated,undefined);
+  client.cancel();
+});
 test('CAD worker transport retains authoring recipes and exact naming hints without display payloads',()=>{
   const topology=[{kind:'face',persistentId:'solid:face:end',descriptor:{surface:'plane'}}];
   const source=createPartDocument();
@@ -28,26 +62,72 @@ test('CAD worker transport retains authoring recipes and exact naming hints with
   const compiled=compileKernelFeatureTree(compact);assert.equal(compiled.ok,true);assert.equal(compiled.features.length,1);
   assert.deepEqual(compiled.features,compileKernelFeatureTree(source).features);
 });
-test('CAD worker forwards progress and isolates obsolete completion after cancellation',async()=>{
+function manualTimers(){
+  const timers=new Map();let next=0;
+  return {timers,setTimer:(fn,delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},clearTimer:id=>timers.delete(id),
+    fire(delay){for(const [id,timer] of [...timers])if(timer.delay===delay){timers.delete(id);timer.fn();}}};
+}
+test('scoped cancellation keeps the worker, tells it which job to drop and ignores the late result',async()=>{
   const {client,workers}=fakeWorkers(),progress=[];
   const cancelled=client.request({kind:'finish'},{scope:'finish',onProgress:value=>progress.push(value)});
   const rejection=assert.rejects(cancelled,{name:'AbortError'});
   workers[0].emit({id:1,progress:{stage:'finish'}});
   client.cancel('finish');await rejection;
-  assert.equal(workers[0].terminated,true);
+  assert.notEqual(workers[0].terminated,true,'the warm worker and its cache survive');
+  assert.deepEqual(workers[0].messages.at(-1),{cancel:[1]});
   const fresh=client.request({kind:'regenerate'});
-  workers[0].emit({id:2,result:'obsolete'});
-  workers[1].emit({id:2,result:'fresh'});
-  assert.equal(await fresh,'fresh');assert.deepEqual(progress,[{stage:'finish'}]);
+  workers[0].emit({id:1,result:'obsolete'});
+  workers[0].emit({id:2,result:'fresh'});
+  assert.equal(await fresh,'fresh');assert.equal(workers.length,1);
+  assert.deepEqual(progress,[{stage:'finish'}]);
 });
-test('CAD worker abort terminates synchronous work and rejects every queued job',async()=>{
+test('an abort cancels only its own scope; other scopes keep running on the same worker',async()=>{
   const {client,workers}=fakeWorkers(),controller=new AbortController();
   const first=client.request({kind:'finish'},{scope:'finish',signal:controller.signal});
   const second=client.request({kind:'regenerate'});
-  const checks=[assert.rejects(first,{name:'AbortError'}),assert.rejects(second,{name:'AbortError'})];
-  controller.abort();await Promise.all(checks);assert.equal(workers[0].terminated,true);
+  const check=assert.rejects(first,{name:'AbortError'});
+  controller.abort();await check;
+  assert.notEqual(workers[0].terminated,true);
+  workers[0].emit({id:2,result:'rebuilt'});
+  assert.equal(await second,'rebuilt');
   const preAborted=await assert.rejects(client.request({}, {signal:controller.signal}),{name:'AbortError'});
   assert.equal(preAborted,undefined);assert.equal(workers.length,1);
+});
+test('a cancelled job that keeps running is stopped by terminating the worker after the watchdog',async()=>{
+  const timers=manualTimers();
+  const {client,workers}=fakeWorkers({setTimer:timers.setTimer,clearTimer:timers.clearTimer,watchdogMs:3000});
+  const stuck=client.request({kind:'finish'},{scope:'finish'});
+  const queuedRebuild=client.request({kind:'regenerate'});
+  const checks=[assert.rejects(stuck,{name:'AbortError'}),assert.rejects(queuedRebuild,{name:'AbortError'})];
+  workers[0].emit({id:1,progress:{stage:'start'}});
+  client.cancel('finish');
+  assert.notEqual(workers[0].terminated,true,'it gets time to stop at a feature boundary');
+  timers.fire(3000);
+  await Promise.all(checks);
+  assert.equal(workers[0].terminated,true,'a stuck native call can only be stopped by terminating');
+  const fresh=client.request({kind:'regenerate'});workers[1].emit({id:3,result:'fresh'});
+  assert.equal(await fresh,'fresh');
+});
+test('the watchdog spares a long rebuild queued ahead: it only starts once the cancelled job runs',async()=>{
+  const timers=manualTimers();
+  const {client,workers}=fakeWorkers({setTimer:timers.setTimer,clearTimer:timers.clearTimer,watchdogMs:3000});
+  const rebuild=client.request({kind:'regenerate'},{scope:'rebuild'});
+  workers[0].emit({id:1,progress:{stage:'start'}});
+  const preview=client.request({kind:'finish'},{scope:'finish'});
+  const check=assert.rejects(preview,{name:'AbortError'});
+  workers[0].emit({id:2,progress:{stage:'queued'}});
+  client.cancel('finish');await check;
+  assert.equal([...timers.timers.values()].filter(timer=>timer.delay===3000).length,0,'a queued job needs no watchdog');
+  workers[0].emit({id:1,result:'long rebuild done'});
+  assert.equal(await rebuild,'long rebuild done');
+  workers[0].emit({id:2,error:{name:'AbortError',message:'skipped'}});
+  assert.notEqual(workers[0].terminated,true);
+  const late=client.request({kind:'finish'},{scope:'finish'});
+  const lateCheck=assert.rejects(late,{name:'AbortError'});
+  workers[0].emit({id:3,progress:{stage:'finish'}});client.cancel('finish');await lateCheck;
+  workers[0].emit({id:3,result:'finished in time'});
+  timers.fire(3000);
+  assert.notEqual(workers[0].terminated,true,'a cancelled job that settles before the watchdog leaves the worker alone');
 });
 
 test('document-wide cancellation releases an idle native worker immediately',async()=>{
@@ -106,14 +186,16 @@ test('CAD worker activity persists queued and running stages and clears cancelle
   const unsubscribe=client.subscribe(value=>updates.push(value));
   const first=client.request({kind:'finish',type:'shell'},{scope:'finish'});
   const second=client.request({kind:'regenerate'},{scope:'rebuild'});
-  const checks=[assert.rejects(first,{name:'AbortError'}),assert.rejects(second,{name:'AbortError'})];
+  const check=assert.rejects(first,{name:'AbortError'});
   assert.equal(client.activity().length,2);
   assert.equal(client.activity()[0].name,'shell');
   assert.equal(client.activity()[1].progress,null);
   workers[0].emit({id:1,progress:{stage:'finish',name:'Shell 1'}});
   assert.equal(client.activity()[0].progress.name,'Shell 1');
   assert.ok(client.activity()[0].startedAt>0);
-  client.cancel('finish');await Promise.all(checks);
+  client.cancel('finish');await check;
+  assert.deepEqual(client.activity().map(job=>job.scope),['rebuild'],'the other scope stays visible');
+  workers[0].emit({id:2,result:'done'});await second;
   assert.deepEqual(client.activity(),[]);
   assert.deepEqual(updates.at(-1),[]);
   unsubscribe();

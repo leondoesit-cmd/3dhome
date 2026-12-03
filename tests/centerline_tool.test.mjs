@@ -1,12 +1,11 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { compatibleDirectionRelations } from "../js/modeler_inference.js";
 import { sketchRegions } from "../js/sketch_regions.js";
 import { toggleConstruction } from "../js/sketch_trim.js";
 
-const source = readFileSync(new URL("../js/modeler.js", import.meta.url), "utf8");
-const start = source.indexOf("function makeWallSegment(");
-const end = source.indexOf("\nfunction finishWallChain(", start);
+const [lineBuilder] = modelerFunctionTexts(["makeWallSegment"]);
 
 function sketchLineBuilder(sketch) {
   let next = 0;
@@ -20,10 +19,10 @@ function sketchLineBuilder(sketch) {
   const state = { wallWidth: 5, _osnap: null, _suppressInference: false, dynamicMirror: null };
   const makeLine = new Function(
     "E", "sketchForView", "newSketchPoint", "uid", "sketchPoint", "inferTangentCircle",
-    "inferLineRelations", "constraintAlreadyPresent", "resolveSketch", "pruneImpliedRelations", "solveSketch",
-    source.slice(start, end) + ";return makeWallSegment;",
+    "inferLineRelations", "compatibleDirectionRelations", "constraintAlreadyPresent",
+    "resolveSketch", "pruneImpliedRelations", "solveSketch", lineBuilder + ";return makeWallSegment;",
   )(state, () => sketch, point, uid,
-    (doc, id) => doc.points.find((p) => p.id === id), () => null, () => [], () => false,
+    (doc, id) => doc.points.find((p) => p.id === id), () => null, () => [], compatibleDirectionRelations, () => false,
     () => {}, () => [], () => ({ status: "under-constrained" }));
   return makeLine;
 }

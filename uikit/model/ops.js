@@ -337,10 +337,14 @@ export function setToken(doc, args) {
   if (variant && variant !== "base") {
     const screen = doc.variants?.[variant];
     if (!screen) return doc;
-    const tokens = { ...(screen.tokens || doc.overrides?.tokens || {}) };
+    const current = screen.tokens || doc.overrides?.tokens || {};
+    if (value == null ? !Object.hasOwn(current, name) : current[name] === value) return doc;
+    const tokens = { ...current };
     if (value == null) delete tokens[name];
     else tokens[name] = value;
-    return { ...doc, variants: { ...doc.variants, [variant]: { ...screen, tokens } } };
+    const next = Object.keys(tokens).length ? tokens : null;
+    if (!next && !screen.tokens) return doc;
+    return { ...doc, variants: { ...doc.variants, [variant]: { ...screen, tokens: next } } };
   }
   const current = doc.overrides?.tokens || {};
   if (current[name] === value) return doc;

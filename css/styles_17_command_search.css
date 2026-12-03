@@ -1,0 +1,14 @@
+/* ---- CAD editor command search: result rows ----
+   The overlay and row frame live in styles_04_model_editor.css (frozen at its
+   size); this adds what js/modeler_command_search.js gives each row: the label
+   with its matched letters bold, where the command lives, its shortcut as key
+   caps, and the headings of the empty state's Recent / Commands lists. */
+#modeler .md-command-result .md-command-label { font-size: 12px; font-weight: 400; color: var(--text-main); }
+#modeler .md-command-result .md-command-label b { font-size: inherit; font-weight: 750; color: var(--accent); }
+#modeler .md-command-result .md-keycaps { margin-inline-start: auto; display: inline-flex; gap: 3px; flex: none; }
+#modeler .md-command-result .md-keycaps kbd { margin-inline-start: 0; min-width: 1.6em; text-align: center; }
+#modeler .md-command-section {
+  padding: 8px 10px 4px; color: var(--text-muted);
+  font: 650 max(10px, var(--fs-floor, 0px))/1.2 "Inter", "Rubik", sans-serif;
+  letter-spacing: 0.04em; text-transform: uppercase;
+}

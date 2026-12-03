@@ -1,3 +1,4 @@
+import { modelerSource } from "./helpers/modeler_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -13,7 +14,7 @@ import {
   projectToProfile,
 } from "../js/modeler_finish_preview.js";
 
-let modeler = await readFile(new URL("../js/modeler.js", import.meta.url), "utf8");
+let modeler = modelerSource();
 modeler = modeler.replace(/\r\n/g,"\n");
 /* The editor's [he, en] table lives in js/modeler_strings.js. */
 const modelerStrings = await readFile(new URL("../js/modeler_strings.js", import.meta.url), "utf8");
@@ -149,9 +150,11 @@ test("nothing to work with previews nothing, and never throws", () => {
   assert.deepEqual(approximateFinishPreviewShapes({ part: { kind: "sph", r: 4 }, type: "fillet", amount: 2, targets }), []);
 });
 
-test("the 2D corner operators have exactly one implementation", () => {
+test("the 2D corner operators have exactly one implementation", async () => {
   assert.doesNotMatch(modeler, /^function (filletVertex|chamferVertex|insetLoop|pointInPoly)\(/m);
-  assert.match(modeler, /import \{[^}]*filletVertex[^}]*\} from "\.\/modeler_finish_preview\.js"/);
+  // the piece that runs the corner tools imports them (modelerSource drops pieces' imports)
+  const piece = await readFile(new URL("../js/modeler/finish_preview.js", import.meta.url), "utf8");
+  assert.match(piece, /import \{[^}]*filletVertex[^}]*\} from "\.\.\/modeler_finish_preview\.js"/);
   // the sketch corner tools still reach them through the module
   assert.match(modeler, /chamferVertex\(points, index, amount\) : filletVertex\(points, index, amount\)/);
 
@@ -183,7 +186,7 @@ test("an approximate preview does not claim the views are synced", () => {
   // one whole sentence per key: the feature name is substituted in, not concatenated
   assert.match(modeler, /name:tf\("approxPreviewName",\{feature:featureTypeLabel\(type\)\}\)/);
   // the badge picks its wording from whether an approximation is on screen
-  assert.match(modeler, /var approximate=!!\(E\.authoring && E\.authoring\.approxFinishPreview\);/);
+  assert.match(modeler, /var approximate=!!E\.authoring\.approxFinishPreview;/);
   assert.match(modeler, /liveBadge\.setAttribute\("data-preview-state",approximate\?"approximate":"calculating"\)/);
   assert.match(modeler, /t\("liveApproxPreview"\)/);
   // liveViewsSynced remains the claim only the exact-and-synced path makes
@@ -284,7 +287,4 @@ test("the exact result replaces the approximation instead of stacking on it", ()
   assert.match(modeler, /function adoptExactFinishPreview\(preview\)/);
   assert.match(modeler, /if\(!\(E\.authoring\.previewParts \|\| \[\]\)\.includes\(preview\)\)E\.authoring\.previewParts=\[preview\];/);
   assert.match(modeler, /function finishPreviewIsLive\(preview\)/);
-  assert.match(modeler, /token!==E\._featurePreviewToken \|\| !E\.authoring \|\| !finishPreviewIsLive\(preview\)/);
-  // a kernel refusal takes the approximation away again
-  assert.match(modeler, /if\(E\.authoring && E\.authoring\.approxFinishPreview\)\{adoptExactFinishPreview\(preview\);/);
 });

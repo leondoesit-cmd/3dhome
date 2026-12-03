@@ -1,19 +1,24 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {analyzeSketchProfiles} from '../js/sketch_profiles.js';
 import {resolveProfilePoints} from '../js/sketch_solver.js';
 import {loftSectionSourceRecord,loftSourceRecord,resolveSketchSources} from '../js/core/swept_sources.js';
 import {featureDefaults} from '../js/core/feature_catalog.js';
-const source=fs.readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+
+const [
+  cutTargetFeatureIdSource,
+  activePartsSource,
+  createMultiSketchFeatureSource,
+] = modelerFunctionTexts(["cutTargetFeatureId", "activeParts", "createMultiSketchFeature"]);
 const actual=JSON.parse(fs.readFileSync(new URL('../artifacts/planchard/DRAFTING-1.9-preloft-browser-2026-10-09.mforge',import.meta.url),'utf8')).mainModel;
 function harness(){
  const def=structuredClone(actual),E={def,sel:null},state={undo:0,refresh:0,queued:0},parts=def.parts;
- const head=Function('E','historyEntryRolled','leavesInputStanding','return '+sourceFunctionText(source,'cutTargetFeatureId'))(E,()=>false,()=>false);
- const getParts=Function('fin','featureHistoryIndex','historyEntryRolled','deduplicateBooleanProjections','cutTargetFeatureId','return '+sourceFunctionText(source,'activeParts'))(Number.isFinite,()=>-1,()=>false,p=>p,head);
+ const head=Function('E','historyEntryRolled','leavesInputStanding','return '+cutTargetFeatureIdSource)(E,()=>false,()=>false);
+ const getParts=Function('fin','featureHistoryIndex','historyEntryRolled','deduplicateBooleanProjections','cutTargetFeatureId','return '+activePartsSource)(Number.isFinite,()=>-1,()=>false,p=>p,head);
  const bindings={E,selectedSketchIds:()=>['sk_2ovmn','sk_3s5o2'],selectedHelixRecord:()=>null,featureDefaults,featureTypeLabel:x=>x,t:x=>x,flash:x=>state.message=x,analyzeSketchProfiles,loftSectionSourceRecord,loftSourceRecord,resolveSweptSources:resolveSketchSources,resolveProfilePoints,cloneData:structuredClone,selectedSolid:()=>E.sel,activeParts:getParts,partSupportsExactMesh:()=>true,cutTargetFeatureId:head,pushUndo:()=>state.undo++,H:{discard:()=>state.undo--},createFeatureDefinition:(d,type,data)=>{const f={id:'new-loft',type,...data};d.features.push(f);return f;},mergeTargetBody:()=>null,kernelRecipeBounds:()=>({}),addKernelBodyPart:()=>{state.newBody=true;return {};},invalidatePartMeshAfterEdit:()=>{},queueExactMesh:()=>state.queued++,refreshAll:()=>state.refresh++};
- const run=Function(...Object.keys(bindings),'return '+sourceFunctionText(source,'createMultiSketchFeature'))(...Object.values(bindings));return {def,E,state,parts,run};
+ const run=Function(...Object.keys(bindings),'return '+createMultiSketchFeatureSource)(...Object.values(bindings));return {def,E,state,parts,run};
 }
 test('actual browser quad and canonical point entity create one explicit-target associative Loft Cut',()=>{
  const h=harness(),before=structuredClone(h.def.sketches);assert.equal(h.run('loft',{operation:'subtract',ruled:true}),true);

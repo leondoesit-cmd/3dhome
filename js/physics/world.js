@@ -75,9 +75,10 @@ export function isPhysicsEnabled() {
 export function isPhysicsBusy() {
   if (!ctx.enabled || !ctx.world) return false;
   if (ctx.particles && ctx.particles.length) return true;
+  if (ctx.cloth.length) return true;
   for (let i = 0; i < ctx.physicsBodies.length; i++) {
     const body = ctx.physicsBodies[i] && ctx.physicsBodies[i].body;
-    if (body && body.type === BODY_DYNAMIC && body.sleepState !== BODY_SLEEPING)
+    if (body && body.type === BODY_DYNAMIC && (body.userData?.debris || body.sleepState !== BODY_SLEEPING))
       return true;
   }
   return false;
@@ -143,9 +144,7 @@ export function clearPhysics() {
   }
   clearParticles();
   clearCloth();
-  ctx.debris.forEach(d => {
-    if (d.mesh && d.mesh.parent) d.mesh.parent.remove(d.mesh);
-  });
+  clearDebris();
   resetLookups();
 }
 
@@ -159,16 +158,15 @@ export function disposeWorld() {
 }
 
 export function clearDebris() {
-  if (ctx.world) {
-    ctx.debris.forEach(d => {
-      if (d.body) {
-        const physicsObject = ctx.bodyLookup.get(d.body);
-        if (physicsObject) removePhysicsObject(physicsObject);
-        else ctx.world.removeBody(d.body);
-      }
-      if (d.mesh && d.mesh.parent) d.mesh.parent.remove(d.mesh);
-    });
-  }
+  ctx.debris.forEach(d => {
+    if (ctx.world && d.body?.raw) {
+      const physicsObject = ctx.bodyLookup.get(d.body);
+      if (physicsObject) removePhysicsObject(physicsObject);
+      else ctx.world.removeBody(d.body);
+    }
+    if (d.mesh && d.mesh.parent) d.mesh.parent.remove(d.mesh);
+    if (d.ownedGeometry) d.ownedGeometry.dispose();
+  });
   ctx.debris = [];
 }
 
@@ -179,7 +177,6 @@ function syncMeshFromBody(obj) {
   syncWorldPosition.set(pos.x * M_TO_CM, pos.y * M_TO_CM, pos.z * M_TO_CM);
   syncWorldQuaternion.set(quat.x, quat.y, quat.z, quat.w);
   if (obj.mesh.parent) {
-    obj.mesh.parent.updateMatrixWorld(true);
     obj.mesh.parent.worldToLocal(syncWorldPosition);
     obj.mesh.parent.getWorldQuaternion(syncParentQuaternion).invert();
     syncWorldQuaternion.premultiply(syncParentQuaternion);
@@ -191,8 +188,11 @@ function syncMeshFromBody(obj) {
 
 function bodyIsFinite(body) {
   const p = body.position, q = body.quaternion, v = body.velocity, a = body.angularVelocity;
-  return [p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, a.x, a.y, a.z]
-    .every(Number.isFinite);
+  return finiteVector(p) && finiteVector(q) && Number.isFinite(q.w) && finiteVector(v) && finiteVector(a);
+}
+
+function finiteVector(v) {
+  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 }
 
 function rememberSafeBodyState(obj) {

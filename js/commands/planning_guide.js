@@ -1,6 +1,7 @@
 import { normalizePlanningGuide, planningGuide, assignChecklistRoom, PROJECT_INTENTIONS, PROPERTY_TYPES } from "../planning_guide.js";
 import { roomPreset } from "../room_presets.js";
 import {PLANNING_UNITS} from '../planning_units.js';
+import { PROJECT_STAGES, STAGE_STATUSES, SITE_DOCUMENTS } from "../planning_stages.js";
 
 export const planningGuideCommand = Object.freeze({
   id: "project.guide",
@@ -10,8 +11,19 @@ export const planningGuideCommand = Object.freeze({
     const guide = planningGuide(state);
     const action = params.action;
     let roomKey = null;
-    const entry = guide.rooms.find((room) => room.id === params.id);
-    if (action === "settings") {
+    let entryId = "";
+    if (action === "stage") {
+      if (!PROJECT_STAGES.includes(params.stage) || !STAGE_STATUSES.includes(params.status))
+        return { ok: false, reason: "INVALID_STAGE" };
+      guide.stages.status[params.stage] = params.status;
+    } else if (action === "site_doc") {
+      if (!SITE_DOCUMENTS.includes(params.doc) || typeof params.checked !== "boolean") return { ok: false, reason: "INVALID_SITE_DOC" };
+      if (params.checked) guide.stages.siteDocs.push(params.doc);
+      else guide.stages.siteDocs = guide.stages.siteDocs.filter((doc) => doc !== params.doc);
+    } else if (action === "site_note") {
+      if (typeof params.note !== "string") return { ok: false, reason: "INVALID_SITE_NOTE" };
+      guide.stages.siteNote = params.note;
+    } else if (action === "settings") {
       if(params.displayUnit!==undefined){
         if(!Object.hasOwn(PLANNING_UNITS,params.displayUnit))return {ok:false,reason:'INVALID_UNITS'};
         guide.details.displayUnit=params.displayUnit;
@@ -39,14 +51,17 @@ export const planningGuideCommand = Object.freeze({
           return { ok: false, reason: "INVALID_AREA_TARGET" };
         guide.details.usableAreaTarget = params.usableAreaTarget;
       }
-    } else if (action === "add") {
-      if (typeof params.id !== "string" || !params.id || params.id.length > 80 || entry || guide.rooms.length >= 200 || !roomPreset(params.type))
-        return { ok: false, reason: "INVALID_CHECKLIST_ENTRY" };
-      guide.enabled = true;
-      guide.rooms.push({ id: params.id, name: String(params.name || "").slice(0, 80), type: params.type, floorId: "", roomHid: "", skipped: false });
     } else {
-      if (!entry) return { ok: false, reason: "ENTRY_NOT_FOUND" };
-      if (action === "edit") {
+      entryId = params.id || "";
+      const entry = guide.rooms.find((room) => room.id === params.id);
+      if (action === "add") {
+        if (typeof params.id !== "string" || !params.id || params.id.length > 80 || entry || guide.rooms.length >= 200 || !roomPreset(params.type))
+          return { ok: false, reason: "INVALID_CHECKLIST_ENTRY" };
+        guide.enabled = true;
+        guide.rooms.push({ id: params.id, name: String(params.name || "").slice(0, 80), type: params.type, floorId: "", roomHid: "", skipped: false });
+      } else if (!entry) {
+        return { ok: false, reason: "ENTRY_NOT_FOUND" };
+      } else if (action === "edit") {
         for(const key of ['width','depth'])if(params[key]!==undefined){
           if(params[key]===null)delete entry[key];
           else if(Number.isFinite(params[key])&&params[key]>=20&&params[key]<=10000)entry[key]=params[key];
@@ -83,7 +98,7 @@ export const planningGuideCommand = Object.freeze({
       } else return { ok: false, reason: "INVALID_GUIDE_ACTION" };
     }
     return { ok: true, plan: { command: "project.guide", params: {
-      guide: normalizePlanningGuide(guide), roomKey, entryId: params.id || "",
+      guide: normalizePlanningGuide(guide), roomKey, entryId,
     } }, targets: [{ kind: "project", id: state.workspace.id }, ...(roomKey ? [{ kind: "room", id: roomKey }] : [])] };
   },
   apply(plan, env) {

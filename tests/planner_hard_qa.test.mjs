@@ -5,6 +5,8 @@
 
    Each test pins the user-visible symptom, not the implementation. */
 import test from "node:test";
+import { moduleSource } from "./helpers/module_source.mjs";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
 import assert from "node:assert/strict";
 import { S } from "../js/state.js";
 import { detectRooms, wallClearLength, wallGeom } from "../js/geometry.js";
@@ -159,34 +161,42 @@ test("a terrace of dimensioned rooms still solves in the time an edit has", () =
   ensureNodeIds();
   addFixed(nodeAnchor(0));
   for (let i = 0; i < 8; i++) addDistance(nodeAnchor(i * 2), nodeAnchor(i * 2 + 2), 400 + i);
-  const started = Date.now();
+  /* CPU time, not wall clock: npm test runs files in parallel, and a busy
+     machine stretched ~1 s of work past 8 s of wall time. The regression this
+     guards against is ~190 s of CPU, which this still catches. */
+  const started = process.cpuUsage();
   for (let k = 0; k < 10; k++) {
     S.wallCons[1].value = 400 + (k % 5) * 20; // something actually moves each time
     solveWallCons();
   }
-  const ms = Date.now() - started;
-  assert.ok(ms < 8000, "ten solves of a 46 wall plan took " + ms + "ms");
+  const used = process.cpuUsage(started), ms = Math.round((used.user + used.system) / 1000);
+  assert.ok(ms < 8000, "ten solves of a 46 wall plan took " + ms + "ms of CPU");
 });
 
-test("a corner dropped on a wall is committed once, at the end of the gesture", async () => {
+test("a corner dropped on a wall is committed once, at the end of the gesture", () => {
   /* Splitting the host on every pointermove re-split what was left of it each
      frame: dragging one corner of a room along the wall beside it produced a
      chain of stubs, a pile of coincident corners and a shape that no longer
      closed. The live drag now only remembers the host. */
-  const { readFile } = await import("node:fs/promises");
-  const src = await readFile(new URL("../js/interaction.js", import.meta.url), "utf8");
-  const move = src.slice(src.indexOf('if (S.action === "node" && S.nodeDrag) {'));
+  const src = code(moduleSource("js/interaction.js"));
+  // the pointermove handler lives in wirePlanMove; armDragProxy has a look-alike elsewhere
+  const inits = sourceFunctionText(src, "wirePlanMove");
+  const move = inits.slice(inits.indexOf('if (S.action === "node" && S.nodeDrag) {'));
   const live = move.slice(0, move.indexOf('S.action === "wall" && S.wallDrag'));
-  assert.doesNotMatch(live, /splitWallAt\(p\.wall/, "the live drag no longer splits");
+  assert.doesNotMatch(live, /\b(?:splitWallAt|landNodeOnWall|finishCornerDrag)\b/, "the live drag does not commit the landing");
   assert.match(live, /S\.nodeDrag\.landOn = p\.wall\.id/, "it remembers the host instead");
-  assert.match(src, /function landNodeOnWall\(ni, host, active\)/);
-  assert.match(src, /if \(S\.nodeDrag\.landOn != null\) \{/, "and the end of the drag commits it");
+  const landing = sourceFunctionText(src, "finishCornerDrag");
+  assert.match(landing, /if \(drag\.landOn != null\) \{[^}]*?interactionLocals\.landNodeOnWall\)\(index, host,/);
+  assert.match(landing, /drag\.landOn = null;/, "the commit consumes the pending landing");
+  assert.match(sourceFunctionText(src, "landNodeOnWall"), /splitWallAt\(host, pr\.s\)/);
+  const release = sourceFunctionText(src, "endAction");
+  assert.equal([...release.matchAll(/\bfinishCornerDrag\(\)/g)].length, 1, "release calls the landing helper once");
 });
 
 test("one drawn partition owns one undo snapshot", async () => {
   const { readFile } = await import("node:fs/promises");
-  const src = await readFile(new URL("../js/interaction.js", import.meta.url), "utf8");
-  const wallPoint = src.slice(src.indexOf("export function wallPoint(p)"), src.indexOf("function splitCrossedByNewWall"));
+  const src = moduleSource("js/interaction.js");
+  const wallPoint = sourceFunctionText(src, "wallPoint");
   assert.match(wallPoint, /if \(!S\.drawing \|\| \(S\.drawWalls \|\| \[\]\)\.length\) pushHistory\(\);/,
     "the initial host split and first visible segment share their snapshot");
   assert.doesNotMatch(wallPoint, /\n\s*pushHistory\(\);\s*\n\s*if \(!S\.drawing\)/,
@@ -199,12 +209,13 @@ test("both model swaps cancel the same drafts, from one list", async () => {
      drifted: the floor switch cleared the drawing drafts but left wallProbe,
      hoverItem and nodeDrag pointing into the storey it had just left. */
   const { readFile } = await import("node:fs/promises");
-  const [state, floors, history] = await Promise.all([
+  const [state, floors, history, ui] = await Promise.all([
     readFile(new URL("../js/state.js", import.meta.url), "utf8"),
     readFile(new URL("../js/floors.js", import.meta.url), "utf8"),
     readFile(new URL("../js/history.js", import.meta.url), "utf8"),
+    readFile(new URL("../js/ui.js", import.meta.url), "utf8"),
   ]);
-  const cancel = state.slice(state.indexOf("export function cancelDraftGestures"));
+  const cancel = code(sourceFunctionText(state, "cancelDraftGestures"));
   for (const field of [
     "drawing", "drawFrom", "drawStart", "drawFromSplit", "drawWalls", "wallPress",
     "rectDraft", "arcDraft", "offsetDraft", "joinPick", "previewPt", "segPreview",
@@ -213,11 +224,15 @@ test("both model swaps cancel the same drafts, from one list", async () => {
   ])
     assert.match(cancel, new RegExp("S\\." + field + "\\s*="), field + " is cancelled");
 
-  const switching = code(floors.slice(floors.indexOf("export function switchFloor(id)"), floors.indexOf("/* The storey immediately above")));
-  assert.match(switching, /cancelDraftGestures\(\);/, "the floor switch uses it");
-  assert.ok(switching.indexOf("cancelDraftGestures()") < switching.indexOf("applyData("),
-    "and before the model underneath the draft is replaced");
-  assert.match(history, /cancelDraftGestures\(\);/, "so does undo/redo");
+  const switching = code(sourceFunctionText(floors, "switchFloor"));
+  assert.match(switching, /activate\(\) \{[^{}]*cancelDraftGestures\(\);/, "activating the floor cancels its drafts");
+  assert.match(switching, /applyData\(clone\(floor\.scene \|\| \{\}\), \{ floorSwitch \}\)/,
+    "the floor switch passes activation to the scene loader");
+  const applying = code(sourceFunctionText(ui, "applyDataRequest"));
+  const activating = applying.indexOf("floorSwitch?.activate();");
+  assert.ok(activating >= 0 && activating < applying.search(/\bS\.nodes\s*=/),
+    "the loader activates the floor before replacing its geometry");
+  assert.match(code(sourceFunctionText(history, "apply")), /cancelDraftGestures\(\);/, "so does undo/redo");
 
   const { S, cancelDraftGestures } = await import("../js/state.js");
   Object.assign(S, { drawing: true, drawFrom: 7, rectDraft: { x: 1, z: 2 }, wallProbe: { wall: 1 }, action: "node" });
@@ -300,4 +315,18 @@ test("a storey scene never contains the storey list", async () => {
   const saved = JSON.stringify(exportSpatialProject(state));
   assert.equal(saved.includes("xxxxx"), false, "no storey scene rode along in the document");
   assert.ok(saved.length < 1000, "an empty plan exports as an empty plan (" + saved.length + " bytes)");
+});
+
+test("the reference-floor note is part of its toggle, not a span beside it", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const chrome = await readFile(new URL("../js/planner_chrome.js", import.meta.url), "utf8");
+  const tabs = sourceFunctionText(chrome, "renderFloorTabs");
+  assert.match(tabs, /ref\.innerHTML = '<i class="ph ph-eye-slash" aria-hidden="true"><\/i><span class="floor-ref-note" hidden><\/span>';/);
+  assert.doesNotMatch(tabs, /note\.className = "floor-ref-note"/);
+  const sync = sourceFunctionText(chrome, "syncFloorRefToggle");
+  assert.match(sync, /var note = btn\.querySelector\("\.floor-ref-note"\);/);
+  assert.match(sync, /btn\.setAttribute\("aria-pressed", pressed\)/);
+  assert.match(sync, /btn\.classList\.toggle\("with-note", !!text\);/);
+  // an explicit eye toggle: open while the floor below shows, slashed while not
+  assert.match(sync, /var eyeClass = "ph " \+ \(on \? "ph-eye" : "ph-eye-slash"\);/);
 });

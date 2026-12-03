@@ -1,11 +1,12 @@
 import { captureCabinetSession, restoreCabinetSession } from "./cabinet_session.js";
+import { dockOnOpen, dockOnClose } from "./ui_cabinet_dock.js";
 // Cabinet designer overlay chrome: open/close, size, history, keyboard and wiring.
 // Elevation drawing lives in ui_cabinet_view.js; inspector panes in ui_cabinet_inspect.js.
 
 import { S, clamp, fin, touchItem3D } from "./state.js";
 import { dropPoint } from "./plan_view.js";
-import { clearVSpanCache } from "./furniture.js";
-import { getLang, onLangChange } from "./i18n.js";
+import { clearCabinetVSpanCache, invalidateItemVSpan } from "./furniture.js";
+import { getLang } from "./i18n.js";
 import { render2D } from "./plan2d.js";
 import { pushHistory } from "./history.js";
 import { createHistory } from "./edit_history.js";
@@ -29,6 +30,7 @@ import { api, E, T, el, btn, sp, ico, grp, formatCm, formatCmInput, AXES, isEn }
 import {
   sizeCanvas, setMode, setAxis, syncHint, syncViewPreferences, draw, wireCanvas,
   setTool, exportPNG, initPreview, updatePreview, renderPreview, queueRuntimePreview, cancelRuntimePreview,
+  closeSizeEdit,
 } from "./ui_cabinet_view.js";
 import "./ui_cabinet_agent.js"; // registers the designer's AI adapter
 import { initCabinetMobile, disposeCabinetMobile, refreshCabinetMobile, showCabinetPropertiesMobile } from "./ui_cabinet_mobile.js";
@@ -40,13 +42,19 @@ import {
   fillHits, applySearch, fillFamilies, fillPresets, startBlank, fillInspector,
   splitSection, delSection, splitColumn, dupColumn, delColumn, fillLook, fillTechnical,
   fillChecks, saveUserPreset, fillMine, fillHardware, fillBOM, exportBOM,
+  moveColumnBy, moveSectionBy, openProductionSetup,
 } from "./ui_cabinet_inspect.js";
+import { neighbourSelection } from "./cabinet_layout_ops.js";
+import { pluralKey, statusSegments } from "./cabinet_chrome_logic.js";
+import { initCabinetUI } from "./cabinet_launch.js";
+export { initCabinetUI };
+export { newCabinet };
 
 var cabinetListeners = null;
 function destroyDOM() {
   cancelRuntimePreview();
   if (cabinetListeners) cabinetListeners.abort();
-  if (E.pv && E.pv.rr) E.pv.rr.dispose();
+  E.pv?.dispose();
   E.pv = null;
   E.swapView = null; // it closes over elements that are about to be removed
   E.cv = null;
@@ -82,10 +90,10 @@ function buildDOM() {
     "</div></div>" +
     '<div class="cb-context-bar">' +
     '<div class="cb-control-group cb-size-group"><span class="cb-group-title">' + T("cabinetSize") + '</span>' +
-    '<label class="cb-scope-note">' + T("editScope") + '<select id="cbEditScope" title="' + T("editScope") + '"><option value="instance">' + T("scopeInstance") + '</option><option value="linked">' + T("scopeLinked") + '</option></select></label><div class="cb-dims">' +
-    '<label><span>' + T("width") + '</span><span class="cb-number"><input id="cbW" type="number" inputmode="decimal"><em>' + displayUnit("furniture") + '</em></span></label>' +
-    '<label><span>' + T("depth") + '</span><span class="cb-number"><input id="cbD" type="number" inputmode="decimal"><em>' + displayUnit("furniture") + '</em></span></label>' +
-    '<label><span>' + T("height") + '</span><span class="cb-number"><input id="cbH" type="number" inputmode="decimal"><em>' + displayUnit("furniture") + '</em></span></label>' +
+    '<label class="cb-scope-note"><span class="cb-scope-cap">' + T("editScopeShort") + '</span><select id="cbEditScope" title="' + T("editScope") + '" aria-label="' + T("editScope") + '"><option value="instance">' + T("scopeInstance") + '</option><option value="linked">' + T("scopeLinked") + '</option></select></label><div class="cb-dims">' +
+    '<label><span>' + T("width") + '</span><span class="cb-number"><input id="cbW" type="number" inputmode="decimal"><em>' + displayUnit("cabinet") + '</em></span></label>' +
+    '<label><span>' + T("depth") + '</span><span class="cb-number"><input id="cbD" type="number" inputmode="decimal"><em>' + displayUnit("cabinet") + '</em></span></label>' +
+    '<label><span>' + T("height") + '</span><span class="cb-number"><input id="cbH" type="number" inputmode="decimal"><em>' + displayUnit("cabinet") + '</em></span></label>' +
     '</div></div>' +
     '<div class="cb-context-sep"></div>' +
     '<div class="cb-control-group cb-preview-group"><span class="cb-group-title">' + T("preview") + '</span><div class="cb-preview-controls">' +
@@ -139,12 +147,12 @@ function buildDOM() {
     '<button data-mode="split" title="' + T("vSplitTip") + '"><i class="ph ph-columns"></i>' + T("vSplit") + "</button>" +
     "</div>" +
     '<div class="cb-vgroup cb-vaxes" id="cbAxes">' +
-    '<button data-ax="front" class="on"><i class="ph ph-square"></i>' + T("vFront") + "</button>" +
-    '<button data-ax="back"><i class="ph ph-square-half"></i>' + T("vBack") + "</button>" +
-    '<button data-ax="left"><i class="ph ph-arrow-line-left"></i>' + T("vLeft") + "</button>" +
-    '<button data-ax="right"><i class="ph ph-arrow-line-right"></i>' + T("vRight") + "</button>" +
-    '<button data-ax="top"><i class="ph ph-arrow-line-up"></i>' + T("vTop") + "</button>" +
-    '<button data-ax="bottom"><i class="ph ph-arrow-line-down"></i>' + T("vBottom") + "</button>" +
+    '<button data-ax="front" class="on" title="' + T("vFront") + '"><i class="ph ph-square"></i>' + T("vFront") + "</button>" +
+    '<button data-ax="back" title="' + T("vBack") + '"><i class="ph ph-square-half"></i>' + T("vBack") + "</button>" +
+    '<button data-ax="left" title="' + T("vLeft") + '"><i class="ph ph-arrow-line-left"></i>' + T("vLeft") + "</button>" +
+    '<button data-ax="right" title="' + T("vRight") + '"><i class="ph ph-arrow-line-right"></i>' + T("vRight") + "</button>" +
+    '<button data-ax="top" title="' + T("vTop") + '"><i class="ph ph-arrow-line-up"></i>' + T("vTop") + "</button>" +
+    '<button data-ax="bottom" title="' + T("vBottom") + '"><i class="ph ph-arrow-line-down"></i>' + T("vBottom") + "</button>" +
     '<div class="cb-v45">' +
     '<button data-ax="fl" title="45°">◤</button><button data-ax="fr" title="45°">◥</button>' +
     '<button data-ax="bl" title="45°">◣</button><button data-ax="br" title="45°">◢</button>' +
@@ -154,7 +162,8 @@ function buildDOM() {
     '"><i class="ph ph-magnet"></i> <span>' + T("snapOn") + "</span></button>" +
     // likewise a preference, and one that only the projected views answer to
     '<button id="cbHid" class="on" title="' + T("hidTip") +
-    '"><i class="ph ph-square-split-horizontal"></i> <span>' + T("hidOn") + "</span></button></div>" +
+    '"><i class="ph ph-square-split-horizontal"></i> <span>' + T("hidOn") + "</span></button>" +
+    '<button id="cbKeys" aria-keyshortcuts="?" title="' + T("keysTip") + '"><i class="ph ph-keyboard"></i> <span>' + T("keysTitle") + "</span></button></div>" +
     "</div>" +
     '<canvas id="cbCanvas"></canvas><div id="cb3dHost" class="cb-3dhost"></div>' +
     '<div class="cb-hint">' + T("hint") + "</div>" + commandBarHTML("cab") + "</div>" +
@@ -196,6 +205,12 @@ function buildDOM() {
     '<div id="cbSizeDlgIssues"></div>' +
     '<div id="cbSizeDlgChoices"></div>' +
     '<button type="button" id="cbSizeDlgKeep"></button>' +
+    "</div></div>" +
+    '<div id="cbKeysDlg" class="cb-size-dlg" hidden role="dialog" aria-modal="true" aria-labelledby="cbKeysTitle">' +
+    '<div class="cb-size-dlg-card cb-keys-card">' +
+    '<h3 id="cbKeysTitle"><i class="ph ph-keyboard"></i> ' + T("keysTitle") + "</h3>" +
+    '<dl class="cb-keys">' + keysHTML() + "</dl>" +
+    '<button type="button" id="cbKeysClose" class="cb-wide">' + T("close") + "</button>" +
     "</div></div>";
   document.body.appendChild(E.host);
   // the status bar belongs under the body, not inside its three columns
@@ -223,14 +238,14 @@ function buildDOM() {
     onPick: specPick,
   });
   E.host.querySelector("#cbHist").appendChild(E.histPanel.el);
-  var u = displayUnit("furniture");
+  var u = displayUnit("cabinet");
   ["W", "D", "H"].forEach(function (k) {
     var dim = E.host.querySelector("#cb" + k);
     dim.type = "text";
     dim.inputMode = "text";
     var limit = CAB_LIMITS[k === "W" ? "width" : k === "D" ? "depth" : "height"];
-    dim.min = toDisp(limit.min, "furniture");
-    dim.max = toDisp(limit.max, "furniture");
+    dim.min = toDisp(limit.min, "cabinet");
+    dim.max = toDisp(limit.max, "cabinet");
     dim.step = u === "mm" ? "1" : "0.1";
     dim.title = T(k === "W" ? "width" : k === "D" ? "depth" : "height") + " (" + u + ")";
     dim.addEventListener("change", function () {
@@ -245,6 +260,11 @@ function buildDOM() {
     });
   });
   E.host.querySelector("#cbSizeDlgKeep").addEventListener("click", dismissSizeDlg);
+  E.host.querySelector("#cbKeys").addEventListener("click", function () { showKeys(true); });
+  E.host.querySelector("#cbKeysClose").addEventListener("click", function () { showKeys(false); });
+  E.host.querySelector("#cbKeysDlg").addEventListener("click", function (e) {
+    if (e.target === this) showKeys(false); // a click on the backdrop
+  });
   E.host.querySelector("#cbOpen").addEventListener("input", function () {
     var val = +this.value / 100;
     E.it.runtimeState = E.it.runtimeState || {};
@@ -357,10 +377,20 @@ function buildDOM() {
       e.stopImmediatePropagation();
       return;
     }
+    if (isKeysOpen()) {
+      if (e.key === "Escape" || e.key === "?") {
+        e.preventDefault();
+        showKeys(false);
+      }
+      if (e.key === "Tab") e.preventDefault(); // one control: keep focus on it
+      e.stopImmediatePropagation();
+      return;
+    }
     var typing = /input|textarea|select/i.test((document.activeElement || {}).tagName || "");
     // a drawing tool owns Escape first — it exits the tool, not the designer
     if (e.key === "Escape" && E.tool) return setTool(null);
     if (e.key === "Escape") return cancelCabinet();
+    if (typing) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       return e.shiftKey ? redo() : undo();
@@ -369,7 +399,10 @@ function buildDOM() {
       e.preventDefault();
       return redo();
     }
-    if (typing) return;
+    if (e.key === "?") {
+      e.preventDefault();
+      return showKeys(true);
+    }
     if (e.key === "/") {
       e.preventDefault();
       return E.host.querySelector("#cbSearch").focus();
@@ -402,18 +435,19 @@ function buildDOM() {
       e.preventDefault();
       if (E.sel.sec != null) delSection();
       else delColumn();
-    } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      // walk the columns; in a mirrored (RTL) reading the arrows still follow
-      // the drawing, which is always left-to-right
-      var d = e.key === "ArrowRight" ? 1 : -1;
-      E.sel = { col: clamp((E.sel.col || 0) + d, 0, sp().cols.length - 1), sec: 0 };
-      draw();
-      fillInspector();
-    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-      var c = sp().cols[E.sel.col];
-      if (!c) return;
-      var j = (E.sel.sec == null ? 0 : E.sel.sec) + (e.key === "ArrowUp" ? 1 : -1);
-      E.sel = { col: E.sel.col, sec: clamp(j, 0, c.secs.length - 1) };
+    } else if (/^Arrow(Left|Right|Up|Down)$/.test(e.key) && e.altKey) {
+      // Alt+arrow moves the selected thing itself; the arrows follow the
+      // drawing, which reads left-to-right in either language
+      e.preventDefault();
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") moveColumnBy(e.key === "ArrowRight" ? 1 : -1);
+      else moveSectionBy(e.key === "ArrowUp" ? 1 : -1);
+    } else if (/^Arrow(Left|Right|Up|Down)$/.test(e.key)) {
+      // walk the drawing: a column stays a column, and a compartment lands on
+      // the one at the same height next door rather than on the bottom one
+      e.preventDefault();
+      var next = neighbourSelection(layoutCab(E.it), E.sel, e.key);
+      if (!next) return;
+      E.sel = next;
       draw();
       fillInspector();
     }
@@ -421,11 +455,11 @@ function buildDOM() {
 }
 function syncDimInputs() {
   if (!E.host || !E.it) return;
-  var u = displayUnit("furniture");
+  var u = displayUnit("cabinet");
   E.host.querySelectorAll(".cb-dims em").forEach(function (em) { em.textContent = u; });
-  E.host.querySelector("#cbW").value = formatCabinetDimension(E.it.w, displayUnit("furniture"));
-  E.host.querySelector("#cbD").value = formatCabinetDimension(E.it.d, displayUnit("furniture"));
-  E.host.querySelector("#cbH").value = formatCabinetDimension(E.it.h, displayUnit("furniture"));
+  E.host.querySelector("#cbW").value = formatCabinetDimension(E.it.w, displayUnit("cabinet"));
+  E.host.querySelector("#cbD").value = formatCabinetDimension(E.it.d, displayUnit("cabinet"));
+  E.host.querySelector("#cbH").value = formatCabinetDimension(E.it.h, displayUnit("cabinet"));
 }
 
 function setLevel(level) {
@@ -451,6 +485,49 @@ function setLevel(level) {
   showCabinetPropertiesMobile();
 }
 
+/* ---- the keyboard shortcuts sheet ("?") ----
+   Every shortcut the designer answers to, in one place, because none of the
+   arrow and Alt+arrow moves are visible anywhere else. */
+var KEYS = [
+  [["←", "→", "↑", "↓"], "keysSel"],
+  [["Alt", "+", "←", "→", "↑", "↓"], "keysMove"],
+  [["Delete"], "keysDel"],
+  [["Ctrl", "+", "C"], ["Ctrl", "+", "V"], "keysCopy"],
+  [["Ctrl", "+", "Z"], ["Ctrl", "+", "Y"], "keysUndo"],
+  [["V"], ["H"], ["X"], "keysTools"],
+  [["Shift"], "keysShift"],
+  [["2"], ["3"], "keysView"],
+  [["/"], "keysSearch"],
+  [["Esc"], "keysExit"],
+  [["?"], "keysHelp"],
+];
+function keysHTML() {
+  return KEYS.map(function (rowDef) {
+    var label = rowDef[rowDef.length - 1],
+      combos = rowDef.slice(0, -1).map(function (combo) {
+        return combo.map(function (k) { return k === "+" ? "+" : "<kbd>" + k + "</kbd>"; }).join("");
+      });
+    return "<dt>" + combos.join(" ") + "</dt><dd>" + T(label) + "</dd>";
+  }).join("") + '<dt><i class="ph ph-cursor-click"></i></dt><dd>' + T("keysDbl") + "</dd>";
+}
+function isKeysOpen() {
+  var d = E.host && E.host.querySelector("#cbKeysDlg");
+  return !!d && !d.hidden;
+}
+function showKeys(on) {
+  var d = E.host && E.host.querySelector("#cbKeysDlg");
+  if (!d) return;
+  if (on) {
+    E.keysReturn = document.activeElement;
+    d.hidden = false;
+    d.querySelector("#cbKeysClose").focus();
+  } else {
+    d.hidden = true;
+    if (E.keysReturn && E.keysReturn.isConnected && E.keysReturn.focus) E.keysReturn.focus();
+    E.keysReturn = null;
+  }
+}
+
 function isSizeDlgOpen() {
   var dlg = E.host && E.host.querySelector("#cbSizeDlg");
   return !!(dlg && !dlg.hidden);
@@ -469,6 +546,7 @@ function dismissSizeDlg() {
 }
 
 function showSizeProposal(dimension, result, input) {
+  if (isSizeDlgOpen()) dismissSizeDlg();
   var dlg = E.host.querySelector("#cbSizeDlg");
   if (!dlg) return;
   E.sizeDlg = { dimension: dimension, result: result, input: input };
@@ -529,8 +607,8 @@ function applyOverallSize(dimension, input) {
   if (!E.it) return;
   var limit = CAB_LIMITS[dimension];
   var value;
-  try { value = parseCabinetDimension(input.value, displayUnit("furniture")); }
-  catch (error) { flashHint(error.message); return; }
+  try { value = parseCabinetDimension(input.value, displayUnit("cabinet")); }
+  catch (error) { flashHint(error.message); syncDimInputs(); return; }
   if (!limit || !Number.isFinite(value) || Math.abs(value - E.it[limit.field]) < 0.0001) {
     syncDimInputs();
     return;
@@ -586,7 +664,10 @@ function syncOpenUI(rawVal) {
 
 /* ================= open / close ================= */
 
-export function openCabinet(it) {
+/* opts.historyPushed: the caller already pushed the undo step this session
+   belongs to (the Fit cabinet tool creates the unit and opens it in one
+   gesture); a second identical push would be an undo that does nothing. */
+export function openCabinet(it, opts) {
   cancelRuntimePreview();
   if (E.host && E.lang !== getLang()) destroyDOM();
   if (!E.host) buildDOM();
@@ -596,7 +677,7 @@ export function openCabinet(it) {
     pushHistory();
     it.cab = makeSpec(defaultPreset(famOf(it)), it.w, it.h, it.d);
     if (it.type !== "cabsys") it.type = "cabsys";
-  } else pushHistory();
+  } else if (!(opts && opts.historyPushed)) pushHistory();
   E.it = it;
   E.host.querySelector("#cbEditScope").value = "instance";
   /* A Done/open round trip is only a change of workspace visibility. Preserve
@@ -650,14 +731,18 @@ export function openCabinet(it) {
     H.clear();
     H.seed();
   }
+  dockOnOpen(it);
 }
 
 export function closeCabinet() {
   if (!E.open) return;
   cancelRuntimePreview();
   dismissSizeDlg();
+  closeSizeEdit(); // a figure half-typed on the drawing is abandoned, not applied
+  if (isKeysOpen()) showKeys(false);
   disposeCabinetMobile();
   E.open = false;
+  dockOnClose();
   E.host.style.display = "none";
   E.it = null;
   S.dirty3D = true;
@@ -867,13 +952,18 @@ function copyColumn() {
     flashHint(T("copySec") + " ✓");
     return;
   }
-  E.clip = { kind: "col", json: JSON.stringify(sp().cols[E.sel.col]) };
+  var column = sp().cols[E.sel.col];
+  if (!column) return;
+  E.clip = { kind: "col", json: JSON.stringify(column) };
   flashHint(T("copyCol") + " ✓");
 }
 function pasteColumn() {
   if (!E.clip || !sp() || sp().corner === "diag") return;
   var v = JSON.parse(E.clip.json);
+  delete v.hid;
+  if (v.secs) v.secs.forEach(function (s) { delete s.hid; });
   if (E.clip.kind === "sec") {
+    if (!E.sel || E.sel.col == null) return;
     var col = sp().cols[E.sel.col];
     if (!col) return;
     // the new compartment takes its share out of the one it lands next to,
@@ -883,7 +973,7 @@ function pasteColumn() {
     if (host) {
       var available = host.h - (sp().shelf || sp().panel);
       if (available < 20) return;
-      act(T("pasteCol"));
+      act(T("pasteSec"));
       touch();
       v.h = Math.max(10, Math.min(v.h || available / 2, available - 10));
       host.h = available - v.h;
@@ -894,8 +984,9 @@ function pasteColumn() {
     act(T("pasteCol"));
     touch();
     delete v.fixed;
-    sp().cols.splice(E.sel.col + 1, 0, v);
-    E.sel = { col: E.sel.col + 1, sec: 0 };
+    var insertAt = E.sel && E.sel.col != null ? E.sel.col + 1 : sp().cols.length;
+    sp().cols.splice(insertAt, 0, v);
+    E.sel = { col: insertAt, sec: 0 };
   }
   changed();
 }
@@ -921,7 +1012,7 @@ function changed(refit, propagate) {
   if (!E.it) return;
   specOf(E.it);
   syncCabinetDefinition(S, E.it, { propagate:propagate !== false && editScope() === "linked", scope: propagate === false ? undefined : editScope() });
-  clearVSpanCache();
+  clearCabinetVSpanCache();
   S.dirty3D = true;
   draw();
   updatePreview();
@@ -933,7 +1024,7 @@ function changed(refit, propagate) {
   fillChecks();
   fillBOM();
   var sub = E.host.querySelector("#cbSub");
-  if (sub) sub.textContent = cabSummary(E.it);
+  if (sub) sub.textContent = sub.title = cabSummary(E.it); // ellipsised: the tooltip has it whole
   fillIdCard();
   fillStatusBar();
   syncSessionStatus();
@@ -955,26 +1046,39 @@ function fillStatusBar() {
   if (!bar || !E.it) return;
   var s = specOf(E.it), parts = [];
   var preset = cabinetProductionPreset(s.productionConvention && s.productionConvention.presetId);
-  parts.push(preset ? (isEn() ? preset.label : preset.labelHe) : T("statusNoConvention"));
-  parts.push(displayUnit("furniture"));
-  if (s.panel > 0) parts.push(T("statusStock").replace("{t}", formatStockMm(s.panel)));
+  parts.push({ key: "conv", text: preset ? (isEn() ? preset.label : preset.labelHe) : T("statusNoConvention") });
+  // a bare unit says nothing on its own: statusSegments drops it (the size fields carry the unit)
+  parts.push({ key: "units", text: T("statusUnits").replace("{u}", displayUnit("cabinet")) });
+  if (s.panel > 0) parts.push({ key: "stock", text: T("statusStock").replace("{t}", formatStockMm(s.panel)) });
   var stats = null;
   try {
     var panels = panelsOf([E.it]), q = nest(panels);
     var area = 0, used = 0;
     q.groups.forEach(function (g) { if (!g.bySqm) { area += g.area; used += g.used; } });
-    parts.push(T("statusSheets").replace("{n}", q.sheetCount) + (area > 0 ? " · " + T("statusYield").replace("{p}", Math.round(used / area * 100)) : ""));
-    parts.push(T("statusParts").replace("{n}", panels.length));
+    parts.push({ key: "sheets", text: T(pluralKey(q.sheetCount, "statusSheet", "statusSheets")).replace("{n}", q.sheetCount) });
+    if (area > 0) parts.push({ key: "yield", text: T("statusYield").replace("{p}", Math.round(used / area * 100)) });
+    parts.push({ key: "parts", text: T(pluralKey(panels.length, "statusPart", "statusParts")).replace("{n}", panels.length) });
     stats = { parts: panels.length, sheets: q.sheetCount };
   } catch (error) {
-    parts.push(T("statusNestFailed"));
+    parts.push({ key: "failed", text: T("statusNestFailed") });
   }
   fillProdStats(stats);
   bar.innerHTML = "";
-  parts.forEach(function (text, i) {
-    var span = document.createElement("span");
-    span.textContent = text;
-    if (i === 0 && !preset) span.className = "cb-status-muted";
+  statusSegments(parts).forEach(function (seg) {
+    var conv = seg.key === "conv";
+    var span = document.createElement(conv ? "button" : "span");
+    span.textContent = seg.text;
+    // the narrow bar drops by this (css/pro_ribbon.css, @container cb-status)
+    span.dataset.prio = seg.prio;
+    if (seg.key === "stock") span.title = T("statusUnits").replace("{u}", displayUnit("cabinet"));
+    if (conv) {
+      // the convention (or its absence) opens the production setup, as the
+      // Technical tab's "Production setup" button does
+      span.type = "button";
+      span.className = "cb-status-conv" + (preset ? "" : " cb-status-muted");
+      span.title = T("openProductionSetup");
+      span.addEventListener("click", openProductionSetup);
+    }
     bar.appendChild(span);
   });
   bar.insertAdjacentHTML("beforeend", aiStatusHTML());
@@ -1006,8 +1110,9 @@ function fillIdCard() {
   box.innerHTML = "";
   var icon = el("span", "cb-idcard-icon", '<i class="ph ph-cube" aria-hidden="true"></i>');
   var text = el("div", "cb-idcard-text");
-  text.appendChild(el("b", null, famLabel(s.fam) + " " + formatCabinetDimension(E.it.w, displayUnit("furniture")) + " " + displayUnit("furniture")));
-  text.appendChild(el("span", null, cabSummary(E.it)));
+  text.appendChild(el("b", null, famLabel(s.fam) + " " + formatCabinetDimension(E.it.w, displayUnit("cabinet")) + " " + displayUnit("cabinet")));
+  var summary = text.appendChild(el("span", null, cabSummary(E.it)));
+  summary.title = summary.textContent; // ellipsised in the narrow inspector
   box.appendChild(icon);
   box.appendChild(text);
   if (code) {
@@ -1021,7 +1126,7 @@ function fillIdCard() {
    picked on the elevation, else the cabinet, each with its size. */
 window.__cabinetHeadState = function () {
   if (!E.it || !E.host) return null;
-  var s = sp(), unit = displayUnit("furniture");
+  var s = sp(), unit = displayUnit("cabinet");
   var col = E.sel && s.cols && s.cols[E.sel.col];
   var sec = col && E.sel.sec != null ? col.secs[E.sel.sec] : null;
   return {
@@ -1042,7 +1147,7 @@ function formatStockMm(cm) {
 // definition or adds a design-history step.
 function runtimeChanged() {
   if (!E.it) return;
-  clearVSpanCache();
+  invalidateItemVSpan(E.it);
   touchItem3D(E.it, "build");
   queueRuntimePreview();
   render2D();
@@ -1118,52 +1223,11 @@ function wireTabs() {
   setTab(st.L || "presets", false);
   setTab(st.R || "insp", false);
 }
-export function initCabinetUI() {
-  // "design this cabinet" on the item inspector — enabled for any piece, since
-  // converting a plain wardrobe into a modular one is the usual way in
-  var host = document.getElementById("itemProps");
-  if (host) {
-    var rowEl = el("div", "btn-row");
-    var b = btn('<i class="ph ph-lockers"></i> <span>' + T("title") + "</span>", function () {
-      if (S.sel && S.sel.kind === "item" && S.sel.ref) openCabinet(S.sel.ref);
-    }, "btn-accent");
-    b.id = "cabDesignBtn";
-    b.style.width = "100%";
-    rowEl.appendChild(b);
-    onLangChange(function () {
-      b.querySelector("span").textContent = T("title");
-    });
-    // sit right under the size fields rather than at the very bottom
-    var anchor = document.getElementById("i_variant_box");
-    if (anchor && anchor.parentNode === host) host.insertBefore(rowEl, anchor.nextSibling);
-    else host.appendChild(rowEl);
-  }
-
-  /* And the other way in: a cabinet that starts as nothing. The library panel
-     is where a new piece comes from, so the button lives beside the model
-     editor's — it drops a fresh unit in the plan and opens it free-form and
-     empty, with no type and nothing inside. */
-  var lib = document.querySelector(".furn-panel") || document.querySelector(".furn-wrap");
-  if (lib) {
-    var nb = btn('<i class="ph ph-selection-plus"></i> <span>' + T("newCab") + "</span>", newCabinet, "");
-    nb.id = "cabNewBtn";
-    nb.style.width = "100%";
-    nb.style.marginTop = "5px";
-    lib.appendChild(nb);
-    onLangChange(function () {
-      nb.querySelector("span").textContent = T("newCab");
-    });
-  }
-
-  window.addEventListener("themechange", function () {
-    if (E.open) draw();
-  });
-}
 
 /* A cabinet from absolute zero: a new item in the plan, free-form, one empty
    bay, straight into the drawing tools. */
 function newCabinet() {
-  import("./ui.js").then(function (m) {
+  return import("./ui.js").then(function (m) {
     var before = S.items.length;
     m.addFurnItem("cabsys");
     /* Two different flows behind one call. The legacy UI adds the piece there
@@ -1199,7 +1263,7 @@ function beginBlank(it) {
    blank cabinet — placed at the middle of the plan view at once (one undo
    step), open in the designer with the partition tool ready. */
 function openBlankCabinet() {
-  import("./ui.js").then(function (m) {
+  return import("./ui.js").then(function (m) {
     var p = dropPoint(), before = S.items.length;
     m.placeFurnAt("cabsys", p.x, p.z);
     if (S.items.length <= before) return; // placing failed; ui.js said why
@@ -1215,15 +1279,21 @@ export function isCabinetOpen() {
   return E.open;
 }
 
+export function openCabinetEditor() {
+  if (S.sel?.kind === "item" && S.sel.ref) return openCabinetForSelection();
+  return openBlankCabinet();
+}
+
+if (typeof window !== "undefined") window.addEventListener("themechange", function () {
+  if (E.open) draw();
+});
+
 /* The shared editor switcher (js/pro_shell.js). Leaving through it is Done,
    not Revert: switching editors keeps the cabinet as it stands, and Ctrl+Z in
    the plan still takes the whole session back. */
 registerEditor("cab", {
-  open: function () {
-    if (S.sel && S.sel.kind === "item" && S.sel.ref) openCabinetForSelection();
-    else openBlankCabinet();
-  },
   isOpen: isCabinetOpen,
+  editing: function () { return E.it; }, // deleting this piece closes the designer first
   leave: function () { closeCabinet(); return true; },
   canOpen: function () { return true; },
   why: function () { return T("switchNeedSel"); },

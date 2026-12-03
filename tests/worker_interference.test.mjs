@@ -83,6 +83,21 @@ test('native worker returns exact overlapping volume and transformed nonintersec
   assert.deepEqual(await execute({kind:'interference',components}),[]);
 });
 
+test('an assembly source remains usable after aging out of the live cache', async () => {
+  const execute = createCadWorkerExecutor();
+  const components = Array.from({length: 9}, (_, index) => {
+    const document = createPartDocument({metadata:{authoringSystem:'parametric-v1'}});
+    createFeatureDefinition(document, 'box', {id:'box', params:{w:1, h:1, d:1 + index / 10}});
+    return {id:'box-' + index, document, placement:{translation:{x:3 * index, y:0, z:0}}};
+  });
+  components.push({...components[0], id:'repeat', placement:{translation:{x:0.5, y:0, z:0}}});
+  const hits = await execute({kind:'interference', components});
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].exact, true);
+  assert.ok(Math.abs(hits[0].volume - 0.5) < 1e-8);
+  assert.equal(execute.cacheStats().liveBodies, 8);
+});
+
 
 test('assembly STEP places every exact leaf body, writes one compound and releases every handle',async()=>{
   const {workerAssemblyStep}=await import('../js/core/worker_interference.js');

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {cadWorkerMeshResult} from '../js/core/cad_worker_client.js';
 import {createCadWorkerExecutor,nativeWorkerHeads} from '../js/core/cad_worker_runtime.js';
 import {captureExactTopology,verifiedExactTopology} from '../js/core/exact_topology_cache.js';
+import {createTopologyReference} from '../js/core/topology.js';
+import {cadWorkerWireResult} from '../js/cad_worker.js';
 import {deserializeBrep,disposeBrep,shapeMassProperties,hydrateSerializedBrepTopology,exportStep,exportIges} from '../js/cad_kernel.js';
 
 test('mesh restoration accepts only an exact worker proof and keeps native handles absent',()=>{
@@ -13,6 +15,8 @@ test('mesh restoration accepts only an exact worker proof and keeps native handl
  for(const metadata of [{invalid:'failed'},{approximate:'stand-in'}])assert.throws(()=>cadWorkerMeshResult({...payload,metadata}),/proof is incomplete/);
  assert.throws(()=>cadWorkerMeshResult({...payload,meshData:{positions:[]}}),/proof is incomplete/);
  assert.equal(cadWorkerMeshResult({...payload,proof:undefined}).verifiedSerializedExact,undefined);
+ const topologyOnly=cadWorkerMeshResult({...payload,topologyOnly:true});
+ assert.deepEqual(topologyOnly,{kind:'solid',topology:payload.topology,topologyOnly:true});
 });
 
 test('native transfer keeps every surviving body and a failed downstream head',()=>{
@@ -82,4 +86,56 @@ test('worker mesh-only validation preserves exact mass and leaves native export 
  assert.ok(nativePayload.bytes.byteLength);assert.equal(nativePayload.proof,undefined);
  const restored=await deserializeBrep(nativePayload.bytes);
  try{assert.ok(Math.abs((await shapeMassProperties(restored)).volume-payload.massProperties.volume)<1e-7);}finally{disposeBrep(restored);}
+});
+
+test('selective mesh replies retain the full rebuild and pack only distinct requested exact heads',async()=>{
+ const execute=createCadWorkerExecutor();
+ const stock={id:'stock',type:'box',params:{w:4,h:5,d:6},inputs:[]};
+ const seed=await execute({kind:'topology',document:{features:[stock]},head:'stock'});
+ const edge=seed.topology.find(item=>item.kind==='edge');
+ const stale=createTopologyReference(stock.id,'edge','stock:edge:retired',edge.descriptor);
+ const document={features:[stock,
+  {id:'round',type:'fillet',params:{radius:.25,targets:[stale]},inputs:['stock']},
+  {id:'sketch',type:'sketch',params:{},inputs:[]},
+  {id:'other',type:'box',params:{x:10,w:2,h:2,d:2},inputs:[]},
+  {id:'failed',type:'unsupported',params:{},inputs:['round']},
+ ]};
+ const request={kind:'regenerate',document};
+ const full=cadWorkerWireResult(await createCadWorkerExecutor()({...request,meshOnly:true}));
+ const fullResults=new Map(full.results);
+ const meshedIds=results=>results.filter(([,payload])=>payload.meshData).map(([id])=>id);
+ const coordinateBytes=results=>results.reduce((sum,[,payload])=>sum+(payload.meshData?.positions.byteLength || 0),0);
+ assert.deepEqual(meshedIds(full.results),['stock','round','other']);
+ assert.equal(full.finalId,'other');
+ assert.equal(full.ok,false);
+ assert.ok(full.issues.some(issue=>issue.feature==='failed' && issue.code==='regeneration-failed'));
+ assert.ok(full.topologyBindings.some(binding=>binding.status==='rebound' && binding.topology.persistentId===edge.persistentId));
+ assert.ok(full.results.every(([,payload])=>!Object.hasOwn(payload,'topologyOnly')));
+
+ for(const [meshHeads,expected] of [
+  [[],[]], [['round'],['round']], [['round','round'],['round']],
+  [['round','other','sketch','failed','missing'],['round','other']],
+ ]){
+  const reply=cadWorkerWireResult(await execute({...request,meshHeads}));
+  assert.deepEqual(meshedIds(reply.results),expected);
+  assert.equal(coordinateBytes(reply.results),coordinateBytes(expected.map(id=>[id,fullResults.get(id)])));
+  assert.ok(coordinateBytes(reply.results)<coordinateBytes(full.results));
+  assert.deepEqual(reply.results.map(([id])=>id),[...fullResults.keys()]);
+  for(const key of ['ok','finalId','topology','issues','topologyBindings','resolvedExtrusions','boundaryUpdates','referenceUpdates']){
+   assert.deepEqual(reply[key],full[key],key);
+  }
+  for(const [id,payload] of reply.results){
+   const baseline=fullResults.get(id);
+   if(expected.includes(id) || !baseline.meshData){
+    assert.deepEqual(payload,baseline,id);
+   }else{
+    assert.deepEqual(payload,{metadata:baseline.metadata,topology:baseline.topology,topologyOnly:true},id);
+    const restored=cadWorkerMeshResult(payload);
+    assert.equal(restored.topologyOnly,true);
+    assert.equal(restored.verifiedSerializedExact,undefined);
+    assert.equal(restored.workerMeshData,undefined);
+    assert.equal(restored.invalid,undefined);
+   }
+  }
+ }
 });

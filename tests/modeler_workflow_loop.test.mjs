@@ -8,11 +8,14 @@
  * Editing a sketch must enter it the way creating one does. And no path may
  * reach window.prompt(), which freezes the canvas holding the very geometry
  * the number is being typed for. */
+import { modelerSource } from "./helpers/modeler_source.mjs";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { stripComments } from "./source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const source = await readFile(new URL("../js/modeler.js", import.meta.url), "utf8");
+const source = modelerSource();
 /* The editor's [he, en] table lives in js/modeler_strings.js. */
 const strings = await readFile(new URL("../js/modeler_strings.js", import.meta.url), "utf8");
 const instant3d = await readFile(new URL("../js/modeler_instant3d.js", import.meta.url), "utf8");
@@ -156,8 +159,8 @@ test("finishing a sketch offers rather than assumes, and is never refused", () =
 test("a handle release updates the ghost; only Enter or Apply commits", () => {
   /* Already true, and pinned so it stays true: creating history on every
      handle release is how a model fills with junk nobody meant to make. */
-  const drag = body("beginInstant3dDrag");
-  const up = drag.slice(drag.indexOf("function up()"));
+  const drag = sourceFunctionText(source, "beginInstant3dDrag");
+  const up = stripComments(sourceFunctionText(drag, "up"));
   assert.doesNotMatch(up, /pushUndo|refreshAll\(\)|createFeatureDefinition/);
   assert.match(up, /removeEventListener\("pointermove", move\)/);
   // A NEW feature moves the preview; an existing one writes its own params.

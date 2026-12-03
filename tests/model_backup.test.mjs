@@ -1,12 +1,13 @@
+import { modelerSource } from "./helpers/modeler_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  listModelBackups, readModelBackup, readModelBackupAttachments, validBackupKey, writeModelBackup,
+  listModelBackups, readModelBackup, readModelBackupAttachments, readModelBackupSnapshot, validBackupKey, writeModelBackup,
 } from "../server/model_backup.mjs";
 import {
   backupModels, backupSignature, missingFromLibrary, pendingModelBackups, fetchDiskBackup,
@@ -66,6 +67,34 @@ test("keys that could escape the folder or hide a file are refused", async (t) =
   }
   assert.equal(await readModelBackup(dir, "../evil"), null);
   assert.deepEqual(await readdir(dir), [], "nothing was written for any bad key");
+});
+
+test("overlapping saves reject stale revisions and restore matching attachments", async (t) => {
+  const dir = await tempDir(t), key = "cm_race";
+  const save = (revision) => writeModelBackup(dir, record(key, { revision }), { attachments: [{ revision }] });
+  await save(1);
+  const jobs = [];
+  for (let revision = 2; revision <= 16; revision++) {
+    jobs.push(save(revision), save(revision - 1).then((result) => assert.equal(result.stale, true)));
+    jobs.push(readModelBackupSnapshot(dir, key).then(({ model, attachments }) => {
+      assert.deepEqual(attachments, [{ revision: model.revision }]);
+    }));
+  }
+  await Promise.all(jobs);
+  assert.equal((await readModelBackupSnapshot(dir, key)).model.revision, 16);
+  assert.equal((await listModelBackups(dir))[0].revision, 16);
+});
+
+test("a read completes an interrupted publication before returning the model and attachments", async (t) => {
+  const dir = await tempDir(t), key = "cm_interrupted";
+  await writeModelBackup(dir, record(key));
+  const blocked = join(dir, key, "attachments.json");
+  await mkdir(blocked);
+  const model = record(key, { revision: 2 }), attachments = [{ revision: 2 }];
+  await assert.rejects(writeModelBackup(dir, model, { attachments }));
+  await rm(blocked, { recursive: true });
+  assert.deepEqual(await readModelBackupSnapshot(dir, key), { model, attachments });
+  assert.equal((await listModelBackups(dir))[0].revision, 2);
 });
 
 test("exact-CAD attachments are stored beside the record and come back with it", async (t) => {
@@ -130,7 +159,7 @@ test("signatures change with content and missing models are found by key", () =>
 });
 
 test("the modeler mirrors changed library records and restores without overwriting", async () => {
-  const source = await readFile(new URL("../js/modeler.js", import.meta.url), "utf8");
+  const source = modelerSource();
   const saveLib = source.slice(source.indexOf("async function saveLib("), source.indexOf("function loadAssemblies("));
   assert.match(saveLib, /mirrorLibraryToDisk\(options\.mode==="merge" \? result\.puts : \[records\]\)/, "saveLib mirrors only records changed in this tab");
   assert.match(source, /function initializeModelLibrary[\s\S]*?mirrorLibraryToDisk\(modelLibraryCache\);\r?\n\}/, "models already present get a copy at load");

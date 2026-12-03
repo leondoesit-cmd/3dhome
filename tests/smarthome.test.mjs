@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { S } from "../js/state.js";
+import { connectHub, disconnectHub, refreshFromHub } from "../js/smarthome_connect.js";
 import {
   applyCommand,
   applyScene,
@@ -30,6 +31,65 @@ import {
 function lamp(id, x, z) {
   return { id: id, type: "ceilingLight", x: x, z: z, w: 46, d: 46, h: 10, rot: 0 };
 }
+
+test("only the current hub socket can authenticate and repeated hub states do not rebuild", async t => {
+  squareRoom();
+  const it = lamp(1, 20, 20);
+  S.items = [it];
+  setBinding(it.id, { entityId: "light.test" });
+  const entity = { entity_id: "light.test", state: "on", attributes: { brightness: 128 } };
+  const sockets = [];
+  class Socket {
+    sent = [];
+    closed = false;
+    constructor() { sockets.push(this); }
+    send(msg) { this.sent.push(JSON.parse(msg)); }
+    close() { this.closed = true; }
+    message(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
+  }
+  const originalSocket = globalThis.WebSocket;
+  globalThis.WebSocket = Socket;
+  t.after(() => { globalThis.WebSocket = originalSocket; });
+  t.mock.method(globalThis, "fetch", async url => ({
+    ok: true, status: 200, text: async () => JSON.stringify(url.endsWith("/states") ? [entity] : {}),
+  }));
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const values = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: key => values.get(key), setItem: (key, value) => values.set(key, value),
+  } });
+  t.after(() => {
+    disconnectHub();
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  for (const token of ["old", "current"]) {
+    assert.equal((await connectHub({ proto: "ha", url: "http://hub.local", token })).ok, true);
+    await new Promise(resolve => setImmediate(resolve)); // initial poll
+  }
+  const [old, current] = sockets;
+  old.message({ type: "auth_required" });
+  old.onerror();
+  old.onclose();
+  current.message({ type: "auth_required" });
+  assert.deepEqual(old.sent, []);
+  assert.deepEqual(current.sent, [{ type: "auth", access_token: "current" }]);
+  assert.equal(current.closed, false);
+  assert.equal(it.smart.brightness, 50);
+  S.items3D.clear();
+  await refreshFromHub();
+  assert.equal(S.items3D.has(it.id), false);
+  entity.attributes.brightness = 255;
+  const event = { type: "event", event: { data: { entity_id: entity.entity_id, new_state: entity } } };
+  old.message(event);
+  assert.equal(it.smart.brightness, 50);
+  current.message(event);
+  assert.equal(it.smart.brightness, 100);
+  assert.equal(S.items3D.get(it.id), "build");
+  S.items3D.clear();
+  current.message(event);
+  assert.equal(S.items3D.has(it.id), false);
+});
 function ac(id, x, z) {
   return { id: id, type: "ac", x: x, z: z, w: 90, d: 24, h: 28, rot: 0 };
 }
@@ -90,6 +150,63 @@ test("scenes change every matching appliance in the plan", () => {
   applyScene(away, S.items);
   assert.equal(a.smart.on, false);
   assert.equal(b.smart.on, false);
+});
+
+test("tunable white preserves dimming, colour mode and hub temperature units", () => {
+  squareRoom();
+  const it = lamp(3, 10, 10);
+  const set = patch => applyCommand(it, patch, { silent: true });
+  set({ brightness: 70 });
+  assert.equal(it.lightColor, undefined, "a dimmer keeps the spectrum of the catalogue bulb");
+  set({ on: true, brightness: 38, colorTemp: 500 });
+  const warm = it.lightColor;
+  // At 2000 K the Planckian locus is near CIE (0.527, 0.413).
+  function xy(hex) {
+    const c = [16, 8, 0].map(shift => ((hex >> shift) & 255) / 255)
+      .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    const [r, g, b] = c;
+    const X = 0.4124 * r + 0.3576 * g + 0.1805 * b;
+    const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const Z = 0.0193 * r + 0.1192 * g + 0.9505 * b;
+    return [X / (X + Y + Z), Y / (X + Y + Z)];
+  }
+  const [x, y] = xy(warm);
+  assert.ok(Math.abs(x - 0.527) < 0.002 && Math.abs(y - 0.413) < 0.002);
+  set({ colorTemp: 153 });
+  assert.equal(it.lightI, 0.38);
+  assert.ok((it.lightColor & 255) > (warm & 255));
+  const hue = hueStateFrom(it, { brightness: 50 });
+  assert.equal(hue.ct, 153);
+  assert.equal(hue.hue, undefined);
+  assert.equal(hue.bri, 127);
+  setBinding(it.id, { proto: "ha", entityId: "light.bedside" });
+  assert.equal(haServiceFor(it, { colorTemp: 400 }).data.color_temp_kelvin, 2500);
+  set(stateFromHaEntity({ entity_id: "light.bedside", state: "on", attributes: {
+    brightness: 51, color_mode: "color_temp", color_temp_kelvin: 2500, rgb_color: [255, 0, 0],
+  } }));
+  assert.equal(it.smart.colorTemp, 400);
+  assert.equal(it.lightI, 0.2);
+  set(stateFromHaEntity({ entity_id: "light.hue_1", hueId: "1", state: "on",
+    attributes: { bri: 127, colormode: "ct", ct: 500 } }));
+  assert.equal(it.lightI, 0.5);
+  assert.equal(it.lightColor, warm);
+  set(stateFromHaEntity({ entity_id: "light.hue_1", hueId: "1", state: "on",
+    attributes: { bri: 127, colormode: "hs", hue: 21845, sat: 254 } }));
+  assert.equal(it.lightColor, 0x00ff00);
+  set(stateFromHaEntity({ entity_id: "light.hue_1", hueId: "1", state: "on",
+    attributes: { bri: 127, colormode: "xy", xy: [0.64, 0.33] } }));
+  assert.equal(it.lightColor, 0xff0000);
+  set({ color: "#0000ff" });
+  assert.equal(it.lightColor, 255);
+  assert.equal(hueStateFrom(it, {}).ct, undefined);
+  set({ brightness: 0 });
+  assert.equal(it.lightOn, false);
+  set({ on: true });
+  assert.equal(it.lightOn, true);
+  assert.equal(it.lightI, 1);
+  set({ brightness: 0, on: true });
+  assert.equal(it.lightOn, false);
+  assert.equal(it.lightI, 0);
 });
 
 test("voice commands parse English and Hebrew and drive the matching kind", () => {

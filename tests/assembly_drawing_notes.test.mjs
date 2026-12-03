@@ -1,7 +1,7 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {buildDrawingScene} from '../js/cad_drawings.js';
 import {sceneToSvg,titleBlockBox,createSheetDoc,layoutViews,sheetFrame} from '../js/cad_sheet.js';
 import {assemblyPartNumber,setDocumentProperty,documentDescription,documentProperty} from '../js/core/custom_properties.js';
@@ -9,7 +9,16 @@ import {generateBOM} from '../js/cad_interference.js';
 import {createExplodedView,addExplodeStep,applyExplodedView,explodeLines} from '../js/cad_exploded_view.js';
 import {flattenAssembly} from '../js/core/assembly_structure.js';
 
-const source=fs.readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+const [
+  showAssemblyDrawingSettingsSource,
+  assemblyBomPropertiesSource,
+  assemblyExplodeLinesSource,
+] = modelerFunctionTexts([
+  "showAssemblyDrawingSettings",
+  "assemblyBomProperties",
+  "assemblyExplodeLines",
+]);
+
 function element(tag){return {tag,children:[],style:{},events:{},value:'',appendChild(child){this.children.push(child);},append(...children){this.children.push(...children);},setAttribute(key,value){this[key]=value;},addEventListener(key,fn){this.events[key]=fn;},showModal(){this.open=true;},close(){this.open=false;},remove(){},focus(){this.focused=true;}};}
 const el=(tag,_class,text)=>Object.assign(element(tag),{textContent:text});
 const body={kind:'assembly',parts:[{id:'disc',kind:'box',x0:-3,x1:3,y0:-3,y1:3,z0:-1,z1:1}]};
@@ -40,7 +49,7 @@ test('long note lines wrap within the notes column and empty input adds no notes
 test('assembly drawing settings focus and persist multiline notes through the actual apply handler',()=>{
   const E={assembly:{name:'VALVE',drawingSettings:{notes:'OLD\nNOTE'}}},root=element('root');root.querySelector=()=>null;
   let undo=0,refresh=0;
-  const fn=new Function('E','root','document','el','sheetRow','sheetSelect','SHEET_SIZES','pushUndo','setDocumentProperty','refreshAll','exportDrawingSvg','syncHead','t',sourceFunctionText(source,'showAssemblyDrawingSettings')+';return showAssemblyDrawingSettings;')
+  const fn=new Function('E','root','document','el','sheetRow','sheetSelect','SHEET_SIZES','pushUndo','setDocumentProperty','refreshAll','exportDrawingSvg','syncHead','t',showAssemblyDrawingSettingsSource+';return showAssemblyDrawingSettings;')
     (E,root,{createElement:element},el,(host,label,field)=>{field.label=label;host.appendChild(field);return field;},(_options,value)=>Object.assign(element('select'),{value}),{Letter:{}},()=>undo++,setDocumentProperty,()=>refresh++,()=>{},()=>{},key=>key);
   fn(true);
   const dialog=root.children[0],notes=dialog.children.find(child=>child.tag==='textarea');
@@ -65,8 +74,8 @@ test('assembly drawing settings focus and persist multiline notes through the ac
 test('component BOM fields update occurrence properties without touching the source geometry',()=>{
   const component={modelKey:'disc',def:{customProperties:{Description:'Old long source description'},parts:[{kind:'box'}]}},host=element('host');
   const original=JSON.stringify(component.def);let undo=0,refresh=0;
-  const E={mode:'3d',sheetToken:7,sheet:{invalidate(){refresh++;}}};let dirty=0;
-  const fn=new Function('el','documentDescription','assemblyPartNumber','pushUndo','setDocumentProperty','E','syncDirty','drawSketch','refreshSelection',sourceFunctionText(source,'assemblyBomProperties')+';return assemblyBomProperties;')(el,documentDescription,assemblyPartNumber,()=>undo++,setDocumentProperty,E,()=>dirty++,()=>{throw Error('Metadata must not redraw geometry in3D');},()=>{throw Error('Metadata must not rebuild the inspector');});
+  const E={mode:'3d',sheetToken:7,sheet:{invalidateLayout(){refresh++;}}};let dirty=0;
+  const fn=new Function('el','documentDescription','assemblyPartNumber','pushUndo','setDocumentProperty','E','syncDirty','drawSketch','refreshSelection',assemblyBomPropertiesSource+';return assemblyBomProperties;')(el,documentDescription,assemblyPartNumber,()=>undo++,setDocumentProperty,E,()=>dirty++,()=>{throw Error('Metadata must not redraw geometry in3D');},()=>{throw Error('Metadata must not rebuild the inspector');});
   fn(host,component);
   const inputs=host.children.flatMap(row=>row.children).filter(child=>child.tag==='input');
   assert.equal(inputs[0].value,'Old long source description');
@@ -89,7 +98,7 @@ test('component BOM fields update occurrence properties without touching the sou
 });
 
 test('component BOM inspector shows book numbers from fresh browser-exported source models',()=>{
-  const render=new Function('el','documentDescription','assemblyPartNumber','pushUndo','setDocumentProperty','E','syncDirty',sourceFunctionText(source,'assemblyBomProperties')+';return assemblyBomProperties;')
+  const render=new Function('el','documentDescription','assemblyPartNumber','pushUndo','setDocumentProperty','E','syncDirty',assemblyBomPropertiesSource+';return assemblyBomProperties;')
     (el,documentDescription,assemblyPartNumber,()=>{},setDocumentProperty,{mode:'3d'},()=>{});
   for(const [file,expected] of [['DP01-base','6'],['DP02-bracket','5'],['DP03-brace','2']]){
     const def=JSON.parse(fs.readFileSync(new URL(`../artifacts/planchard/${file}-browser-2026-10-03.mforge`,import.meta.url),'utf8')).mainModel;
@@ -106,7 +115,7 @@ test('actual saved Double Pulley occurrence description commits over its verbose
   assert.match(sourceDescription,/Exercise/);
   setDocumentProperty(component,'Description','Existing occurrence override');
   const host=element('host');
-  const render=new Function('el','documentDescription','assemblyPartNumber','pushUndo','setDocumentProperty','E','syncDirty',sourceFunctionText(source,'assemblyBomProperties')+';return assemblyBomProperties;')
+  const render=new Function('el','documentDescription','assemblyPartNumber','pushUndo','setDocumentProperty','E','syncDirty',assemblyBomPropertiesSource+';return assemblyBomProperties;')
     (el,documentDescription,assemblyPartNumber,()=>{},setDocumentProperty,{mode:'3d'},()=>{});
   render(host,component);
   const input=host.children[0].children.find(child=>child.tag==='input');
@@ -123,7 +132,7 @@ test('actual saved Double Pulley occurrence description commits over its verbose
 test('viewport and drawing leaders start at assembled world bounds and apply explode offset once',()=>{
   const assembly={components:[{id:1,def:{parts:[]},transform:{x:10,y:20,z:30}}]};
   const view=createExplodedView(assembly,'Sheet');addExplodeStep(view,[1],{x:0,y:15,z:0});applyExplodedView(assembly,view.id);
-  const getLines=new Function('E','flattenAssembly','explodeLines','occurrenceWorldBounds',sourceFunctionText(source,'assemblyExplodeLines')+';return assemblyExplodeLines;')
+  const getLines=new Function('E','flattenAssembly','explodeLines','occurrenceWorldBounds',assemblyExplodeLinesSource+';return assemblyExplodeLines;')
     ({assembly},flattenAssembly,explodeLines,(_component,placement)=>({x0:placement.origin.x-2,x1:placement.origin.x+2,y0:placement.origin.y-3,y1:placement.origin.y+3,z0:placement.origin.z-1,z1:placement.origin.z+1}));
   assert.deepEqual(getLines(),[{id:1,from:{x:10,y:20,z:30},to:{x:10,y:35,z:30}}]);
   assembly.components[0].visible=false;assert.deepEqual(getLines(),[]);

@@ -1,7 +1,7 @@
 import { loadAgentConfig, agentBridgeToken } from "./agent_config.js";
 import { executeAgentTool } from "./agent_runtime.js";
 
-var initialized = false, timer = null, clientId = "browser-" + Math.random().toString(36).slice(2);
+var polling = false, initialized = false, timer = null, clientId = "browser-" + Math.random().toString(36).slice(2);
 
 function headers() {
   var out = { "Content-Type": "application/json" }, token = agentBridgeToken();
@@ -16,14 +16,15 @@ async function reply(id, result, error) {
 }
 async function poll() {
   var config = loadAgentConfig();
-  if (!config.externalBridge || !agentBridgeToken()) return;
+  if (polling || !config.externalBridge || !agentBridgeToken()) return;
+  polling = true;
   try {
     var response = await fetch("/api/agent-bridge/poll?client=" + encodeURIComponent(clientId), { headers: headers() });
     if (response.status === 204) return;
     if (!response.ok) throw new Error("Bridge HTTP " + response.status);
     var request = await response.json(), result;
     try {
-      result = executeAgentTool(request.name, request.args || {}, {});
+      result = await executeAgentTool(request.name, request.args || {}, {});
       if (result == null) throw new Error("Unknown or unavailable bridge tool");
       if ((request.name === "preview_model_command" || request.name === "preview_item_snap") && result.ok)
         window.dispatchEvent(new CustomEvent("agent-external-proposal", { detail: result }));
@@ -33,6 +34,8 @@ async function poll() {
     }
   } catch (error) {
     window.dispatchEvent(new CustomEvent("agent-bridge-status", { detail: { ok: false, message: String(error && error.message || error) } }));
+  } finally {
+    polling = false;
   }
 }
 

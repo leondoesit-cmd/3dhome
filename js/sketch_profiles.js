@@ -297,12 +297,17 @@ export function healSketchEndpoints(sketch, entityIds, tolerance = 0.05) {
   if (!replacements.size) return 0;
 
   (sketch.entities || []).forEach((e) => {
-    ["a", "b", "c", "center"].forEach((key) => { if (replacements.has(e[key])) e[key] = replacements.get(e[key]); });
+    ["a", "b", "c", "center", "p", "h1", "h2"].forEach((key) => { if (replacements.has(e[key])) e[key] = replacements.get(e[key]); });
   });
-  (sketch.constraints || []).forEach((c) => {
+  sketch.constraints = (sketch.constraints || []).filter((c) => {
+    const mergedPair = c.a !== c.b && (replacements.has(c.a) || replacements.has(c.b));
     ["a", "b", "point", "center"].forEach((key) => { if (replacements.has(c[key])) c[key] = replacements.get(c[key]); });
+    if (Array.isArray(c.pairs)) c.pairs = c.pairs.map(pair => pair.map(id => replacements.get(id) || id));
+    if (!mergedPair || c.a !== c.b || c.entity || c.patternTranslation) return true;
+    if (["coincident", "horizontal", "vertical"].includes(c.type)) return false;
+    // Keep dimensional conflicts and named/driven dimensions available for diagnostics.
+    return c.type !== "distance" || Number(c.value) !== 0 || c.parameter || c.expr || c.driven || c.name;
   });
-    (sketch.constraints || []).forEach(c=>{if(Array.isArray(c.pairs))c.pairs=c.pairs.map(pair=>pair.map(id=>replacements.get(id) || id));});
   const dropped = new Set(replacements.keys());
   sketch.points = (sketch.points || []).filter((p) => !dropped.has(p.id));
   // A point merged onto an arc's end is on that arc by definition; its old

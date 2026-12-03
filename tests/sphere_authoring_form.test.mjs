@@ -1,20 +1,21 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {createPartDocument,createFeatureDefinition,updateFeatureDefinition} from '../js/core/parametric_document.js';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js';
 import {shapeMassProperties,validateBrepForExport} from '../js/cad_kernel.js';
 
-const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+const [openSphereFormSource, runCommandSource] = modelerFunctionTexts(["openSphereForm", "runCommand"]);
+
 function fixture(){
   const E={def:createPartDocument({units:{length:'mm'}})},undos=[],messages=[];
   let spec,serial=0,refreshes=0;
   const context={E,openQuickForm:value=>{spec=value;},pushUndo:()=>undos.push(structuredClone(E.def)),
     createFeatureDefinition,uid:()=>++serial,addPart:part=>{E.def.parts.push(part);return part;},
     refreshAll:()=>refreshes++,H:{discard:()=>undos.pop()},flash:value=>messages.push(value)};
-  new Function(...Object.keys(context),sourceFunctionText(source,'openSphereForm')+';openSphereForm();')(...Object.values(context));
+  new Function(...Object.keys(context),openSphereFormSource+';openSphereForm();')(...Object.values(context));
   return {E,spec,undos,messages,get refreshes(){return refreshes;}};
 }
 
@@ -24,7 +25,7 @@ test('Sphere command routes canonical parts to precise form and preserves legacy
     const context={E:{},commandUnavailableReason:()=>'',isCanonicalAuthoring:()=>canonical,
       openSphereForm:()=>calls.push('form'),DIRECT_COMMAND_TOOLS:{directsph:'sph'},
       setTool:value=>calls.push(value),closeCommandSearch:()=>{},syncCommandManager:()=>{}};
-    new Function(...Object.keys(context),sourceFunctionText(source,'runCommand')+';runCommand("directsph");')(...Object.values(context));
+    new Function(...Object.keys(context),runCommandSource+';runCommand("directsph");')(...Object.values(context));
     assert.deepEqual(calls,[canonical?'form':'sph']);
   }
 });

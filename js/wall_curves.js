@@ -256,6 +256,15 @@ export function wallCurveGeom(wall, nodes) {
   return normalizeWallGeometry(wall, nodes);
 }
 
+/** The points normalizeWallGeometry reads from `nodes` (ends, arc centre),
+    resolved by the same calls: everything about a wall's geometry that is not
+    on the wall itself (room_summary keys its cache on these). */
+export function wallNodePoints(wall, nodes) {
+  if (!wall || typeof wall !== "object") return null;
+  const spec = curveSpec(wall);
+  return [nodePoint(nodes, wall.a ?? spec.a), nodePoint(nodes, wall.b ?? spec.b), centerPoint(wall, spec, nodes)];
+}
+
 /** Sample a centre-line point at clamped arc length s. */
 export function pointAtWall(wall, s, nodes) {
   const geometry = wallCurveGeom(wall, nodes);
@@ -371,6 +380,11 @@ export function curvedWallOutline(wall, thickness, nodes, segments) {
     right.push({ x: p.x - nx * half, z: p.z - nz * half });
   }
   return left.concat(right.reverse());
+}
+
+// Three nearly collinear draft points can describe an arbitrarily long major arc.
+export function arcPaintSteps(length, spacing = 20, minimum = 12) {
+  return Math.min(256, Math.max(minimum, Math.ceil(length / spacing)));
 }
 
 /** Construct the unique circular arc from start, through, end. */

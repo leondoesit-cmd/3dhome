@@ -192,6 +192,7 @@ export function buildRoadMesh(rawPts, width) {
   geo.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
   geo.setIndex(idx);
   const mesh = new THREE.Mesh(geo, roadMaterial(width >= 6));
+  mesh.userData.ownedRoadGeometry = true;
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -270,6 +271,10 @@ export function syncTiles() {
         "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/" +
           Z + "/" + ty + "/" + tx,
         (tex) => {
+          if (groundTiles.get(key) !== mesh || !D.running) {
+            tex.dispose();
+            return;
+          }
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.anisotropy = 4;
           mat.map = tex;
@@ -373,15 +378,17 @@ export function buildChunkElements(elements) {
       minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x);
       minz = Math.min(minz, p.z); maxz = Math.max(maxz, p.z);
     });
-    D.bldPolys.push({ poly: pts, minx, maxx, minz, maxz });
+    indexBuilding({ poly: pts, minx, maxx, minz, maxz });
   });
   flushBuildingBatch();
 }
 async function loadChunk(key) {
   const prev = chunkState(key);
   const tries = prev ? prev.tries : 0;
-  bldChunks.set(key, { state: "pending", tries, retryAt: 0 });
+  const pending = { state: "pending", tries, retryAt: 0 };
+  bldChunks.set(key, pending);
   const fail = () => {
+    if (bldChunks.get(key) !== pending) return;
     const n = tries + 1;
     bldChunks.set(key, {
       state: "failed",
@@ -391,6 +398,7 @@ async function loadChunk(key) {
   };
   // a cached chunk skips the network entirely — repeat drives cost nothing
   const cached = await chunkGet(key);
+  if (bldChunks.get(key) !== pending) return;
   if (cached && cached.length) {
     if (!D.running) return fail();
     bldChunks.set(key, { state: "done", tries, retryAt: 0 });
@@ -408,6 +416,7 @@ async function loadChunk(key) {
     return fail();
   }
   // a rate-limited reply parses fine and carries no elements: that is a FAILURE
+  if (bldChunks.get(key) !== pending) return;
   if (!j || !Array.isArray(j.elements)) return fail();
   if (!D.running) return fail();
   bldChunks.set(key, { state: "done", tries, retryAt: 0 });
@@ -552,6 +561,22 @@ const facadeMats = {},
   roofMats = {};
 // every building material, so a time-of-day switch can light the windows
 export const bldMats = [];
+export function clearDriveScenery() {
+  for (const mesh of D.bldGroup.children) mesh.geometry.dispose();
+  for (const rec of D.bldRegistry) {
+    if (!rec.sv || !rec.mesh) continue;
+    const mat = rec.mesh.material;
+    mat.map.dispose();
+    mat.dispose();
+    const i = bldMats.indexOf(mat);
+    if (i >= 0) bldMats.splice(i, 1);
+  }
+  for (const mesh of D.roadGroup.children) {
+    if (mesh.userData.ownedRoadGeometry) mesh.geometry.dispose();
+  }
+  D.bldGroup.clear();
+  D.roadGroup.clear();
+}
 export function trackBldMat(m, style) {
   m.userData.nightStyle = style; // undefined on Street-View photo walls
   bldMats.push(m);
@@ -787,7 +812,7 @@ export function chunkPut(key, data) {
 export function applySVPhoto(rec, dataUrl) {
   const img = new Image();
   img.onload = () => {
-    if (rec.sv || !D.running) return;
+    if (rec.sv || !D.running || !D.bldRegistry.includes(rec)) return;
     const tex = new THREE.Texture(img);
     tex.needsUpdate = true;
     tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -968,9 +993,23 @@ export function buildBuilding(pts, tags, id) {
   bin.roofs.push({ geo: roofGeo, count: roofGeo.getAttribute("position").count, rec: null });
 }
 
-export function insideBuilding(x, z) {
-  for (let i = 0; i < D.bldPolys.length; i++) {
-    const b = D.bldPolys[i];
+const BUILDING_CELL = 100;
+function indexBuilding(b) {
+  const x0 = Math.floor(b.minx / BUILDING_CELL), x1 = Math.floor(b.maxx / BUILDING_CELL);
+  const z0 = Math.floor(b.minz / BUILDING_CELL), z1 = Math.floor(b.maxz / BUILDING_CELL);
+  if (![x0, x1, z0, z1].every(Number.isSafeInteger) || (x1 - x0 + 1) * (z1 - z0 + 1) > 256) {
+    D.largeBuildings.push(b);
+    return;
+  }
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+    const key = x + "," + z;
+    if (!D.bldPolys.has(key)) D.bldPolys.set(key, []);
+    D.bldPolys.get(key).push(b);
+  }
+}
+function insideFootprints(list, x, z) {
+  if (!list) return false;
+  for (const b of list) {
     if (x < b.minx || x > b.maxx || z < b.minz || z > b.maxz) continue;
     let inside = false;
     const p = b.poly;
@@ -984,6 +1023,11 @@ export function insideBuilding(x, z) {
     if (inside) return true;
   }
   return false;
+}
+
+export function insideBuilding(x, z) {
+  const key = Math.floor(x / BUILDING_CELL) + "," + Math.floor(z / BUILDING_CELL);
+  return insideFootprints(D.bldPolys.get(key), x, z) || insideFootprints(D.largeBuildings, x, z);
 }
 
 // ---- OSRM routing ----------------------------------------------------------

@@ -1,12 +1,23 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {createSheetDoc,ensureSheetDoc,SHEET_SIZES,STANDARD_SCALES,scaleLabel} from '../js/cad_sheet.js';
 import {setSheetTitleSource,sheetTitleMeta} from '../js/core/custom_properties.js';
 
-const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+const modelerDeclarationNames = [
+  "sheetRow",
+  "sheetSelect",
+  "sheetToggle",
+  "sheetGroup",
+  "bindTitleField",
+  "bindTitleSource",
+  "buildSheetPanel",
+];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
+
 function element(tag='div',cls='',text='') {
   const attrs={},listeners={},node={tagName:tag,children:[],className:cls,textContent:text,value:'',open:false,scrollTop:0,clientHeight:200,maxScroll:240,
     setAttribute(k,v){attrs[k]=v;},getAttribute(k){return attrs[k]??null;},appendChild(n){this.children.push(n);n.parentNode=this;},
@@ -25,7 +36,7 @@ function fixture(){
     namedButton:x=>x,btn:()=>element('button'),setSheetTitleSource,sheetTitleMeta,syncDanglingDims(){},
     drawSketch(){},pushUndo(){history.push(JSON.stringify(context.E.def));context.E.def=JSON.parse(JSON.stringify(context.E.def));}};
   vm.createContext(context);
-  for(const name of ['sheetRow','sheetSelect','sheetToggle','sheetGroup','bindTitleField','bindTitleSource','buildSheetPanel'])vm.runInContext(sourceFunctionText(source,name),context);
+  for(const name of ['sheetRow','sheetSelect','sheetToggle','sheetGroup','bindTitleField','bindTitleSource','buildSheetPanel'])vm.runInContext(modelerDeclarations.get(name),context);
   return {host,context,history,group:key=>host.querySelector('[data-sheet-group="'+key+'"]'),picker:key=>host.querySelector('[data-title-source="'+key+'"]')};
 }
 

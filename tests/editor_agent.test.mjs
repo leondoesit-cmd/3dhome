@@ -1,5 +1,6 @@
 // The AI helper of the model editor and the cabinet designer (js/editor_agent.js):
 // it only prepares proposals, names what it picked, and never applies anything.
+import { modelerSource } from "./helpers/modeler_source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -100,7 +101,7 @@ test("the cabinet designer proposes sizes, compartments and doors through its ow
 });
 
 test("the model editor proposes global variables through the equation path", () => {
-  const md = src("js/modeler.js");
+  const md = modelerSource();
   assert.match(md, /registerEditorAgent\("model", \{/);
   assert.match(md, /var trial = modelAgentTry\(v, expr\);\s*if \(trial\.error\) return \{ ok: false, reason: "BAD_EXPRESSION"/);
   assert.match(md, /pushUndo\("AI: " \+ v\.name\);/);
@@ -116,4 +117,48 @@ test("the bars offer AI where an editor helper exists, and the card applies only
   assert.match(ui, /for \(var i = 0; i < steps; i\+\+\) adapter\.undo\(\);/);
   assert.match(src("js/pro_ribbon.js"), /import "\.\/editor_agent_ui\.js";/);
   assert.match(editorSystemPrompt("test", { name: "x" }, {}), /never say a change was made/);
+});
+
+test("a read tool's full result goes back to the model, async, and is no proposal", async () => {
+  registerEditorAgent("readtest", {
+    name: "read test",
+    state: () => ({ open: true }),
+    tools: [{ type: "function", function: { name: "check_parameters", description: "", parameters: { type: "object" } } }],
+    readTools: ["check_parameters"],
+    read: async (name, args) => ({ ok: true, after: { volume: args.depth * 12 }, lines: ["summary only"] }),
+    preview: () => ({ ok: false, reason: "UNKNOWN_TOOL" }),
+    apply: () => ({ ok: false }),
+  });
+  const { send, seen } = script(
+    { role: "assistant", content: "", tool_calls: [call("check_parameters", { depth: 5 })] },
+    { role: "assistant", content: "At 5 cm it is 60 cm³." },
+  );
+  const out = await runEditorAgentTurn("readtest", "how big at 5?", {}, { send });
+  assert.equal(out.reply, "At 5 cm it is 60 cm³.");
+  assert.deepEqual(out.proposals, []);
+  const reply = JSON.parse(seen[1].messages.find((m) => m.role === "tool").content);
+  assert.equal(reply.after.volume, 60, "the data, not just the summary line");
+});
+
+test("stopping an editor turn aborts the active read and skips the rest of the tool batch", async () => {
+  const controller = new AbortController(), calls = [];
+  let readSignal;
+  registerEditorAgent("aborttest", {
+    name: "abort test", state: () => ({}), readTools: ["check_parameters"],
+    read: async (name, args, options) => {
+      calls.push(args.id);
+      readSignal = options?.signal;
+      await Promise.resolve();
+      controller.abort();
+      return { ok: true };
+    },
+    preview: () => { calls.push("proposal"); return { ok: true }; },
+  });
+  const { send, seen } = script({ role: "assistant", tool_calls: [
+    call("check_parameters", { id: "first" }), call("check_parameters", { id: "second" }), call("propose_width", {}),
+  ] });
+  await assert.rejects(runEditorAgentTurn("aborttest", "try a change", {}, { send, signal: controller.signal }), { name: "AbortError" });
+  assert.equal(readSignal, controller.signal);
+  assert.deepEqual(calls, ["first"]);
+  assert.equal(seen.length, 1);
 });

@@ -9,16 +9,18 @@ import {
   itemsInRoom,
 } from "./geometry.js";
 import { openModal, flash } from "./ui.js";
+import { csvCell } from "./wall_schedule.js";
 import { weldCoincidentNodes } from "./interaction.js";
 import { deleteRoom } from "./interaction.js";
 import { PRICE, itemPrice, flabel } from "./furniture.js";
 import { t } from "./i18n.js";
+import { voidDisplayName } from "./stair_strings.js";
 import { partCode } from "./part_codes.js";
 import { fmtLen, fmtAreaM2 } from "./display_units.js";
 import { render2D, frameBounds } from "./plan2d.js";
 import { select, fillProps } from "./ui_props.js";
 import { pushHistory } from "./history.js";
-import { orphanChildren } from "./stack.js";
+import { orphanChildren, releaseLockedRiders } from "./stack.js";
 import {
   ensureMEP, MEP_SYS, MEP_SYS_ORDER, sysLabel, nodeLabel, runLabel,
   getMEPState, mepBOM, runLength, deleteMEP,
@@ -27,8 +29,9 @@ import { markers, markerDesc, deleteMarker } from "./markers.js";
 import { slabOpenings, removeSlabOpening } from "./slab_openings.js";
 import { broadcastPlanOp } from "./plan_sync.js";
 import { syncLocks, syncClears, pruneIgnored } from "./constraint_engine.js";
-import { renderWarnPanel } from "./ui_warn.js";
-import { roomClearArea } from "./room_area.js";
+import { renderWarnPanel, syncConstraintHighlight, syncWarnHighlight } from "./ui_warn.js";
+import { roomAreaPass, roomClearArea } from "./room_area.js";
+import { refLocked } from "./user_layers.js";
 
 function treeRow(label, locked, isSel, onSel, onLock, onDelete, onFrame, code) {
   var row = document.createElement("div");
@@ -97,16 +100,71 @@ function frameTreeTarget(sel, bounds) {
 
 // remove a single item (shared by every item row's ✕ button)
 function deleteItem(it) {
+  if (refLocked(it)) return;
   pushHistory();
+  releaseLockedRiders(it);
   S.items = S.items.filter(function (x) {
     return x !== it;
   });
-  // anything that was standing on it comes down to the floor
   orphanChildren(null);
   if (S.sel && S.sel.kind === "item" && S.sel.ref === it) select(null);
   S.dirty3D = true;
   refreshTree();
   render2D();
+}
+
+const itemDeleteControls = new Map();
+
+export function refreshTreeItemSelection() {
+  const body = document.getElementById("treeBody");
+  if (!body) return;
+  const selection = S.sel;
+  const rows = [];
+  if (selection?.kind === "item") {
+    itemDeleteControls.forEach((item, button) => {
+      if (item === selection.ref) rows.push(button.parentElement);
+    });
+    if (!rows.length || !body.contains(rows[0])) return refreshTree();
+  }
+  for (const row of body.querySelectorAll(".trItem.sel, .trRoom.sel")) {
+    if (rows.includes(row)) continue;
+    row.classList.remove("sel");
+    row.querySelector("button.trName[aria-pressed]")?.setAttribute("aria-pressed", "false");
+  }
+  for (const row of rows) row.classList.add("sel");
+  syncWarnHighlight();
+  syncConstraintHighlight();
+}
+
+function itemTreeRow(it) {
+  var row = treeRow(
+    flabel(it.type),
+    !!it.locked,
+    S.sel && S.sel.kind === "item" && S.sel.ref === it,
+    function () {
+      select({ kind: "item", ref: it }, { selectionOnly: true });
+      render2D();
+    },
+    function () {
+      pushHistory();
+      it.locked = !it.locked;
+      refreshTree();
+      render2D();
+    },
+    () => deleteItem(it),
+    () => frameTreeTarget({ kind: "item", ref: it }, itemBounds(it)),
+    partCode("item", it.id),
+  );
+  var del = row.querySelector(".trDel");
+  del.hidden = refLocked(it);
+  itemDeleteControls.set(del, it);
+  return row;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("layers:changed", function () {
+    itemDeleteControls.forEach((it, del) => { del.hidden = refLocked(it); });
+  });
 }
 
 function fmtILS(n) {
@@ -216,11 +274,8 @@ export function exportCostCSV() {
   rows.push(["", "", t("cost_total"), Math.round(total)]);
   var csv = rows
     .map(function (r) {
-      return r
-        .map(function (c) {
-          return '"' + String(c).replace(/"/g, '""') + '"';
-        })
-        .join(",");
+      // csvCell: a custom piece's name starting = + - @ must not run as a formula
+      return r.map(csvCell).join(",");
     })
     .join("\r\n");
   var blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8;" });
@@ -413,9 +468,11 @@ export function refreshTree() {
   });
   updateCost();
   var body = document.getElementById("treeBody");
+  itemDeleteControls.clear();
   if (!body) return;
   body.innerHTML = "";
   var assigned = {};
+  const readRoomArea = roomAreaPass(S);
   rs.forEach(function (r) {
     var lockedR = !!(S.roomMeta[r.key] && S.roomMeta[r.key].locked);
     var hiddenR = roomHidden(r.key);
@@ -431,6 +488,7 @@ export function refreshTree() {
     lk.title = t("tr_lockRoom");
     lk.onclick = function (ev) {
       ev.stopPropagation();
+      pushHistory();
       var m = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
       m.locked = !m.locked;
       refreshTree();
@@ -454,7 +512,8 @@ export function refreshTree() {
       function commit(save) {
         if (done) return;
         done = true;
-        if (save) {
+        if (save && inp.value.trim() !== roomName(r.key)) {
+          pushHistory();
           var m = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
           m.name = inp.value.trim();
         }
@@ -481,7 +540,7 @@ export function refreshTree() {
     head.appendChild(nm);
     var meta = document.createElement("span");
     meta.className = "trMeta";
-    var displayArea = roomClearArea(S, r);
+    var displayArea = readRoomArea(r);
     meta.textContent = (displayArea.area == null
       ? t("room_area_reference_short", { area: fmtAreaM2(r.area / 10000) })
       : t("room_area_usable_short", { area: fmtAreaM2(displayArea.area) })) + " · " + inR.length;
@@ -524,27 +583,7 @@ export function refreshTree() {
     body.appendChild(head);
     inR.forEach(function (it) {
       assigned[it.id] = 1;
-      var row = treeRow(
-        flabel(it.type),
-        !!it.locked,
-        S.sel && S.sel.kind === "item" && S.sel.ref === it,
-        function () {
-          select({ kind: "item", ref: it });
-          render2D();
-        },
-        function () {
-          it.locked = !it.locked;
-          refreshTree();
-          render2D();
-        },
-        function () {
-          deleteItem(it);
-        },
-        function () {
-          frameTreeTarget({ kind: "item", ref: it }, itemBounds(it));
-        },
-        partCode("item", it.id),
-      );
+      var row = itemTreeRow(it);
       if (hiddenR) row.classList.add("hid"); // hidden with its room
       body.appendChild(row);
     });
@@ -564,29 +603,7 @@ export function refreshTree() {
     h.textContent = t("tr_outside");
     body.appendChild(h);
     outside.forEach(function (it) {
-      body.appendChild(
-        treeRow(
-          flabel(it.type),
-          !!it.locked,
-          S.sel && S.sel.kind === "item" && S.sel.ref === it,
-          function () {
-            select({ kind: "item", ref: it });
-            render2D();
-          },
-          function () {
-            it.locked = !it.locked;
-            refreshTree();
-            render2D();
-          },
-          function () {
-            deleteItem(it);
-          },
-          function () {
-            frameTreeTarget({ kind: "item", ref: it }, itemBounds(it));
-          },
-          partCode("item", it.id),
-        ),
-      );
+      body.appendChild(itemTreeRow(it));
     });
   }
   var mkCount = appendPointsGroup(body);
@@ -662,7 +679,7 @@ function appendVoidsGroup(body) {
       "trItem" + (S.sel && S.sel.kind === "slabvoid" && S.sel.ref === o ? " sel" : "");
     var lbl = document.createElement("span");
     lbl.className = "trName";
-    lbl.textContent = (o.name || t("sv_void")) + " · " + Math.round(o.w) + "×" + Math.round(o.d);
+    lbl.textContent = (voidDisplayName(o) || t("sv_void")) + " · " + Math.round(o.w) + "×" + Math.round(o.d);
     row.appendChild(lbl);
     var del = document.createElement("span");
     del.className = "trDel";

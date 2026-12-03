@@ -1,14 +1,17 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {PRO_CATALOG,proTools,proLabel} from '../js/pro_catalog.js';
 import {buildCommandCatalog,commandUnavailableReason} from '../js/modeler_commands.js';
 import {sourceFunctionText} from './helpers/source_function.mjs';
-const ribbon=fs.readFileSync(new URL('../js/pro_ribbon.js',import.meta.url),'utf8'),modeler=fs.readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+
+const [runCommandSource] = modelerFunctionTexts(["runCommand"]);
+const ribbon=fs.readFileSync(new URL('../js/pro_ribbon.js',import.meta.url),'utf8');
 function catalog(editor){return buildCommandCatalog({t:x=>x,editor,closedSketchProfile:()=>null,activeParts:()=>[]});}
 test('current Assembly ribbon, Allcommands lookup and ordinary Cmd names reach all three real handlers',()=>{
  const group=PRO_CATALOG.model.tabs.find(([tab])=>tab==='Assembly')[1].find(([name])=>name==='Component patterns');assert.ok(group);
  const E={docType:'assembly',assembly:{components:[{id:'seed'},{id:'carrier'}],componentPatterns:[{id:'p'}]}},calls=[];
  const commands=catalog(E);
- const run=new Function('commandUnavailableReason','DIRECT_COMMAND_TOOLS','openComponentPatternForm','closeCommandSearch','syncCommandManager',sourceFunctionText(modeler,'runCommand')+';return runCommand;')(id=>commandUnavailableReason(id,commands),{},mode=>calls.push(mode),()=>{},()=>{});
+ const run=new Function('commandUnavailableReason','DIRECT_COMMAND_TOOLS','openComponentPatternForm','closeCommandSearch','syncCommandManager',runCommandSource+';return runCommand;')(id=>commandUnavailableReason(id,commands),{},mode=>calls.push(mode),()=>{},()=>{});
  const api=new Function('proTools','proLabel','L','runProBinding','syncActive',['editorToolNames','editorToolNamed','suggestTools'].map(n=>sourceFunctionText(ribbon,n)).join('\n')+';return {editorToolNamed,suggestTools};')(proTools,proLabel,x=>x,bind=>run(bind.split(':')[1]),()=>{});
  const entries=[['componentpattern','Component Pattern','create'],['editcomponentpattern','Edit Component Pattern','edit'],['removecomponentpattern','Remove Component Pattern','remove']];
  for(const [id,label,mode] of entries){

@@ -11,7 +11,7 @@ export function stlMeshOptions(settings) {
   const deviation = Number(settings.deviationMm), angle = Number(settings.angleDegrees);
   if (!Number.isFinite(deviation) || deviation < 0.0001 || deviation > 100) throw new Error('STL deviation must be between 0.0001 and 100 mm');
   if (!Number.isFinite(angle) || angle < 0.1 || angle > 45) throw new Error('STL angle must be between 0.1 and 45 degrees');
-  return { deflection: deviation / 10, angle: angle * Math.PI / 180 };
+  return { deflection: deviation / 10, angle: angle * Math.PI / 180, manufacturing: true };
 }
 const CM_TO_MM = 10;
 const HEADER_LENGTH = 80;
@@ -21,9 +21,13 @@ export function binaryStlFromPositions(positions, name = "ModelForge") {
   if (!positions || positions.length < 9 || positions.length % 9 !== 0) {
     throw new Error("STL needs complete triangles");
   }
-  const triangle = t => {
+  const total = positions.length / 9;
+  const chunks = [];
+  const recordsPerChunk = 4096;
+  let count = 0, view;
+  const p = new Array(9);
+  for (let t = 0; t < total; t++) {
     const base = t * 9;
-    const p = new Array(9);
     for (let i = 0; i < 9; i++) {
       p[i] = Number(positions[base + i]) * CM_TO_MM;
       if (!Number.isFinite(p[i]) || Math.abs(p[i]) > 3.402823466e38) {
@@ -34,35 +38,34 @@ export function binaryStlFromPositions(positions, name = "ModelForge") {
     const acx = p[6] - p[0], acy = p[7] - p[1], acz = p[8] - p[2];
     const normal = [aby * acz - abz * acy, abz * acx - abx * acz, abx * acy - aby * acx];
     const length = Math.hypot(...normal);
-    return { p, normal, length };
-  };
-  // OCCT can put a zero-area facet at a sphere pole or periodic seam. Such
-  // facets have no surface and no usable STL normal, so omit them.
-  const valid = [];
-  for (let t = 0; t < positions.length / 9; t++) {
-    const { length } = triangle(t);
     if (!Number.isFinite(length)) throw new Error("STL contains an invalid triangle");
-    if (length > 0) valid.push(t);
+    if (!length) continue; // Zero-area pole and seam facets have no STL normal.
+    if (HEADER_LENGTH + 4 + (count + 1) * TRIANGLE_LENGTH > 0x7fffffff) throw new Error("STL mesh is too large to export");
+    const slot = count % recordsPerChunk;
+    if (slot === 0) {
+      const chunk = new Uint8Array(Math.min(recordsPerChunk, total - t) * TRIANGLE_LENGTH);
+      chunks.push(chunk);
+      view = new DataView(chunk.buffer);
+    }
+    const offset = slot * TRIANGLE_LENGTH;
+    for (let axis = 0; axis < 3; axis++) view.setFloat32(offset + axis * 4, normal[axis] / length, true);
+    for (let i = 0; i < 9; i++) view.setFloat32(offset + 12 + i * 4, p[i], true);
+    count++;
   }
-  const count = valid.length;
   if (!count) throw new Error("STL contains no nondegenerate triangles");
-  if (count > 0xffffffff || HEADER_LENGTH + 4 + count * TRIANGLE_LENGTH > 0x7fffffff) {
-    throw new Error("STL mesh is too large to export");
-  }
   const bytes = new Uint8Array(HEADER_LENGTH + 4 + count * TRIANGLE_LENGTH);
-  const view = new DataView(bytes.buffer);
+  view = new DataView(bytes.buffer);
   const header = `ModelForge binary STL; coordinates in mm; ${String(name)}`;
   for (let i = 0; i < Math.min(HEADER_LENGTH, header.length); i++) {
     const code = header.charCodeAt(i);
     bytes[i] = code < 32 || code > 126 ? 95 : code;
   }
   view.setUint32(HEADER_LENGTH, count, true);
-  for (let t = 0; t < count; t++) {
-    const { p, normal, length } = triangle(valid[t]);
-    const offset = HEADER_LENGTH + 4 + t * TRIANGLE_LENGTH;
-    for (let axis = 0; axis < 3; axis++) view.setFloat32(offset + axis * 4, normal[axis] / length, true);
-    for (let i = 0; i < 9; i++) view.setFloat32(offset + 12 + i * 4, p[i], true);
-    view.setUint16(offset + 48, 0, true);
+  let offset = HEADER_LENGTH + 4;
+  for (const chunk of chunks) {
+    const used = Math.min(chunk.length, bytes.length - offset);
+    bytes.set(chunk.subarray(0, used), offset);
+    offset += used;
   }
   return bytes;
 }
@@ -70,7 +73,7 @@ export function binaryStlFromPositions(positions, name = "ModelForge") {
 export async function exportBinaryStl(brep, name = "model", settings) {
   const meshOptions = stlMeshOptions(settings);
   await validateBrepForExport(brep);
-  const mesh = await shapeToMeshData(brep, meshOptions);
+  const mesh = await shapeToMeshData(brep, { ...meshOptions, manufacturing:true });
   var positions=prepareNativePrintPositions(mesh.positions,settings?.printSetup);
   if(settings?.printSetup) {
     const zUp=new Float64Array(positions.length);

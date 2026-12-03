@@ -32,7 +32,11 @@ export async function garbageCollectAttachments(liveRoots=[]) {
   const reachable=new Map();
   liveRoots.forEach((root)=>collect(root,reachable));
   if (typeof localStorage!=="undefined") {
-    for (const key of ["home3d_auto","home3d_models","home3d_assemblies"]) collect(localStorage.getItem(key),reachable);
+    for (const key of ["home3d_models","home3d_assemblies"]) collect(localStorage.getItem(key),reachable);
+    for (let i=0;i<localStorage.length;i++) {
+      const key=localStorage.key(i);
+      if (key==="home3d_auto" || key?.startsWith("home3d_auto:")) collect(localStorage.getItem(key),reachable);
+    }
   }
   if (typeof indexedDB!=="undefined") {
     // A failed scan aborts the collection. Retaining an orphan is preferable

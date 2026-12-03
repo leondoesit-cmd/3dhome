@@ -273,7 +273,7 @@ function lineOf(segment, tolerance) {
   if (!(length > 0)) return null;
   du /= length; dv /= length;
   if (du < -1e-12 || (Math.abs(du) <= 1e-12 && dv < 0)) { du = -du; dv = -dv; }
-  const angle = Math.atan2(dv, du);                       // canonical, in [0, π)
+  const angle = Math.atan2(dv, du);
   const offset = du * segment.a.v - dv * segment.a.u;
   return {
     dir: { u: du, v: dv },
@@ -286,6 +286,15 @@ function findGroup(groups, line) {
   for (let da = -1; da <= 1; da++) {
     for (let db = -1; db <= 1; db++) {
       const found = groups.get((line.angleIndex + da) + ":" + (line.offsetIndex + db));
+      if (found) return found;
+    }
+  }
+  // At the vertical seam both the direction and signed normal reverse.
+  const halfTurn = Math.round(Math.PI / ANGLE_STEP);
+  if (Math.abs(line.angleIndex) >= Math.floor(halfTurn / 2) - 1) {
+    const opposite = line.angleIndex - Math.sign(line.angleIndex) * halfTurn;
+    for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) {
+      const found = groups.get((opposite + da) + ":" + (-line.offsetIndex + db));
       if (found) return found;
     }
   }
@@ -408,9 +417,55 @@ function bodyCylinders(body, tolerance) {
   return cylinders;
 }
 
-function cylindricalSeam(edge, faces, cylinders, tolerance) {
+// A matching point is origin + axis * along + radial, where along lies in
+// [from-tolerance,to+tolerance] and |radial| <= radius+tolerance. Using that
+// full radius on EACH coordinate is deliberately conservative for tilted axes.
+// Buckets and their entries retain cylinder order, including overlapping rims.
+function indexCylinders(cylinders, tolerance) {
+  const entries = cylinders.map(cylinder => {
+    const bounds = [];
+    for (const axis of ['x', 'y', 'z']) {
+      const start = cylinder.axis[axis] * (cylinder.from - tolerance);
+      const end = cylinder.axis[axis] * (cylinder.to + tolerance);
+      const radius = cylinder.radius + tolerance, origin = cylinder.origin[axis];
+      const pad = 32 * Number.EPSILON * (Math.abs(origin) + Math.abs(start) + Math.abs(end) + Math.abs(radius) + 1);
+      bounds.push(origin + Math.min(start, end) - radius - pad, origin + Math.max(start, end) + radius + pad);
+    }
+    return { cylinder, bounds };
+  });
+  // Non-finite arithmetic must not turn the broad phase into a false negative.
+  if (!entries.length || entries.some(entry => !entry.bounds.every(Number.isFinite))) return { cylinders };
+  let coordinate = 0, low = 0, high = 0, spread = -1;
+  for (let k = 0; k < 6; k += 2) {
+    let min = Infinity, max = -Infinity;
+    for (const { bounds } of entries) { min = Math.min(min, bounds[k]); max = Math.max(max, bounds[k + 1]); }
+    if (max - min > spread) { coordinate = k; low = min; high = max; spread = max - min; }
+  }
+  const cells = Math.min(256, Math.max(8, Math.ceil(Math.sqrt(entries.length)) * 4));
+  const width = (high - low) / cells;
+  if (!(width > 0) || !Number.isFinite(width)) return { cylinders };
+  const cellOf = value => Math.max(0, Math.min(cells - 1, Math.floor((value - low) / width)));
+  const buckets = Array.from({ length: cells }, () => []);
+  for (const entry of entries) {
+    const first = cellOf(entry.bounds[coordinate]), last = cellOf(entry.bounds[coordinate + 1]);
+    for (let cell = first; cell <= last; cell++) buckets[cell].push(entry);
+  }
+  return { buckets, entries, cellOf, axis: ['x', 'y', 'z'][coordinate / 2] };
+}
+
+function cylindricalSeam(edge, faces, index, tolerance) {
   const direction = unit({x:edge.b.x-edge.a.x,y:edge.b.y-edge.a.y,z:edge.b.z-edge.a.z});
-  for (const cylinder of cylinders) {
+  // A non-finite coordinate has no bucket; every bounds test below is then
+  // false, so scanning all entries in order reproduces the unindexed result.
+  const candidates = index.buckets ? index.buckets[index.cellOf(edge.a[index.axis])] || index.entries : index.cylinders;
+  for (const entry of candidates) {
+    const cylinder = index.buckets ? entry.cylinder : entry;
+    if (index.buckets) {
+      const b = entry.bounds, a = edge.a, end = edge.b;
+      if (a.x < b[0] || a.x > b[1] || end.x < b[0] || end.x > b[1] ||
+          a.y < b[2] || a.y > b[3] || end.y < b[2] || end.y > b[3] ||
+          a.z < b[4] || a.z > b[5] || end.z < b[4] || end.z > b[5]) continue;
+    }
     if (Math.abs(dot(direction,cylinder.axis)) < 1-1e-6 || faces.some(normal=>Math.abs(dot(normal,cylinder.axis))>1e-5)) continue;
     let matches = true;
     for (const point of [edge.a,edge.b]) {
@@ -485,10 +540,15 @@ function absorbCircleChords(circles, segments, tolerance) {
   for (const circle of circles) {
     if (circle.kind !== "round") continue;
     const radius = circle.radius, tol = Math.max(tolerance, radius * 0.02);
+    // Most segments belong to other rims. A padded square rejects those before
+    // the two hypots; leave the original radial test and traversal order intact.
+    const reach = radius + tol + 8 * Number.EPSILON * Math.max(1, radius, tol);
     const matched = [];
     const angularSpans = [];
     segments.forEach((segment, index) => {
       if (!keep[index]) return;
+      if (Math.abs(segment.a.u - circle.u) > reach || Math.abs(segment.a.v - circle.v) > reach ||
+          Math.abs(segment.b.u - circle.u) > reach || Math.abs(segment.b.v - circle.v) > reach) return;
       const da = Math.hypot(segment.a.u - circle.u, segment.a.v - circle.v);
       const db = Math.hypot(segment.b.u - circle.u, segment.b.v - circle.v);
       if (Math.abs(da - radius) > tol || Math.abs(db - radius) > tol) return;
@@ -530,9 +590,10 @@ export function sectionBodies(bodies, plane) {
   const offset = dot(normal, origin);
   const list = Array.isArray(bodies) ? bodies : [bodies];
   const kept = [], cuts = [];
-  for (const body of list) {
+  for (const [bodyIndex, body] of list.entries()) {
     const positions = body?.positions;
     if (!positions?.length) continue;
+    const firstCut = cuts.length;
     const out = [];
     const count = Math.floor(positions.length / 9);
     for (let tri = 0; tri < count; tri++) {
@@ -563,6 +624,9 @@ export function sectionBodies(bodies, plane) {
       }
       if (crossings.length === 2) cuts.push({ a: crossings[0], b: crossings[1] });
       for (let k = 2; k < inside.length; k++) pushTriangle(out, [inside[0], inside[k - 1], inside[k]]);
+    }
+    if (list.length > 1) {
+      for (let i = firstCut; i < cuts.length; i++) cuts[i].bodyIndex = bodyIndex;
     }
     if (out.length) kept.push({ positions: out, id: body.id, sectioned: true });
   }
@@ -596,7 +660,7 @@ export function projectSolid(bodies, view = "front", options = {}) {
   const normals = new Array(store.count);
   const normalOf = (tri) => (normals[tri] !== undefined ? normals[tri] : (normals[tri] = triangleNormal(store.points, tri)));
   const bodyList = Array.isArray(bodies) ? bodies : [bodies];
-  const cylinders = bodyList.map(body=>bodyCylinders(body,weld*2));
+  const cylinders = bodyList.map(body=>indexCylinders(bodyCylinders(body,weld*2),weld*2));
 
   for (const edge of buildEdges(store, weld)) {
     const faces = edge.tris.map(normalOf).filter(Boolean);
@@ -678,6 +742,7 @@ export function projectSolid(bodies, view = "front", options = {}) {
   // curved outline chords onto nearby lines at paper/pen-scale tolerance.
   const merged = consolidateSegments(inkVisible, inkHidden, Math.max(1e-8, store.span * 1e-7), 1e-9);
   const cuts = (options.cuts || []).map((cut) => ({
+    ...(cut.bodyIndex === undefined ? {} : {bodyIndex:cut.bodyIndex}),
     a: { u: dot(cut.a, basis.right), v: dot(cut.a, basis.up) },
     b: { u: dot(cut.b, basis.right), v: dot(cut.b, basis.up) },
   }));
@@ -740,6 +805,10 @@ export function cropProjection(projection, circle) {
   const radius = Number(circle.radius) || 0;
   if (!(radius > 0)) return projection;
   const bounds={u0:circle.u-radius,u1:circle.u+radius,v0:circle.v-radius,v1:circle.v+radius};
+  const clipBoundary = projection.surfaces?.length ? Array.from({length:129}, (_,i) => ({
+    u:circle.u+radius*Math.cos(i*Math.PI/64), v:circle.v+radius*Math.sin(i*Math.PI/64),
+  })) : [];
+  const inradius = radius * Math.cos(Math.PI / 128);
   const clip = (segments) => {
     const out = [];
     for (const segment of segments || []) {
@@ -758,7 +827,7 @@ export function cropProjection(projection, circle) {
     cropSourceCuts: projection.cropSourceCuts || projection.cuts,
     circles: (projection.circles || []).filter((entry) =>
       Math.hypot(entry.u - circle.u, entry.v - circle.v) <= radius + entry.radius),
-    surfaces: (projection.surfaces || []).map(surface=>({...surface,points:clipSurfaceToCircle(surface.points,circle)})).filter(surface=>surface.points.length>=3),
+    surfaces: (projection.surfaces || []).map(surface=>({...surface,points:clipSurfaceToCircle(surface.points,circle,clipBoundary,inradius)})).filter(surface=>surface.points.length>=3),
     bounds,
     // Native parent bounds describe the uncut stock, not this Detail bubble.
     exactBounds:bounds,
@@ -792,12 +861,12 @@ export function circleCropArcs(round, boundaries = []) {
   return arcs;
 }
 
-function clipSurfaceToCircle(points,circle) {
+function clipSurfaceToCircle(points,circle,boundary,inradius) {
+  if (points.every(p => Math.hypot(p.u-circle.u,p.v-circle.v) < inradius)) return points.slice();
   // Convex 128-sided clipping boundary shares the exact detail centre/radius.
   let result=points;
   for(let i=0;i<128 && result.length;i++) {
-    const a={u:circle.u+circle.radius*Math.cos(i*Math.PI/64),v:circle.v+circle.radius*Math.sin(i*Math.PI/64)};
-    const b={u:circle.u+circle.radius*Math.cos((i+1)*Math.PI/64),v:circle.v+circle.radius*Math.sin((i+1)*Math.PI/64)};
+    const a=boundary[i], b=boundary[i+1];
     const side=p=>(b.u-a.u)*(p.v-a.v)-(b.v-a.v)*(p.u-a.u);
     const next=[];
     for(let j=0;j<result.length;j++) {

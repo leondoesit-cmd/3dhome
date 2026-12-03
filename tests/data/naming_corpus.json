@@ -1,0 +1,224 @@
+{
+ "about": "K2 naming corpus baseline (tools/naming_corpus.mjs). Improve-only: per row, right may not drop, wrong and missing+consumed may not grow and a built finish must stay built (tests/naming_corpus.test.mjs). Rerun the tool and update this file after an improvement.",
+ "rows": [
+  {
+   "case": "fillet-vertical-edges",
+   "edit": "unchanged",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "fillet-vertical-edges",
+   "edit": "taller",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "fillet-vertical-edges",
+   "edit": "wider",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "fillet-vertical-edges",
+   "edit": "corner-notch",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "fillet-vertical-edges",
+   "edit": "boss-on-top",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "chamfer-top-edges",
+   "edit": "unchanged",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "chamfer-top-edges",
+   "edit": "taller",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "chamfer-top-edges",
+   "edit": "wider",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "chamfer-top-edges",
+   "edit": "boss-on-top",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "chamfer-top-edges",
+   "edit": "pocket-in-top",
+   "built": true,
+   "right": null,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-fillet-vertical",
+   "edit": "unchanged",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-fillet-vertical",
+   "edit": "thicker",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-fillet-vertical",
+   "edit": "wider",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-fillet-vertical",
+   "edit": "hole-before",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-fillet-vertical",
+   "edit": "boss-before",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-fillet-vertical",
+   "edit": "corner-cut",
+   "built": true,
+   "right": 3,
+   "wrong": 1,
+   "lost": 0
+  },
+  {
+   "case": "plate-fillet-vertical",
+   "edit": "slot-before",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-top",
+   "edit": "unchanged",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-top",
+   "edit": "thicker",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-top",
+   "edit": "wider",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-top",
+   "edit": "boss-before",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-top",
+   "edit": "corner-cut",
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-top",
+   "edit": "slot-before",
+   "splitPieces": [2],
+   "built": true,
+   "right": 4,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-hole-rim",
+   "edit": "unchanged",
+   "built": true,
+   "right": 1,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-hole-rim",
+   "edit": "thicker",
+   "built": true,
+   "right": 1,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-hole-rim",
+   "edit": "slot-through-hole",
+   "splitPieces": [2],
+   "built": true,
+   "right": 1,
+   "wrong": 0,
+   "lost": 0
+  },
+  {
+   "case": "plate-chamfer-hole-rim",
+   "edit": "notch-into-hole",
+   "splitPieces": [2],
+   "built": true,
+   "right": 1,
+   "wrong": 0,
+   "lost": 0
+  }
+ ]
+}

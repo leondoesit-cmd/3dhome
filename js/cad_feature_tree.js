@@ -1,5 +1,8 @@
+import {resolveHingeSection} from './cad_sheet_hinge.js';
 import {pierceSketchToHelix} from './core/sketch_pierce.js';
+import { publishTopology, splitEdgeIds } from "./core/split_references.js";
 import {shapeToMeshData} from './cad_kernel.js';
+import { splitFilletRadius } from "./cad_kernel/solids.js";
 import {isWorkerCacheBody} from './core/worker_body_cache.js';
 import {helixFromSketch} from './core/sketch_helix.js';
 import {offsetSketchFrame} from './core/sketch_offset.js';
@@ -9,8 +12,9 @@ import {lookupSupportReference} from './core/support_reference_lookup.js';
 import {linkedEdgeLookup,updateSilhouetteSketch} from './core/cone_silhouette.js';
 import {relationSourceSketchIds,resolveSketchRelationSources} from './core/sketch_relation_sources.js';
 import {revolveThinProfile,thinSketchProfile} from './core/thin_profile.js';
+import {assertStandaloneRevolve, isSketchAxis, isStandaloneSketchAxisRevolve, resolveSketchAxis} from './core/revolve_geometry.js';
 import {resolveAssociativeBoundary,updateCircularBoundarySketch,updateTrimmedBoundarySketch} from './cad_associative_boundary.js';
-import {resolveSketchSources,sketchWorldPoint} from "./core/swept_sources.js";
+import {resolveSketchSources,savedLoftSources,sketchWorldPoint} from "./core/swept_sources.js";
 import { buildDependencyGraph, featureDependencies, datumReferenceIds } from "./core/dependency_graph.js";
 import { booleanBrep, brepFaceLineIntersections, chamferBrep, circularPatternBrep, compoundBrep, curvePatternBrep, deserializeBrep, disposeBrep, domeBrep, draftBrep, extractBrepTopology, filletBrep, linearGridPatternBrep, linearPatternBrep, makeBrepCone, makeBrepHoleTool, makeBrepExtrusion, makeBrepPrimitive, makeBrepRevolve, makeBrepSweep, makeBrepLoft, mirrorBrep, moveBodyBrep, placeBrep, rayHitsBrepFace, rayHitsExtendedBrepFace, resolveBrepSubshape, ribBrep, splitBrep, shellBrep, thickenBrep } from "./cad_kernel.js";
 import {resolveProfilePoints, solveSketch} from "./sketch_solver.js";
@@ -72,6 +76,78 @@ export function reorderFeature(def, featureId, targetIndex) {
   return true;
 }
 
+/* A finishing feature's edge ids, with edges an earlier feature split
+   replaced by their pieces (and reported); see core/split_references.js. */
+function splitEdgeRun(topologyRun, source, feature, issues) {
+  const resolutions = topologyRun.resolutions.filter(isEdgeResolution);
+  const ids = [...new Set(resolutions.flatMap((entry) => {
+    if (entry.reference.memberPersistentIds?.length && entry.status !== "rebound") {
+      return resolvedSubshapeIds([entry], "edge");
+    }
+    return [entry.reference.persistentId, ...(entry.topology?.memberPersistentIds || [])];
+  }))];
+  const split = splitEdgeIds(ids, resolutions, source.topology, feature, (id) => !!resolveBrepSubshape(source, id, "edge"));
+  issues.push(...split.issues);
+  return split;
+}
+
+function isEdgeResolution(entry) {
+  return entry.reference?.kind === "edge" || entry.topology?.kind === "edge";
+}
+
+function finishFilletRadii(params, split, topologyRun, source, results) {
+  const overrides = Array.isArray(params.edgeRadii) ? params.edgeRadii.filter((entry) => entry?.id || entry?.persistentId) : [];
+  const pieces = new Map(split.issues.filter((issue) => issue.pieces).map((issue) => [issue.reference, issue.pieces]));
+  const changes = topologyRun.resolutions.filter(isEdgeResolution);
+  const radii = overrides.flatMap((entry) => {
+    const id = entry.id || entry.persistentId;
+    if (pieces.has(id)) return [];
+    const rebound = changes.find((change) => change.reference.persistentId === id)?.topology?.persistentId;
+    return [{ ...entry, id: rebound || id }];
+  });
+  for (const [id, children] of pieces) {
+    const entry = overrides.find((override) => (override.id || override.persistentId) === id);
+    if (!params.variableRadius && !entry) continue;
+    const reference = changes.find((change) => change.reference.persistentId === id)?.reference;
+    const parent = results.get(reference?.stageFeatureId || reference?.ownerFeatureId);
+    radii.push(...splitFilletRadius(parent, id, source, children, params, entry));
+  }
+  return radii;
+}
+
+async function rebuildEdgeFinish(feature, params, topologyRun, results, issues) {
+  const source = results.get(feature.inputs[0]);
+  if (!source?.shape) throw new Error(feature.type + " input is unavailable");
+  const split = splitEdgeRun(topologyRun, source, feature, issues);
+  const faces = resolvedSubshapeIds(topologyRun.resolutions, "face");
+  const options = {
+    edgePersistentIds: split.ids,
+    facePersistentIds: faces,
+    explicitSelection: topologyRun.resolutions.some(isEdgeResolution),
+    history: true,
+  };
+  if (feature.type === "chamfer") {
+    return chamferBrep(source, params.distance, {
+      ...options, mode: params.mode, secondDistance: params.secondDistance, angle: params.angle, flip: params.flip,
+    });
+  }
+  return filletBrep(source, params.radius, {
+    ...options, propagation: params.propagation, section: params.section, continuity: params.continuity,
+    fullRound: params.fullRound, variableRadius: params.variableRadius, endRadius: params.endRadius,
+    facePersistentIds: params.fullRound
+      ? topologyRun.resolutions.filter((entry) => entry.reference?.kind === "face" || entry.topology?.kind === "face").map((entry) => entry.topology.persistentId)
+      : faces,
+    edgeRadii: params.fullRound ? [] : finishFilletRadii(params, split, topologyRun, source, results),
+  });
+}
+
+function checkRegenerationAbort(options, results) {
+  if (!options.signal?.aborted) return;
+  const borrowed = new Set([...(options.cachedResults?.values() || [])].map((body) => body?.shape));
+  releaseRegeneration({ results }, borrowed);
+  throw new DOMException("Regeneration cancelled", "AbortError");
+}
+
 export function resolvedSubshapeIds(resolutions, kind) {
   const ids = [];
   (resolutions || []).forEach((entry) => {
@@ -89,7 +165,7 @@ export function resolvedSubshapeIds(resolutions, kind) {
 
 export async function regenerateFeatures(def, options = {}) {
   const features = ensureFeatureTree(def);
-  const results = new Map(), issues = [], topology = createTopologyRegistry(), topologyBindings = [], resolvedExtrusions = new Map(), boundaryUpdates = new Map();
+  const results = new Map(), issues = [], topology = createTopologyRegistry(), topologyBindings = [], resolvedExtrusions = new Map(options.restoredExtrusions || []), boundaryUpdates = new Map();
   const topologyHints=cachedExactTopology(def);
   const parameterRun = resolveParameters(def, options.parameterOverrides || {});
   issues.push(...parameterRun.issues);
@@ -126,7 +202,9 @@ export async function regenerateFeatures(def, options = {}) {
   }
   const ordered = graph.issues.some(i => i.code === "duplicate-feature-id") ? [] : graph.order;
   for (const feature of ordered) {
-    if (options.signal?.aborted) throw new DOMException("Regeneration cancelled", "AbortError");
+    const pause = options.cancellationCheckpoint?.();
+    if (pause) await pause;
+    checkRegenerationAbort(options, results);
     if (feature.suppressed || invalid.has(feature.id)) continue;
     options.onProgress?.({featureId:feature.id, name:feature.name || feature.type, stage:"rebuild"});
     let result = null;
@@ -139,8 +217,8 @@ export async function regenerateFeatures(def, options = {}) {
         } else if (!results.has(id) && !(datums.has(id)&&!graph.byId.has(id))) throw new Error("Feature input is unavailable: " + id);
       }
       const topologyRun = resolveFeatureTopologyReferences(feature, topology,{
-        registryForReference:reference=>reference.stageFeatureId
-          ? createTopologyRegistry(reference.stageFeatureId === reference.ownerFeatureId ? results.get(reference.stageFeatureId)?.topology || [] : [])
+        registryForReference: (reference) => reference.stageFeatureId
+          ? publishTopology(createTopologyRegistry(), reference.stageFeatureId === reference.ownerFeatureId ? results.get(reference.stageFeatureId)?.topology : [])
           : topology,
       });
       issues.push(...topologyRun.issues);
@@ -151,6 +229,17 @@ export async function regenerateFeatures(def, options = {}) {
       if (sketchId) effectiveParams.sketchId = sketchId;
       const sketchIndex=executionDef.sketches.findIndex(s=>s.id===sketchId);
       let linkedSketch=executionDef.sketches[sketchIndex];
+      if (effectiveParams.sheetHingeSource) {
+        const source = effectiveParams.sheetHingeSource;
+        const base = graph.byId.get(source.baseId);
+        const params = base?.type==="box" ? materialize(base.params) : resolvedExtrusions.get(source.baseId);
+        if (!linkedSketch || !params) throw new Error("Rolled hinge base or profile is unavailable.");
+        linkedSketch = resolveHingeSection(base.type,params,source,effectiveParams.from,effectiveParams.to,linkedSketch);
+        executionDef.sketches[sketchIndex] = linkedSketch;
+        effectiveParams.frame = linkedSketch.frame;
+        effectiveParams.hingeGauge = linkedSketch.sheetHingeThickness;
+        boundaryUpdates.set(sketchId,{sketch:linkedSketch,oldEntityIds:[],newEntityIds:[]});
+      }
       const topologyLookup=ref=>{
         if(!ref)return null;
         const topology=results.get(ref.ownerFeatureId)?.topology || [];
@@ -235,7 +324,7 @@ export async function regenerateFeatures(def, options = {}) {
         let params=effectiveParams.centres ? effectiveParams : alignExtrusionToSupport(effectiveParams,topologyRun.resolutions);
         // A circular sketch supplies its centre, not the cutter's polygon.
         if(params.sketchId && (!params.layout || params.layout==="sketch")){
-          const sketch=(def.sketches||[]).find(s=>s.id===params.sketchId)||def.sketch;
+          const sketch=executionDef.sketches.find(s=>s.id===params.sketchId)||executionDef.sketch;
           const centres=holeLayoutPoints(params,sketch);
           if(!centres.length)throw new Error("Hole placement sketch requires a centre");
           params={...params,centres};
@@ -257,7 +346,12 @@ export async function regenerateFeatures(def, options = {}) {
         result = await makeBrepSweep(helixPath ? { ...effectiveParams, ...helixPath } : effectiveParams);
       }
       else if (feature.type === "loft") {
-        if(effectiveParams.sketchSources){const resolved=resolveSketchSources(executionDef,effectiveParams.sketchSources,resolveProfilePoints);if(!resolved)throw new Error("Loft source sketch is missing or invalid");effectiveParams={...effectiveParams,...resolved};}
+        if (effectiveParams.sketchSources) {
+          const sources = savedLoftSources(effectiveParams.sketchSources, effectiveParams.sectionSegments);
+          const resolved = resolveSketchSources(executionDef, sources, resolveProfilePoints);
+          if (!resolved) throw new Error("Loft source sketch is missing or invalid");
+          effectiveParams = {...effectiveParams, ...resolved};
+        }
         result = await makeBrepLoft(effectiveParams);
       }
       else if (feature.type === "cone") result = await makeBrepCone(effectiveParams);
@@ -273,7 +367,7 @@ export async function regenerateFeatures(def, options = {}) {
           const solid = modeledThreadSolid(thread,{asCutter:!!source?.shape});
           const pipe = await makeBrepLoft({sections:solid.sections,solid:true,ruled:true,matchProfiles:false});
           if(source?.shape){
-            try{result=await booleanBrep(solid.operation === "add" ? "union" : "subtract",source,pipe);}
+            try{result=await booleanBrep(solid.operation === "add" ? "union" : "subtract",source,pipe,{history:true});}
             finally{disposeBrep(pipe);}
           }else result=pipe;
           result.threadGeometry=solid.threadGeometry;
@@ -340,36 +434,8 @@ export async function regenerateFeatures(def, options = {}) {
       else if (feature.type === "assembly") {
         result=await compoundBrep((feature.inputs || []).map((id)=>results.get(id)).filter((entry)=>entry?.shape));
       }
-      else if (feature.type === "fillet") {
-        const source = results.get(feature.inputs[0]);
-        if (!source?.shape) throw new Error("Fillet input is unavailable");
-        const edgePersistentIds = resolvedSubshapeIds(topologyRun.resolutions, "edge");
-        const facePersistentIds = effectiveParams.fullRound ? topologyRun.resolutions.filter(entry=>entry.reference?.kind==="face" || entry.topology?.kind==="face").map(entry=>entry.topology.persistentId) : resolvedSubshapeIds(topologyRun.resolutions, "face");
-        result = await filletBrep(source, effectiveParams.radius, {
-          edgePersistentIds,
-          facePersistentIds,
-          propagation: effectiveParams.propagation,
-          section: effectiveParams.section,
-          continuity: effectiveParams.continuity,
-          fullRound: effectiveParams.fullRound,
-          variableRadius: effectiveParams.variableRadius,
-          endRadius: effectiveParams.endRadius,
-          edgeRadii: effectiveParams.edgeRadii,
-        });
-      }
-      else if (feature.type === "chamfer") {
-        const source = results.get(feature.inputs[0]);
-        if (!source?.shape) throw new Error("Chamfer input is unavailable");
-        const edgePersistentIds = resolvedSubshapeIds(topologyRun.resolutions, "edge");
-        const facePersistentIds = resolvedSubshapeIds(topologyRun.resolutions, "face");
-        result = await chamferBrep(source, effectiveParams.distance, {
-          edgePersistentIds,
-          facePersistentIds,
-          mode: effectiveParams.mode,
-          secondDistance: effectiveParams.secondDistance,
-          angle: effectiveParams.angle,
-          flip: effectiveParams.flip,
-        });
+      else if (feature.type === "fillet" || feature.type === "chamfer") {
+        result = await rebuildEdgeFinish(feature, effectiveParams, topologyRun, results, issues);
       }
       else if (feature.type === "shell") {
         const source = results.get(feature.inputs[0]);
@@ -456,7 +522,7 @@ export async function regenerateFeatures(def, options = {}) {
         if (!["union", "subtract", "intersect"].includes(operation)) throw new Error("Unsupported Boolean operation: " + operation);
         const left = results.get(feature.inputs[0]), right = results.get(feature.inputs[1]);
         if (!left || !right) throw new Error("Boolean input is unavailable");
-        result = await booleanBrep(operation, left, right);
+        result = await booleanBrep(operation, left, right, { history: true });
       } else if (feature.type === "sketch") {
         result = { kind: "sketch", sketchId: effectiveParams.sketchId || "main" };
       } else {
@@ -480,16 +546,13 @@ export async function regenerateFeatures(def, options = {}) {
       }
       result.topology = keepRestoredNames ? restoredTopology : topologyForFeature(feature, effectiveParams, inputResults) || [];
       if (result.shape && !keepRestoredNames) result.topology = extractBrepTopology(result, {
-        ownerFeatureId: feature.id,
+        ownerFeatureId: feature.id, history: result.history,
         // Preserve the last verified exact names before assigning lightweight
         // analytic names.  Generated fillet/offset edges do not exist in the
         // lightweight topology and must get first choice of the raw subshapes.
         expectedTopology: analyticProfileTopologyHints(topologyHints.get(feature.id) || [], effectiveParams, def.exactTopologyCache?.[feature.id]?.signature).concat(result.topology),
       }).topology || [];
-      (result.topology || []).forEach((item) => {
-        if (!topology.byPersistentId.has(item.persistentId)) topology.list.push(item);
-        topology.byPersistentId.set(item.persistentId, item);
-      });
+      publishTopology(topology, result.topology);
       results.set(feature.id, result);
       if (result.invalid) issues.push({ feature: feature.id, severity: "warning", code: "invalid-solid", message: String(result.invalid) });
       if (result.approximate) issues.push({ feature: feature.id, severity: "warning", code: "approximate-shell", message: String(result.approximate) });
@@ -503,7 +566,16 @@ export async function regenerateFeatures(def, options = {}) {
       continue; // Consumers fail explicitly; independent branches still rebuild.
     }
   }
+  const pause = options.cancellationCheckpoint?.();
+  if (pause) await pause;
+  checkRegenerationAbort(options, results);
   const last = Array.from(results.values()).reverse().find((r) => r?.shape) || null;
+  const { helixUpdates, planeDisplays } = regenerationReferenceUpdates(results, executionDef);
+  return { ok: !issues.some((issue) => issue.severity === "error" || issue.code === "regeneration-failed"), results, finalShape: last, topology: topology.list, topologyBindings, resolvedExtrusions, boundaryUpdates, referenceUpdates: helixUpdates.concat(planeDisplays), issues };
+}
+
+// lifted out of regenerateFeatures()
+function regenerationReferenceUpdates(results, executionDef) {
   const lookup = (ref) => {
     if (!ref) return null;
     const topology = results.get(ref.ownerFeatureId)?.topology || [];
@@ -523,12 +595,12 @@ export async function regenerateFeatures(def, options = {}) {
       if (geometry) Object.assign(geometry, display);
     } catch (_) {}
   }
-  return { ok: !issues.some((issue) => issue.severity === "error" || issue.code === "regeneration-failed"), results, finalShape: last, topology: topology.list, topologyBindings, resolvedExtrusions, boundaryUpdates, referenceUpdates: helixUpdates.concat(planeDisplays), issues };
+  return { helixUpdates, planeDisplays };
 }
 
-export function releaseRegeneration(run) {
+export function releaseRegeneration(run, borrowed = []) {
   if (!run?.results) return;
-  const seen = new Set();
+  const seen = new Set(borrowed);
   run.results.forEach((result) => {
     if (result?.shape && !seen.has(result.shape)) { seen.add(result.shape); disposeBrep(result); }
   });
@@ -594,13 +666,23 @@ function withProfileSegments(params, sketch, entityIds) {
 }
 
 export function resolveSketchProfile(def,params) {
-  if (!params?.profileEntityIds?.length) return params;
-  const sketches=Array.isArray(def.sketches)?def.sketches:[],sketch=(params.sketchId&&sketches.find((item)=>item.id===params.sketchId))||def.sketch||sketches[0];
+  const lineAxis=isSketchAxis(params?.axis);
+  if(lineAxis && !params.axisBasis && !params.profileEntityIds?.length)throw new Error("Sketch-line revolve requires a profile in the axis sketch");
+  if (!params?.profileEntityIds?.length) {
+    if(isStandaloneSketchAxisRevolve(params))assertStandaloneRevolve(params);
+    return params;
+  }
+  const sketches=Array.isArray(def.sketches)?def.sketches:[];
+  const named=sketches.find(item=>item && item.id===params.sketchId) || (def.sketch?.id===params.sketchId && def.sketch);
+  const sketch=named || (!lineAxis && (def.sketch||sketches[0]));
   if(!sketch)throw new Error("Feature profile is missing its sketch");
-  const thin=params.thinFeature ? revolveThinProfile(sketch,params.profileEntityIds,params.thickness,params.thinMode,params.axis) : null;
+  const axisBasis=resolveSketchAxis(sketch,params.axis);
+  const thin=params.thinFeature ? revolveThinProfile(sketch,params.profileEntityIds,params.thickness,params.thinMode,axisBasis || params.axis) : null;
   const points=thin?.points || resolveProfilePoints(sketch,params.profileEntityIds);
   if(!points)throw new Error("Feature profile is missing, open or unsupported");
-  if(params.useSketchPlane){
+  if(axisBasis){
+    params={...params,axisBasis,sketchAxisCoordinates:true};
+  } else if(params.useSketchPlane){
     const origin=sketchWorldPoint(sketch,0,0),u=sketchWorldPoint(sketch,1,0),v=sketchWorldPoint(sketch,0,1);
     const xAxis={x:u.x-origin.x,y:u.y-origin.y,z:u.z-origin.z},yAxis={x:v.x-origin.x,y:v.y-origin.y,z:v.z-origin.z};
     params={...params,radialProfile:false,profileFrame:{origin,xAxis,yAxis,normal:{x:xAxis.y*yAxis.z-xAxis.z*yAxis.y,y:xAxis.z*yAxis.x-xAxis.x*yAxis.z,z:xAxis.x*yAxis.y-xAxis.y*yAxis.x}}};

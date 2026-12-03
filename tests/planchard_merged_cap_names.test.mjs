@@ -1,7 +1,9 @@
+import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { moduleSource } from "./helpers/module_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { planarFaceNameAgrees } from '../js/core/topology.js';
+import { stripComments } from './source.mjs';
 
 // HOUSING Boss-Loft1 merged into the Base Extrude. The exact result named the
 // loft's rounded-square back cap "Base Extrude face:end" and the extrude's real
@@ -35,7 +37,9 @@ test('a face moved within the tolerance still keeps its name', () => {
 });
 
 test('exact topology naming applies the plane gate before assigning a name', () => {
-  const src = readFileSync(new URL('../js/cad_kernel.js', import.meta.url), 'utf8');
-  const body = src.slice(src.indexOf('export function extractBrepTopology'), src.indexOf('export function resolveBrepSubshape'));
-  assert.match(body, /planarFaceNameAgrees\(reference, /);
+  const src = stripComments(moduleSource("js/cad_kernel.js"));
+  const extraction = sourceFunctionText(src, 'extractBrepTopology');
+  const binding = sourceFunctionText(src, 'bindExpectedTopology');
+  assert.match(extraction, /const unmatched = bindExpectedTopology\(raw, expected, /);
+  assert.match(binding, /const candidates = Array\.from\(unmatched\)\.filter\([\s\S]*?&& \(item\.kind !== "face" \|\| planarFaceNameAgrees\(reference, item\)\)[\s\S]*?createTopologyRegistry\(candidates\)[\s\S]*?item\.persistentId = reference\.persistentId;/);
 });

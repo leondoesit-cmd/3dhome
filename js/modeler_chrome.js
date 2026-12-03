@@ -40,6 +40,7 @@ export function contextToolbarItems(input) {
   if (input.face) {
     push("newsketch", "ph-pencil-line");
     push("extrude", "ph-cube");
+    push("pushpull", "pushpull");
     push("filletfeature", "ph-corners-out");
     push("chamferfeature", "ph-corners-in");
     push("holefeature", "ph-circle-dashed");

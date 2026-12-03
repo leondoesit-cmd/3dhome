@@ -223,7 +223,15 @@ function specs() {
 
 /* ================= DOM ================= */
 
+function nestKeydown(e) {
+  if (E.open && e.key === "Escape") closeNest();
+}
+function nestResize() {
+  if (E.open) fillSheets();
+}
 function destroyDOM() {
+  document.removeEventListener("keydown", nestKeydown);
+  window.removeEventListener("resize", nestResize);
   if (root) root.remove();
   root = null;
 }
@@ -283,13 +291,8 @@ function buildDOM() {
   root.querySelector("#nzPo").addEventListener("click", exportPOs);
   root.querySelector("#nzQuoteDoc").addEventListener("click", exportQuoteDoc);
   root.querySelector("#nzPng").addEventListener("click", exportPNG);
-  document.addEventListener("keydown", function (e) {
-    if (!E.open) return;
-    if (e.key === "Escape") closeNest();
-  });
-  window.addEventListener("resize", function () {
-    if (E.open) fillSheets();
-  });
+  document.addEventListener("keydown", nestKeydown);
+  window.addEventListener("resize", nestResize);
 }
 
 /* ================= open / close ================= */
