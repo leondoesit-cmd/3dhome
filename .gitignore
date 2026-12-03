@@ -44,8 +44,16 @@ tools/textures/gen_log.json
 /perf-shots/
 /bench/agent_eval/results-*.jsonl
 
-# in-browser recognition models (ONNX), downloaded on demand — too large for git
-/models/
+# Optional browser recognition models and local test inputs.
+# Keep only the documented layout, without local weights or samples.
+/models/*
+!/models/README.md
+!/models/hebocr/
+/models/hebocr/*
+!/models/hebocr/.gitkeep
+!/models/mirage/
+/models/mirage/*
+!/models/mirage/.gitkeep
 
 # Ultralytics training output and downloaded base weights
 /runs/
