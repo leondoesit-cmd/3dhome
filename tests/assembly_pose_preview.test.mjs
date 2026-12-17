@@ -1,9 +1,10 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 
-const source=fs.readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+const [refreshAssemblyPosePreviewSource, closeFeaturePanelSource] = modelerFunctionTexts(["refreshAssemblyPosePreview", "closeFeaturePanel"]);
+
 const vector=()=>({value:null,set(...coordinates){this.value=coordinates;}});
 function scene(ids){
   const children=ids.map(id=>({userData:{cadComponent:id},position:vector(),rotation:vector(),geometry:{identity:id}}));
@@ -12,7 +13,7 @@ function scene(ids){
 }
 function poseRefresh(E,notify,leaders=()=>{}){
   const THREE={Box3:class{setFromObject(group){this.size=group.children.length;return this;}isEmpty(){return !this.size;}getBoundingSphere(){return {size:this.size};}},Sphere:class{}};
-  return new Function('E','normalizeTransform','invalidateDrawing','addExplodeLeaders','THREE',sourceFunctionText(source,'refreshAssemblyPosePreview')+';return refreshAssemblyPosePreview;')(
+  return new Function('E','normalizeTransform','invalidateDrawing','addExplodeLeaders','THREE',refreshAssemblyPosePreviewSource+';return refreshAssemblyPosePreview;')(
     E,component=>component.transform,notify,leaders,THREE);
 }
 
@@ -69,7 +70,7 @@ test('closing a presentation-only assembly form preserves the current viewport b
   const host={hidden:false};
   const root={querySelector(selector){assert.equal(selector,'#mdQuickSettings');return host;}};
   const close=new Function('E','root','motionPlaybackCancel','clearFeaturePreview','clearLiveDownstream','refreshAssemblyPosePreview','refreshViewportSelection','updatePreview','syncCommandManager',
-    sourceFunctionText(source,'closeFeaturePanel')+';return closeFeaturePanel;')(
+    closeFeaturePanelSource+';return closeFeaturePanel;')(
     E,root,null,()=>cleared++,()=>{},()=>true,()=>selected++,()=>rebuilt++,()=>{});
   close({assemblyPoseOnly:true});
   assert.equal(host.hidden,true);

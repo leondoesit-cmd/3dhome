@@ -1,0 +1,36 @@
+{
+  "contrast": [
+    "chrome --input-border on --input-bg",
+    "dark --input-border on --input-bg",
+    "light --input-border on --input-bg",
+    "mid --input-border on --input-bg",
+    "soft --input-border on --input-bg"
+  ],
+  "literals": {
+    "css/cabinet_production.css": 25,
+    "css/coach.css": 2,
+    "css/drawing_view.css": 8,
+    "css/pro_compact.css": 18,
+    "css/pro_menus.css": 11,
+    "css/pro_ribbon.css": 27,
+    "css/pro_skin.css": 70,
+    "css/style.css": 25,
+    "css/styles_01_base.css": 18,
+    "css/styles_02_toolbar_hud.css": 38,
+    "css/styles_03_menus_panels.css": 38,
+    "css/styles_04_model_editor.css": 98,
+    "css/styles_05_import_video_mep.css": 51,
+    "css/styles_06_multiplayer_race.css": 303,
+    "css/styles_07_mobile_menus.css": 10,
+    "css/styles_08_cabinet_nest.css": 20,
+    "css/styles_09_texture_gallery.css": 188,
+    "css/styles_10_zombies.css": 205,
+    "css/styles_11_history_chrome.css": 28,
+    "css/styles_12_inspector_smarthome.css": 5,
+    "css/styles_13_mobile_shell.css": 34,
+    "css/styles_14_mobile_editors.css": 37,
+    "css/styles_15_dense_menus_settings.css": 93,
+    "css/styles_16_dial_lava_layers.css": 102,
+    "css/ui_system.css": 23
+  }
+}

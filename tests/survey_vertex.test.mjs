@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {previewSurveyVertex,surveyVertexPlane} from '../js/survey_vertex.js';
+import {editableSurveyFeature,previewSurveyVertex,surveyVertexPlane} from '../js/survey_vertex.js';
 const face={id:'roof',kind:'face',category:'roof',label:'Roof',points:[{x:0,y:200,z:0},{x:100,y:250,z:0},{x:100,y:250,z:100},{x:0,y:200,z:100}]};
+test('drawing eligibility reads lock state without traversing points or searching the document',()=>{
+ const feature={locked:false,get points(){throw Error('eligibility should not copy points');}};
+ const state={layers:{structure:{vis:'show'}},get surveyFeatures(){throw Error('feature is already known');}};
+ assert.equal(editableSurveyFeature(state,feature),true);
+ feature.locked=true;assert.equal(editableSurveyFeature(state,feature),false);
+ feature.locked=false;state.layers.structure.vis='hide';state.layers.structure.pickOverride=true;
+ assert.equal(editableSurveyFeature(state,feature),false);
+});
 test('roof vertex preview retains its measured plane and leaves evidence untouched',()=>{
  const state={surveyFeatures:[face],workspace:{survey:{observations:[{value:200,status:'checked'}]}}},before=JSON.stringify(state);
  const preview=previewSurveyVertex(state,'roof',1,{x:120,y:260,z:0});

@@ -24,7 +24,7 @@ import {
 var CREDS_KEY = "home3d_smarthome_creds";
 var pollTimer = null;
 var ws = null;
-var wsId = 1;
+var connectionAttempt = 0;
 var lastEntities = [];
 var busy = false;
 
@@ -230,10 +230,14 @@ async function testShelly(creds) {
 }
 
 export async function connectHub(creds) {
+  var attempt = ++connectionAttempt;
+  closeHaSocket();
+  stopPolling();
   creds = saveCreds(creds || loadCreds());
   var hub = ensureSmartHome();
   hub.status = { proto: creds.proto || "ha", connected: false, error: "", host: creds.url, entityCount: 0 };
   var result = await testConnection(creds);
+  if (attempt !== connectionAttempt) return { ok: false, error: "superseded" };
   if (!result.ok) {
     hub.status.error = result.error || "failed";
     hub.status.connected = false;
@@ -252,6 +256,7 @@ export async function connectHub(creds) {
 }
 
 export function disconnectHub() {
+  connectionAttempt++;
   stopPolling();
   closeHaSocket();
   var hub = ensureSmartHome();
@@ -298,10 +303,21 @@ function applyEntityStates(entities) {
     var bind = bindingFor(it.id);
     if (!bind || !bind.entityId || !byId[bind.entityId]) return;
     var patch = stateFromHaEntity(byId[bind.entityId]);
-    if (!patch) return;
-    applyCommand(it, patch, { silent: true, source: "hub" });
-    touchItem3D(it, "build");
+    applyHubPatch(it, patch);
   });
+}
+
+function applyHubPatch(it, patch) {
+  if (!patch) return;
+  // Compare the effective command result: some hub values clamp, imply other
+  // fields, or are ignored for the bound device type.
+  var before = Object.assign({}, it.smart);
+  var on = it.lightOn, intensity = it.lightI, color = it.lightColor;
+  var state = applyCommand(it, patch, { silent: true, source: "hub" });
+  if (state && (on !== it.lightOn || intensity !== it.lightI || color !== it.lightColor ||
+      Object.keys(state).some(function (key) { return state[key] !== before[key]; }))) {
+    touchItem3D(it, "build");
+  }
 }
 
 export function autoBindFromHub() {
@@ -374,21 +390,24 @@ function openHaSocket(creds) {
   if (typeof WebSocket === "undefined") return;
   var http = joinUrl(creds.url, "/");
   var wsUrl = http.replace(/^http/i, "ws") + "api/websocket";
-  try { ws = new WebSocket(wsUrl); } catch (_) { return; }
-  wsId = 1;
-  ws.onmessage = function (ev) {
+  var socket;
+  try { socket = new WebSocket(wsUrl); } catch (_) { return; }
+  ws = socket;
+  var wsId = 1;
+  socket.onmessage = function (ev) {
+    if (ws !== socket) return;
     var msg = parseJson(ev.data);
     if (!msg) return;
     if (msg.type === "auth_required") {
-      ws.send(JSON.stringify({ type: "auth", access_token: creds.token }));
+      socket.send(JSON.stringify({ type: "auth", access_token: creds.token }));
     } else if (msg.type === "auth_ok") {
-      ws.send(JSON.stringify({ id: wsId++, type: "subscribe_events", event_type: "state_changed" }));
+      socket.send(JSON.stringify({ id: wsId++, type: "subscribe_events", event_type: "state_changed" }));
     } else if (msg.type === "event" && msg.event && msg.event.data && msg.event.data.entity_id) {
       onHaStateChanged(msg.event.data);
     }
   };
-  ws.onerror = function () { closeHaSocket(); };
-  ws.onclose = function () { ws = null; };
+  socket.onerror = function () { if (ws === socket) closeHaSocket(); };
+  socket.onclose = function () { if (ws === socket) ws = null; };
 }
 
 function onHaStateChanged(data) {
@@ -398,16 +417,16 @@ function onHaStateChanged(data) {
   (S.items || []).forEach(function (it) {
     var bind = bindingFor(it.id);
     if (!bind || bind.entityId !== entity.entity_id) return;
-    applyCommand(it, patch, { silent: true, source: "hub" });
-    touchItem3D(it, "build");
+    applyHubPatch(it, patch);
   });
   emitSmartChange({ source: "ws", entityId: entity.entity_id });
 }
 
 function closeHaSocket() {
   if (ws) {
-    try { ws.close(); } catch (_) {}
+    var socket = ws;
     ws = null;
+    try { socket.close(); } catch (_) {}
   }
 }
 

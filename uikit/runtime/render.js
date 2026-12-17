@@ -264,7 +264,24 @@ export function createRenderer(options) {
   function elementFor(node, kind, isRoot) {
     const existing = elements.get(node.id);
     const held = content.get(node.id);
-    if (existing && held && held.kind === kind && stillCorrect(node, isRoot, existing)) {
+    if (isContainer(node)) {
+      const want = wantedSlot(node, isRoot);
+      const slot = want && (bound.get(node.id) === want || !isBoundElsewhere(node.id, want)) ? want : null;
+      const adopted = !slot && typeof node.entry?.adopt === "function" ? node.entry.adopt() : null;
+      const borrowed = slot || adopted;
+      const desiredKind = adopted ? CONTENT_ADOPT : CONTENT_NONE;
+      if (existing && held.kind === desiredKind && (borrowed ? existing === borrowed : created.has(existing))) {
+        return existing;
+      }
+      dropElement(node.id);
+      const el = borrowed || make("div", "uikit-node");
+      if (adopted) adopter.claim(el);
+      if (borrowed) bound.set(node.id, el);
+      elements.set(node.id, el);
+      content.set(node.id, adopted ? { kind: CONTENT_ADOPT, entry: node.entry, adopted } : { kind: CONTENT_NONE });
+      return el;
+    }
+    if (existing && held && held.kind === kind) {
       if (kind === CONTENT_ADOPT && node.entry && typeof node.entry.adopt === "function") {
         if (node.entry.adopt() !== existing) {
           /* The host no longer hands this node that element — fall through
@@ -279,30 +296,6 @@ export function createRenderer(options) {
 
     // kind changed, slot changed, or first pass: let go of whatever was there
     dropElement(node.id);
-
-    if (isContainer(node)) {
-      const slotEl = wantedSlot(node, isRoot);
-      if (slotEl && !isBoundElsewhere(node.id, slotEl)) {
-        bound.set(node.id, slotEl);
-        elements.set(node.id, slotEl);
-        content.set(node.id, { kind: CONTENT_NONE });
-        return slotEl;
-      }
-      if (node.entry && typeof node.entry.adopt === "function") {
-        const el = node.entry.adopt();
-        if (el) {
-          adopter.claim(el);
-          bound.set(node.id, el);
-          elements.set(node.id, el);
-          content.set(node.id, { kind: CONTENT_ADOPT, entry: node.entry, adopted: el });
-          return el;
-        }
-      }
-      const el = make("div", "uikit-node");
-      elements.set(node.id, el);
-      content.set(node.id, { kind: CONTENT_NONE });
-      return el;
-    }
 
     switch (kind) {
       case CONTENT_ADOPT: {
@@ -351,20 +344,6 @@ export function createRenderer(options) {
   function isBoundElsewhere(id, slotEl) {
     for (const [other, el] of bound) if (el === slotEl && other !== id) return true;
     return false;
-  }
-
-  /* Is the element we already have still the right one? For a leaf, yes — its
-     kind decided that. For a container it is not enough: a variant that
-     repoints `slot` (the left panel becoming a bottom sheet on a phone)
-     changes nothing about the node's KIND, so without this check the container
-     would stay bound to the slot it had at first render and the variant would
-     silently do nothing. */
-  function stillCorrect(node, isRoot, existing) {
-    if (!isContainer(node)) return true;
-    const want = wantedSlot(node, isRoot);
-    const isBound = bound.has(node.id);
-    if (want) return isBound ? bound.get(node.id) === want : isBoundElsewhere(node.id, want);
-    return !isBound;
   }
 
   /* Let go of a node's element without deciding where it goes. Adopted

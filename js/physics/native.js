@@ -239,7 +239,7 @@ export class NativeWorld {
       this.time += fixed;
       n++;
     }
-    const alpha = n > 0 ? this.accumulator / fixed : 0;
+    const alpha = Math.min(1, this.accumulator / fixed);
     this.byHandle.forEach(body => body.interpolate(alpha));
   }
   drainContacts() {

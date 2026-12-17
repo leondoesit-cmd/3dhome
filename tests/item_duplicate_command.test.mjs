@@ -43,6 +43,13 @@ test("item.duplicate preserves custom fields, clears runtime ownership and regro
   assert.deepEqual([copies[0].x, copies[0].z], [40, 50]);
 });
 
+test("item.duplicate keeps the other axis when only one offset is given", () => {
+  const center = (params) => previewItemDuplicate(prepareItemDuplicate(params, fixture().env).plan).items[0].center;
+  assert.deepEqual(center({ sourceId: 4, offsetZ: 100 }), { x: 10, z: 120 });
+  assert.deepEqual(center({ sourceId: 4, offsetX: 80 }), { x: 90, z: 20 });
+  assert.deepEqual(center({ sourceId: 4 }), { x: 40, z: 50 }, "no offset keeps the UI's 30 cm diagonal step");
+});
+
 test("item.duplicate rejects missing and duplicate sources", () => {
   const f = fixture();
   assert.equal(prepareItemDuplicate({}, f.env).reason, "INVALID_ITEM_SOURCE");

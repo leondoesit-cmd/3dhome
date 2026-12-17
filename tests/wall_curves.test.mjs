@@ -7,6 +7,7 @@ import {
   tangentAtWall,
   projectToWall,
   curvedWallOutline,
+  arcPaintSteps,
   makeArcFromThreePoints,
   makeTangentArc,
   reverseWallCurve,
@@ -23,6 +24,20 @@ const nearPoint = (actual, expected, tolerance = 1e-7) => {
   near(actual.x, expected.x, tolerance);
   near(actual.z, expected.z, tolerance);
 };
+
+test("nearly collinear grid points retain the major arc with bounded paint work", () => {
+  const a = { x: 0, z: 0 }, b = { x: 1000, z: 10 };
+  const arc = makeArcFromThreePoints(a, { x: 2010, z: 20 }, b);
+  assert.ok(arc.largeArc);
+  for (const spacing of [15, 20, 25]) {
+    assert.equal(arcPaintSteps(arc.L, spacing), 256);
+  }
+  nearPoint(pointAtWall(arc, 0), a, 1e-4);
+  nearPoint(pointAtWall(arc, arc.L), b, 1e-4);
+  assert.equal(arcPaintSteps(510), 26);
+  assert.equal(arcPaintSteps(10), 12);
+  assert.equal(arcPaintSteps(10, 15, 6), 6);
+});
 
 test("straight walls retain the familiar measured geometry", () => {
   const nodes = [{ x: 0, z: 0 }, { x: 30, z: 40 }];

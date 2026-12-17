@@ -9,6 +9,8 @@ test('binary transfers preserve complete results and plain double-precision save
   const execute = createCadWorkerExecutor(), document = { features: [{ id: 'box', type: 'box', params: { w: 2, h: 3, d: 4 } }] };
   const result = await execute({ kind: 'regenerate', document, massProperties: true });
   const payload = result.results[0][1], topologyIds = payload.topology.map(item => item.persistentId);
+  const originalPositions = payload.meshData.positions.slice(), normals = payload.meshData.normals.slice();
+  const faceRanges = structuredClone(payload.meshData.faceRanges);
   payload.meshData.positions[0] = .12345678912345678;
   const positions = payload.meshData.positions.slice(), wire = cadWorkerWireResult(result), transfers = cadWorkerTransferList(wire);
   assert.ok(wire.results[0][1].meshData.positions instanceof Float64Array);
@@ -18,6 +20,7 @@ test('binary transfers preserve complete results and plain double-precision save
   assert.equal(new Set(transfers).size, transfers.length);
   const received = restoreCadWorkerWireResult(structuredClone(wire, { transfer: transfers })), packed = received.results[0][1];
   assert.equal(payload.bytes.byteLength, 0);
+  assert.equal(payload.meshData.normals.byteLength, 0);
   assert.ok(Array.isArray(packed.meshData.positions)); assert.deepEqual(packed.meshData.positions, positions);
   assert.deepEqual(JSON.parse(JSON.stringify(packed.meshData.positions)), positions);
   const body = await deserializeBrep(packed.bytes);
@@ -27,8 +30,19 @@ test('binary transfers preserve complete results and plain double-precision save
     assert.ok(Math.abs((await shapeMassProperties(body)).volume - 24) < 1e-7);
     assert.ok((await exportStep(body, 'box.step')).byteLength > 100);
   } finally { disposeBrep(body); }
-  const second = await execute({ kind: 'regenerate', document });
-  assert.ok(second.results[0][1].bytes.byteLength, 'a later job still produces exact geometry');
+  for (let hit = 0; hit < 2; hit++) {
+    const warm = cadWorkerWireResult(await execute({ kind: 'regenerate', document }));
+    const outgoing = warm.results[0][1], mesh = outgoing.meshData;
+    assert.ok(outgoing.bytes.byteLength, 'a later job still produces exact geometry');
+    const reply = restoreCadWorkerWireResult(structuredClone(warm, { transfer: cadWorkerTransferList(warm) }));
+    assert.equal(mesh.positions.byteLength, 0);
+    assert.equal(mesh.normals.byteLength, 0);
+    const display = reply.results[0][1].meshData;
+    assert.deepEqual(display.positions, originalPositions);
+    assert.deepEqual(display.normals, normals);
+    assert.deepEqual(display.faceRanges, faceRanges);
+    assert.equal(execute.cacheStats().mesherCalls, 1);
+  }
 });
 
 test('client restores lossless wire coordinates before exposing a result to saved-model readers', async () => {

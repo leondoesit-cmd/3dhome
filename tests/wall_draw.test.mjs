@@ -1,3 +1,6 @@
+import { stylesSource } from "./helpers/styles_source.mjs";
+import { moduleSource } from "./helpers/module_source.mjs";
+import { sourceFunctionText } from "./helpers/source_function.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -52,6 +55,22 @@ test("exterior preset hangs new walls on the outer face", () => {
   assert.equal(wall.loc, "face");
   assert.equal(wall.dimSide, -1);
   assert.equal(wall.wallTypeId, "exterior");
+});
+
+test("preview defaults reuse a stable catalogue and account for a changed type", () => {
+  resetPlan();
+  S.nodes = [{ x: 0, z: 0 }, { x: 400, z: 0 }];
+  const wall = { id: 1, a: 0, b: 1, thickness: 18, height: 270 };
+  S.walls = [wall];
+  const original = resolveWallDrawDefaults();
+  const catalogue = S.wallTypes, layers = wall.layers;
+  assert.ok(layers.length, "the first lookup also migrates a legacy wall");
+  for (let frame = 0; frame < 24; frame++) assert.deepEqual(resolveWallDrawDefaults(), original);
+  assert.equal(S.wallTypes, catalogue);
+  assert.equal(wall.layers, layers);
+  catalogue.find(type => type.id === original.typeId).layers[0].thickness += 3;
+  assert.equal(resolveWallDrawDefaults().thickness, original.thickness + 3);
+  assert.equal(wall.thickness, 18);
 });
 
 test("interior preset hangs new walls on the inner face", () => {
@@ -180,6 +199,18 @@ test("a locked turn keeps +90 when the cursor drifts into the opposite quadrant"
   assert.ok(Math.abs(ang - Math.PI / 2) < 0.2, "kept +90°, got " + ((ang * 180) / Math.PI));
 });
 
+test("a locked bearing follows the cursor once it is clear of the corner", () => {
+  resetPlan();
+  resetDrawDirLock();
+  const from = { x: 0, z: 0 };
+  applyDrawDirLock(from, { x: 0, z: 80 });
+  // 30° off the started bearing, well away from the corner: the aim wins
+  const p = { x: 40, z: 69.28 };
+  const steered = applyDrawDirLock(from, p);
+  assert.equal(steered.x, p.x);
+  assert.equal(steered.z, p.z);
+});
+
 test("a locked turn yields when the cursor clearly enters the opposite half-plane", () => {
   resetPlan();
   resetDrawDirLock();
@@ -215,7 +246,7 @@ test("paint applies the current drawing type without moving nodes", () => {
   assert.equal(wall.layersReversed, true);
 });
 
-const interaction = await readFile(new URL("../js/interaction.js", import.meta.url), "utf8");
+const interaction = moduleSource("js/interaction.js");
 
 test("wall commits split hosts they draw through and close a loop back to the start", () => {
   assert.match(interaction, /splitCrossedByNewWall\(made\)/);
@@ -228,13 +259,13 @@ test("wall commits split hosts they draw through and close a loop back to the st
 test("curved walls stay armed so the next arc continues from the last end", () => {
   assert.match(interaction, /S\.arcDraft = \{ startNode: endNode, through: null \}/);
   assert.doesNotMatch(
-    interaction.slice(interaction.indexOf("export function arcWallPoint"), interaction.indexOf("export function wallPointPolar")),
+    sourceFunctionText(interaction, "arcWallPoint"),
     /select\(\{ kind: "wall"/,
   );
 });
 
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
-const css = await readFile(new URL("../css/styles.css", import.meta.url), "utf8");
+const css = stylesSource();
 
 test("wall palette docks beside the plan toolbar instead of overlapping it", () => {
   assert.match(html, /id="plan-tools"/);

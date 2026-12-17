@@ -6,7 +6,7 @@
 
 import { pointAtWall, tangentAtWall, verticalSegments, wallCurveGeom, wallProfileHeight } from "./wall_curves.js";
 import { wallAxisNodes } from "./geometry.js";
-import { ensureWallTypes, wallLayers, wallPhase } from "./wall_types.js";
+import { ensureWallTypes, normalizeWall, wallLayers, wallPhase } from "./wall_types.js";
 
 const EPS = 1e-7;
 
@@ -348,7 +348,7 @@ export function wallFramingMembers(state, wall, options = {}) {
   if (!state || !wall) return {
     wallId: wall?.id ?? null, length: 0, layers: [], members: [], studs: [], plates: [], headers: [], sills: [], quantities: [], totals: { count: 0, length: 0, volume: 0 },
   };
-  ensureWallTypes(state);
+  normalizeWall(wall, state);
   const geometry = wallCurveGeom(wall, state.nodes);
   if (!geometry) return {
     wallId: wall.id, length: 0, layers: [], members: [], studs: [], plates: [], headers: [], sills: [], quantities: [], totals: { count: 0, length: 0, volume: 0 },

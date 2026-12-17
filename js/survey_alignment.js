@@ -86,14 +86,14 @@ export function scanReconciliation(converted,state,tolerance=2){
    if(o.type==='door'){
     const reversedSwing={R_IN:'L_OUT',L_IN:'R_OUT',R_OUT:'L_IN',L_OUT:'R_IN'};
     o.swingDir=reversedSwing[o.swingDir||'R_IN']||o.swingDir;
-    if(o.isSliding||o.isPocket)o.slideDir=(o.slideDir===-1?1:-1);
+    if((o.isSliding||o.isPocket)&&['-1','1'].includes(String(o.slideDir)))o.slideDir=String(o.slideDir)==='-1'?'1':'-1';
    }
   }
   const existing=(state.openings||[]).filter(p=>String(p.wall)===String(o.wall));
   const same=existing.find(p=>Math.abs(p.s-o.s)<=tolerance&&Math.abs(p.width-o.width)<=tolerance&&Math.abs(p.height-o.height)<=tolerance&&Math.abs((p.sill||0)-(o.sill||0))<=tolerance&&p.type===o.type);
   if(same){
    if(operationRecorded&&o.type==='door'&&((!!o.isSliding!==!!same.isSliding)||(!!o.isPocket!==!!same.isPocket)||
-     (o.isSliding||o.isPocket?(o.slideDir===-1?-1:1)!==(same.slideDir===-1?-1:1):(o.swingDir||'R_IN')!==(same.swingDir||'R_IN')))){
+     (o.isSliding||o.isPocket?String(o.slideDir??'auto')!==String(same.slideDir??'auto'):(o.swingDir||'R_IN')!==(same.swingDir||'R_IN')))){
     conflicts.push({incoming:o.id,existing:same.id,reason:'opening-operation'});return [o];
    }
    return [];

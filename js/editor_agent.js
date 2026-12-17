@@ -16,6 +16,8 @@
  *     tools:   [extra proposal tools, OpenAI function format],
  *     preview(name, args) -> { ok, reason } | { ok: true, kind, lines: [...], … },
  *     apply(proposal)     -> { ok, reason, steps }   steps: undo steps it made
+ *     readTools: [names of read-only tools in `tools`] and read(name, args, {signal}) ->
+ *       a result (or a promise of one) for them, e.g. a dry-run measurement
  *     focus(proposal), clear(), undo()   (optional)
  *   })
  *
@@ -92,10 +94,13 @@ function contentText(content) {
    and to the caller so the card can say what could not be prepared. */
 export async function runEditorAgentTurn(editor, text, config, options) {
   options = options || {};
+  var signal = options.signal;
+  signal?.throwIfAborted();
   var adapter = adapters[editor];
   if (!adapter) return { ok: false, reason: "NO_EDITOR_AGENT", proposals: [], failures: [] };
   var send = options.send;
   if (!send) send = (await import("./agent_transport.js")).sendAgentChat;
+  signal?.throwIfAborted();
   var tools = COMMON_TOOLS.concat(adapter.tools || []);
   var messages = [
     { role: "system", content: editorSystemPrompt(editor, adapter, adapter.state()) },
@@ -104,16 +109,19 @@ export async function runEditorAgentTurn(editor, text, config, options) {
   var proposals = [], failures = [], reply = "", signatures = new Set();
   for (var round = 0; round < 5; round++) {
     var response = await send(config, messages, tools, { toolChoice: "auto", signal: options.signal });
+    signal?.throwIfAborted();
     var message = response && response.message || { role: "assistant", content: "" };
     messages.push(message);
     var calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     if (!calls.length) { reply = contentText(message.content).trim(); break; }
     var proposed = false;
-    calls.forEach(function (call, i) {
-      var name = call.function && call.function.name, args = argsOf(call), result;
+    for (var i = 0; i < calls.length; i++) {
+      var call = calls[i], name = call.function && call.function.name, args = argsOf(call), result;
       if (name === "get_editor_state") result = adapter.state();
       else if (name === "search_editor_commands") result = searchEditorCommands(editor, args.query);
-      else if (/^propose_/.test(name)) {
+      else if (adapter.read && (adapter.readTools || []).includes(name)) {
+        try { result = await adapter.read(name, args, { signal }); } catch (error) { result = { ok: false, reason: "READ_FAILED", detail: String(error && error.message || error) }; }
+      } else if (/^propose_/.test(name)) {
         proposed = true;
         result = name === "propose_command" ? commandProposal(editor, args) : adapter.preview(name, args);
         if (!result) result = { ok: false, reason: "UNKNOWN_TOOL" };
@@ -122,12 +130,16 @@ export async function runEditorAgentTurn(editor, text, config, options) {
           if (!signatures.has(signature)) { signatures.add(signature); proposals.push(result); }
         } else failures.push({ name: name, reason: result.reason || "PREVIEW_FAILED" });
       } else result = { ok: false, reason: "UNKNOWN_TOOL" };
+      signal?.throwIfAborted();
+      // a proposal's tool reply is its summary; a read tool's is the data it read
+      var readReply = adapter.readTools && adapter.readTools.includes(name);
       messages.push({ role: "tool", tool_call_id: call.id || name + "-" + round + "-" + i, name: name,
-        content: JSON.stringify(result && result.ok ? { ok: true, lines: result.lines || [result.label] } : result) });
-    });
+        content: JSON.stringify(result && result.ok && !readReply ? { ok: true, lines: result.lines || [result.label] } : result) });
+    }
     // proposals made: one more round lets the model say its sentence, no more
     if (proposed && proposals.length) {
       var closing = await send(config, messages, tools, { toolChoice: "none", signal: options.signal }).catch(function () { return null; });
+      signal?.throwIfAborted();
       reply = closing && closing.message ? contentText(closing.message.content).trim() : "";
       break;
     }

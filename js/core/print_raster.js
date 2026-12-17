@@ -42,8 +42,7 @@ export function erodeMask(mask,g,mm,distance=maskDistance(mask,g)) {
   // adding two cells of clearance for centre sampling and edge contouring.
   return Uint8Array.from(mask,(v,i)=>v&&distance[i]/1.083*g.step>=mm+2*g.step?1:0);
 }
-export function dilateMask(mask,g,mm) {
-  const complement=Uint8Array.from(mask,v=>v?0:1),d=maskDistance(complement,g);
+export function dilateMask(mask,g,mm,d=maskDistance(Uint8Array.from(mask,v=>v?0:1),g)) {
   return Uint8Array.from(mask,(v,i)=>v||d[i]*g.step<=mm+g.step?1:0);
 }
 export function maskLoops(mask,g) {
@@ -126,14 +125,17 @@ export function brimPathsFromDeposition(paths,g,widthMm) {
   for(let index=0;index<g.size;index++)if(!outside[index])footprint[index]=1;
   // One-cell spacing keeps the first dilation (which includes a cell margin)
   // connected to ring zero; ordinary line-width spacing can leave an air gap.
-  for(let ring=0;ring*g.step<=widthMm+1e-9;ring++)loops.push(...maskLoops(ring?dilateMask(footprint,g,ring*g.step):footprint,g));
+  const distance = g.step<=widthMm+1e-9 ? maskDistance(outside,g) : null;
+  for(let ring=0;ring*g.step<=widthMm+1e-9;ring++)loops.push(...maskLoops(ring?dilateMask(footprint,g,ring*g.step,distance):footprint,g));
   return loops;
 }
 
 // Independent exact contour check: a sub-grid slot/hole must never become a
 // deposition bridge merely because centre sampling missed that void.
-export function depositionClearsContours(points,contours,radius) {
-  const edges=contours.flatMap(c=>c.points.map((a,i)=>[a,c.points[(i+1)%c.points.length]]));
+export function contourEdges(contours) {
+  return contours.flatMap(c=>c.points.map((a,i)=>[a,c.points[(i+1)%c.points.length]]));
+}
+export function depositionClearsContours(points,contours,radius,edges=contourEdges(contours)) {
   const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
   const distance=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],den=dx*dx+dy*dy,t=den?Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/den)):0;return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);};
   for(let i=1;i<points.length;i++) {
@@ -158,9 +160,10 @@ function insidePrintMaterial(point,objects) {
   });
 }
 
-export function supportClearsContours(points,objects,radius) {
+export function supportClearsContours(points,objects,radius,edges) {
   if(!Number.isFinite(radius)||radius<=0||points.some(point=>point.length!==2||point.some(v=>!Number.isFinite(v))))return false;
-  if(!depositionClearsContours(points,objects.flatMap(object=>object.contours),radius))return false;
+  edges ??= objects.flatMap(object=>contourEdges(object.contours));
+  if(!depositionClearsContours(points,null,radius,edges))return false;
   for(let i=1;i<points.length;i++)if(insidePrintMaterial(points[i-1].map((v,k)=>(v+points[i][k])/2),objects))return false;
   return true;
 }
@@ -168,10 +171,10 @@ export function supportClearsContours(points,objects,radius) {
 // Sub-grid material may be absent from the raster mask. Subtract the exact
 // contour edge capsules and material interiors from each proposed support
 // segment, retaining every remaining interval instead of dropping a whole line.
-export function clipSupportPaths(points,objects,radius) {
+export function clipSupportPaths(points,objects,radius,edges=objects.flatMap(object=>contourEdges(object.contours))) {
   if(!Number.isFinite(radius)||radius<=0||points.some(point=>point.length!==2||point.slice(0,2).some(v=>!Number.isFinite(v))))throw new Error('Finite support geometry and positive bead radius required');
   const paths=[];let inputLengthMm=0,retainedLengthMm=0;
-  const edges=objects.flatMap(object=>object.contours.flatMap(contour=>contour.points.map((a,i)=>[a,contour.points[(i+1)%contour.points.length]]))),clearance=radius+1e-8;
+  const clearance=radius+1e-8;
   for(let i=1;i<points.length;i++) {
     const a=points[i-1],b=points[i],delta=[b[0]-a[0],b[1]-a[1]],length=Math.hypot(...delta),squared=length*length;
     if(!length)continue;inputLengthMm+=length;
@@ -200,7 +203,7 @@ export function clipSupportPaths(points,objects,radius) {
       const midpoint=a.map((v,k)=>v+delta[k]*(lo+hi)/2);
       if(insidePrintMaterial(midpoint,objects))return;
       const path=[lo===0?a.slice():a.map((v,k)=>v+delta[k]*lo),hi===1?b.slice():a.map((v,k)=>v+delta[k]*hi)];
-      if(!supportClearsContours(path,objects,radius))throw new Error('Support bead cannot clear exact material contours');
+      if(!supportClearsContours(path,objects,radius,edges))throw new Error('Support bead cannot clear exact material contours');
       paths.push(path);retainedLengthMm+=(hi-lo)*length;
     };
     let start=0;for(const [lo,hi]of union){emit(start,lo);start=hi;}emit(start,1);

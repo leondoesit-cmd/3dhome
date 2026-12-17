@@ -1,9 +1,68 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {captureExactTopology,verifiedExactTopology,verifiedFinalTopology} from '../js/core/exact_topology_cache.js';
 import {createPartDocument,createSketchDefinition,createFeatureDefinition} from '../js/core/parametric_document.js';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 import {createFrameResolver} from '../js/cad_mate_model.js';
+
+function boxHistory(count) {
+ const document={
+  parameters:{width:4},
+  variables:{clearance:.25},
+  sketches:[{id:'source',points:[{id:'p',x:1,y:0}],entities:[],constraints:[{id:'width',name:'Width',value:4}]}]
+ };
+ const features=Array.from({length:count},(_,index)=>({
+  id:`box-${index+1}`,type:'box',params:{w:4,h:3,d:2,x:index*5},inputs:[],
+  ...(index===count/4?{references:{sketches:['source']}}:{})
+ }));
+ const run={results:new Map(features.map(({id})=>[id,{shape:{},topology:[{persistentId:id+':face',kind:'face'}]}]))};
+ return {document,features,run};
+}
+
+// SHA-256 of the signature arrays captured by the eager verifier's implementation.
+const legacyStampHashes={
+ 100:'cdc2bbec39f0155659339a0955e080e9516bda0b6ec71615a5a9762bae61082a',
+ 300:'fbeca2eb4e64c71e42f787f20cca55f257328730e27f63bc9e1a8e22cbe1f9e1',
+};
+
+for(const count of [100,300]){
+ test(`a ${count}-box history stamps only cached prefixes and preserves legacy topology`,()=>{
+  const {document,features,run}=boxHistory(count);
+  const full=captureExactTopology(document,features,run);
+  const signatures=Object.values(full).map(entry=>entry.signature);
+  assert.equal(createHash('sha256').update(JSON.stringify(signatures)).digest('hex'),legacyStampHashes[count]);
+  const last=features.at(-1);
+  const oneLate={[last.id]:full[last.id]};
+
+  // Each live prefix is serialized with parameters once. Saved signatures
+  // contain plain JSON and cannot call this hook when they are normalized.
+  const {parameters}=document;
+  let stamps=0;
+  document.parameters={toJSON(){stamps++;return parameters;}};
+  function verify(cache, expectedFeatures, expectedStamps, label){
+   document.exactTopologyCache=cache;
+   stamps=0;
+   assert.deepEqual(verifiedExactTopology(document,features),new Map(expectedFeatures.map(({id})=>[id,full[id].topology])),label);
+   assert.equal(stamps,expectedStamps,label);
+  }
+
+  verify(undefined,[],0,'missing cache');
+  verify({},[],0,'empty cache');
+  verify(oneLate,[last],1,'one late entry');
+  verify(full,features,count,'full cache');
+
+  const point=document.sketches[0].points[0];
+  point.x=2;
+  verify(oneLate,[],1,'one late entry after an upstream sketch edit');
+  verify(full,features.slice(0,count/4),count,'full cache after an upstream sketch edit');
+  point.x=1;
+
+  features[count/2].suppressed=true;
+  verify(oneLate,[],1,'one late entry after suppressing an upstream feature');
+  verify(full,features.slice(0,count/2),count,'full cache after suppressing an upstream feature');
+ });
+}
 
 test('verified topology survives appended features but expires when its inputs change',()=>{
  const document={parameters:{},sketches:[{id:'s',points:[{id:'p',x:0,y:0}],entities:[],constraints:[]}]};
@@ -22,6 +81,21 @@ test('verified topology survives appended features but expires when its inputs c
  assert.equal(verifiedExactTopology(document,features).size,0);
  features[0].params.depth=10;
  document.sketches[0].constraints.push({id:'driving',type:'distance',value:2});
+ assert.equal(verifiedExactTopology(document,features).size,0);
+});
+
+test('topology-only worker results verify against their inputs without a mesh proof',()=>{
+ const {document,features}=boxHistory(1);
+ const [{id}]=features;
+ const topology=[{persistentId:id+':face',kind:'face'}];
+ const capture=result=>captureExactTopology(document,features,{results:new Map([[id,result]])});
+ const topologyOnly={topologyOnly:true,topology};
+ assert.deepEqual(capture({topology}),{});
+ document.exactTopologyCache=capture(topologyOnly);
+ assert.deepEqual(verifiedExactTopology(document,features).get(id),topology);
+ assert.deepEqual(capture({...topologyOnly,invalid:'kernel rejected'}),{});
+ assert.deepEqual(capture({...topologyOnly,approximate:'stand-in'}),{});
+ features[0].params.w+=1;
  assert.equal(verifiedExactTopology(document,features).size,0);
 });
 
@@ -151,6 +225,18 @@ test('a zero attached-face offset stamp matches documents saved before supportOf
  assert.equal(verifiedExactTopology(document,current).size,1,'explicit zero offset is the same geometry');
  current[0].params.supportOffset=.1;
  assert.equal(verifiedExactTopology(document,current).size,0,'a real offset still expires the stamp');
+});
+
+test('a Hole tool stamped holeOffsetNormal matches Holes saved before the flag existed unless it moves the cut',()=>{
+ const document={parameters:{},sketches:[{id:'s',points:[],entities:[],constraints:[]}]};
+ const tool=params=>[{id:'h:tool',type:'holeTool',params:{sketchId:'s',diameter:.5,from:0,to:-1,...params},inputs:[]}];
+ for(const legacy of [{},{direction:'reverse'},{baseOffset:1},{baseOffset:1,direction:'forward'}]){
+  document.exactTopologyCache=captureExactTopology(document,tool(legacy),{results:new Map([['h:tool',{shape:{},topology:[{persistentId:'h:tool:face',kind:'face'}]}]])});
+  assert.equal(verifiedExactTopology(document,tool({...legacy,holeOffsetNormal:true})).size,1,JSON.stringify(legacy)+' is the same geometry');
+ }
+ // A reversed cut off a support face now starts on the other side of it.
+ document.exactTopologyCache=captureExactTopology(document,tool({baseOffset:1,direction:'reverse'}),{results:new Map([['h:tool',{shape:{},topology:[{persistentId:'h:tool:face',kind:'face'}]}]])});
+ assert.equal(verifiedExactTopology(document,tool({baseOffset:1,direction:'reverse',holeOffsetNormal:true})).size,0,'a moved Hole still expires the stamp');
 });
 
 test('old native implementation topology is rejected while unchanged upstream remains verified',()=>{

@@ -1,7 +1,11 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {sourceFunctionText} from './helpers/source_function.mjs';
+import {applyCommandHelp} from '../js/command_help.js';
+
+const [syncExplodeCommandStateSource, syncCommandManagerSource] = modelerFunctionTexts(["syncExplodeCommandState", "syncCommandManager"]);
 
 const source=readFileSync(new URL('../js/pro_ribbon.js',import.meta.url),'utf8');
 function fixture(){
@@ -14,7 +18,7 @@ function fixture(){
   const doc={createElement:()=>node(),querySelector:selector=>selector.includes('data-command="explode"')?command:null,
     querySelectorAll:()=>buttons};
   const context={document:doc,window:{MutationObserver:Observer},MutationObserver:Observer,
-    requestAnimationFrame:callback=>{frame=callback;},L:label=>label,M:key=>key,runProBinding:()=>{},railBindActive:()=>false};
+    requestAnimationFrame:callback=>{frame=callback;},L:label=>label,M:key=>key,runProBinding:()=>{},railBindActive:()=>false,syncFolds:()=>{}};
   const api=new Function(...Object.keys(context),'var ribbon=null;'+['syncModelDocumentRibbon','syncExplodeBinding','toolButton','watchEditorCommandState','syncActive'].map(name=>sourceFunctionText(source,name)).join('\n')+';return {toolButton,watchEditorCommandState,syncActive};')(...Object.values(context));
   return{api,command,document:doc,set buttons(value){buttons=value;},get observer(){return observer;},get options(){return observeOptions;},runFrame(){const callback=frame;frame=null;callback();},node};
 }
@@ -32,10 +36,9 @@ test('ordinary modeler command refresh publishes explode state before the Pro As
   f.command.setAttribute('data-command','explode');f.command.setAttribute('aria-label','Exploded view');delete f.command.attributes['aria-pressed'];
   const first=f.api.toolButton(tool);f.buttons=[first];
   const E={docType:'assembly',assembly:{components:[{id:'base'},{id:'bolt'}]}};
-  const bindings={E,assemblyHasExplodedOffsets,t:key=>key,syncRelationCommands:()=>{},commandCatalog:()=>[{id:'explode',label:'Exploded view'}],
+  const bindings={E,assemblyHasExplodedOffsets,applyCommandHelp,t:key=>key,syncRelationCommands:()=>{},commandCatalog:()=>[{id:'explode',label:'Exploded view'}],
     isCanonicalAuthoring:()=>false,FEATURE_COMMAND:{},COMMAND_TOOLTIP:{},root:{ownerDocument:f.document,querySelector:()=>null,querySelectorAll:()=>[f.command]}};
-  const modeler=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
-  const refresh=new Function(...Object.keys(bindings),sourceFunctionText(modeler,'syncExplodeCommandState')+sourceFunctionText(modeler,'syncCommandManager')+';return syncCommandManager;')(...Object.values(bindings));
+  const refresh=new Function(...Object.keys(bindings),syncExplodeCommandStateSource+syncCommandManagerSource+';return syncCommandManager;')(...Object.values(bindings));
   refresh();assert.equal(f.command.getAttribute('aria-label'),'explodeAssembly');assert.equal(first.span.textContent,'explodeAssembly');
   let recreated=f.api.toolButton(tool);assert.equal(recreated.span.textContent,'explodeAssembly');assert.equal(recreated.getAttribute('aria-pressed'),'false');
   E.assembly.components[1].explodedOffset={x:5,y:0,z:0};refresh();

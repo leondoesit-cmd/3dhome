@@ -1,0 +1,93 @@
+/* ---- CAD editor toasts and the Messages log (js/modeler/messages_log.js) ----
+   The flashed #mdHint (styles_04_model_editor.css, frozen at its size) wears
+   toast chrome while a message is up: a severity dot or spinner, action
+   buttons, and a close button whose ring runs down with the hold. The dot
+   carries a glyph as well as a colour, so severity never rests on hue alone.
+   The Messages panel reuses the report card's dialog frame. Theme tokens only. */
+#modeler .md-hint.md-toast > * { vertical-align: middle; }
+#modeler .md-hint.md-toast .md-toast-text {
+  display: inline-block; max-width: calc(100% - 52px); overflow: hidden; text-overflow: ellipsis;
+}
+#modeler .md-hint.md-toast:has(.md-toast-act) .md-toast-text { max-width: calc(100% - 140px); }
+
+#modeler .md-toast-sev {
+  display: inline-grid; place-items: center; flex: none; box-sizing: border-box;
+  width: 14px; height: 14px; margin-inline-end: 7px; border-radius: 50%;
+  font-weight: 800; font-size: max(10px, var(--fs-floor, 0px)); line-height: 1; font-family: system-ui, sans-serif; color: var(--on-accent);
+}
+#modeler .md-toast-sev-info { width: 8px; height: 8px; margin-inline: 3px 10px; background: currentColor; color: inherit; }
+#modeler .md-toast-sev-error { background: var(--danger); box-shadow: 0 0 0 1.5px var(--on-accent); }
+#modeler .md-toast-sev-error::after { content: "!"; }
+#modeler .md-toast-sev-warn { background: var(--warn); box-shadow: 0 0 0 1.5px var(--on-accent); border-radius: 3px; }
+#modeler .md-toast-sev-warn::after { content: "!"; }
+#modeler .md-toast-sev-success { background: var(--success); box-shadow: 0 0 0 1.5px var(--on-accent); }
+#modeler .md-toast-sev-success::after { content: "✓"; }
+#modeler .md-hint.flash.md-toast-error { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger), var(--shadow-sm); }
+
+#modeler .md-toast-spin {
+  display: inline-block; box-sizing: border-box; width: 12px; height: 12px; margin-inline-end: 8px;
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor;
+  border-radius: 50%; animation: md-toast-spin .8s linear infinite;
+}
+@keyframes md-toast-spin { to { transform: rotate(360deg); } }
+
+#modeler .md-toast-act {
+  pointer-events: auto; margin-inline-start: 10px; padding: 2px 10px; min-height: 22px;
+  border: 1px solid color-mix(in srgb, currentColor 55%, transparent); border-radius: 999px;
+  background: transparent; color: inherit; font: inherit; font-weight: 650; cursor: pointer;
+}
+#modeler .md-toast-act:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+
+#modeler .md-toast-x {
+  pointer-events: auto; position: relative; display: inline-grid; place-items: center;
+  width: 22px; height: 22px; margin-inline: 8px -8px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer;
+}
+#modeler .md-toast-x:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+#modeler .md-toast-x i { font-size: max(11px, var(--fs-floor, 0px)); }
+#modeler .md-toast-x svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
+#modeler .md-toast-x circle { fill: none; stroke: currentColor; stroke-width: 2; }
+#modeler .md-toast-track { opacity: .25; }
+#modeler .md-toast-ring {
+  stroke-dasharray: 100; stroke-dashoffset: 0;
+  animation: md-toast-ring var(--md-toast-ms, 1800ms) linear forwards;
+}
+#modeler .md-toast-paused .md-toast-ring { animation-play-state: paused; }
+@keyframes md-toast-ring { to { stroke-dashoffset: 100; } }
+#modeler .md-toast-act:focus-visible,
+#modeler .md-toast-x:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+body.compact-nav #modeler .md-toast-x { width: 30px; height: 30px; }
+body.compact-nav #modeler .md-toast-act { min-height: 30px; }
+@media (prefers-reduced-motion: reduce) {
+  #modeler .md-toast-spin { animation-duration: 2.4s; }
+}
+
+/* ---- the Messages panel ---- */
+#modeler .md-messages > section { width: min(640px, 100%); display: flex; flex-direction: column; }
+#modeler .md-messages .md-messages-count { margin: 10px 0 0; }
+#modeler .md-messages-list {
+  list-style: none; margin: 10px 0 0; padding: 0; max-height: 50vh; overflow: auto;
+  border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-panel);
+}
+#modeler .md-message {
+  display: grid; grid-template-columns: 14px auto minmax(0, 1fr) auto; gap: 9px; align-items: start;
+  padding: 7px 11px; border-bottom: 1px solid var(--border-color);
+  font-size: max(12px, var(--fs-floor, 0px)); line-height: 1.45; color: var(--text-main);
+}
+#modeler .md-message:last-child { border-bottom: 0; }
+#modeler .md-message .md-toast-sev { margin: 2px 0 0; box-shadow: none; }
+#modeler .md-message .md-toast-sev-info { width: 8px; height: 8px; margin: 5px 3px 0; background: var(--accent); }
+#modeler .md-message time { color: var(--text-muted); font: max(11px, var(--fs-floor, 0px))/1.6 ui-monospace, monospace; }
+#modeler .md-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#modeler .md-message-error .md-message-text { color: var(--danger); }
+#modeler .md-message-count { color: var(--text-muted); font-weight: 700; font-size: max(11px, var(--fs-floor, 0px)); }
+#modeler .md-messages-empty { padding: 18px; color: var(--text-muted); text-align: center; font-size: 12px; }
+#modeler .md-messages-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+#modeler .md-messages-actions button {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px;
+  border: 1px solid var(--btn-border); border-radius: 8px; background: var(--btn-bg);
+  color: var(--text-main); font: inherit; font-weight: 600; cursor: pointer;
+}
+#modeler .md-messages-actions button:disabled { opacity: .5; cursor: default; }
+#modeler .md-messages-status { margin-inline-start: auto; color: var(--text-muted); font-size: 12px; }
+body.compact-nav #modeler .md-messages-actions button { min-height: 44px; }

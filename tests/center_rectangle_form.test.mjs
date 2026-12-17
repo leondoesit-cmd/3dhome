@@ -1,19 +1,20 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {sourceFunctionText} from './helpers/source_function.mjs';
 import {addCenterRectangle} from '../js/sketch_center_rectangle.js';
 import {solveSketch} from '../js/sketch_solver.js';
 import {analyzeSketchProfiles} from '../js/sketch_profiles.js';
 import {featureField,featureControlValue} from '../js/modeler_feature_form.js';
 
-const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+const [openCenterRectangleSource] = modelerFunctionTexts(["openCenterRectangle"]);
+
 function node(){return {children:[],dataset:{},classList:{add(){}},value:'',appendChild(child){this.children.push(child);},addEventListener(){},setAttribute(){},removeAttribute(){},setCustomValidity(){}};}
 for(const [unit,values] of [['mm',{width:'20',height:'8',x:'40',y:'-10'}],['in',{width:'20mm',height:'8mm',x:'40mm',y:'-10mm'}]])test('existing Center rectangle form authors exact driving dimensions in '+unit+' on its current datum',()=>{
   const sketch={id:'KT-rectangle',referenceId:'plane:front',plane:'front',offset:1.6,points:[],entities:[],constraints:[]};
   let form,serial=0,appends=0,selected;
   const E={authoring:{phase:'sketch'},ssel:[]};
-  const open=new Function('E','startSketchOnDefaultPlane','setTool','openQuickForm','t','appendToSketch','addCenterRectangle','uid','markDrawnSelection',sourceFunctionText(source,'openCenterRectangle')+';return openCenterRectangle;')
+  const open=new Function('E','startSketchOnDefaultPlane','setTool','openQuickForm','t','appendToSketch','addCenterRectangle','uid','markDrawnSelection',openCenterRectangleSource+';return openCenterRectangle;')
     (E,()=>{throw Error('existing sketch must retain its datum');},()=>{},spec=>form=spec,key=>key,(_label,callback)=>{appends++;return callback(sketch);},addCenterRectangle,()=>++serial,made=>{selected=made;E.ssel=made.map(line=>line.id);});
   open();assert.equal(form.action,'centerrectangle');
   const parsed=Object.fromEntries(form.fields.map(field=>{

@@ -73,8 +73,15 @@ function ensurePlayer(code) {
 function removePlayer(code) {
   const p = players[code];
   if (!p) return;
-  const scene = getMainScene();
-  if (scene) scene.remove(p.group);
+  p.group.removeFromParent();
+  const resources = new Set([p.tag.material.map, p.tag.material]);
+  // Each human owns its meshes, but several limbs reuse the same material.
+  // Only traverse the body: Three shares the tag sprite's geometry globally.
+  p.body.traverse((node) => {
+    if (node.geometry) resources.add(node.geometry);
+    if (node.material) resources.add(node.material);
+  });
+  resources.forEach((resource) => resource.dispose());
   delete players[code];
   requestRender();
 }
@@ -89,14 +96,20 @@ function animateGait(p, moving, t) {
   const amp = moving ? 0.55 : 0;
   const w = t * 0.012 + p.phase;
   const target = Math.sin(w) * amp;
+  let settling = false;
   if (u.leftLeg && u.rightLeg) {
+    const left = u.leftLeg.rotation.x, right = u.rightLeg.rotation.x;
     u.leftLeg.rotation.x += (target - u.leftLeg.rotation.x) * 0.4;
     u.rightLeg.rotation.x += (-target - u.rightLeg.rotation.x) * 0.4;
+    settling = left !== u.leftLeg.rotation.x || right !== u.rightLeg.rotation.x;
   }
   if (u.leftArm && u.rightArm) {
+    const left = u.leftArm.rotation.x, right = u.rightArm.rotation.x;
     u.leftArm.rotation.x += (-target * 0.7 - u.leftArm.rotation.x) * 0.4;
     u.rightArm.rotation.x += (target * 0.7 - u.rightArm.rotation.x) * 0.4;
+    settling ||= left !== u.leftArm.rotation.x || right !== u.rightArm.rotation.x;
   }
+  return settling;
 }
 
 let rafOn = false;
@@ -105,13 +118,10 @@ function tick(t) {
     live = false;
   for (const code in players) {
     const p = players[code];
-    any = true;
-    if (!p.target) continue;
+    if (!p.target || p.settled) continue;
     const dx = p.target.x - p.cur.x,
       dz = p.target.z - p.cur.z;
-    let dyaw = p.target.yaw - p.cur.yaw;
-    while (dyaw > Math.PI) dyaw -= 2 * Math.PI;
-    while (dyaw < -Math.PI) dyaw += 2 * Math.PI;
+    const dyaw = net.headingDelta(p.cur.yaw, p.target.yaw);
     const moving = Math.hypot(dx, dz) > 0.5;
     if (moving || Math.abs(dyaw) > 0.01) {
       p.cur.x += dx * 0.25;
@@ -122,7 +132,9 @@ function tick(t) {
     if (moving) p.lastMove = t;
     p.group.position.set(p.cur.x, 0, p.cur.z);
     p.group.rotation.y = p.cur.yaw;
-    animateGait(p, t - p.lastMove < 200, t);
+    const settling = animateGait(p, t - p.lastMove < 200, t);
+    p.settled = !moving && Math.abs(dyaw) <= 0.01 && t - p.lastMove >= 400 && !settling;
+    if (!p.settled) any = true;
     if (t - p.lastMove < 400) live = true;
   }
   if (live) requestRender();
@@ -138,6 +150,7 @@ function wake() {
 
 export function initPlayers() {
   net.on("pose", ({ from, pose }) => {
+    if (pose && (!Number.isFinite(pose.x) || !Number.isFinite(pose.z) || !Number.isFinite(pose.yaw))) return;
     const p = ensurePlayer(from);
     if (!p) return;
     if (!pose) {
@@ -146,16 +159,17 @@ export function initPlayers() {
       requestRender();
       return;
     }
+    p.target = { x: pose.x, z: pose.z, yaw: pose.yaw % (2 * Math.PI) };
     if (!p.group.visible) {
       // first pose: snap instead of lerping across the room
-      p.cur = { x: pose.x, z: pose.z, yaw: pose.yaw };
+      p.cur = { ...p.target };
       p.group.visible = true;
     }
-    p.target = { x: pose.x, z: pose.z, yaw: pose.yaw };
+    p.settled = false;
     // a backgrounded tab gets no rAF ticks, so the smoothing loop is frozen —
     // apply the pose hard here so the world is correct when the tab returns
     if (document.hidden) {
-      p.cur = { x: pose.x, z: pose.z, yaw: pose.yaw };
+      p.cur = { ...p.target };
       p.group.position.set(p.cur.x, 0, p.cur.z);
       p.group.rotation.y = p.cur.yaw;
     }

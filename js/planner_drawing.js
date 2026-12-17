@@ -71,6 +71,7 @@ export function createPlannerDrawing(THREE) {
   const geometries = new Map();
   const instanceMatrix = new THREE.Matrix4();
   const worldMatrix = new THREE.Matrix4();
+  const viewProjection = new THREE.Matrix4(), meshProjection = new THREE.Matrix4();
   const point = new THREE.Vector3();
   let chains = [], planKey = '', format = cm => (cm / 100).toFixed(2);
 
@@ -157,13 +158,15 @@ export function createPlannerDrawing(THREE) {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     camera.updateMatrixWorld();
+    viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     ctx.beginPath();
     for (const line of meshes.values()) {
       const positions = line.geometry.attributes.position;
+      meshProjection.multiplyMatrices(viewProjection, line.matrix);
       for (let i = 0; i + 1 < positions.count; i += 2) {
-        point.fromBufferAttribute(positions, i).applyMatrix4(line.matrix).project(camera);
+        point.fromBufferAttribute(positions, i).applyMatrix4(meshProjection);
         const ax = point.x, ay = point.y, az = point.z;
-        point.fromBufferAttribute(positions, i + 1).applyMatrix4(line.matrix).project(camera);
+        point.fromBufferAttribute(positions, i + 1).applyMatrix4(meshProjection);
         if (az < -1 || az > 1 || point.z < -1 || point.z > 1) continue;
         ctx.moveTo((ax + 1) * width / 2, (1 - ay) * height / 2);
         ctx.lineTo((point.x + 1) * width / 2, (1 - point.y) * height / 2);
@@ -186,7 +189,7 @@ export function createPlannerDrawing(THREE) {
   let camera_ = null;
   const view = { w: 1, h: 1 };
   function project(x, y, z) {
-    point.set(x, y, z).project(camera_);
+    point.set(x, y, z).applyMatrix4(viewProjection);
     if (point.z < -1 || point.z > 1) return null;
     return { x: (point.x + 1) * view.w / 2, y: (1 - point.y) * view.h / 2 };
   }
@@ -218,7 +221,7 @@ export function createPlannerDrawing(THREE) {
     let answer = occlusion.get(key);
     if (answer !== undefined) return answer;
     target.set(x, y, z);
-    point.copy(target).project(camera_);
+    point.copy(target).applyMatrix4(viewProjection);
     ndc.set(point.x, point.y);
     raycaster.setFromCamera(ndc, camera_);
     const dist = raycaster.ray.origin.distanceTo(target);

@@ -132,11 +132,12 @@ function onData(msg) {
   if (!d || !mpActive()) return;
   var S = session();
   if (d.k === "rc_car") {
+    if (!Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.z) || !Number.isFinite(d.h)) return;
     var g = ghostFor(from);
-    g.target = { x: d.x, y: d.y, z: d.z, h: d.h };
+    g.target = { x: d.x, y: d.y, z: d.z, h: d.h % (2 * Math.PI) };
     g.lap = d.l || 1;
     g.next = d.n || 1;
-    if (!g.cur) g.cur = { x: d.x, y: d.y, z: d.z, h: d.h };
+    if (!g.cur) g.cur = { ...g.target };
   } else if (d.k === "rc_start") {
     // a friend dropped the flag. Only join if we are looking at the same walls.
     if (d.sig && E.planSig() !== d.sig) {
@@ -235,9 +236,7 @@ export function mpTick(now, player) {
     g.cur.x += (g.target.x - g.cur.x) * 0.22;
     g.cur.y += (g.target.y - g.cur.y) * 0.22;
     g.cur.z += (g.target.z - g.cur.z) * 0.22;
-    var dh = g.target.h - g.cur.h;
-    while (dh > Math.PI) dh -= Math.PI * 2;
-    while (dh < -Math.PI) dh += Math.PI * 2;
+    var dh = net.headingDelta(g.cur.h, g.target.h);
     g.cur.h += dh * 0.22;
     g.root.position.set(g.cur.x, g.cur.y, g.cur.z);
     g.truck.rotation.y = g.cur.h;

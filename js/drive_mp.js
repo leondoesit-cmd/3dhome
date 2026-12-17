@@ -99,21 +99,35 @@ export function dropGhost(code) {
   const g = D.ses && D.ses.ghosts && D.ses.ghosts[code];
   if (!g) return;
   D.scene.remove(g.root);
+  disposeDriveProp(g.foot);
+  g.mesh.userData.ownMats.forEach(m => m.dispose());
   if (g.tag.material.map) g.tag.material.map.dispose();
   g.tag.material.dispose();
   delete D.ses.ghosts[code];
   if (D.ses.peers) delete D.ses.peers[code];
 }
+
+// Passenger figures, beacons and the ghost's on-foot figure own their meshes.
+export function disposeDriveProp(root) {
+  root.removeFromParent();
+  root.traverse(obj => {
+    if (!obj.isMesh) return;
+    obj.geometry.dispose();
+    obj.material.dispose();
+  });
+}
 export function mpHook() {
   D.unsubNet = net.on("data", ({ from, data }) => {
     if (!D.ses || !D.ses.mp || data.id !== D.ses.def.id) return;
     if (data.k === "car") {
-      const g = ghostFor(from);
+      if (!Number.isFinite(data.h)) return;
       // Poses travel as lat/lon: a race anchors every client at the same start
       // point, but a free cruise anchors each of us at our OWN home, so raw
       // local metres would put peers on the wrong side of town.
       const at = data.la != null ? llToM(data.la, data.lo) : { x: data.x, z: data.z };
-      g.target = { x: at.x, z: at.z, h: data.h, f: data.f ? 1 : 0 };
+      if (!Number.isFinite(at.x) || !Number.isFinite(at.z)) return;
+      const g = ghostFor(from);
+      g.target = { x: at.x, z: at.z, h: data.h % (2 * Math.PI), f: data.f ? 1 : 0 };
       g.seenAt = performance.now();
       if (!g.cur) g.cur = { ...g.target };
       // live standings ride the pose packet — no extra traffic
@@ -188,9 +202,7 @@ export function mpTick(now) {
     if (!g.target || !g.cur) continue;
     g.cur.x += (g.target.x - g.cur.x) * 0.2;
     g.cur.z += (g.target.z - g.cur.z) * 0.2;
-    let dh = g.target.h - g.cur.h;
-    while (dh > Math.PI) dh -= 2 * Math.PI;
-    while (dh < -Math.PI) dh += 2 * Math.PI;
+    const dh = net.headingDelta(g.cur.h, g.target.h);
     g.cur.h += dh * 0.2;
     const onFoot = !!g.target.f;
     g.mesh.visible = !onFoot;

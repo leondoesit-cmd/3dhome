@@ -1,11 +1,15 @@
+import {createExactPublicationDraft} from '../js/core/exact_publication_draft.js';
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createExactSaveCache} from '../js/core/exact_save_cache.js';
 import fs from 'node:fs';
 
+const [regenerateExactModelNowSource] = modelerFunctionTexts(["regenerateExactModelNow"]);
+
 function fixture(){
   const document={parts:[{id:'body',density:7.85,color:'#aaa'}],sketches:[{id:'profile',plane:'top',points:[{id:'p',x:1,y:2}],entities:[],constraints:[]}],references:[{id:'plane:top',type:'plane',normal:{x:0,y:1,z:0}}],parameters:{depth:{value:2}}};
-  const features=[{id:'solid',type:'extrude',params:{sketchId:'profile',depth:2},references:{sketches:['profile'],references:['plane:top']},inputs:[]}];
+  const features=[{id:'solid',type:'extrude',params:{sketchId:'profile',depth:'$depth'},references:{sketches:['profile'],references:['plane:top']},inputs:[]}];
   const compiled={ok:true,document,features};
   const body={verifiedSerializedExact:true,workerMeshData:{positions:new Float32Array([0,0,0,1,0,0,0,1,0])},topology:[{persistentId:'solid:face:1',kind:'face'}]};
   return {document,compiled,run:{ok:true,issues:[],results:new Map([['solid',body]]),topologyBindings:[]}};
@@ -24,6 +28,46 @@ test('material-only repeated save reuses isolated exact mesh and topology byte-f
   read.results.get('solid').topology[0].persistentId='changed';
   assert.deepEqual(cache.get(document,compiled),expected,'a save receives its own copy');
   assert.equal(cache.get({...document},compiled),null,'another document cannot borrow this proof');
+});
+
+test('selective save proof must cover every requested head',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  compiled.features.push({id:'other',type:'box',params:{w:2,h:2,d:2},inputs:[]});
+  assert.equal(cache.put(document,compiled,run,['solid','other']),false);
+  assert.equal(cache.put(document,compiled,run,['solid']),true);
+  assert.equal(cache.get(document,compiled,['solid','other']),null);
+  assert.deepEqual(cache.get(document,compiled,['solid']),run);
+});
+
+test('selective save proof preserves topology-only intermediates',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  compiled.features.unshift({id:'base',type:'box',params:{w:2,h:2,d:2},inputs:[]});
+  compiled.features[1].inputs=['base'];
+  const intermediate={topologyOnly:true,topology:[{persistentId:'base:face:1',kind:'face'}]};
+  run.results.set('base',intermediate);
+  assert.equal(cache.put(document,compiled,run,['solid']),true);
+  assert.deepEqual(cache.get(document,compiled,['solid']).results.get('base'),intermediate);
+  assert.equal(cache.get(document,compiled,['base']),null);
+});
+
+test('empty head lists do not qualify a save proof',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  assert.equal(cache.put(document,compiled,run,[]),false);
+  assert.equal(cache.put(document,compiled,run,['solid']),true);
+  assert.equal(cache.get(document,compiled,[]),null);
+  run.results.clear();
+  assert.equal(cache.put(document,compiled,run,[]),false);
+});
+
+test('legacy save cache calls still require any verified mesh',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  assert.equal(cache.put(document,compiled,run),true);
+  assert.deepEqual(cache.get(document,compiled),run);
+
+  const noMeshCache=createExactSaveCache();
+  run.results.set('solid',{topologyOnly:true,topology:[]});
+  assert.equal(noMeshCache.put(document,compiled,run),false);
+  assert.equal(noMeshCache.get(document,compiled),null);
 });
 
 for(const change of [
@@ -46,18 +90,16 @@ function viewportFixture(afterPublish=()=>{}) {
   const proof=fixture(),E={docType:'part',def:proof.document,massEditRevision:0,exactRestoring:false};
   proof.run.finalShape=proof.run.results.get('solid');
   const cache=createExactSaveCache(),noop=()=>{};
-  const bindings={E,activeParts:()=>[proof.document.parts[0]],flash:noop,t:key=>key,syncCommandManager:noop,syncStatus:noop,
+  const bindings={createExactPublicationDraft,refreshChangedPartPreviews:noop,E,activeParts:()=>[proof.document.parts[0]],flash:noop,t:key=>key,syncCommandManager:noop,syncStatus:noop,
     currentHistoryNode:()=>1,releaseExactRun:noop,isCanonicalAuthoring:()=>true,
     compileKernelFeatureTree:()=>proof.compiled,modelParameterOverrides:()=>({}),rebuildParametricDocument:()=>({ok:true}),
     publishRebuildStatus:noop,regenerateFeatures:async()=>proof.run,releaseRegeneration:noop,captureExactDiagnostics:noop,
     synchronizeExtrusionProjections:()=>[],invalidatePartMeshAfterEdit:noop,captureExactTopology:()=>({}),
     withKernelFailures:validation=>validation,publishExactBodies:async()=>{afterPublish(E,proof);return [];},
-    exactBuildTimers:new Map(),clearTopologyCache:noop,refreshChangedPart:noop,refreshParts:noop,
+    exactBuildTimers:new Map(),clearTopologyCache:noop,refreshChangedParts:noop,refreshParts:noop,invalidateDrawing:noop,
     exactRunStamp:()=> 'current-proof',exactSaveCache:cache,syncAuthoringWorkflow:noop,
     rebuildFailureMessage:()=> 'failed',console:{error:noop}};
-  const source=fs.readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
-  const start=source.indexOf('async function regenerateExactModelNow('),end=source.indexOf('\n/* An assembly is exported',start);
-  const rebuild=new Function(...Object.keys(bindings),source.slice(start,end)+';return regenerateExactModelNow;')(...Object.values(bindings));
+  const rebuild=new Function(...Object.keys(bindings),regenerateExactModelNowSource+';return regenerateExactModelNow;')(...Object.values(bindings));
   return {...proof,E,cache,rebuild};
 }
 

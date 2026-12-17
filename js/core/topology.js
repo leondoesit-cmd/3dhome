@@ -1109,16 +1109,16 @@ function mergeCylindricalFaces(faces) {
       const fit = cylinderFromTwoPlanes(seed, remaining[partner.index]);
       if (!fit) continue;
       const gap = Math.max(0.5, fit.radius * 0.08);
-      const pool = remaining.filter((face) => planeMatchesCylinder(face, fit));
+      const pool = new Map(remaining.filter(face => planeMatchesCylinder(face, fit))
+        .map(face => [face, axialSpanOfFaces([face], fit.origin, fit.axis, fit.radius)]));
       const members = [];
       let span = axialSpanOfFaces([seed], fit.origin, fit.axis, fit.radius);
       let grew = true;
       while (grew) {
         grew = false;
-        for (const face of pool) {
-          if (members.includes(face)) continue;
-          const faceSpan = axialSpanOfFaces([face], fit.origin, fit.axis, fit.radius);
+        for (const [face, faceSpan] of pool) {
           if (!axialSpansOverlap(span, faceSpan, gap)) continue;
+          pool.delete(face);
           members.push(face);
           span = { min: Math.min(span.min, faceSpan.min), max: Math.max(span.max, faceSpan.max) };
           grew = true;
@@ -1180,17 +1180,23 @@ function mergeCylindricalFaces(faces) {
    ends, so a seam only counts as one when the merged face turns past it on both
    sides. Analytic cylinders carry no arc span; for those the old whole-turn
    coverage test still decides. */
+function seamCylinder(face) {
+  const cylinder = face.descriptor || {}, axis = normalized(cylinder.axis || vector(0, 1, 0));
+  const origin = cylinder.origin || cylinder.center, radius = Number(cylinder.radius);
+  if (!origin || !finite(radius) || radius <= 0) return null;
+  return { cylinder, axis, origin, radius, alongSpan:cylinderSpanFromDescriptor(cylinder,radius), basis:cylinder.arc && basisFromAxis(axis) };
+}
 export function isCylinderTessellationSeam(edge, cylinders) {
+  return edge?.kind === "edge" && matchesSeamCylinder(edge, (cylinders || []).map(seamCylinder).filter(Boolean));
+}
+function matchesSeamCylinder(edge, cylinders) {
   if (edge?.kind !== "edge") return false;
   const descriptor = edge.descriptor || {};
   if (descriptor.curve !== "line" && descriptor.curve !== "polyline") return false;
   const endpoints = lineEndpointsFromDescriptor(descriptor);
   if (endpoints.length < 2) return false;
   const first = endpoints[0], last = endpoints[endpoints.length - 1];
-  return cylinders.some((face) => {
-    const cylinder = face.descriptor || {}, axis = normalized(cylinder.axis || vector(0, 1, 0));
-    const origin = cylinder.origin || cylinder.center, radius = Number(cylinder.radius);
-    if (!origin || !finite(radius) || radius <= 0) return false;
+  return cylinders.some(({cylinder, axis, origin, radius, alongSpan, basis}) => {
     const dx = last.x - first.x, dy = last.y - first.y, dz = last.z - first.z;
     const height = Math.abs(dx * axis.x + dy * axis.y + dz * axis.z);
     const chord = Math.hypot(dx, dy, dz);
@@ -1202,11 +1208,7 @@ export function isCylinderTessellationSeam(edge, cylinders) {
       return Math.abs(length(radial) - radius) <= Math.max(0.25, radius * 0.025);
     });
     if (!onWall) return false;
-    /* Coaxial lands can share radius and orientation while being physically
-       disconnected. A boundary on one land is never a tessellation seam of a
-       different land, so both edge endpoints must lie inside this face's axial
-       interval before its angular coverage is considered. */
-    const alongSpan = cylinderSpanFromDescriptor(cylinder, radius);
+    // Coaxial lands can be disconnected. Both endpoints must be on this land.
     if (alongSpan) {
       const axialTolerance = Math.max(0.25, radius * 0.025);
       if (!endpoints.every((point) => {
@@ -1217,7 +1219,6 @@ export function isCylinderTessellationSeam(edge, cylinders) {
     const arc = cylinder.arc;
     if (arc && finite(arc.step) && arc.step > 0) {
       if (arc.closed) return true;
-      const basis = basisFromAxis(axis);
       const mid = { x: (first.x + last.x) / 2, y: (first.y + last.y) / 2, z: (first.z + last.z) / 2 };
       const TAU = Math.PI * 2;
       let delta = (angleAround(mid, origin, basis) - arc.start) % TAU;
@@ -1235,12 +1236,11 @@ export function isCylinderTessellationSeam(edge, cylinders) {
 export function mergeSmoothTopology(entries) {
   const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
   const faces = mergeCylindricalFaces(list.filter((entry) => entry.kind === "face"));
-  const cylinders = faces.filter((entry) => entry.descriptor?.surface === "cylinder");
-  /* Drop the facet seams before chaining, not after. A seam ends on the same
-     point as the two rim chords beside it, so leaving it in the pile made the
-     chain walk up the wall mid-arc and no rim ever fitted a circle. */
+  const cylinders = faces.filter(entry => entry.descriptor?.surface === "cylinder").map(seamCylinder).filter(Boolean);
+  // Drop facet seams before chaining so the rim walk cannot turn up the wall.
+
   const edges = mergeLineEdgesIntoCircles(mergeCircleEdges(
-    list.filter((entry) => entry.kind === "edge" && !isCylinderTessellationSeam(entry, cylinders))));
+    list.filter((entry) => entry.kind === "edge" && !matchesSeamCylinder(entry, cylinders))));
   const other = list.filter((entry) => entry.kind !== "edge" && entry.kind !== "face");
   return other.concat(faces, edges);
 }

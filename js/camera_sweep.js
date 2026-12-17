@@ -1,6 +1,7 @@
 // Camera collision is two-sided and independent of material visibility. The
 // BVH is derived, disposable data; neither geometry nor survey evidence changes.
 const EPS=1e-9;
+const AXES=['x','y','z'];
 const sub=(a,b)=>({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z});
 const dot=(a,b)=>a.x*b.x+a.y*b.y+a.z*b.z;
 const cross=(a,b)=>({x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x});
@@ -10,9 +11,13 @@ function roots(a,b,c){
  const d=b*b-a*c;if(d<0)return [];
  const h=Math.sqrt(d);return [(-b-h)/a,(-b+h)/a];
 }
+function insideEdge(p,a,b,n){
+ const ex=b.x-a.x,ey=b.y-a.y,ez=b.z-a.z;
+ const px=p.x-a.x,py=p.y-a.y,pz=p.z-a.z;
+ return (ey*pz-ez*py)*n.x+(ez*px-ex*pz)*n.y+(ex*py-ey*px)*n.z>=-EPS;
+}
 function inTriangle(p,a,b,c,n){
- return dot(cross(sub(b,a),sub(p,a)),n)>=-EPS&&
-  dot(cross(sub(c,b),sub(p,b)),n)>=-EPS&&dot(cross(sub(a,c),sub(p,c)),n)>=-EPS;
+ return insideEdge(p,a,b,n)&&insideEdge(p,b,c,n)&&insideEdge(p,c,a,n);
 }
 // Direction is a unit vector; the answer is travel in world centimetres.
 export function sweepSphereTriangle(origin,direction,radius,a,b,c,limit){
@@ -45,10 +50,10 @@ export function sweepSphereTriangle(origin,direction,radius,a,b,c,limit){
 }
 function entry(p,v,bounds,expansion,limit){
  let lo=0,hi=limit;
- for(const axis of ['x','y','z']){
+ for(const axis of AXES){
   const min=bounds.min[axis]-expansion[axis],max=bounds.max[axis]+expansion[axis];
   if(Math.abs(v[axis])<EPS){if(p[axis]<min||p[axis]>max)return Infinity;continue;}
-  let a=(min-p[axis])/v[axis],b=(max-p[axis])/v[axis];if(a>b)[a,b]=[b,a];
+  let a=(min-p[axis])/v[axis],b=(max-p[axis])/v[axis];if(a>b){const tmp=a;a=b;b=tmp;}
   lo=Math.max(lo,a);hi=Math.min(hi,b);if(lo>hi)return Infinity;
  }
  return lo;

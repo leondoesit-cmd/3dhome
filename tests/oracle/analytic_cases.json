@@ -1,0 +1,85 @@
+{
+  "about": "Analytic reference parts (K3, after SolidCraft's oracle). Each case is a worker-format document and what a correct kernel must report, worked out by hand: volume, centre of mass and bounding box, all in model centimetres. Never fill an expected value from the kernel's own output. tests/kernel_oracle.test.mjs replays every case through the exact CAD worker.",
+  "cases": [
+    {
+      "id": "01-box",
+      "formula": "box 4x3x2 from the origin: V = abc = 24, centre (a/2, b/2, c/2)",
+      "document": { "features": [{ "id": "b", "type": "box", "params": { "w": 4, "h": 3, "d": 2 }, "inputs": [] }] },
+      "head": "b",
+      "expected": { "volume": 24, "centerOfMass": { "x": 2, "y": 1.5, "z": 1 }, "bounds": { "min": [0, 0, 0], "max": [4, 3, 2] } }
+    },
+    {
+      "id": "02-cylinder",
+      "formula": "cylinder r=1.5 h=5 on z from the origin: V = pi r^2 h, centre (0, 0, h/2)",
+      "document": { "features": [{ "id": "c", "type": "cylinder", "params": { "r": 1.5, "h": 5, "axis": "z" }, "inputs": [] }] },
+      "head": "c",
+      "expected": { "volume": 35.34291735288517, "centerOfMass": { "x": 0, "y": 0, "z": 2.5 }, "bounds": { "min": [-1.5, -1.5, 0], "max": [1.5, 1.5, 5] } }
+    },
+    {
+      "id": "03-box-through-hole",
+      "formula": "box 6x4x2 minus a centred through cylinder r=1: V = 48 - 2 pi; the hole is centred so the centroid stays at (3, 2, 1)",
+      "document": { "features": [
+        { "id": "b", "type": "box", "params": { "w": 6, "h": 4, "d": 2 }, "inputs": [] },
+        { "id": "t", "type": "cylinder", "params": { "r": 1, "h": 4, "axis": "z", "x": 3, "y": 2, "z": -1 }, "inputs": [] },
+        { "id": "cut", "type": "subtract", "params": {}, "inputs": ["b", "t"] }
+      ] },
+      "head": "cut",
+      "expected": { "volume": 41.71681469282041, "centerOfMass": { "x": 3, "y": 2, "z": 1 }, "bounds": { "min": [0, 0, 0], "max": [6, 4, 2] } }
+    },
+    {
+      "id": "04-union-overlap",
+      "formula": "cube 4 at the origin joined with cube 4 at x=2: one box [0,6]x[0,4]x[0,4], V = 96, centre (3, 2, 2)",
+      "document": { "features": [
+        { "id": "a", "type": "box", "params": { "w": 4, "h": 4, "d": 4 }, "inputs": [] },
+        { "id": "b", "type": "box", "params": { "x": 2, "w": 4, "h": 4, "d": 4 }, "inputs": [] },
+        { "id": "u", "type": "union", "params": {}, "inputs": ["a", "b"] }
+      ] },
+      "head": "u",
+      "expected": { "volume": 96, "centerOfMass": { "x": 3, "y": 2, "z": 2 }, "bounds": { "min": [0, 0, 0], "max": [6, 4, 4] } }
+    },
+    {
+      "id": "05-intersect-overlap",
+      "formula": "the same two cubes intersected: [2,4]x[0,4]x[0,4], V = 32, centre (3, 2, 2)",
+      "document": { "features": [
+        { "id": "a", "type": "box", "params": { "w": 4, "h": 4, "d": 4 }, "inputs": [] },
+        { "id": "b", "type": "box", "params": { "x": 2, "w": 4, "h": 4, "d": 4 }, "inputs": [] },
+        { "id": "i", "type": "intersect", "params": {}, "inputs": ["a", "b"] }
+      ] },
+      "head": "i",
+      "expected": { "volume": 32, "centerOfMass": { "x": 3, "y": 2, "z": 2 }, "bounds": { "min": [2, 0, 0], "max": [4, 4, 4] } }
+    },
+    {
+      "id": "06-corner-notch",
+      "formula": "cube 4 minus the corner cube [2,4]^3: V = 64 - 8 = 56; centre = (64*2 - 8*3)/56 = 13/7 on every axis",
+      "document": { "features": [
+        { "id": "a", "type": "box", "params": { "w": 4, "h": 4, "d": 4 }, "inputs": [] },
+        { "id": "n", "type": "box", "params": { "x": 2, "y": 2, "z": 2, "w": 4, "h": 4, "d": 4 }, "inputs": [] },
+        { "id": "cut", "type": "subtract", "params": {}, "inputs": ["a", "n"] }
+      ] },
+      "head": "cut",
+      "expected": { "volume": 56, "centerOfMass": { "x": 1.8571428571428572, "y": 1.8571428571428572, "z": 1.8571428571428572 }, "bounds": { "min": [0, 0, 0], "max": [4, 4, 4] } }
+    },
+    {
+      "id": "07-stacked-boxes",
+      "formula": "box 6x4x2 joined with box 2x2x3 standing on it at (2,1,2): V = 48 + 12 = 60; z centre = (48*1 + 12*3.5)/60 = 1.5; x = (48*3 + 12*3)/60 = 3, y = (48*2 + 12*2)/60 = 2",
+      "document": { "features": [
+        { "id": "a", "type": "box", "params": { "w": 6, "h": 4, "d": 2 }, "inputs": [] },
+        { "id": "b", "type": "box", "params": { "x": 2, "y": 1, "z": 2, "w": 2, "h": 2, "d": 3 }, "inputs": [] },
+        { "id": "u", "type": "union", "params": {}, "inputs": ["a", "b"] }
+      ] },
+      "head": "u",
+      "expected": { "volume": 60, "centerOfMass": { "x": 3, "y": 2, "z": 1.5 }, "bounds": { "min": [0, 0, 0], "max": [6, 4, 5] } }
+    },
+    {
+      "id": "08-tube",
+      "formula": "cylinder r=3 h=4 minus coaxial cylinder r=2 through it: V = pi (R^2 - r^2) h = 20 pi, centre (0, 0, 2)",
+      "document": { "features": [
+        { "id": "o", "type": "cylinder", "params": { "r": 3, "h": 4, "axis": "z" }, "inputs": [] },
+        { "id": "i", "type": "cylinder", "params": { "r": 2, "h": 6, "axis": "z", "z": -1 }, "inputs": [] },
+        { "id": "cut", "type": "subtract", "params": {}, "inputs": ["o", "i"] }
+      ] },
+      "head": "cut",
+      "expected": { "volume": 62.83185307179586, "centerOfMass": { "x": 0, "y": 0, "z": 2 }, "bounds": { "min": [-3, -3, 0], "max": [3, 3, 4] } }
+    }
+  ]
+}

@@ -308,12 +308,21 @@ function appliedCard(card, result) {
 /* Until three.js has loaded, every item reads as floor-standing (a ceiling light
    "overlaps" the sofa under it). The app says when real heights are known;
    a card still waiting for its answer is grounded again then. */
+function releaseProposalCard() {
+  if (pendingProposalCard?.heightListener) {
+    window.removeEventListener("vspan:ready", pendingProposalCard.heightListener);
+    pendingProposalCard.heightListener = null;
+  }
+  pendingProposalCard = null;
+}
 function regroundWhenHeightsKnown(card, proposal, update) {
   function again() {
     window.removeEventListener("vspan:ready", again);
+    card.heightListener = null;
     if (!card.isConnected || pendingProposalCard !== card) return;
     update(groundCandidates(proposal, liveGroundingScene()));
   }
+  card.heightListener = again;
   window.addEventListener("vspan:ready", again);
 }
 function applyProposal(card, proposal) {
@@ -321,7 +330,7 @@ function applyProposal(card, proposal) {
   card.querySelectorAll("button").forEach(function (entry) { entry.disabled = true; });
   var result = executePlannerProposal(proposal, { ai: true });
   recordFeedback(result.ok ? "accepted" : "failed", proposal, result);
-  pendingProposalCard = null;
+  releaseProposalCard();
   appliedCard(card, result);
   return result;
 }
@@ -335,7 +344,7 @@ function cardNotes(card, proposal) {
 }
 
 function proposalCard(proposal) {
-  if (pendingProposalCard) pendingProposalCard.remove();
+  if (pendingProposalCard) { pendingProposalCard.remove(); releaseProposalCard(); }
   var scene = liveGroundingScene();
   var candidates = groundCandidates(proposal, scene);
   frameCandidates(candidates);
@@ -401,7 +410,7 @@ function proposalCard(proposal) {
     var choiceCancel = el("button", null, t("cancel"));
     var choiceFix = el("button", null, t("agent_fix"));
     choiceCancel.onclick = function () {
-      clearAgentPreview(); recordFeedback("rejected", proposal); pendingProposalCard = null; choiceCard.remove();
+      clearAgentPreview(); recordFeedback("rejected", proposal); releaseProposalCard(); choiceCard.remove();
     };
     choiceFix.onclick = function () { inputEl.placeholder = t("agent_fix_placeholder"); inputEl.focus(); };
     choiceActions.append(applyBtn, choiceCancel, choiceFix);
@@ -444,7 +453,7 @@ function proposalCard(proposal) {
   cardNotes(card, proposal);
   pendingProposalCard = card;
   reject.onclick = function () {
-    pendingProposalCard = null;
+    releaseProposalCard();
     clearAgentPreview(); recordFeedback("rejected", proposal);
     card.remove();
   };
@@ -524,7 +533,7 @@ async function sendCurrent() {
   inputEl.value = "";
   inputEl.placeholder = t("agent_placeholder");
   if (pendingProposalCard) {
-    pendingProposalCard.remove(); pendingProposalCard = null; clearAgentPreview();
+    pendingProposalCard.remove(); releaseProposalCard(); clearAgentPreview();
   }
   line("user", text);
   conversation.push({ role: "user", content: text });
@@ -536,7 +545,9 @@ async function sendCurrent() {
     var config = await chatAgentConfig();
     if (!activeRequest || activeRequest.id !== id) return;
     var result = await runAgentTurn(config, conversation, {
-      signal: controller.signal, onProgress: updateAgentProgress,
+      signal: controller.signal, onProgress(detail) {
+        if (activeRequest?.id === id) updateAgentProgress(detail);
+      },
     });
     if (!activeRequest || activeRequest.id !== id) return;
     var answer = result.proposal ? "Preview pending confirmation: " + result.proposal.commandId
@@ -559,7 +570,7 @@ async function sendCurrent() {
 }
 
 export function openAgent() {
-  if (!dock) return;
+  if (!dock) initAgent(false);
   dock.classList.add("on");
   var launch = document.getElementById("agentBtn"); if (launch) launch.classList.remove("needs-attention");
   inputEl.focus();
@@ -576,6 +587,11 @@ export function askAgent(text) {
   return true;
 }
 export function toggleAgent() { dock && dock.classList.contains("on") ? closeAgent() : openAgent(); }
+
+function checkListedModel(provider, model, models) {
+  if (!model && provider !== "server") throw new Error("MODEL_REQUIRED");
+  if (model && models.length && !models.includes(model)) throw new Error("SELECTED_MODEL_NOT_AVAILABLE");
+}
 
 export function buildAgentSettingsPane() {
   var config = loadAgentConfig(), root = el("div", "agent-settings");
@@ -704,8 +720,7 @@ export function buildAgentSettingsPane() {
       setAgentApiKey(key.value);
       if (model.value.startsWith("models/")) model.value = model.value.replace(/^models\//, "");
       var models = await listAgentModels(read());
-      if (provider.value !== "server" && !model.value.trim()) throw new Error("MODEL_REQUIRED");
-      if (models.length && !models.includes(model.value.trim())) throw new Error("SELECTED_MODEL_NOT_AVAILABLE");
+      checkListedModel(provider.value, model.value.trim(), models);
       if (provider.value === "gemini") await sendAgentChat(read(), [
         { role: "user", content: "Call the connection probe." },
       ], [{ type: "function", function: { name: "agent_connection_probe",
@@ -724,8 +739,9 @@ export function buildAgentSettingsPane() {
   return root;
 }
 
-export function initAgent() {
-  installAgentBridge();
+export function initAgent(installBridge = true) {
+  if (dock) return;
+  if (installBridge) installAgentBridge();
   dock = el("aside", "agent-dock"); dock.id = "agent-dock";
   dock.innerHTML = '<header><div><i class="ph ph-robot"></i><strong>' + escapeHTML(t("agent_title")) + '</strong><span id="agentStatus">' + escapeHTML(t("agent_ready")) + '</span></div><button id="agentCancel" hidden title="' + escapeHTML(t("agent_cancel")) + '"><i class="ph ph-stop-circle"></i></button><button id="agentSettings" title="' + escapeHTML(t("settings_title")) + '"><i class="ph ph-gear"></i></button><button id="agentClear" title="' + escapeHTML(t("agent_clear")) + '"><i class="ph ph-trash"></i></button><button id="agentClose" title="' + escapeHTML(t("close")) + '"><i class="ph ph-x"></i></button></header><div id="agentProgress" class="agent-progress" role="status" aria-live="polite" hidden><span class="agent-progress-track"><span></span></span><span class="agent-progress-label"></span><span class="agent-progress-stats"></span></div><div id="agentMessages"></div><details class="agent-context-inspector"><summary><i class="ph ph-code"></i> ' + escapeHTML(t("agent_context_inspector")) + '</summary><pre></pre></details><div class="agent-input-row"><textarea id="agentInput" rows="2" placeholder="' + escapeHTML(t("agent_placeholder")) + '"></textarea><button id="agentSend" class="btn-accent"><i class="ph ph-paper-plane-right"></i></button></div>';
   document.body.appendChild(dock);
@@ -751,7 +767,7 @@ export function initAgent() {
   if (conversation.length) conversation.forEach(function (entry) { line(entry.role === "user" ? "user" : "assistant", entry.content); });
   var inspector = dock.querySelector(".agent-context-inspector");
   function refreshInspector() {
-    if (inspector.open) inspectorPre.textContent = JSON.stringify(projectAgentContext({ entityLimit: 80, historyLimit: 30 }), null, 2);
+    if (inspector.open && dock.classList.contains("on")) inspectorPre.textContent = JSON.stringify(projectAgentContext({ entityLimit: 80, historyLimit: 30 }), null, 2);
   }
   inspector.ontoggle = refreshInspector;
   setInterval(refreshInspector, 1000);
@@ -764,4 +780,5 @@ export function initAgent() {
     openAgent();
     proposalCard(event.detail);
   });
+  window.dispatchEvent(new Event('agent-panel-ready'));
 }

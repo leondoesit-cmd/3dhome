@@ -336,12 +336,14 @@ function fitCylinderFromPoints(points, normals) {
   if (!Number.isFinite(squared) || squared <= 1e-9) return null;
   const radius = Math.sqrt(squared);
   const origin = { x: u.x * cu + v.x * cv, y: u.y * cu + v.y * cv, z: u.z * cu + v.z * cv };
-  let worst = 0, alongAxis = 0;
-  for (let i = 0; i < points.length; i += step) {
+  let worst = 0, minAlong = Infinity, maxAlong = -Infinity;
+  for (let i = 0; i < points.length; i++) {
     const p = points[i];
     const dx = p.x - origin.x, dy = p.y - origin.y, dz = p.z - origin.z;
     const along = dx * axis.x + dy * axis.y + dz * axis.z;
-    alongAxis += Math.abs(along);
+    minAlong = Math.min(minAlong, along);
+    maxAlong = Math.max(maxAlong, along);
+    if (i % step) continue;
     const rx = dx - axis.x * along, ry = dy - axis.y * along, rz = dz - axis.z * along;
     worst = Math.max(worst, Math.abs(Math.hypot(rx, ry, rz) - radius));
   }
@@ -349,7 +351,11 @@ function fitCylinderFromPoints(points, normals) {
   let upright = 0;
   normals.forEach((normal) => { if (Math.abs(dot(normal, axis)) < 0.25) upright++; });
   if (upright < normals.length * 0.75) return null;
-  return { origin, axis, radius };
+  const middle = (minAlong + maxAlong) / 2;
+  origin.x += axis.x * middle;
+  origin.y += axis.y * middle;
+  origin.z += axis.z * middle;
+  return { origin, axis, radius, along: { min: minAlong - middle, max: maxAlong - middle } };
 }
 
 function classifySmoothFace(triangles, positions, triData) {
@@ -379,7 +385,7 @@ function classifySmoothFace(triangles, positions, triData) {
      recognised as a cylinder before that fit steals it. Sphere normals do not
      all stand off one axis. */
   const cylinder = fitCylinderFromPoints(points, normals);
-  if (cylinder) return { surface: "cylinder", origin: cylinder.origin, axis: cylinder.axis, radius: cylinder.radius, measure: area };
+  if (cylinder) return { surface: "cylinder", ...cylinder, measure: area };
   const sphere = fitSphereFromPoints(points);
   if (sphere) return { surface: "sphere", origin: sphere.center, center: sphere.center, radius: sphere.radius, measure: area };
   return { surface: "other", origin, measure: area };

@@ -1,12 +1,14 @@
+import { stylesSource } from "./helpers/styles_source.mjs";
+import { moduleSource } from "./helpers/module_source.mjs";
 import { readI18nSource } from "./helpers/i18n_source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const tutorial = await readFile(new URL("../js/planner_tutorial.js", import.meta.url), "utf8");
+const tutorial = moduleSource("js/planner_tutorial.js");
 const i18n = await readI18nSource();
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
-const css = await readFile(new URL("../css/styles.css", import.meta.url), "utf8");
+const css = stylesSource();
 
 const he = i18n.slice(i18n.indexOf("  he: {"), i18n.indexOf("  en: {"));
 const en = i18n.slice(i18n.indexOf("  en: {"));
@@ -19,7 +21,7 @@ test("the planner wall guide still launches from the top-bar cap button", () => 
   assert.match(html, /id="plannerTutorialBtn"/);
   assert.match(html, /js\/planner_tutorial\.js/);
   assert.match(tutorial, /export function showPlannerHub\(/);
-  assert.match(tutorial, /export function showPlannerTutorial\(/);
+  assert.match(tutorial, /export async function showPlannerTutorial\(/);
   assert.match(tutorial, /export function startPlannerTour\(/);
   assert.match(tutorial, /showPlannerHub\(\)/);
 });

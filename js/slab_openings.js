@@ -38,17 +38,15 @@ export function openingCorners(o) {
 export function hitSlabOpening(px, pz, pad) {
   if (layerRank("structure") === Infinity) return null;
   pad = pad || 0;
-  var list = slabOpenings(), i, o, cs, minx, maxx, minz, maxz;
+  var list = slabOpenings(), i, o;
   for (i = list.length - 1; i >= 0; i--) {
     o = list[i];
     if (!fin(o.x) || !fin(o.z) || !(o.w > 0) || !(o.d > 0)) continue;
-    cs = openingCorners(o);
-    minx = Math.min(cs[0].x, cs[1].x, cs[2].x, cs[3].x) - pad;
-    maxx = Math.max(cs[0].x, cs[1].x, cs[2].x, cs[3].x) + pad;
-    minz = Math.min(cs[0].z, cs[1].z, cs[2].z, cs[3].z) - pad;
-    maxz = Math.max(cs[0].z, cs[1].z, cs[2].z, cs[3].z) + pad;
-    if (px < minx || px > maxx || pz < minz || pz > maxz) continue;
-    if (pointInPoly(px, pz, cs)) return o;
+    var angle = (o.rot || 0) * Math.PI / 180;
+    var c = Math.cos(angle), s = Math.sin(angle);
+    var dx = px - o.x, dz = pz - o.z;
+    if (Math.abs(dx * c + dz * s) <= o.w / 2 + pad &&
+        Math.abs(dz * c - dx * s) <= o.d / 2 + pad) return o;
   }
   return null;
 }
@@ -119,12 +117,17 @@ export function applyStairMoveTo(list, it) {
 }
 
 /* Hole loops for a room polygon, in the same XZ point shape polyMesh wants.
-   Only openings whose centre sits in the room are punched; a void that
-   straddles two rooms is assigned to the room that owns its centre. */
+   Include centres on the boundary too, so a dividing wall cannot drop a void. */
 export function holesForRoom(roomPts, openings) {
   if (!roomPts || roomPts.length < 3) return [];
   return (openings || slabOpenings()).filter(function (o) {
-    return fin(o.x) && fin(o.z) && o.w >= 40 && o.d >= 40 && pointInPoly(o.x, o.z, roomPts);
+    if (!fin(o.x) || !fin(o.z) || !(o.w >= 40) || !(o.d >= 40)) return false;
+    return pointInPoly(o.x, o.z, roomPts) || roomPts.some(function (a, i) {
+      var b = roomPts[(i + 1) % roomPts.length], dx = b.x - a.x, dz = b.z - a.z;
+      var length2 = dx * dx + dz * dz;
+      var t = length2 ? Math.max(0, Math.min(1, ((o.x-a.x)*dx+(o.z-a.z)*dz)/length2)) : 0;
+      return Math.hypot(o.x-a.x-t*dx, o.z-a.z-t*dz) <= 1e-6;
+    });
   }).map(function (o) {
     var cs = openingCorners(o);
     // Earcut wants hole winding opposite the outer contour. Reverse if the
@@ -148,9 +151,17 @@ export function roomsWithOpenings() {
   });
 }
 
+/* One void per flight: a "cut stairwell" pressed twice used to stack a second
+   void on the first, so later duplicates sharing a `stairsId` are dropped. */
 export function normalizeSlabOpenings(list) {
+  var bound = new Set();
   return (Array.isArray(list) ? list : []).filter(function (o) {
-    return o && fin(o.x) && fin(o.z) && Number(o.w) >= 40 && Number(o.d) >= 40;
+    if (!(o && fin(o.x) && fin(o.z) && Number(o.w) >= 40 && Number(o.d) >= 40)) return false;
+    if (o.stairsId == null) return true;
+    var k = String(o.stairsId);
+    if (bound.has(k)) return false;
+    bound.add(k);
+    return true;
   }).map(function (o) {
     return {
       id: o.id != null ? o.id : uid(),

@@ -45,7 +45,7 @@ import {
   TOD, applyTOD, buildSky, isNight, setSkyHooks, skyFollow, sunFollow,
 } from "./drive_sky.js";
 import {
-  applyNightMat, bldMats, fetchRouteData, focusPos, insideBuilding, roadYAt, setRouteRibbon, setWorldHooks, surfaceY, svTick, syncBuildings, syncTiles,
+  applyNightMat, bldMats, clearDriveScenery, fetchRouteData, focusPos, insideBuilding, roadYAt, setRouteRibbon, setWorldHooks, surfaceY, svTick, syncBuildings, syncTiles,
 } from "./drive_world.js";
 import {
   buildBeacon, buildPassenger, disposeVehicleMesh, dressWay, explodeVehicle,
@@ -61,7 +61,7 @@ import {
   finishGoto, gotoTick, hudMsg, hudMsgOff, hudUpdate, raceSyncBeacons, raceTarget,
   raceTick, renderRaceResults, setModeHooks, taxiTick,
 } from "./drive_modes.js";
-import { mpHook, mpTick } from "./drive_mp.js";
+import { disposeDriveProp, dropGhost, mpHook, mpTick } from "./drive_mp.js";
 import { dampingFactor, forEachPhysicsStep, safeDeltaSeconds } from "./physics_runtime.js";
 
 // Z/TILE_PX/EARTH_C and lat-lon math live in drive_geo.js
@@ -825,8 +825,7 @@ function beginSession(cfg) {
     m.material.dispose();
   });
   groundTiles.clear();
-  D.bldGroup.clear();
-  D.roadGroup.clear();
+  clearDriveScenery();
   resetSessionState(); // one place clears the shared containers + car/player
   // terrain: new anchor = new reference elevation; prefetch its tile now
   elevReset(performance.now());
@@ -996,14 +995,9 @@ export function stopDrive() {
     D.unsubLeave = null;
   }
   if (D.ses) {
-    D.ses.beacons.forEach((b) => D.scene.remove(b));
-    Object.values(D.ses.ghosts || {}).forEach((g) => {
-      D.scene.remove(g.root);
-      if (g.tag && g.tag.material.map) g.tag.material.map.dispose();
-      if (g.tag) g.tag.material.dispose();
-    });
-    if (D.ses.pax) D.scene.remove(D.ses.pax);
-    if (D.ses.pickupRing) D.scene.remove(D.ses.pickupRing);
+    D.ses.beacons.forEach(disposeDriveProp);
+    Object.keys(D.ses.ghosts || {}).forEach(dropGhost);
+    if (D.ses.pax) disposeDriveProp(D.ses.pax);
     D.ses = null;
   }
   if (D.overlay) D.overlay.style.display = "none";

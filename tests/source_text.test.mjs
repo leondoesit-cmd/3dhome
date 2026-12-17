@@ -5,6 +5,9 @@
    when they slice a file by marker. */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { stripComments, readCode } from "./source.mjs";
 
 test("comments go, and nothing else does", () => {
@@ -68,13 +71,18 @@ test("an unterminated block comment takes the rest of the file, not a throw", ()
   assert.doesNotMatch(out, /var b = 2;/);
 });
 
-test("readCode answers about the code, where the raw text cannot", async () => {
+test("readCode answers about the code, where the raw text cannot", async (t) => {
   /* The case that produced this file: history.js removed a window hop and says
      so in a comment, so "is it gone?" cannot be asked of the raw text. */
   const { readSource } = await import("./source.mjs");
-  const raw = await readSource(new URL("../js/history.js", import.meta.url));
+  const dir = await mkdtemp(join(tmpdir(), "mf-source-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "fixture.js");
+  const fixture = "register(); // formerly window.__plannerChrome";
+  await writeFile(file, fixture);
+  assert.equal(await readSource(file), fixture);
+  assert.equal((await readCode(file)).trim(), "register();");
   const code = await readCode(new URL("../js/history.js", import.meta.url));
-  assert.match(raw, /window\.__plannerChrome/, "the comment still explains the old hop");
   assert.doesNotMatch(code, /window\.__plannerChrome/, "but no code makes it");
   assert.match(code, /export function onAfterRestore\(fn\)/, "the registration is real code");
 });

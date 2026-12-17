@@ -22,12 +22,12 @@
 // runs are re-routable polylines.
 
 import { S, clamp } from "./state.js";
-import { wallGeom, detectRooms, pointInPoly, roomName, wallById } from "./geometry.js";
+import { wallGeom, detectRooms, pointInPoly, roomName, wallById, wallPointAt as axisPointAt, wallTangentAt, wallProject } from "./geometry.js";
 import {
-  ensureMEP, addNode, addRun, nodePos, autoConnectAll,
+  ensureMEP, addNode, addRun, nodePos, autoConnectAll, runCrossesOpening,
   connectMissingMEP, applyRoutingPolicies, generationLayer, roomIsBedroom,
 } from "./mep.js";
-import { makeRouter, concatPath, pathLength, splitTail } from "./mep_route.js";
+import { makeRouter, pathLength, splitTail } from "./mep_route.js";
 import { mepProfile, mepProfileRef, registeredMEPProfile, GENERIC_RESIDENTIAL_PROFILE } from "./mep_profile.js";
 import { validateMEPModel } from "./mep_validate.js";
 
@@ -85,17 +85,14 @@ var COND_FALL = 0.01; // 1% on the air-conditioning condensate line
 function wallPointAt(id, s) {
   var w = wallById(id);
   if (!w) return null;
-  var g = wallGeom(w);
-  s = clamp(s, 0, g.L);
-  return { x: g.a.x + g.ux * s, z: g.a.z + g.uz * s, wall: id, s: s, L: g.L };
+  var p = axisPointAt(w, s);
+  return p && { x: p.x, z: p.z, wall: id, s: p.s, L: wallGeom(w).L };
 }
 function dist(a, b) { return Math.hypot(a.x - b.x, a.z - b.z); }
 // s of the perpendicular projection of p onto a wall, plus the offset distance
 function projectOnWall(w, p) {
-  var g = wallGeom(w);
-  var t = (p.x - g.a.x) * g.ux + (p.z - g.a.z) * g.uz;
-  var tc = clamp(t, 0, g.L);
-  return { s: tc, off: Math.hypot(p.x - (g.a.x + g.ux * tc), p.z - (g.a.z + g.uz * tc)), L: g.L };
+  var hit = wallProject(w, p.x, p.z);
+  return { s: hit?.s ?? 0, off: hit?.distance ?? Infinity };
 }
 // The walls bounding a room, in cycle order, each with its inward normal.
 function roomWalls(r) {
@@ -110,7 +107,7 @@ function roomWalls(r) {
     if (!w) continue;
     var g = wallGeom(w);
     // probe both sides of the midpoint to find which way the room is
-    var mx = (g.a.x + g.b.x) / 2, mz = (g.a.z + g.b.z) / 2;
+    var mid = axisPointAt(w, g.L / 2) || g.a, mx = mid.x, mz = mid.z;
     var nx = -g.uz, nz = g.ux;
     if (!pointInPoly(mx + nx * 12, mz + nz * 12, r.pts)) { nx = -nx; nz = -nz; }
     out.push({ w: w, g: g, nx: nx, nz: nz });
@@ -146,6 +143,10 @@ function itemSpan(w, it, grow, reach) {
     var px = it.x + c[0] * ca - c[1] * sa, pz = it.z + c[0] * sa + c[1] * ca;
     var t = (px - g.a.x) * g.ux + (pz - g.a.z) * g.uz;
     var off = Math.abs(-(px - g.a.x) * g.uz + (pz - g.a.z) * g.ux);
+    if (g.curve) {
+      var hit = wallProject(w, px, pz);
+      t = hit.s; off = hit.distance;
+    }
     lo = Math.min(lo, t); hi = Math.max(hi, t); near = Math.min(near, off);
   });
   if (near > (reach == null ? 100 : reach)) return null;
@@ -506,7 +507,11 @@ function nearestWallTo(ri, it) {
   ri.walls.forEach(function (rw) {
     var pr = projectOnWall(rw.w, it);
     if (pr.off > 130) return;
-    if (!best || pr.off < best.off) best = { w: rw.w, rw: rw, s: pr.s, off: pr.off };
+    if (!best || pr.off < best.off) {
+      var tangent = wallTangentAt(rw.w, pr.s) || rw.g;
+      var side = rw.nx * -rw.g.uz + rw.nz * rw.g.ux >= 0 ? 1 : -1;
+      best = { w: rw.w, nx: -tangent.uz * side, nz: tangent.ux * side, s: pr.s, off: pr.off };
+    }
   });
   return best;
 }
@@ -515,8 +520,8 @@ function nearestWallTo(ri, it) {
 function nearestEnd(g, o) {
   var w = wallById(o.wall);
   if (!w) return null;
-  var og = wallGeom(w);
-  var dp = { x: og.a.x + og.ux * o.s, z: og.a.z + og.uz * o.s };
+  var dp = axisPointAt(w, o.s);
+  if (!dp) return null;
   return dist(g.a, dp) <= dist(g.b, dp) ? C.corner + 25 : g.L - C.corner - 25;
 }
 function bbox(pts) {
@@ -565,7 +570,7 @@ function placePlumbing(plan, ctx, out) {
     var f0 = wet[0];
     var nw = nearestWallTo(f0.ri, f0.it);
     var mp = nw
-      ? { x: wallPointAt(nw.w.id, nw.s).x + nw.rw.nx * 18, z: wallPointAt(nw.w.id, nw.s).z + nw.rw.nz * 18 }
+      ? { x: wallPointAt(nw.w.id, nw.s).x + nw.nx * 18, z: wallPointAt(nw.w.id, nw.s).z + nw.nz * 18 }
       : { x: f0.it.x, z: f0.it.z };
     out.manifold = ctx.putNear("water", "manifold", mp, "wall", H.manifold, 20, f0.ri.r.pts);
   }
@@ -609,7 +614,7 @@ function placePlumbing(plan, ctx, out) {
     }
     // the trap sits on the floor at the foot of that wall
     var tp = wall
-      ? { x: sp.x + wall.rw.nx * 12, z: sp.z + wall.rw.nz * 12 }
+      ? { x: sp.x + wall.nx * 12, z: sp.z + wall.nz * 12 }
       : { x: f.it.x, z: f.it.z };
     var tr = ctx.put("drain", "trap", tp, "floor", 12, 16);
     if (tr) { tr.itemId = f.it.id; out.traps.push(tr); }
@@ -671,7 +676,7 @@ function placeHVAC(plan, ctx, out) {
     ri.walls.forEach(function (rw) {
       if (!plan.exterior(rw.w.id)) return;
       if (rw.g.L < 90) return;
-      var mid = { x: (rw.g.a.x + rw.g.b.x) / 2, z: (rw.g.a.z + rw.g.b.z) / 2 };
+      var mid = axisPointAt(rw.w, rw.g.L / 2) || rw.g.a;
       var d = dist(mid, up);
       if (!best || d < best.d) best = { rw: rw, mid: mid, d: d };
     });
@@ -758,22 +763,6 @@ function tapNode(net, n) {
   var p = nodePos(n);
   return net.tap(p, n.wall, n.s);
 }
-// Order devices into the sequence a chased-in circuit would actually take:
-// nearest neighbour, starting from the board.
-function chainOrder(start, devs) {
-  var left = devs.slice(), seq = [], cur = start;
-  while (left.length) {
-    var bi = 0, bd = Infinity;
-    for (var i = 0; i < left.length; i++) {
-      var d = dist(cur, nodePos(left[i]));
-      if (d < bd) { bd = d; bi = i; }
-    }
-    cur = nodePos(left[bi]);
-    seq.push(left.splice(bi, 1)[0]);
-  }
-  return seq;
-}
-// One run threading `devs` in order, routed wall-by-wall from `startTap`.
 function layRun(sys, kind, pts, layer) {
   if (!pts || pts.length < 2) return null;
   return addRun(sys, kind, pts, null, null, generationLayer(sys, kind, layer, pts));
@@ -782,33 +771,9 @@ function tagRun(run, meta) {
   if (run && meta) Object.assign(run, meta);
   return run;
 }
-function chainRun(net, sys, kind, layer, startTap, devs, taps, fallback, meta) {
-  var pts = [], prev = startTap;
-  var fallbackPrev = fallback && fallback.startTap;
-  function flush() {
-    if (pts.length >= 2) tagRun(layRun(sys, kind, pts, layer), meta);
-    pts = [];
-  }
-  devs.forEach(function (n) {
-    var t = taps[n.id];
-    if (t == null) return;
-    var res = net.path(prev, t);
-    if (res.blocked && fallback && fallbackPrev != null && fallback.taps[n.id] != null) {
-      flush();
-      var fr = fallback.net.path(fallbackPrev, fallback.taps[n.id]);
-      if (fr.pts.length >= 2) tagRun(layRun(sys, kind, fr.pts, fallback.layer), meta);
-    } else if (res.pts.length) {
-      pts = concatPath(pts, res.pts);
-    }
-    prev = t;
-    if (fallback) fallbackPrev = fallback.taps[n.id];
-  });
-  flush();
-}
-
 function wire(plan, out) {
-  var wallNet = makeRouter(true); // wall chases have to dodge doorways
-  var voidNet = makeRouter(false); // ceiling void / floor screed run free
+  var wallBase = makeRouter(true), voidBase = makeRouter(false);
+  var wallNet = wallBase.fork(), voidNet = voidBase.fork();
   var m = ensureMEP();
   var wt = {}, vt = {};
   m.nodes.forEach(function (n) {
@@ -817,6 +782,28 @@ function wire(plan, out) {
   });
   wallNet.build();
   voidNet.build();
+
+  function pairRoute(base, from, to) {
+    var net = base.fork();
+    return net.path(tapNode(net, from), tapNode(net, to));
+  }
+
+  function wireCircuit(kind, devices, sw) {
+    var circuit = makeCircuit(m, out.panel, kind, devices);
+    devices.forEach(function (device) {
+      var from = sw && device !== sw ? sw : out.panel;
+      var plane = kind === "lighting" ? "ceiling" : "wall";
+      var route = pairRoute(plane === "wall" ? wallBase : voidBase, from, device);
+      if (route.blocked || route.pts.length < 2) {
+        plane = "ceiling";
+        route = pairRoute(voidBase, from, device);
+      }
+      var pts = route.pts.length >= 2 ? route.pts : [nodePos(from), nodePos(device)];
+      var run = layRun("power", "circuit", pts, plane);
+      if (run) Object.assign(run, { a: from.id, b: device.id, circuitId: circuit.id, explicit: true });
+    });
+    return circuit;
+  }
 
   /* --- lighting: a ceiling circuit that drops onto each switch --- */
   if (out.panel && out.lights.length) {
@@ -827,9 +814,7 @@ function wire(plan, out) {
       var chunk = roomLights.slice(start, start + MAX_LIGHTS_PER_CIRCUIT);
       var lightDevices = chunk.concat(sw ? [sw] : []);
       chunk.forEach(function(n) { n.switchId = sw ? sw.id : null; });
-      var lc = makeCircuit(m, out.panel, "lighting", lightDevices);
-      chainRun(voidNet, "power", "circuit", "ceiling", vt[out.panel.id],
-        lightDevices, vt, null, { circuitId: lc.id });
+      wireCircuit("lighting", lightDevices, sw);
       }
     }
   }
@@ -846,35 +831,28 @@ function wire(plan, out) {
     });
     if (cur.length) groups.push(cur);
     groups.forEach(function (g) {
-      var circuit = makeCircuit(m, out.panel, "general-outlets", g);
-      chainRun(wallNet, "power", "circuit", "wall", wt[out.panel.id], chainOrder(nodePos(out.panel), g), wt,
-        { net: voidNet, layer: "ceiling", taps: vt, startTap: vt[out.panel.id] }, { circuitId: circuit.id });
+      wireCircuit("general-outlets", g);
     });
     if (out.counter.length) {
       for (var counterStart = 0; counterStart < out.counter.length; counterStart += MAX_SOCKETS_PER_CIRCUIT) {
       var counterDevices = out.counter.slice(counterStart, counterStart + MAX_SOCKETS_PER_CIRCUIT);
-      var kitchenCircuit = makeCircuit(m, out.panel, "kitchen", counterDevices);
-      chainRun(wallNet, "power", "circuit", "wall", wt[out.panel.id], chainOrder(nodePos(out.panel), counterDevices), wt,
-        { net: voidNet, layer: "ceiling", taps: vt, startTap: vt[out.panel.id] }, { circuitId: kitchenCircuit.id });
+      wireCircuit("kitchen", counterDevices);
       }
     }
     // one dedicated circuit per heavy appliance, plus the outdoor unit
     out.dedicated.forEach(function (n) {
-      var dedicatedCircuit = makeCircuit(m, out.panel, "dedicated", [n]);
-      chainRun(wallNet, "power", "circuit", "wall", wt[out.panel.id], [n], wt,
-        { net: voidNet, layer: "ceiling", taps: vt, startTap: vt[out.panel.id] }, { circuitId: dedicatedCircuit.id });
+      wireCircuit("dedicated", [n]);
     });
     if (out.condSpur) {
-      var condenserCircuit = makeCircuit(m, out.panel, "hvac-dedicated", [out.condSpur]);
-      chainRun(wallNet, "power", "circuit", "wall", wt[out.panel.id], [out.condSpur], wt,
-        { net: voidNet, layer: "ceiling", taps: vt, startTap: vt[out.panel.id] }, { circuitId: condenserCircuit.id });
+      var condenserCircuit = wireCircuit("hvac-dedicated", [out.condSpur]);
       if (out.cond) {
-        var leg = wallNet.path(wt[out.condSpur.id], wt[out.cond.id]).pts;
-        if (leg.length >= 2) tagRun(layRun("power", "circuit", leg, "wall"), { circuitId: condenserCircuit.id });
-        else {
-          var ceilLeg = voidNet.path(vt[out.condSpur.id], vt[out.cond.id]).pts;
-          if (ceilLeg.length >= 2) tagRun(layRun("power", "circuit", ceilLeg, "ceiling"), { circuitId: condenserCircuit.id });
+        var leg = wallNet.path(wt[out.condSpur.id], wt[out.cond.id]).pts, plane = "wall";
+        if (leg.length < 2 || runCrossesOpening({ layer: "wall", pts: leg, dia: 2 })) {
+          leg = voidNet.path(vt[out.condSpur.id], vt[out.cond.id]).pts;
+          plane = "ceiling";
         }
+        // The far end sits on the HVAC unit, outside the electrical node set.
+        tagRun(layRun("power", "circuit", leg, plane), { a: out.condSpur.id, circuitId: condenserCircuit.id });
       }
     }
   }
@@ -1072,36 +1050,9 @@ export function autoInfrastructure(options) {
   placeGas(plan, ctx, out);
   wire(plan, out);
   if (!preserve) autoConnectAll();
-  // Random layouts can create a short wall island between openings. Repair any
-  // remaining outlet/switch through a legal ceiling bridge, then apply the
-  // user's per-service preferred/required routing planes.
+  // Repair disconnected services before applying the per-service plane policy.
   var repaired = preserve ? { made: 0, skipped: 0 } : connectMissingMEP();
   if (!preserve) applyRoutingPolicies();
-  // Electrical routes have explicit terminals; sharing a chase never shorts
-  // separate circuits together. Build only the newly generated circuits.
-  var newCircuits = m.circuits.slice(firstCircuit);
-  var circuitIds = new Set(newCircuits.map(function(c) { return c.id; }));
-  m.runs = m.runs.filter(function(r, index) { return index < firstRun || r.sys !== "power" || (r.circuitId && !circuitIds.has(r.circuitId)); });
-  newCircuits.forEach(function(circuit) {
-    var devices = circuit.deviceIds.map(function(id) { return m.nodes.find(function(n) { return n.id === id; }); }).filter(Boolean);
-    var source = m.nodes.find(function(n) { return n.id === circuit.panelId; });
-    devices.forEach(function(device) {
-      var from = device.switchId ? m.nodes.find(function(n) { return n.id === device.switchId; }) : source;
-      if (!from) return;
-      var plane = circuit.kind === "lighting" ? "ceiling" : "wall";
-      var router = makeRouter(plane === "wall");
-      var a = tapNode(router, from), b = tapNode(router, device);
-      var route = router.path(a, b);
-      if (route.blocked || route.pts.length < 2) {
-        plane = "ceiling"; router = makeRouter(false);
-        a = tapNode(router, from); b = tapNode(router, device); route = router.path(a, b);
-      }
-      var pts = route.pts;
-      if (pts.length < 2) pts = [nodePos(from), nodePos(device)];
-      var run = addRun("power", "circuit", pts, from.id, device.id, generationLayer("power", "circuit", plane, pts));
-      if (run) { run.circuitId = circuit.id; run.explicit = true; }
-    });
-  });
   m.runs.slice(firstRun).forEach(function(r) {
     if (r.k === "cold") r.dia = profile.plumbing.coldDiameterCm;
     if (r.k === "hot") r.dia = profile.plumbing.hotDiameterCm;

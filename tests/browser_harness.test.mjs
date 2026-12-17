@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import { access, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CDP, closeHarnessResources, waitForOpen } from "../tools/browser_harness.mjs";
+import { CDP, closeHarnessResources, navigateAndWaitForLoad, waitForOpen } from "../tools/browser_harness.mjs";
 
 /* Enough of a ws to drive the client: it records what was sent and lets a test
    decide whether a reply, a close, or an error happens next. */
@@ -32,6 +32,19 @@ const settled = (promise) => {
   // one macrotask is enough for an already-settled promise to report
   return new Promise((r) => setTimeout(() => r(state), 0));
 };
+
+test("navigation accepts load before the command reply and cleans up on disconnect", async () => {
+  const socket = new FakeSocket(), cdp = new CDP(socket);
+  const first = navigateAndWaitForLoad(cdp, "about:blank");
+  socket.emit("message", JSON.stringify({ method: "Page.loadEventFired" }));
+  socket.reply(socket.sent[0].id, {});
+  assert.equal(await settled(first), "resolved");
+  const second = navigateAndWaitForLoad(cdp, "about:blank");
+  socket.reply(socket.sent[1].id, {});
+  socket.emit("close");
+  await assert.rejects(second, /closed/);
+  for (const type of ["message", "close", "error"]) assert.equal(socket.listenerCount(type), 1);
+});
 
 test("a request answered before the socket dies still resolves", async () => {
   const socket = new FakeSocket(), cdp = new CDP(socket);

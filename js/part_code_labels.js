@@ -74,7 +74,7 @@ function syncInspectorCode() {
   if (!head) return;
   var chip = document.getElementById("pcInspCode");
   var sel = S.sel, code = sel && !Array.isArray(sel.refs) && sel.ref && sel.ref.id != null ? partCode(sel.kind, sel.ref.id, sel.ref) : "";
-  if (!code) { if (chip) chip.hidden = true; return; }
+  if (!code) { if (chip && !chip.hidden) chip.hidden = true; return; }
   if (!chip) {
     chip = document.createElement("span");
     chip.id = "pcInspCode";
@@ -82,9 +82,10 @@ function syncInspectorCode() {
     var cost = head.querySelector("#costChip");
     head.insertBefore(chip, cost || null);
   }
-  chip.hidden = false;
-  chip.textContent = code;
-  chip.title = t("m_card_id_tip");
+  if (chip.hidden) chip.hidden = false;
+  if (chip.textContent !== code) chip.textContent = code;
+  const title = t("m_card_id_tip");
+  if (chip.title !== title) chip.title = title;
 }
 function paint() {
   syncInspectorCode();

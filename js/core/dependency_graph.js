@@ -114,11 +114,11 @@ export function stableStringify(value) {
     if (!input || typeof input !== "object") return input;
     if (seen.has(input)) return "[circular]";
     seen.add(input);
-    if (Array.isArray(input)) return input.map(normalize);
-    const output = {};
-    Object.keys(input).sort().forEach((key) => {
+    const output = Array.isArray(input) ? input.map(normalize) : {};
+    if (!Array.isArray(input)) Object.keys(input).sort().forEach((key) => {
       if (key !== "lastRebuild" && key !== "regeneratedAt") output[key] = normalize(input[key]);
     });
+    seen.delete(input);
     return output;
   };
   return JSON.stringify(normalize(value));

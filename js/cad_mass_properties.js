@@ -15,6 +15,17 @@ function fallbackRow(part, density, error) {
     error:error == null ? undefined : String(error.message || error)};
 }
 
+async function measureGroupedHeads(def, groups, options) {
+  const heads = [...groups.keys()].filter(key => typeof key === 'string');
+  if (!heads.length) return new Map();
+  try {
+    return await options.measureHeads(def, heads, options);
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    return new Map(heads.map(head => [head, {error}]));
+  }
+}
+
 // Rebuild each current body, including cuts and finishing operations. No cache
 // keyed only by part id: edits can change geometry without changing identity.
 export async function evaluateMassProperties(def, options = {}) {
@@ -30,13 +41,20 @@ export async function evaluateMassProperties(def, options = {}) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(part);
   }
-  for (const projections of groups.values()) {
+  const headMass = options.measureHeads ? await measureGroupedHeads(def, groups, options) : null;
+  for (const [key, projections] of groups) {
     const part = projections.find(item => item.materialQualificationId)
       || projections.find(item => String(item.materialCatalogId || '').startsWith('stock:')) || projections[0];
     const density = partMaterialDensity(part, fallbackDensity);
     let solid;
     try {
-      solid = await (options.buildSolid || exactBrepForPart)(part);
+      if (headMass?.has(key)) {
+        const measured = headMass.get(key);
+        if (measured.error) throw measured.error;
+        solid = {workerMassProperties:measured.massProperties};
+      } else {
+        solid = await (options.buildSolid || exactBrepForPart)(part);
+      }
       const props = solid.workerMassProperties || await shapeMassProperties(solid);
       rows.push({partId:part.id, sourcePartIds:projections.map(item=>item.id), accuracy:'exact', ...props, density, massKg:props.volume*density/1000,
         materialName:part.materialName || stockMaterialForPart(part)?.name || null,

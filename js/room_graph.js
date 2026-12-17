@@ -37,6 +37,8 @@
  * this file.
  */
 
+import { wallCurveGeom } from "./wall_curves.js";
+
 const TOL = 2; // cm — the same welding tolerance the layout generator uses
 const PARAM_EPS = 1e-4;
 
@@ -98,7 +100,8 @@ export function wallBetween(state, a, b) {
 function straight(state, w) {
   // arcs are left alone entirely: a room rectangle never needs to cut one, and
   // guessing where to split a curve is how you corrupt somebody's bay window
-  if (w.geometry && w.geometry.type === "arc") return null;
+  if ((w.geometry && w.geometry.type === "arc") || (w.curve && w.curve.type === "arc") ||
+      (w.bulge != null && Math.abs(w.bulge) > 1e-6)) return null;
   const a = nodePoint(state, w.a), b = nodePoint(state, w.b);
   return a && b ? { a, b } : null;
 }
@@ -302,14 +305,13 @@ export function detachRoomSeam(state, roomKey, rooms) {
     const w = state.walls.find((q) => String(q.id) === String(id));
     if (w) (others.has(id) ? shared : mine).push(w);
   });
-  if (!mine.length) return null;
 
   /* Clone every corner that anything outside `mine` also stands on. Only the
      room's own walls follow the clone; the party wall and the neighbour keep
      the original, which is what leaves them undisturbed. */
   const mineIds = new Set(mine.map((w) => w.id));
   const corners = new Set();
-  mine.forEach((w) => { corners.add(w.a); corners.add(w.b); });
+  mine.concat(shared).forEach((w) => { corners.add(w.a); corners.add(w.b); });
   const clone = new Map();
   corners.forEach((ni) => {
     const foreign = state.walls.some((w) => !mineIds.has(w.id) && (w.a === ni || w.b === ni));
@@ -331,9 +333,18 @@ export function detachRoomSeam(state, roomKey, rooms) {
     const copy = { id: nextId(state), a, b };
     ["thickness", "height", "tex", "wallTypeId", "layers", "layersReversed", "datum",
       "kind", "phase", "upperWallTypeId", "splitHeight", "profile", "railing", "join",
-      "layerOverrides", "dimSide", "loc"].forEach((key) => {
+      "layerOverrides", "dimSide", "loc", "bulge", "curve", "geometry"].forEach((key) => {
       if (w[key] !== undefined) copy[key] = JSON.parse(JSON.stringify(w[key]));
     });
+    // A saved arc may name a fixed world-space centre. A bulge carries
+    // the same sweep when the two cloned endpoints move away from it.
+    const arc = wallCurveGeom(w, state.nodes);
+    if (arc?.kind === "arc") {
+      const spec = (typeof copy.curve === "object" && copy.curve) ||
+        (typeof copy.geometry === "object" && copy.geometry) || copy;
+      if (spec.bulge == null && copy.bulge == null) copy.bulge = arc.bulge;
+      else if (!Number(spec.bulge ?? copy.bulge)) spec.bulge = arc.bulge;
+    }
     state.walls.push(copy);
     mine.push(copy);
   });

@@ -1,11 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {moduleSource} from './helpers/module_source.mjs';
+import {sourceFunctionText} from './helpers/source_function.mjs';
 import {practiceDocument} from '../js/survey_practice.js';
 import {startSurvey,recordObservation,markSurveyMission,surveyProgress,normalizeSurveyFeatures} from '../js/survey.js';
 import {createSurveyExchange,parseSurveyExchange,alignScanPoints,StableScanPoint} from '../js/survey_exchange.js';
 import {normalizeNavigationProfile,passageClearance,cameraRetraction} from '../js/navigation_profile.js';
 import {drawingDXF,drawingSVG,drawingBounds} from '../js/drawing_export.js';
 const fixture=()=>{const s=practiceDocument('rectangle');s.workspace.survey=startSurvey(s);return s;};
+
+test('survey mission focuses only after its requested floor is available', async()=>{
+  const S={workspace:{activeFloor:'ground',floors:[{id:'ground'},{id:'upper'}]}};
+  let switches=0, paints=0, allowSwitch=false;
+  const switchFloorAndWait=async id=>{
+    switches++;
+    if(!allowSwitch)return null;
+    S.workspace.activeFloor=id;
+    return {id};
+  };
+  const bindings={S,switchFloorAndWait,surveyTarget:()=>null,render2D:()=>paints++,requestRender:()=>{}};
+  const src=sourceFunctionText(moduleSource('js/ui_survey.js'),'focusTarget');
+  const focus=Function(...Object.keys(bindings), 'return '+src)(...Object.values(bindings));
+  const mission=floorId=>({kind:'floor',floorId});
+  await focus(mission('deleted'));
+  assert.deepEqual([switches,paints],[0,0]);
+  await focus(mission('upper'));
+  assert.deepEqual([switches,paints],[1,0]);
+  allowSwitch=true;
+  await focus(mission('upper'));
+  await focus(mission('upper'));
+  assert.deepEqual([switches,paints],[2,2]);
+});
 test('survey checked evidence becomes stale after target geometry changes',()=>{
  const s=fixture(),m=s.workspace.survey.missions[1],target={kind:'wall',id:s.walls[0].id,floorId:s.workspace.activeFloor};
  s.workspace.survey=recordObservation(s,{id:'a',missionId:m.id,target,field:'length',value:400,status:'checked',unit:'cm'});

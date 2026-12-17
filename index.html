@@ -2,6 +2,27 @@
 <html lang="en" dir="ltr">
   <head>
     <meta charset="utf-8" />
+    <!--
+      three r185, WebGPU build. three.webgpu.js re-exports all of core on top of
+      WebGPURenderer + the node/TSL system, so every `import * as THREE from
+      "three"` in js/ keeps working unchanged and there is exactly ONE copy of the
+      core classes. Every 3D canvas in the app, the CAD editor included, runs on
+      it; the AR room scan's raw WebXR layer is the one WebGL exception.
+      WebGPURenderer picks a WebGPU backend where available and falls back to its
+      own WebGL2 backend otherwise — append ?forceWebGL to the URL to pin the
+      fallback path. r128 is kept at vendor/three-r128 for rollback.
+    -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./vendor/three/three.webgpu.js",
+          "three/webgpu": "./vendor/three/three.webgpu.js",
+          "three/tsl": "./vendor/three/three.tsl.js",
+          "three/addons/": "./vendor/three/addons/",
+          "cannon-es": "./vendor/cannon-es.js"
+        }
+      }
+    </script>
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
@@ -14,12 +35,19 @@
     <title>ModelForge · Parametric CAD</title>
     <style>
       #boot-screen { display: none; }
+      html[data-boot="loading"], html[data-boot="loading"] body {
+        overflow: hidden;
+        margin: 0;
+      }
       html[data-boot="loading"] body > * { visibility: hidden; }
       html[data-boot="loading"] #boot-screen {
         visibility: visible;
         display: flex;
         position: fixed;
-        inset: 0;
+        inset: 0 auto auto 0;
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
         z-index: 100000;
         align-items: center;
         justify-content: center;
@@ -30,20 +58,55 @@
         font: 16px system-ui, sans-serif;
       }
       html[data-theme="dark"] #boot-screen { background: #171923; color: #eef0f8; }
+      .boot-meter { width: min(320px, calc(100vw - 48px)); }
+      .boot-meter-label {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        min-height: 2.5em;
+        font-size: 14px;
+      }
+      html[lang="he"] .boot-meter { direction: rtl; }
+      html[lang="he"] #boot-status [lang="en"],
+      html:not([lang="he"]) #boot-status [lang="he"] { display: none; }
+      #boot-percent { font-variant-numeric: tabular-nums; }
+      #boot-progress {
+        display: block;
+        width: 100%;
+        height: 10px;
+        accent-color: var(--accent, #6366f1);
+      }
+      #fatal-banner {
+        position: fixed;
+        inset-block-start: 0;
+        inset-inline: 0;
+        z-index: 9999;
+        padding: 12px 16px;
+        background: #b3261e;
+        color: #fff;
+        font: 500 14px/1.4 system-ui, sans-serif;
+        text-align: center;
+        box-shadow: 0 2px 12px rgb(0 0 0 / 0.3);
+      }
     </style>
     <script>
       (function () {
-        document.documentElement.setAttribute("data-boot", "loading");
-        // Both entry points restore visible preferences. Keep their measured
-        // layout intact while withholding intermediate chrome from first paint.
-        var readyParts = {};
-        window.addEventListener("planner-boot-ready", function (e) {
-          readyParts[e.detail] = true;
-          if (readyParts.main && readyParts.chrome) {
-            window.__home3dBooted = true;
-            document.documentElement.removeAttribute("data-boot");
-          }
-        });
+        var root = document.documentElement;
+        root.setAttribute("data-boot", "loading");
+        var styles = new Map();
+        var loadedModules = new Set();
+        var moduleObserver;
+        var startedParts = new Set();
+        var readyParts = new Set();
+        var styleCount = null;
+        var percent = 2;
+        var stallTimer;
+        var stopped = false;
+        var resolveStyles;
+        // The first paint only needs the inline loading screen. App entry
+        // points still wait for all layout styles before measuring anything.
+        window.__home3dStylesReady = new Promise(function (resolve) { resolveStyles = resolve; });
         var he = false;
         try {
           var l = localStorage.getItem("home3d_lang");
@@ -74,14 +137,132 @@
           iconTheme = oldIconThemes[iconTheme] || iconTheme;
           if (["lucide", "material", "mdi", "tabler", "huge", "cyber", "duotone", "retro", "brutalist", "sketch"].indexOf(iconTheme) < 0) iconTheme = "lucide";
           document.documentElement.setAttribute("data-icon-theme", iconTheme);
+          // Icon artwork is awaited during module evaluation. Fetch the chosen
+          // theme now so that wait overlaps discovery of the boot graph.
+          preload("js/icon_themes/" + iconTheme + ".js");
           var ui = localStorage.getItem("home3d_ui");
           document.documentElement.setAttribute("data-ui", ui === "legacy" ? "legacy" : "modern");
         } catch (e) {}
+        var locale = "js/i18n/" + (he ? "he" : "en");
+        preload(locale + ".js");
+        preload(locale + "_import.js");
+
+        function preload(href) {
+          var link = document.createElement("link");
+          link.rel = "modulepreload";
+          link.href = href;
+          document.head.appendChild(link);
+        }
+        function paintProgress(stalled) {
+          var progress = document.getElementById("boot-progress");
+          if (!progress) return;
+          var status = stalled
+            ? (he ? "הטעינה נמשכת יותר מהרגיל…" : "Still loading. This is taking longer than usual.")
+            : startedParts.size
+              ? (he ? "מכין את העורך…" : "Preparing the editor…")
+              : (he ? "טוען את קובצי התכנון…" : "Loading planner files…");
+          var label = document.getElementById("boot-status");
+          if (label.textContent !== status) label.textContent = status;
+          if (progress.value !== percent) {
+            progress.value = percent;
+            document.getElementById("boot-percent").textContent = percent + "%";
+          }
+        }
+        function watchForStall() {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(function () { paintProgress(true); }, 6500);
+        }
+        function updateProgress() {
+          if (stopped) return;
+          // Percentages represent completed stages, with part of the meter
+          // reserved for both app entries to restore the visible layout.
+          var stylesheetProgress = styleCount ? Math.floor(30 * styles.size / styleCount) : 0;
+          // Browsers discover module dependencies while fetching them, so
+          // their total is unknown until evaluation. Credit completed
+          // requests while leaving room for the initialization milestones.
+          var moduleProgress = startedParts.size ? 44
+            : Math.floor(44 * loadedModules.size / (loadedModules.size + 140));
+          var next = 2 + (styleCount !== null ? 5 : 0) + stylesheetProgress
+            + moduleProgress + 4 * startedParts.size + 8 * readyParts.size;
+          percent = Math.max(percent, Math.min(99, next));
+          watchForStall();
+          paintProgress(false);
+        }
+        function settleStyles() {
+          if (styleCount === null || styles.size !== styleCount) return;
+          document.removeEventListener("load", onStylesheet, true);
+          window.removeEventListener("error", onStylesheet, true);
+          // Activate the sheets together to avoid styling the whole hidden
+          // workspace again on every arrival. Their cascade order is unchanged.
+          styles.forEach(function (loaded, link) { if (loaded) link.media = "all"; });
+          resolveStyles();
+        }
+        function onStylesheet(e) {
+          var link = e.target;
+          if (!link || link.rel !== "stylesheet" || !link.hasAttribute("data-boot-style") || styles.has(link)) return;
+          styles.set(link, e.type === "load");
+          updateProgress();
+          settleStyles();
+        }
+        function onDocumentParsed() {
+          if (document.readyState === "loading") return;
+          document.removeEventListener("readystatechange", onDocumentParsed);
+          styleCount = document.head.querySelectorAll("link[data-boot-style]").length;
+          updateProgress();
+          settleStyles();
+        }
+        function observeModules() {
+          if (typeof PerformanceObserver !== "function") return;
+          var base = new URL(".", document.baseURI).href;
+          try {
+            moduleObserver = new PerformanceObserver(function (list) {
+              var before = loadedModules.size;
+              list.getEntries().forEach(function (entry) {
+                if (entry.name.indexOf(base) !== 0 || entry.responseStatus >= 400) return;
+                if (/^(js|vendor|uikit)\/.*\.m?js(?:[?#]|$)/.test(entry.name.slice(base.length)))
+                  loadedModules.add(entry.name);
+              });
+              if (loadedModules.size > before) updateProgress();
+            });
+            moduleObserver.observe({ type: "resource", buffered: true });
+          } catch (e) {}
+        }
+        function onPartStarted(e) {
+          if (!validPart(e.detail) || startedParts.has(e.detail)) return;
+          startedParts.add(e.detail);
+          updateProgress();
+        }
+        function validPart(name) {
+          return name === "main" || name === "chrome";
+        }
+        function onPartReady(e) {
+          if (!validPart(e.detail) || readyParts.has(e.detail)) return;
+          startedParts.add(e.detail);
+          readyParts.add(e.detail);
+          if (readyParts.size < 2) {
+            updateProgress();
+            return;
+          }
+          percent = 100;
+          paintProgress(false);
+          window.__home3dBooted = true;
+          finishBoot();
+        }
+        function finishBoot() {
+          stopped = true;
+          clearTimeout(stallTimer);
+          root.removeAttribute("data-boot");
+          if (moduleObserver) moduleObserver.disconnect();
+          window.removeEventListener("error", onError, true);
+          window.removeEventListener("unhandledrejection", onRejection);
+          window.removeEventListener("planner-boot-start", onPartStarted);
+          window.removeEventListener("planner-boot-ready", onPartReady);
+        }
         /* persist.js only installs after main.js evaluates. A missing export or
            a file:// open dies before that, and the HTML shell looks like a
            loaded editor with an empty plan. Catch those here. */
         function fatal(msg) {
-          document.documentElement.removeAttribute("data-boot");
+          finishBoot();
           function paint() {
             if (document.getElementById("fatal-banner")) return;
             var b = document.createElement("div");
@@ -91,55 +272,103 @@
             (document.body || document.documentElement).appendChild(b);
           }
           if (document.body) paint();
-          else document.addEventListener("DOMContentLoaded", paint);
+          else document.addEventListener("DOMContentLoaded", paint, { once: true });
         }
         var fileHint = he
           ? "אי אפשר לפתוח את index.html כקובץ. בתיקייה 3dhome הריצו npm start ופתחו http://localhost:8765"
           : "Do not open index.html as a file. In the 3dhome folder run npm start, then open http://localhost:8765";
-        if (location.protocol === "file:") fatal(fileHint);
-        window.addEventListener("error", function (e) {
-          if (window.__home3dBooted) return;
+        var reloadHint = he
+          ? "לא ניתן היה לטעון את העורך. בדקו את החיבור ורעננו את הדף."
+          : "The editor could not load. Check your connection and reload the page.";
+        function onError(e) {
           var el = e && e.target && e.target !== window ? e.target : null;
           if (el && el.tagName) {
             var tag = el.tagName.toUpperCase();
-            if (tag === "SCRIPT" || tag === "LINK") fatal(fileHint);
+            // A fetch hint is optional; the real import owns error/fallback handling.
+            if (tag === "LINK" && el.rel === "modulepreload") return;
+            if (tag === "SCRIPT" || (tag === "LINK" && el.rel === "stylesheet")) fatal(reloadHint);
             return;
           }
           if (e && e.message) fatal(e.message);
-        }, true);
-        window.addEventListener("unhandledrejection", function (e) {
-          if (window.__home3dBooted) return;
+        }
+        function onRejection(e) {
           var r = e && e.reason;
           var msg = r && (r.message || String(r));
-          if (msg) fatal(msg);
-        });
+          fatal(msg || reloadHint);
+        }
+
+        // Keep settling the styles even after a startup error.
+        document.addEventListener("load", onStylesheet, true);
+        window.addEventListener("error", onStylesheet, true);
+        document.addEventListener("readystatechange", onDocumentParsed);
+        if (location.protocol === "file:") {
+          fatal(fileHint);
+          return;
+        }
+        window.addEventListener("error", onError, true);
+        window.addEventListener("unhandledrejection", onRejection);
+        window.addEventListener("planner-boot-start", onPartStarted);
+        window.addEventListener("planner-boot-ready", onPartReady);
+        observeModules();
+        watchForStall();
       })();
     </script>
+    <script type="module" src="js/main.js"></script>
+    <script type="module" src="js/planner_tutorial.js"></script>
+    <script type="module" src="js/planner_chrome.js"></script>
     <!-- EVERY dependency is vendored under /vendor and served from this origin.
          Nothing here may point at a CDN: the app has to boot with the network
          unplugged. Inter/Rubik (subset woff2), Phosphor fallback icons, Leaflet, three,
          Rapier, and cannon-es all live locally — see vendor/README.md for versions and
-         how to refresh them. -->
-    <link rel="stylesheet" href="vendor/fonts/fonts.css" />
+         how to refresh them. media=print lets the inline loading screen paint
+         immediately. The boot guard enables the styles together before app initialization. -->
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="vendor/fonts/fonts.css" />
     <!-- Phosphor regular is the first-paint fallback. Ten independent SVG icon
          languages live one module per theme in js/icon_themes/ and are rendered
          locally; js/icon_theme_assets.js loads only the selected one. -->
-    <link rel="stylesheet" href="vendor/phosphor/style.css?v=icon-svg-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="vendor/phosphor/style.css?v=icon-svg-1" />
     <!-- Leaflet: map picker for the real-world site integration (js/ui_site.js).
          defer — only touched when the site map picker opens (guarded in
          ui_site.js), so it must not block first paint. -->
-    <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
-    <script defer src="vendor/leaflet/leaflet.js"></script>
-    <link rel="stylesheet" href="css/styles.css?v=mobile-bottom-sheet-1" />
-    <link rel="stylesheet" href="css/cabinet_production.css" />
-    <link rel="stylesheet" href="css/pro_ribbon.css" />
-    <link rel="stylesheet" href="css/pro_skin.css" />
-    <link rel="stylesheet" href="css/pro_compact.css" />
-    <link rel="stylesheet" href="css/pro_menus.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_01_base.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_02_toolbar_hud.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_03_menus_panels.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_04_model_editor.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_05_import_video_mep.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_06_multiplayer_race.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_07_mobile_menus.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_08_cabinet_nest.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_09_texture_gallery.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_10_zombies.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_11_history_chrome.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_12_inspector_smarthome.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_13_mobile_shell.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_14_mobile_editors.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_15_dense_menus_settings.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_16_dial_lava_layers.css?v=mobile-bottom-sheet-1" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_17_command_search.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_18_cad_messages.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/styles_19_color_vision.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/cabinet_production.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/pro_ribbon.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/pro_skin.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/pro_compact.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/pro_menus.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/drawing_view.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/coach.css" />
+    <!-- one design system for planner controls; loaded last on purpose -->
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/ui_system.css" />
   </head>
   <body>
-    <div id="boot-screen" role="status" aria-live="polite">
-      <strong>ModelForge</strong><span>Loading…</span>
+    <div id="boot-screen">
+      <strong>ModelForge</strong>
+      <div class="boot-meter">
+        <div class="boot-meter-label">
+          <span id="boot-status" role="status"><span lang="en">Loading planner files…</span><span lang="he">טוען את קובצי התכנון…</span></span>
+          <span id="boot-percent" dir="ltr" aria-hidden="true">2%</span>
+        </div>
+        <progress id="boot-progress" max="100" value="2" aria-labelledby="boot-status"></progress>
+      </div>
     </div>
     <div id="app">
       <header id="topbar">
@@ -204,7 +433,7 @@
                 data-act="importBlueprint"
                 role="menuitem"
                 data-i18n-title="bp_menu_t"
-                title="ייבוא תוכנית מתמונת שרטוט (מודל מקומי)"
+                title="המרה אוטומטית של תמונת תוכנית לטיוטת תלת־ממד"
               >
                 <i class="ph ph-blueprint"></i>
                 <span data-i18n="bp_menu">ייבוא שרטוט</span>
@@ -313,6 +542,10 @@
               </button>
             </div>
           </div>
+          <button data-act="clearCache" id="clearCacheBtn" class="dev-clear-cache" data-i18n-title="clear_cache_t" title="פיתוח: מחיקת העותקים השמורים של האפליקציה וטעינה מחדש">
+            <i class="ph ph-broom"></i>
+            <span data-i18n="clear_cache">ניקוי מטמון</span>
+          </button>
           <div class="separator"></div>
           <button data-act="workspace" id="workspaceBtn" data-i18n-title="workspace_t" title="Project workspace">
             <i class="ph ph-stack"></i>
@@ -370,18 +603,27 @@
               <div class="tool-search-foot"></div>
             </div>
           </div>
-          <div class="tb-pill modern-chrome" id="viewModePill">
-            <button data-act="viewPlan" id="viewPlanBtn" data-i18n-title="view_plan" title="תוכנית">
+          <!-- the views as one group (js/view_modes.js); a dropdown where it does not fit -->
+          <div class="tb-pill modern-chrome" id="viewModePill" role="group">
+            <button data-act="viewPlan" id="viewPlanBtn" data-view-mode="plan" data-i18n-title="view_plan" title="תוכנית">
               <i class="ph ph-blueprint"></i>
               <span data-i18n="view_plan">תוכנית</span>
             </button>
-            <button data-act="view3d" id="view3dBtn" data-i18n-title="view_3d" title="תלת-ממד">
+            <button data-act="view3d" id="view3dBtn" data-view-mode="3d" data-i18n-title="view_3d" title="תלת-ממד">
               <i class="ph ph-cube"></i>
               <span data-i18n="view_3d">תלת-ממד</span>
             </button>
-            <button data-act="viewSplit" id="viewSplitBtn" data-i18n-title="view_split" title="מפוצל">
+            <button data-act="viewDollhouse" id="viewDollhouseBtn" data-view-mode="dollhouse" data-i18n-title="view_dollhouse" title="Dollhouse">
+              <i class="ph ph-house-line"></i>
+              <span data-i18n="view_dollhouse">Dollhouse</span>
+            </button>
+            <button data-act="viewSplit" id="viewSplitBtn" data-view-mode="split" data-i18n-title="view_split" title="מפוצל">
               <i class="ph ph-rows"></i>
               <span data-i18n="view_split">מפוצל</span>
+            </button>
+            <button data-act="viewDrawing" id="viewDrawingBtn" data-view-mode="drawing" title="Drawing">
+              <i class="ph ph-certificate"></i>
+              <span>Drawing</span>
             </button>
             <button
               type="button"
@@ -769,8 +1011,18 @@
               גרור לסיבוב · Shift/כפתור ימני לגרירה · גלגלת/צביטה לזום · לחיצה
               כפולה למיקוד · WASD/חצים לתנועה
             </div>
-            <div id="nothree" data-i18n="nothree">
-              לא ניתן לטעון את מנוע ה-3D. העורך הדו-ממדי עדיין פעיל.
+            <div id="nothree">
+              <span id="v3dUnavailableMessage" role="status" data-i18n="nothree">לא ניתן לטעון את מנוע ה-3D. העורך הדו-ממדי עדיין פעיל.</span>
+              <button id="v3dReturnToPlan" class="btn-sm" type="button" data-i18n="view_plan">תוכנית</button>
+            </div>
+            <div id="v3dPrep" dir="auto">
+              <div class="v3d-prep-heading">
+                <span id="v3dPrepTitle" data-i18n="prepare3d">מכין את התצוגה התלת-ממדית…</span>
+                <span id="v3dPrepPercent" aria-hidden="true">0%</span>
+              </div>
+              <progress id="v3dPrepProgress" max="100" value="0" aria-labelledby="v3dPrepTitle"></progress>
+              <div id="v3dPrepStage" role="status" data-i18n="prepare3dEngine">טוען את מנוע התלת-ממד…</div>
+              <div id="v3dPrepSlow" role="status" data-i18n="prepare3dSlow" hidden>שלב זה נמשך יותר מהרגיל. אפשר להמשיך לעבוד בתצוגת התוכנית.</div>
             </div>
           </div>
           <div id="view-resizer"></div>
@@ -807,7 +1059,7 @@
                 <i class="ph ph-rectangle"></i><span class="tool-name" data-i18n="m_t_rect">חדר</span><kbd>8</kbd>
               </button>
               <button class="tool" data-tool="roomstamp" data-i18n-title="tool_roomstamp" title="Place a room preset">
-                <i class="ph ph-squares-four"></i><span class="tool-name" data-i18n="m_t_roomstamp">Preset</span><kbd>0</kbd>
+                <i class="ph ph-layout"></i><span class="tool-name" data-i18n="m_t_roomstamp">Preset</span><kbd>0</kbd>
               </button>
               <button class="tool" data-tool="arcwall" data-i18n-title="tool_arcwall" title="צייר קיר מעוגל">
                 <i class="ph ph-bezier-curve"></i><span class="tool-name" data-i18n="m_t_arcwall">קשת</span><kbd>7</kbd>
@@ -816,16 +1068,19 @@
                 <i class="ph ph-door"></i><span class="tool-name" data-i18n="m_t_door">דלת</span><kbd>3</kbd>
               </button>
               <button class="tool" data-tool="window" data-i18n-title="tool_window" title="חלון">
-                <i class="ph ph-frame-corners"></i><span class="tool-name" data-i18n="m_t_window">חלון</span><kbd>4</kbd>
+                <i class="ph ph-grid-four"></i><span class="tool-name" data-i18n="m_t_window">חלון</span><kbd>4</kbd>
               </button>
               <button class="tool" data-tool="passage" data-i18n-title="tool_passage" title="מעבר">
-                <i class="ph ph-columns"></i><span class="tool-name" data-i18n="m_t_passage">מעבר</span><kbd>5</kbd>
+                <i class="ph ph-door-open"></i><span class="tool-name" data-i18n="m_t_passage">מעבר</span><kbd>5</kbd>
               </button>
               <button class="tool" data-tool="slabvoid" data-i18n-title="tool_slabvoid" title="פתח רצפה">
-                <i class="ph ph-stairs"></i><span class="tool-name" data-i18n="m_t_slabvoid">חלל</span><kbd>9</kbd>
+                <i class="ph ph-exclude-square"></i><span class="tool-name" data-i18n="m_t_slabvoid">חלל</span><kbd>9</kbd>
               </button>
               <button class="tool" data-tool="point" data-i18n-title="tool_point" title="נקודת סימון">
                 <i class="ph ph-crosshair"></i><span class="tool-name" data-i18n="m_t_point">נקודה</span><kbd>6</kbd>
+              </button>
+              <button class="tool" data-tool="fitcab" data-i18n-title="tool_fitcab" title="צייר ארון">
+                <i class="ph ph-arrows-in-line-horizontal"></i><span class="tool-name" data-i18n="m_t_fitcab">צייר ארון</span>
               </button>
               <button class="tool tool-erase" data-tool="erase" data-i18n-title="tool_erase" title="מחק">
                 <i class="ph ph-eraser"></i><span class="tool-name" data-i18n="m_t_erase">מחיקה</span><kbd>E</kbd>
@@ -891,9 +1146,9 @@
                 <span class="wd-lab" data-i18n="wd_types">Wall types</span>
                 <div class="wd-row wd-types" role="group" data-i18n-aria="wd_types" aria-label="Wall types">
                   <button type="button" class="wd-btn" data-wall-preset="generic" data-i18n-title="wd_generic" title="Generic"><i class="ph ph-wall"></i></button>
-                  <button type="button" class="wd-btn" data-wall-preset="exterior" data-i18n-title="wd_exterior" title="Exterior"><i class="ph ph-house-line"></i></button>
-                  <button type="button" class="wd-btn" data-wall-preset="interior" data-i18n-title="wd_interior" title="Interior"><i class="ph ph-columns"></i></button>
-                  <button type="button" class="wd-btn" data-wall-preset="foundation" data-i18n-title="wd_foundation" title="Foundation"><i class="ph ph-steps"></i></button>
+                  <button type="button" class="wd-btn" data-wall-preset="exterior" data-i18n-title="wd_exterior" title="Exterior"><i class="ph ph-buildings"></i></button>
+                  <button type="button" class="wd-btn" data-wall-preset="interior" data-i18n-title="wd_interior" title="Interior"><i class="ph ph-square-split-vertical"></i></button>
+                  <button type="button" class="wd-btn" data-wall-preset="foundation" data-i18n-title="wd_foundation" title="Foundation"><i class="ph ph-anchor"></i></button>
                   <button type="button" class="wd-btn" data-wall-preset="railing" data-i18n-title="wd_railing" title="Railing"><i class="ph ph-minus"></i></button>
                   <button type="button" class="wd-btn" data-wall-preset="half" data-i18n-title="wd_half" title="Half wall"><i class="ph ph-align-bottom"></i></button>
                   <button type="button" class="wd-btn" data-wall-preset="divider" data-i18n-title="wd_divider" title="Room divider"><i class="ph ph-line-vertical"></i></button>
@@ -1475,6 +1730,8 @@
                   <span data-i18n="face_auto">כוון לפי הסביבה</span>
                 </button>
               </div>
+              <!-- the stair designer (js/ui_props/stairs.js builds its controls) -->
+              <div id="i_stair_design" class="stair-design" hidden></div>
               <div class="btn-row" id="i_slabvoid_row" hidden>
                 <button data-act="slabFromStairs" class="w-full">
                   <i class="ph ph-stairs"></i>
@@ -1865,6 +2122,8 @@
                 ><input id="sv_rot" type="number" inputmode="numeric"
               /></label>
               <span class="t" data-i18n="sv_hint">החלל נחתך בלוח של הקומה הנוכחית. במדרגות, חתכו את הקומה שמעל.</span>
+              <!-- a stairwell bound to its flight (js/ui_props/stairs.js) -->
+              <div id="sv_bound" class="btn-row stair-bound" hidden></div>
               <div class="btn-row">
                 <button data-act="deleteSel" class="btn-danger">
                   <i class="ph ph-trash"></i>
@@ -2124,9 +2383,9 @@
               min="0"
               max="24"
               step="0.25"
-              value="13"
+              value="17"
             />
-            <span id="hourval" class="t">13:00</span>
+            <span id="hourval" class="t">17:00</span>
             <span class="t" data-i18n="north_l">🧭 צפון:</span>
             <input
               id="north"
@@ -2137,6 +2396,17 @@
               value="0"
             />
             <span id="northval" class="t">0° (צפון למעלה)</span>
+            <label
+              ><span data-i18n="backdrop_l">רקע תלת-ממד</span
+              ><select id="backdropsel">
+                <option value="studio" data-i18n="backdrop_studio" selected>סטודיו (רקע ניטרלי)</option>
+                <option value="site" data-i18n="backdrop_site">אתר (דשא ושמיים)</option>
+              </select></label
+            >
+            <label
+              ><input type="checkbox" id="cb_softlight" checked />
+              <span data-i18n="softlight_l">אור רך</span></label
+            >
           </div>
 
           <!-- Friends & multiplayer — content built by js/ui_friends.js -->
@@ -2327,29 +2597,7 @@
     <!-- Physics Crosshair -->
     <div id="crosshair" style="display: none; position: fixed; top: 50%; left: 50%; width: 10px; height: 10px; background-color: rgba(255, 255, 255, 0.8); border: 2px solid rgba(0,0,0,0.5); border-radius: 50%; transform: translate(-50%, -50%); z-index: 1000; pointer-events: none;"></div>
 
-    <!--
-      three r185, WebGPU build. three.webgpu.js re-exports all of core on top of
-      WebGPURenderer + the node/TSL system, so every `import * as THREE from
-      "three"` in js/ keeps working unchanged and there is exactly ONE copy of the
-      core classes. The editor also loads WebGLRenderer from three.module.js;
-      both entry points share the same three.core.js and scene classes.
-      WebGPURenderer picks a WebGPU backend where available and falls back to its
-      own WebGL2 backend otherwise — append ?forceWebGL to the URL to pin the
-      fallback path. r128 is kept at vendor/three-r128 for rollback.
-    -->
-    <script type="importmap">
-      {
-        "imports": {
-          "three": "./vendor/three/three.webgpu.js",
-          "three/webgpu": "./vendor/three/three.webgpu.js",
-          "three/tsl": "./vendor/three/three.tsl.js",
-          "three/addons/": "./vendor/three/addons/",
-          "cannon-es": "./vendor/cannon-es.js"
-        }
-      }
-    </script>
-    <script type="module" src="js/main.js"></script>
-    <script type="module" src="js/planner_tutorial.js"></script>
-    <script type="module" src="js/planner_chrome.js"></script>
+
+
   </body>
 </html>

@@ -87,13 +87,20 @@ export function prepareCommand(command, params, env) {
   if (!plan || typeof plan !== "object") return failure("INVALID_PLAN");
   try { plan = jsonClone(plan); }
   catch (error) { return failure("INVALID_PLAN", { message: error.message }); }
+  // Params are kept as JSON too. NaN, Infinity or undefined in them (a caller's
+  // junk, not the plan's) is a refusal, never an exception out of prepare.
+  var paramsCopy, targets;
+  try { paramsCopy = jsonClone(params || {}); }
+  catch (error) { return failure("INVALID_PARAMS", { message: error.message }); }
+  try { targets = jsonClone(prepared.targets || plan.targets || []); }
+  catch (error) { return failure("INVALID_PLAN", { message: error.message }); }
   return {
     ok: true,
     command: command,
     commandId: command.id,
     plan: plan,
-    params: jsonClone(params || {}),
-    targets: jsonClone(prepared.targets || plan.targets || []),
+    params: paramsCopy,
+    targets: targets,
   };
 }
 

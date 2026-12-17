@@ -2,6 +2,8 @@
 // per-entity fully/under/over-defined colours. Pure helpers so the canvas and
 // the tests share one vocabulary.
 
+import { collapsedEntityIds, sketchEntitySizes, solveSketch } from "./sketch_solver.js";
+
 const ORTHO_STEP = Math.PI / 2;
 const ORTHO_ANGLE = 8 * Math.PI / 180;
 
@@ -123,7 +125,7 @@ export function pickSnap(uv, targets, options) {
   return { snap: hits[index], candidates: hits };
 }
 
-export function inferOrthoSnap(point, origin, pxPerCm, suppress) {
+export function inferOrthoSnap(point, origin, pxPerCm, suppress, hard = false) {
   if (suppress || !origin || !point) return { point: point, kind: null };
   var du = point.u - origin.u, dv = point.v - origin.v;
   var length = hypot(du, dv);
@@ -132,12 +134,74 @@ export function inferOrthoSnap(point, origin, pxPerCm, suppress) {
   var snapped = Math.round(angle / ORTHO_STEP) * ORTHO_STEP;
   var err = Math.abs(Math.atan2(Math.sin(angle - snapped), Math.cos(angle - snapped)));
   var pixelErr = Math.sin(err) * length * (pxPerCm || 2);
-  if (err > ORTHO_ANGLE || pixelErr > 8) return { point: point, kind: null };
+  if (!hard && (err > ORTHO_ANGLE || pixelErr > 8)) return { point: point, kind: null };
   var kind = Math.abs(Math.sin(snapped)) < 0.5 ? "h" : "v";
   return {
     point: { u: origin.u + Math.cos(snapped) * length, v: origin.v + Math.sin(snapped) * length },
     kind: kind,
   };
+}
+
+/* Parallel / perpendicular inference (after SolidCraft's line inference): a
+   line being drawn from `origin` towards `point` snaps to the direction of an
+   existing sketch line, or square to it, when it is within 3 degrees and 8 px
+   at its end. Horizontal and vertical reference lines are left to
+   inferOrthoSnap, which already gives those directions. `lines` are
+   [{id, a:{u,v}, b:{u,v}}]; returns {point, kind:"par"|"perp", entityId} or
+   {point, kind:null}. The closest match in angle wins; ties go to the nearer line. */
+var DIRECTION_ANGLE = 3 * Math.PI / 180;
+export function inferLineDirectionSnap(point, origin, lines, pxPerCm, suppress) {
+  if (suppress || !origin || !point) return { point: point, kind: null };
+  var du = point.u - origin.u, dv = point.v - origin.v, length = hypot(du, dv);
+  if (length < 0.001) return { point: point, kind: null };
+  var angle = Math.atan2(dv, du), best = null;
+  (lines || []).forEach(function (line) {
+    if (!line || !line.a || !line.b) return;
+    var ldx = line.b.u - line.a.u, ldy = line.b.v - line.a.v, span = hypot(ldx, ldy);
+    if (span < 1e-6) return;
+    var direction = Math.atan2(ldy, ldx);
+    // axis-aligned references are inferOrthoSnap's (H / V)
+    if (Math.abs(Math.sin(2 * direction)) < 1e-6) return;
+    [["par", direction], ["perp", direction + Math.PI / 2]].forEach(function (entry) {
+      // a direction and its reverse are the same relation
+      var target = entry[1], delta = Math.atan2(Math.sin(angle - target), Math.cos(angle - target));
+      if (Math.abs(delta) > Math.PI / 2) { target += Math.PI; delta = Math.atan2(Math.sin(angle - target), Math.cos(angle - target)); }
+      var err = Math.abs(delta), pixelErr = Math.sin(err) * length * (pxPerCm || 2);
+      if (err > DIRECTION_ANGLE || pixelErr > 8) return;
+      var near = pointToLineDistance(origin, line.a, line.b);
+      if (!best || err < best.err - 1e-9 || (Math.abs(err - best.err) <= 1e-9 && near < best.near))
+        best = { err: err, near: near, kind: entry[0], target: target, entityId: line.id };
+    });
+  });
+  if (!best) return { point: point, kind: null };
+  return {
+    point: { u: origin.u + Math.cos(best.target) * length, v: origin.v + Math.sin(best.target) * length },
+    kind: best.kind, entityId: best.entityId,
+  };
+}
+
+/* Extension inference: the pointer within 8 px of an existing line's
+   continuation, beyond either end, snaps onto that continuation (the end of a
+   new line then lies "on the extension" of the old one: a pointOnLine
+   relation, which the solver keeps on the infinite line). Inside the segment
+   it is the curve snaps' job. Returns {point, kind:"ext", entityId} or {point, kind:null}. */
+export function inferExtensionSnap(point, lines, pxPerCm, suppress) {
+  if (suppress || !point) return { point: point, kind: null };
+  var scale = pxPerCm || 2, best = null;
+  (lines || []).forEach(function (line) {
+    if (!line || !line.a || !line.b) return;
+    var dx = line.b.u - line.a.u, dy = line.b.v - line.a.v, span = hypot(dx, dy);
+    if (span < 1e-6) return;
+    var t = ((point.u - line.a.u) * dx + (point.v - line.a.v) * dy) / (span * span);
+    // beyond an end by more than a few pixels; on the segment is not an extension
+    var beyond = t < 0 ? -t * span : t > 1 ? (t - 1) * span : 0;
+    if (beyond * scale < 6) return;
+    var foot = { u: line.a.u + t * dx, v: line.a.v + t * dy };
+    var off = hypot(point.u - foot.u, point.v - foot.v) * scale;
+    if (off > 8) return;
+    if (!best || off < best.off) best = { off: off, foot: foot, entityId: line.id };
+  });
+  return best ? { point: best.foot, kind: "ext", entityId: best.entityId } : { point: point, kind: null };
 }
 
 export function pointToLineDistance(point, a, b) {
@@ -177,17 +241,35 @@ export function inferLineRelations(line, from, to, snap, options) {
   options = options || {};
   if (!line || options.suppress) return [];
   var out = [];
+  if (snap?.beforeWake) to = snap.beforeWake;
+  if (snap && (snap.k === "par" || snap.k === "perp") && snap.entityId && snap.entityId !== line.id)
+    out.push({ type: snap.k === "par" ? "parallel" : "perpendicular", a: line.id, b: snap.entityId });
   var dx = to.u - from.u, dy = to.v - from.v;
   if (Math.abs(dy) < 1e-4 && Math.abs(dx) > 1e-4) out.push({ type: "horizontal", entity: line.id });
   else if (Math.abs(dx) < 1e-4 && Math.abs(dy) > 1e-4) out.push({ type: "vertical", entity: line.id });
   if (snap && snap.k === "m" && snap.entityId) out.push({ type: "midpoint", point: line.b, entity: snap.entityId });
   if (snap && snap.k === "o") out.push({ type: "fixed", point: line.b, x: 0, y: 0 });
+  if (snap && snap.k === "ext" && snap.entityId && snap.entityId !== line.id)
+    out.push({ type: "pointOnLine", point: line.b, entity: snap.entityId });
   if (snap && snap.k === "c" && snap.pointId && line.b !== snap.pointId) out.push({ type: "coincident", a: line.b, b: snap.pointId });
   // a quadrant is ON the circle: ending there is Coincident-to-edge, as in SOLIDWORKS
   // (HOUSING step 300: centerline to the top edge of the converted circle)
   if (snap && (snap.k === "q" || snap.k === "on") && snap.entityId) out.push({ type: "pointOnCircle", point: line.b, entity: snap.entityId });
   if (options.tangentCircleId) out.push({ type: "tangent", a: line.id, b: options.tangentCircleId });
   return out;
+}
+
+// Keep the displayed direction. Probe later relations on a copy so a failed
+// solve cannot move the new line or any of the existing sketch geometry.
+export function compatibleDirectionRelations(sketch, relations) {
+  if (!["parallel", "perpendicular"].includes(relations[0]?.type) || relations.length < 2) return relations;
+  const kept = [relations[0]], sizes = sketchEntitySizes(sketch);
+  for (const relation of relations.slice(1)) {
+    const trial = structuredClone(sketch);
+    trial.constraints.push(...kept, relation);
+    if (solveSketch(trial).converged && !collapsedEntityIds(trial, sizes).length) kept.push(relation);
+  }
+  return kept;
 }
 
 function constraintTouches(constraint, id) {
@@ -309,3 +391,56 @@ export function constraintAlreadyPresent(sketch, candidate) {
 }
 
 export { constraintTouches };
+
+/* Hover-woken snap points (Fusion/SolidWorks style inference): a sketch point
+   the pointer snaps to (end "e", midpoint "m", centre "c", origin "o") is
+   remembered, up to four, newest last. With no stronger snap, the pointer
+   then lines up horizontally or vertically with a woken point, which is how
+   you start a line level with a corner you only hovered. No relation is
+   added; it is a placement aid. */
+var WAKE_KINDS = { e: 1, m: 1, c: 1, o: 1 };
+var WAKE_MAX = 4;
+
+function wakeKey(point) { return Math.round(point.u * 1e6) + ":" + Math.round(point.v * 1e6); }
+
+export function wakeSnapPoint(woken, snap) {
+  var list = (woken || []).slice();
+  if (!snap || !WAKE_KINDS[snap.k] || !Number.isFinite(snap.u) || !Number.isFinite(snap.v)) return list;
+  var key = wakeKey(snap);
+  list = list.filter(function (p) { return wakeKey(p) !== key; });
+  list.push({ u: snap.u, v: snap.v, k: snap.k });
+  return list.slice(-WAKE_MAX);
+}
+
+/* Woken points still present among the current snap targets; a point whose
+   geometry was deleted or moved stops guiding. */
+export function liveWokenPoints(woken, targets) {
+  var keys = new Set((targets || []).map(wakeKey));
+  return (woken || []).filter(function (p) { return keys.has(wakeKey(p)); });
+}
+
+/* Line the point up with woken points. `lock` "h" keeps v (a horizontal line
+   from its start), "v" keeps u; then only the free coordinate aligns. Returns
+   {point, guides:[{from, to}]} or null; 8 px capture, nearest woken point per
+   axis, and a point is never aligned with itself. */
+export function inferWokenAlignment(point, woken, pxPerCm, lock) {
+  if (!point || !woken || !woken.length) return null;
+  var tol = 8 / (pxPerCm > 0 ? pxPerCm : 2);
+  var best = { u: null, v: null };
+  woken.forEach(function (p) {
+    if (Math.abs(p.u - point.u) < 1e-9 && Math.abs(p.v - point.v) < 1e-9) return;
+    var du = Math.abs(p.u - point.u), dv = Math.abs(p.v - point.v);
+    if (lock !== "v" && du < tol && (!best.u || du < best.u.d)) best.u = { p: p, d: du };
+    if (lock !== "h" && dv < tol && (!best.v || dv < best.v.d)) best.v = { p: p, d: dv };
+  });
+  if (best.u && best.v && best.u.p === best.v.p) {
+    // the woken point itself is the stronger point snap's job
+    if (best.u.d <= best.v.d) best.v = null; else best.u = null;
+  }
+  if (!best.u && !best.v) return null;
+  var out = { u: best.u ? best.u.p.u : point.u, v: best.v ? best.v.p.v : point.v };
+  var guides = [];
+  if (best.u) guides.push({ from: { u: best.u.p.u, v: best.u.p.v }, to: out });
+  if (best.v) guides.push({ from: { u: best.v.p.u, v: best.v.p.v }, to: out });
+  return { point: out, guides: guides };
+}

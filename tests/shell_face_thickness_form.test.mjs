@@ -1,10 +1,20 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createShellFaceThicknessEditor,readShellFaceThicknessRows} from '../js/modeler_shell_thickness_form.js';
 import {featureField,readFeatureParameterForm} from '../js/modeler_feature_form.js';
 import {featureDefaults,validateFeatureDefinition} from '../js/core/feature_catalog.js';
-import {sourceFunctionText} from './helpers/source_function.mjs';
+
+const [
+  openParametricFeatureSource,
+  openFeatureEditorSource,
+  addShellFaceThicknessControlsSource,
+] = modelerFunctionTexts([
+  "openParametricFeature",
+  "openFeatureEditor",
+  "addShellFaceThicknessControls",
+]);
 
 function el(tag,cls,text=''){
  return {tagName:tag.toUpperCase(),children:[],attrs:{},dataset:{},listeners:{},value:'',textContent:text,
@@ -48,9 +58,8 @@ test('duplicate, removed, curved, thinner and outward rows reject; uniform legac
  assert.ok(validateFeatureDefinition(feature).some(issue=>issue.parameter==='faceThicknesses'));
 });
 test('creation/edit share rows and validate before Apply; retained IDs use native upstream face refresh without persisted callbacks',()=>{
- const source=readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
- assert.match(sourceFunctionText(source,'openParametricFeature'),/state\.params\.faceThicknesses=shellEditor\.read\(\)/);
- assert.match(sourceFunctionText(source,'openFeatureEditor'),/feature\.params\.faceThicknesses=shellEditor\.read\(\)/);
- assert.match(sourceFunctionText(source,'addShellFaceThicknessControls'),/topologyInCadWorker\(stage\.document,stage\.head/);
- assert.match(sourceFunctionText(source,'addShellFaceThicknessControls'),/if\(!editedFeature\)state\.syncShellThicknesses=editor\.sync/);
+ assert.match(openParametricFeatureSource,/state\.params\.faceThicknesses=shellEditor\.read\(\)/);
+ assert.match(openFeatureEditorSource,/feature\.params\.faceThicknesses=shellEditor\.read\(\)/);
+ assert.match(addShellFaceThicknessControlsSource,/topologyInCadWorker\(stage\.document,stage\.head/);
+ assert.match(addShellFaceThicknessControlsSource,/if\(!editedFeature\)state\.syncShellThicknesses=editor\.sync/);
 });

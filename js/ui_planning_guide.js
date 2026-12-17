@@ -3,7 +3,9 @@ import {currentRoomFit} from "./ui_layout_tools.js";
 import {draftToolsSection} from "./ui_draft_tools.js";
 import {accessReviewSection} from "./ui_access_review.js";
 import {shapeToolsSection} from "./ui_shape_tools.js";
+import { stagesSection } from "./ui_planning_stages.js";
 import { activeFloorArea } from "./area_snapshot.js";
+import { hiddenRefreshGate } from "./hidden_refresh.js";
 import { roomResizeCommand } from "./commands/room_resize.js";
 import { roomMeasurements } from "./room_summary.js";
 import { captureLock } from "./constraint_engine.js";
@@ -30,7 +32,7 @@ import { refreshTree, flash, sceneObject } from "./ui.js";
 import { withoutRoomPrompts } from "./ui_tree.js";
 import { switchFloor } from "./floors.js";
 import { displayUnit } from "./display_units.js";
-import { loadUnitSettings, saveUnitSettings, detectLocationUnitSystem } from "./unit_settings.js";
+import { loadUnitSettings, saveUnitSettings, detectLocationUnitSystem, getDomainUnit } from "./unit_settings.js";
 
 let signature = "", scheduled = false, lastSelectedRoom = null;
 const expanded = new Set();
@@ -132,23 +134,26 @@ function focusRoom(entry) {
   closeForPlacement();
 }
 
+// The Project tab not chosen: no rooms / areas / rebuild until it shows again.
+const skipWhileHidden = hiddenRefreshGate(() => renderPlanningGuide());
 export function renderPlanningGuide() {
   const host = document.getElementById("planningGuide");
-  if (!host || S.action) return;
+  if (!host || S.action || skipWhileHidden(host)) return;
   const guide = planningGuide(S), faces = detectRooms();
   const entries = checklistStatus(S, faces);
   const areas = activeFloorArea();
   const selected = S.sel?.kind === "room" ? S.sel.ref : null;
   const calibration = S.blueprintTrace?.calibration;
   const calibratedScale = calibration && calibrationScale(calibration.p1, calibration.p2, calibration.distanceCm);
-  const referenceStatus = calibratedScale && Math.abs(calibratedScale - S.blueprintTrace.cmPerPx) < 1e-6
+  // a DXF underlay is drawn in its own units, so its scale is exact
+  const referenceStatus = S.blueprintTrace?.scaleSource === "dxf" || (calibratedScale && Math.abs(calibratedScale - S.blueprintTrace.cmPerPx) < 1e-6)
     ? "guide_calibrated" : S.blueprintTrace ? "guide_unscaled" : "guide_calibration_hint";
-  const next = JSON.stringify([guide, entries, areas, selected, t("guide_title"), referenceStatus, currentHistoryId(), selected ? [[S.roomMeta[selected]?.name,S.roomMeta[selected]?.roomType,S.roomMeta[selected]?.floor,S.roomMeta[selected]?.wall,!!S.roomMeta[selected]?.floorTex], S.nodes, S.walls.map(w => [w.id,w.thickness,w.datum,w.loc,w.dimSide,w.layers,w.layersReversed]), S.openings.map(o => [o.id,o.wall,o.width,o.s])] : null, S.walls.length, expanded.has("redesign") ? (S.workspace.baselines || []).filter(b => expanded.has("compare-" + b.id)).map(b => compareBaseline(b, S)) : null, S.sel?.kind === "wall" ? S.sel.ref.id : null, S.workspace.redesign, (S.workspace.baselines || []).map(b => b.id)]);
+  const next = JSON.stringify([S.workspace?.documentKey, S.workspace?.role, guide, entries, areas, selected, t("guide_title"), referenceStatus, currentHistoryId(), selected ? [[S.roomMeta[selected]?.name,S.roomMeta[selected]?.roomType,S.roomMeta[selected]?.floor,S.roomMeta[selected]?.wall,!!S.roomMeta[selected]?.floorTex], S.nodes, S.walls.map(w => [w.id,w.thickness,w.datum,w.loc,w.dimSide,w.layers,w.layersReversed]), S.openings.map(o => [o.id,o.wall,o.width,o.s])] : null, S.walls.length, expanded.has("redesign") ? (S.workspace.baselines || []).filter(b => expanded.has("compare-" + b.id)).map(b => compareBaseline(b, S)) : null, S.sel?.kind === "wall" ? S.sel.ref.id : null, S.workspace.redesign, (S.workspace.baselines || []).map(b => b.id)]);
   if (next === signature) return;
   // Let the user finish a text edit before responding to unrelated renders.
-  if (host.contains(document.activeElement) && document.activeElement.matches("input,select") && signature) return;
+  if (host.contains(document.activeElement) && document.activeElement.matches("input,select,textarea") && signature) return;
   const focused = host.contains(document.activeElement) ? document.activeElement : null;
-  const focusEntry = focused?.closest(".guide-room")?.dataset.entryId || "";
+  const focusRow = focused?.closest("[data-guide-row]")?.dataset.guideRow || "";
   const focusKey = focused?.dataset.guideField || focused?.dataset.guideAction;
   const focusAttr = focused?.dataset.guideField ? "guideField" : "guideAction";
   const scrollTop = host.scrollTop;
@@ -167,7 +172,7 @@ export function renderPlanningGuide() {
     (intention) => editPlanningGuide({ action: "settings", intention, enabled: true }))));
   const curSettings = loadUnitSettings();
   const currentChoice = curSettings.preset === 'auto' ? 'auto' :
-    curSettings.preset === 'metric_arch' ? 'm' :
+    curSettings.preset === 'metric_m' ? 'm' :
     curSettings.preset === 'metric_mm' ? 'mm' :
     curSettings.preset === 'metric_cm' ? 'cm' :
     curSettings.preset === 'imperial' ? 'ft' :
@@ -186,6 +191,7 @@ export function renderPlanningGuide() {
       rooms: { unit: 'auto', digits: 'auto' },
       openings: { unit: 'auto', digits: 'auto' },
       furniture: { unit: 'auto', digits: 'auto' },
+      cabinet: { unit: 'auto', digits: 'auto' },
       mep: { unit: 'auto', digits: 'auto' },
       details: { unit: 'auto', digits: 'auto' },
       site: { unit: 'auto', digits: 'auto' },
@@ -194,10 +200,12 @@ export function renderPlanningGuide() {
     };
     let effectiveUnit = unit;
     if (unit === 'auto') {
-      effectiveUnit = detectLocationUnitSystem().system === 'imperial' ? 'ft' : 'm';
       saveUnitSettings({ ...current, preset: 'auto', overrides: emptyOverrides });
+      // The plan's own unit, not "m": a stored "m" made every unlabelled
+      // readout metres while the plan beside it said cm or mm.
+      effectiveUnit = detectLocationUnitSystem().system === 'imperial' ? 'ft' : getDomainUnit('plan');
     } else if (unit === 'm') {
-      saveUnitSettings({ ...current, preset: 'metric_arch', overrides: emptyOverrides });
+      saveUnitSettings({ ...current, preset: 'metric_m', overrides: emptyOverrides });
     } else if (unit === 'mm') {
       saveUnitSettings({ ...current, preset: 'metric_mm', overrides: emptyOverrides });
     } else if (unit === 'cm') {
@@ -213,6 +221,8 @@ export function renderPlanningGuide() {
     }
     editPlanningGuide({ action: 'settings', displayUnit: effectiveUnit });
   })));
+  const rerender = () => { signature = ""; renderPlanningGuide(); };
+  host.append(stagesSection({ el, field, button, choices, section, rerender }, guide, editPlanningGuide));
   if (guide.intention === "recreate") {
     host.append(button("guide_reference", () => window.__runAction?.("importBlueprintTrace")));
     host.append(el("p", t(referenceStatus), "guide-note"));
@@ -258,6 +268,7 @@ export function renderPlanningGuide() {
   entries.forEach((entry, index) => {
     const row = el("div", "", "guide-room");
     row.dataset.entryId = entry.id;
+    row.dataset.guideRow = "room-" + entry.id;
     const focus = button("guide_" + entry.status, () => focusRoom(entry));
     focus.textContent = (entry.status === "placed" ? "✓ " : "") + (entry.name || t("rp_" + entry.type)) + " · " + t("guide_" + entry.status);
     row.append(focus);
@@ -296,14 +307,18 @@ export function renderPlanningGuide() {
   list.append(add); host.append(list);
   host.append(redesignSection());
   if (S.roomStamp?.checklistId) host.append(button("guide_cancel", () => { disarmRoomStamp(); setTool("select"); signature = ""; renderPlanningGuide(); }));
+  // disable first, so restoring focus can land on a viewer's still-enabled Start
+  if (S.workspace?.role === "viewer") {
+    host.querySelectorAll("input,select,textarea,button").forEach((control) => { control.disabled = true; });
+    host.querySelectorAll('[data-guide-action="stage_start"]').forEach((control) => { control.disabled = false; });
+  }
   if (focusKey) {
-    const candidates = [...host.querySelectorAll("input,select,button")];
+    const candidates = [...host.querySelectorAll("input,select,textarea,button")];
     const target = candidates.find((node) => node.dataset[focusAttr] === focusKey &&
-      (node.closest(".guide-room")?.dataset.entryId || "") === focusEntry);
+      (node.closest("[data-guide-row]")?.dataset.guideRow || "") === focusRow);
     (target || host.querySelector('[data-guide-action="guide_add_wanted"]'))?.focus({ preventScroll: true });
   }
   host.scrollTop = scrollTop;
-  if (S.workspace?.role === "viewer") host.querySelectorAll("input,select,button").forEach((control) => { control.disabled = true; });
 }
 
 export function resizeSelectedRoom(params) {

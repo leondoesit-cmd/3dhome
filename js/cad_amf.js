@@ -20,6 +20,6 @@ export function amfFromMeshes(meshes,name='ModelForge') {
 
 export async function exportAmf(brep,name,settings) {
   await validateBrepForExport(brep);
-  const mesh=await shapeToMeshData(brep,stlMeshOptions(settings));
+  const mesh=await shapeToMeshData(brep,{...stlMeshOptions(settings),manufacturing:true});
   return amfFromPositions(prepareNativePrintPositions(mesh.positions,settings?.printSetup),name);
 }

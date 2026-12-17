@@ -1,0 +1,4 @@
+{
+  "about": "Reference cases that fail today. This list may only shrink: a case on it must still fail (tests/kernel_oracle.test.mjs), so whoever fixes one removes it here.",
+  "cases": []
+}

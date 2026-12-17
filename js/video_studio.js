@@ -77,7 +77,7 @@ export class VideoStudio {
     }
 
     this.frames.push(frame);
-    if (this.onStateChange) this.onStateChange();
+    if (this.onStateChange) this.onStateChange("append");
     return frame;
   }
 
@@ -133,7 +133,7 @@ export class VideoStudio {
     this.isPlaying = true;
     this.lastFrameTime = performance.now();
     this.transitionProgress = 0;
-    if (this.onStateChange) this.onStateChange();
+    if (this.onStateChange) this.onStateChange("playback");
     this.tick(performance.now());
   }
 
@@ -144,7 +144,7 @@ export class VideoStudio {
       cancelAnimationFrame(activeAnimationId);
       activeAnimationId = null;
     }
-    if (this.onStateChange) this.onStateChange();
+    if (this.onStateChange) this.onStateChange("playback");
   }
 
   togglePlay() {
@@ -380,67 +380,65 @@ export class VideoStudio {
     expCanvas.height = 720;
     const expCtx = expCanvas.getContext("2d");
 
-    let mimeType = "video/webm;codecs=vp9";
-    if (typeof MediaRecorder !== "undefined") {
-      if (!MediaRecorder.isTypeSupported(mimeType)) {
-        mimeType = "video/webm";
-        if (!MediaRecorder.isTypeSupported(mimeType)) {
-          mimeType = "video/mp4";
-        }
-      }
-    }
-
+    if (typeof MediaRecorder === "undefined") throw new Error("Video recording is unavailable");
+    const mimeType = ["video/webm;codecs=vp9", "video/webm", "video/mp4"]
+      .find(type => MediaRecorder.isTypeSupported(type));
     const stream = expCanvas.captureStream(Math.max(15, this.fps));
-    const recorder = new MediaRecorder(stream, {
-      mimeType: MediaRecorder.isTypeSupported(mimeType) ? mimeType : undefined,
-      videoBitsPerSecond: 6000000,
-    });
+    try {
+      const recorder = new MediaRecorder(stream, {
+        mimeType,
+        videoBitsPerSecond: 6000000,
+      });
 
-    const chunks = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) chunks.push(e.data);
-    };
-
-    const completionPromise = new Promise((resolve) => {
-      recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: recorder.mimeType || "video/webm" });
-        resolve(blob);
+      const chunks = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
       };
-    });
 
-    recorder.start();
+      const completionPromise = new Promise((resolve) => {
+        recorder.onstop = () => {
+          const blob = new Blob(chunks, { type: recorder.mimeType || "video/webm" });
+          resolve(blob);
+        };
+      });
 
-    const stepDuration = this.getFrameDuration();
-    const subStepsPerFrame = Math.max(4, Math.round(stepDuration / 25));
+      recorder.start();
 
-    for (let i = 0; i < this.frames.length; i++) {
-      this.currentIndex = i;
-      for (let s = 0; s < subStepsPerFrame; s++) {
-        const transProg = s >= subStepsPerFrame - 2 ? (s - (subStepsPerFrame - 2)) / 2 : 0;
-        this.transitionProgress = transProg;
-        this.renderCurrent(expCtx, 1280, 720);
-        if (onProgress) {
-          const totalProgress = ((i + s / subStepsPerFrame) / this.frames.length) * 100;
-          onProgress(Math.round(totalProgress));
+      const stepDuration = this.getFrameDuration();
+      const subStepsPerFrame = Math.max(4, Math.round(stepDuration / 25));
+
+      for (let i = 0; i < this.frames.length; i++) {
+        this.currentIndex = i;
+        for (let s = 0; s < subStepsPerFrame; s++) {
+          const transProg = Math.max(0, (s - subStepsPerFrame + 3) / 2);
+          this.transitionProgress = transProg;
+          this.renderCurrent(expCtx, 1280, 720);
+          if (onProgress) {
+            const totalProgress = ((i + s / subStepsPerFrame) / this.frames.length) * 100;
+            onProgress(Math.round(totalProgress));
+          }
+          await new Promise((r) => setTimeout(r, 20));
         }
-        await new Promise((r) => setTimeout(r, 20));
       }
+
+      recorder.stop();
+      const videoBlob = await completionPromise;
+
+      const url = URL.createObjectURL(videoBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      const extension = videoBlob.type.toLowerCase().startsWith("video/mp4") ? "mp4" : "webm";
+      a.download = `modelforge_reel_${Date.now()}.${extension}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+      this.renderCurrent();
+      return videoBlob;
+    } finally {
+      stream.getTracks().forEach(track => track.stop());
     }
-
-    recorder.stop();
-    const videoBlob = await completionPromise;
-
-    const url = URL.createObjectURL(videoBlob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `modelforge_reel_${Date.now()}.webm`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-
-    this.renderCurrent();
-    return videoBlob;
   }
 }
 
@@ -742,8 +740,7 @@ export function openVideoStudio(options = {}) {
   m.actions.appendChild(exportVideoBtn);
   m.actions.appendChild(closeBtn);
 
-  function updateTimeline() {
-    timelineStrip.innerHTML = "";
+  function updateTimeline(change) {
     const countEl = document.getElementById("videoStudioFrameCount");
     if (countEl) countEl.textContent = String(studio.frames.length);
 
@@ -754,7 +751,9 @@ export function openVideoStudio(options = {}) {
       ? '<i class="ph ph-pause"></i><span>' + t("video_studio_pause") + "</span>"
       : '<i class="ph ph-play"></i><span>' + t("video_studio_play") + "</span>";
 
-    studio.frames.forEach((frame, idx) => {
+    if (change === "playback") return;
+    if (change !== "append") timelineStrip.replaceChildren();
+    function appendCard(frame, idx) {
       const card = document.createElement("div");
       card.className = "video-studio-frame-card" + (idx === studio.currentIndex ? " active" : "");
       card.dataset.index = String(idx);
@@ -796,11 +795,12 @@ export function openVideoStudio(options = {}) {
 
       card.addEventListener("click", () => {
         studio.goToFrame(idx);
-        updateTimeline();
       });
 
       timelineStrip.appendChild(card);
-    });
+    }
+    if (change === "append") appendCard(studio.frames.at(-1), studio.frames.length - 1);
+    else studio.frames.forEach(appendCard);
   }
 
   studio.onFrameChange = (idx) => {
@@ -809,9 +809,7 @@ export function openVideoStudio(options = {}) {
     cards.forEach((c, i) => c.classList.toggle("active", i === idx));
   };
 
-  studio.onStateChange = () => {
-    updateTimeline();
-  };
+  studio.onStateChange = updateTimeline;
 
   playBtn.addEventListener("click", () => studio.togglePlay());
   prevBtn.addEventListener("click", () => studio.prevFrame());
@@ -855,7 +853,6 @@ export function openVideoStudio(options = {}) {
     } finally {
       btnOrbit16.disabled = false;
       exportProgress.hidden = true;
-      updateTimeline();
       studio.goToFrame(0);
       studio.play();
     }
@@ -867,14 +864,12 @@ export function openVideoStudio(options = {}) {
       await captureMultiViewAngles(studio);
     } finally {
       btnMultiView.disabled = false;
-      updateTimeline();
       studio.goToFrame(0);
     }
   });
 
   btnSnap.addEventListener("click", async () => {
     await captureCurrentSnapshot(studio);
-    updateTimeline();
   });
 
   fileInput.addEventListener("change", function () {
@@ -884,7 +879,6 @@ export function openVideoStudio(options = {}) {
         const reader = new FileReader();
         reader.onload = (ev) => {
           studio.addFrame({ src: ev.target.result, label: f.name.replace(/\.[^/.]+$/, "") });
-          updateTimeline();
         };
         reader.readAsDataURL(f);
       }
@@ -920,14 +914,12 @@ export function openVideoStudio(options = {}) {
 
   if (Array.isArray(options.frames) && options.frames.length > 0) {
     options.frames.forEach((f) => studio.addFrame(f));
-    updateTimeline();
   } else if (studio.frames.length === 0) {
     const defaultReels = getReadyMadeReels();
     if (defaultReels.length > 0 && defaultReels[0].frames && defaultReels[0].frames.length > 0) {
       defaultReels[0].frames.forEach((f) => studio.addFrame(f));
-      updateTimeline();
     } else {
-      captureCurrentSnapshot(studio).then(() => updateTimeline());
+      captureCurrentSnapshot(studio);
     }
   } else {
     updateTimeline();
@@ -938,10 +930,5 @@ export function openVideoStudio(options = {}) {
 
 if (typeof window !== "undefined") {
   window.__openVideoStudio = openVideoStudio;
-}
-
-var launchStudio = typeof document !== "undefined" && document.getElementById("videoStudioBtn");
-if (launchStudio) {
-  launchStudio.addEventListener("click", function () { openVideoStudio(); });
 }
 

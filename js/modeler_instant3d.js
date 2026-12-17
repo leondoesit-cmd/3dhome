@@ -3,6 +3,7 @@
 // never touches Three.js.
 import {endConditionHidesDepth} from './core/extrude_extent.js';
 import {lengthToDocument,lengthFromDocument} from './core/document_length_units.js';
+import {FEATURE_CATALOG} from './core/feature_catalog.js';
 
 export function instant3dDisplayValue(value,key,unit){return key==='angle'?Number(value):lengthToDocument(Number(value),unit);}
 export function instant3dModelValue(value,key,unit){return key==='angle'?Number(value):lengthFromDocument(Number(value),unit);}
@@ -59,7 +60,7 @@ export function filletGrowDirection(descriptor) {
   var ax = Math.abs(num(axis.x, 0)), ay = Math.abs(num(axis.y, 1)), az = Math.abs(num(axis.z, 0));
   if (ay >= ax && ay >= az) return { x: num(origin.x, 0) >= 0 ? 1 : -1, y: 0, z: 0 };
   if (ax >= az) return { x: 0, y: num(origin.y, 0) >= 0 ? 1 : -1, z: 0 };
-  return { x: origin.x >= 0 ? 1 : -1, y: 0, z: 0 };
+  return { x: num(origin.x, 0) >= 0 ? 1 : -1, y: 0, z: 0 };
 }
 
 export function filletHandlePose(point, radius, direction) {
@@ -108,6 +109,22 @@ export function patternHandlePose(bounds, params) {
   };
 }
 
+const MOVE_BODY_AXES = ["x", "y", "z"];
+
+export function moveBodyHandlePoses(bounds, params = {}) {
+  bounds = bounds || {};
+  const extents = MOVE_BODY_AXES.map(axis => Math.abs(num(bounds[axis + "1"], 0) - num(bounds[axis + "0"], 0)));
+  const length = Math.max(0.25, Math.min(40, 0.6 * Math.max(...extents)));
+  return MOVE_BODY_AXES.map(axis => ({
+    type: "moveBody",
+    key: "d" + axis,
+    origin: centerOf(bounds),
+    direction: axisVector(axis),
+    length,
+    value: num(params["d" + axis], 0),
+  }));
+}
+
 export function projectDeltaOnAxis(delta, direction) {
   delta = delta || {};
   direction = direction || { x: 0, y: 1, z: 0 };
@@ -126,6 +143,10 @@ export function projectDeltaOnAxis(delta, direction) {
    fillet radius or shell thickness is not a direction, it is a value that does
    not exist, and there the clamp IS the honest answer. */
 function flipDepth(params, depth) {
+  if (params.endCondition === "mid-plane" || params.symmetric === true) {
+    params.depth = Math.max(1e-6, Math.abs(depth));
+    return params;
+  }
   if (depth >= 1e-6) { params.depth = depth; return params; }
   params.direction = params.direction === "reverse" ? "forward" : "reverse";
   params.depth = Math.max(1e-6, -depth);
@@ -148,8 +169,15 @@ export function applyHandleDrag(type, params, worldDelta, direction) {
   } else if (type === "pattern") {
     if (params.mode === "circular") params.angle = Math.max(1, Math.min(360, num(params.angle, 90) + along));
     else params.spacingX = Math.max(0.1, num(params.spacingX, 20) + along);
+  } else if (type === "moveBody") {
+    const axis = MOVE_BODY_AXES.find(axis => direction?.[axis]);
+    if (axis) {
+      const key = "d" + axis;
+      params[key] = num(params[key], 0) + along;
+    }
   } else if (type === "revolve") {
-    params.angle = Math.max(1e-6, Math.min(360, num(params.angle, 360) + along * 4));
+    var nextAngle = num(params.angle, 360) + along * 4;
+    params.angle = Number.isFinite(nextAngle) ? Math.max(1e-6, Math.min(360, nextAngle)) : 360;
   }
   return params;
 }
@@ -157,4 +185,60 @@ export function applyHandleDrag(type, params, worldDelta, direction) {
 export function dimensionValueFromDrag(startValue, pixelDelta, pxPerCm) {
   var scale = pxPerCm > 0 ? pxPerCm : 2;
   return Math.max(1e-6, num(startValue, 1) + pixelDelta / scale);
+}
+
+/* Step ladder for an Instant3D drag (Fusion-style): moving the pointer sideways
+   off the arrow picks how the value snaps. A band either side of the arrow is
+   free, as the drag always was; further right steps coarser (1, 2, 5, 10 of the
+   document unit), further left finer (0.5, 0.2, 0.1). Angles use degrees. */
+var DRAG_STEP_FREE = 32, DRAG_STEP_BAND = 36;
+var LENGTH_STEPS = { finer: [0.5, 0.2, 0.1], coarser: [1, 2, 5, 10] };
+var ANGLE_STEPS = { finer: [0.5, 0.1], coarser: [1, 5, 15, 45] };
+var UNIT_STEP_BASE = { mm: 1, cm: 1, m: 0.01, in: 1, ft: 0.1 };
+
+/* Signed pixels to the right of an arrow drawn along screenDir (screen y grows
+   down): positive is the arrow's right-hand side. */
+export function sidewaysPixels(screenDir, dx, dy) {
+  var sx = num(screenDir && screenDir.x, 0), sy = num(screenDir && screenDir.y, 0);
+  var len = Math.hypot(sx, sy);
+  if (len < 1e-9) return 0;
+  return (num(dx, 0) * -sy + num(dy, 0) * sx) / len;
+}
+
+export function dragStepFor(offsetPx, key, unit) {
+  var offset = num(offsetPx, 0), mag = Math.abs(offset);
+  if (mag < DRAG_STEP_FREE) return null;
+  var ladder = key === "angle" ? ANGLE_STEPS : LENGTH_STEPS;
+  var list = offset > 0 ? ladder.coarser : ladder.finer;
+  var index = Math.min(list.length - 1, Math.floor((mag - DRAG_STEP_FREE) / DRAG_STEP_BAND));
+  var base = key === "angle" ? 1 : (UNIT_STEP_BASE[unit] || 1);
+  return Number((list[index] * base).toPrecision(6));
+}
+
+/* Snap a display-unit value to a multiple of step. A positive value never
+   snaps to zero or below: the smallest it lands on is one step. */
+export function snapDragValue(value, step) {
+  var v = num(value, 0);
+  if (!(step > 0)) return v;
+  var snapped = Number((Math.round(v / step) * step).toPrecision(12));
+  if (v > 0 && snapped <= 0) snapped = step;
+  return snapped;
+}
+
+export function snapInstant3dParameter(type, key, value, step, unit) {
+  if (!(step > 0)) return value;
+  const schema = FEATURE_CATALOG[type]?.parameters?.[key];
+  const min = schema?.min == null ? -Infinity : instant3dDisplayValue(schema.min, key, unit);
+  const max = schema?.max == null ? Infinity : instant3dDisplayValue(schema.max, key, unit);
+  const display = instant3dDisplayValue(value, key, unit);
+  const first = Math.ceil(min / step), last = Math.floor(max / step);
+  if (first > last) return value;
+  const index = Math.max(first, Math.min(last, Math.round(display / step)));
+  const snapped = Number((index * step).toPrecision(12)) || 0;
+  return instant3dModelValue(Math.max(min, Math.min(max, snapped)), key, unit);
+}
+
+export function dragStepText(step, key, unit) {
+  if (!(step > 0)) return "";
+  return String(step) + (key === "angle" ? "°" : " " + unit);
 }

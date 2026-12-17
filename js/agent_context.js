@@ -72,6 +72,9 @@ function capabilityProjection(entry) {
     location: entry.location || "", prerequisites: entry.prerequisites || [],
     effects: entry.effects || [], reversible: entry.reversible,
     availableWhen: entry.availableWhen || "always",
+    ...(entry.source === "cad-command-catalog" ? {
+      keywords: entry.keywords, shortcut: entry.shortcut, featureType: entry.featureType, parameters: entry.parameters,
+    } : {}),
   };
 }
 function counts() {

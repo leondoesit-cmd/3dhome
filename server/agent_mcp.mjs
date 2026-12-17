@@ -3,12 +3,14 @@
 // The relay token and URL are supplied to this process, never written to disk.
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
+import { plannerCommandParamsGuide } from "../js/commands/index.js";
 
 const BRIDGE_URL = String(process.env.HOME3D_MCP_BRIDGE_URL || "http://127.0.0.1:8765").replace(/\/+$/, "");
 const BRIDGE_TOKEN = String(process.env.HOME3D_AGENT_BRIDGE_TOKEN || "");
 const empty = { type: "object", properties: {}, additionalProperties: false };
 const limit = { type: "integer", minimum: 1, maximum: 500 };
 const offset = { type: "integer", minimum: 0 };
+const PREVIEW_COMMANDS = ["opening.place", "wall.draw", "item.place", "item.duplicate", "item.move", "room.create"];
 const TOOLS = [
   { name: "get_project_summary", description: "Read compact live ModelForge state, interaction, warnings, attention and mastery.", inputSchema: empty, annotations: { readOnlyHint: true, destructiveHint: false } },
   { name: "get_app_context", description: "Read detailed live ModelForge context with explicit budgets.", inputSchema: { type: "object", properties: { includeEntities: { type: "boolean" }, includeHistory: { type: "boolean" }, entityLimit: limit, historyLimit: limit }, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
@@ -19,8 +21,9 @@ const TOOLS = [
   { name: "compare_history_nodes", description: "Compare affected objects between history nodes.", inputSchema: { type: "object", required: ["from", "to"], properties: { from: {}, to: {} }, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
   { name: "search_catalog", description: "Search furniture catalog identifiers and dimensions.", inputSchema: { type: "object", properties: { query: { type: "string" }, limit }, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
   { name: "list_model_commands", description: "List safe previewable ModelForge commands.", inputSchema: empty, annotations: { readOnlyHint: true, destructiveHint: false } },
-  { name: "preview_model_command", description: "Prepare a non-mutating command preview in the browser. Execution still requires confirmation inside ModelForge.", inputSchema: { type: "object", required: ["commandId", "params"], properties: { commandId: { type: "string", enum: ["opening.place", "wall.draw", "item.place", "item.duplicate", "item.move", "room.create"] }, params: { type: "object" } }, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  { name: "preview_model_command", description: "Prepare a non-mutating command preview in the browser. Execution still requires confirmation inside ModelForge.", inputSchema: { type: "object", required: ["commandId", "params"], properties: { commandId: { type: "string", enum: PREVIEW_COMMANDS }, params: { type: "object", description: "Parameters for the chosen command (* = required, cm, plan points are {x,z}):\n" + plannerCommandParamsGuide(PREVIEW_COMMANDS) } }, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
   { name: "preview_item_snap", description: "Snap or rotate one existing item using live geometry (wall, beside, facing). Execution still requires confirmation inside ModelForge.", inputSchema: { type: "object", required: ["itemId"], properties: { itemId: {}, wall: { type: "string", enum: ["left", "right", "top", "bottom"] }, beside: { type: "object", required: ["itemId", "side"], properties: { itemId: {}, side: { type: "string", enum: ["left", "right", "above", "below"] } }, additionalProperties: false }, face: { type: "string", enum: ["keep", "into-room", "both", "west", "east", "north", "south"] } }, anyOf: [{ required: ["wall"] }, { required: ["beside"] }, { required: ["face"] }], additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  { name: "get_performance_trace", description: "Read the span profiler: op start clears and records, stop ends recording, dump returns the slowest spans by self time on the page and in the exact CAD worker, status reports whether it records. Read only.", inputSchema: { type: "object", properties: { op: { type: "string", enum: ["start", "stop", "status", "dump"] }, top: { type: "integer", minimum: 1, maximum: 500 } }, additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false } },
 ];
 
 function send(message) { process.stdout.write(JSON.stringify(message) + "\n"); }

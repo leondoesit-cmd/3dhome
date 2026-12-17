@@ -1,5 +1,7 @@
 import { regenerateFeatures } from '../cad_feature_tree.js';
-import { deserializeBrep, hydrateSerializedBrepTopology, disposeBrep } from '../cad_kernel.js';
+import { fromWireError } from '../cad_kernel/errors.js';
+import { deserializeBrep, hydrateSerializedBrepTopology, disposeBrep, prepareCadKernelModule, deferSerializedBrep, loadCadKernel } from '../cad_kernel.js';
+import { compileKernelFeatureTree } from './kernel_feature_adapter.js';
 
 export function restoreCadWorkerWireResult(result) {
   for (const [,payload] of result?.results || []) {
@@ -10,8 +12,12 @@ export function restoreCadWorkerWireResult(result) {
   return result;
 }
 
-export function createCadWorkerClient(workerFactory,{idleMs=120000,setTimer=setTimeout,clearTimer=clearTimeout}={}) {
-  let worker=null,nextId=0,idleTimer=null;const pending=new Map(),local=new Map(),listeners=new Set();
+export function createCadWorkerClient(workerFactory,{idleMs=600000,watchdogMs=3000,setTimer=setTimeout,clearTimer=clearTimeout,loadModule}={}) {
+  let worker=null,nextId=0,idleTimer=null,modulePromise=null,moduleWorker=null;const pending=new Map(),local=new Map(),listeners=new Set();
+  // Jobs cancelled by scope that the worker may still be running: id -> {timer}.
+  // Their late results are ignored. One that has started gets `watchdogMs` to
+  // stop (between features) before the worker, and only then, is terminated.
+  const zombies=new Map();
   const clearIdle=()=>{if(idleTimer!==null){clearTimer(idleTimer);idleTimer=null;}};
   function releaseIdle(){
     clearIdle();
@@ -25,18 +31,41 @@ export function createCadWorkerClient(workerFactory,{idleMs=120000,setTimer=setT
   // renderer must never prevent submission or settlement of an exact request.
   const observe=(callback,value)=>{try{callback?.(value);}catch(error){console.error('Exact CAD progress observer failed',error);}};
   const notify=()=>{releaseIdle();const state=activity();listeners.forEach(listener=>observe(listener,state));};
-  function cancel(scope) {
-    if(scope && ![...pending.values(),...local.values()].some(job=>job.scope===scope))return;
-    if(!pending.size && !local.size){
-      // A document-wide reset also releases an idle native runtime and its
-      // previous document's body cache. Scoped cancellation leaves it warm.
-      if(!scope && worker){clearIdle();worker.terminate();worker=null;}
-      return;
-    }
-    clearIdle();worker?.terminate();worker=null;
-    for(const job of pending.values()){job.cleanup?.();job.reject(new DOMException('Exact CAD computation cancelled','AbortError'));}
+  const cancelled=()=>new DOMException('Exact CAD computation cancelled','AbortError');
+  function clearZombies(){for(const zombie of zombies.values())if(zombie.timer!==null)clearTimer(zombie.timer);zombies.clear();}
+  // Document-wide reset: stop the worker and reject everything it holds.
+  function terminateAll() {
+    clearIdle();clearZombies();worker?.terminate();worker=null;
+    for(const job of pending.values()){job.cleanup?.();job.reject(cancelled());}
     pending.clear();
     local.clear();
+    notify();
+  }
+  function startWatchdog(id) {
+    const zombie=zombies.get(id);if(!zombie || zombie.timer!==null)return;
+    const active=worker;
+    zombie.timer=setTimer(()=>{zombie.timer=null;if(zombies.has(id) && worker===active)terminateAll();},watchdogMs);
+    zombie.timer?.unref?.();
+  }
+  function cancel(scope) {
+    if(scope && ![...pending.values(),...local.values()].some(job=>job.scope===scope))return;
+    if(!scope){
+      // A document-wide reset also releases an idle native runtime and its
+      // previous document's body cache.
+      if(!pending.size && !local.size){if(worker){clearIdle();clearZombies();worker.terminate();worker=null;}return;}
+      terminateAll();return;
+    }
+    // Scoped: only this scope's jobs end. The worker, its warm cache and every
+    // other scope's work stay; the worker skips the cancelled ids still queued
+    // and aborts a running one at its next feature boundary.
+    for(const [id,job] of local)if(job.scope===scope)local.delete(id);
+    const ids=[];
+    for(const [id,job] of pending)if(job.scope===scope){
+      pending.delete(id);job.cleanup?.();job.reject(cancelled());
+      // A job still waiting for compilation was never sent: nothing to tell the worker.
+      if(job.sent){ids.push(id);zombies.set(id,{timer:null});if(job.started)startWatchdog(id);}
+    }
+    if(ids.length && worker){try{worker.postMessage({cancel:ids});}catch{terminateAll();return;}}
     notify();
   }
   function ensureWorker() {
@@ -46,11 +75,17 @@ export function createCadWorkerClient(workerFactory,{idleMs=120000,setTimer=setT
     const active=worker;
     worker.onmessage=event=>{
       if(worker!==active)return;
-      const {id,result,error,progress}=event.data,job=pending.get(id);if(!job)return;
-      if(progress){job.progress=progress;notify();observe(job.onProgress,progress);return;}
+      const {id,result,error,progress}=event.data;
+      if(zombies.has(id)){
+        // A cancelled job: watch it once it runs, forget it once it settles.
+        if(progress){if(progress.stage!=='queued')startWatchdog(id);return;}
+        const zombie=zombies.get(id);if(zombie.timer!==null)clearTimer(zombie.timer);zombies.delete(id);return;
+      }
+      const job=pending.get(id);if(!job)return;
+      if(progress){if(progress.stage!=='queued')job.started=true;job.progress=progress;notify();observe(job.onProgress,progress);return;}
       pending.delete(id);job.cleanup?.();
       notify();
-      if(error){const failure=new Error(error.message);failure.name=error.name;job.reject(failure);}
+      if(error){job.reject(fromWireError(error));}
       else {
         try { job.resolve(restoreCadWorkerWireResult(result)); }
         catch(failure) { job.reject(failure); }
@@ -58,10 +93,10 @@ export function createCadWorkerClient(workerFactory,{idleMs=120000,setTimer=setT
     };
     worker.onerror=event=>{
       if(worker!==active)return;
-      const failure=new Error(event.message || 'Exact CAD worker failed');clearIdle();worker?.terminate();worker=null;
+      const failure=new Error(event.message || 'Exact CAD worker failed');clearIdle();clearZombies();worker?.terminate();worker=null;
       for(const job of pending.values()){job.cleanup?.();job.reject(failure);}pending.clear();notify();
     };
-    worker.onmessageerror=()=>worker.onerror({message:'Exact CAD worker result could not be transferred'});
+    active.onmessageerror=()=>active.onerror({message:'Exact CAD worker result could not be transferred'});
     return worker;
   }
   function request(request,{scope='rebuild',signal,onProgress}={}) {
@@ -73,7 +108,23 @@ export function createCadWorkerClient(workerFactory,{idleMs=120000,setTimer=setT
         signal?.addEventListener('abort',abort,{once:true});
         pending.set(id,{resolve,reject,scope,onProgress,name:request.type || 'Exact model',startedAt:Date.now(),progress:null,cleanup:()=>signal?.removeEventListener('abort',abort)});
         notify();
-        target.postMessage({id,request});
+        const send=kernelModule=>{
+          if(worker!==target || !pending.has(id))return;
+          try{
+            const job=pending.get(id);
+            if(kernelModule && moduleWorker!==target){
+              try{target.postMessage({id,request,kernelModule});moduleWorker=target;job.sent=true;return;}
+              catch(error){if(error.name!=='DataCloneError')throw error;moduleWorker=target;}
+            }
+            target.postMessage({id,request});job.sent=true;
+          }catch(error){pending.delete(id);notify();signal?.removeEventListener('abort',abort);reject(error);}
+        };
+        // Register cancellation before awaiting compilation. A cancelled startup
+        // cannot submit to its replacement, but compilation remains page-owned.
+        if(loadModule){
+          if(!modulePromise)modulePromise=Promise.resolve().then(loadModule).catch(()=>null);
+          modulePromise.then(send);
+        }else send(null);
       }catch(error){pending.delete(id);notify();signal?.removeEventListener('abort',abort);reject(error);}
     });
   }
@@ -99,13 +150,23 @@ export function cadWorkerDocument(source) {
   return document;
 }
 function browserClient() {
-  if(!client)client=createCadWorkerClient(()=>new Worker(new URL('../cad_worker.js',import.meta.url),{type:'module',name:'ModelForge exact CAD'}));
+  if(!client)client=createCadWorkerClient(()=>new Worker(new URL('../cad_worker.js',import.meta.url),{type:'module',name:'ModelForge exact CAD'}),{loadModule:prepareCadKernelModule});
   return client;
 }
 export function cadWorkerAvailable(){return typeof window!=='undefined' && typeof Worker==='function';}
 export function cancelCadWorkerWork(scope){client?.cancel(scope);}
 export function cadWorkerActivity(){return client?.activity() || [];}
 export function subscribeCadWorkerActivity(listener){return browserClient().subscribe(listener);}
+// Profiler control inside the worker: {op:'start'|'stop'|'reset'|'status'|'dump', top, trace}.
+export function traceInCadWorker(control={},options={}) {
+  if(!cadWorkerAvailable())return Promise.reject(new Error('The exact CAD worker needs a browser'));
+  return browserClient().request({...control,kind:'trace'},{...options,scope:'trace'});
+}
+// The worker's last failed requests, replayable with tools/replay_failure.mjs.
+export function failureDumpsInCadWorker(options={}) {
+  if(!cadWorkerAvailable())return Promise.reject(new Error('The exact CAD worker needs a browser'));
+  return browserClient().request({kind:'failure-dumps'},{...options,scope:'trace'});
+}
 export function interferenceInCadWorker(components,options={}) {
   if(!cadWorkerAvailable())throw new Error('Exact interference needs a browser CAD worker');
   return browserClient().request({kind:'interference',components},{...options,scope:'interference'});
@@ -135,11 +196,15 @@ export function topologyInCadWorker(document,head,options={}) {
   return browserClient().request({kind:'topology',document:cadWorkerDocument(document),head},{...options,scope:'topology-refresh'});
 }
 async function restore(payload,id) {
-  if(payload.proof==='exact-native-mesh')return cadWorkerMeshResult(payload);
+  if(payload.topologyOnly===true || payload.proof==='exact-native-mesh')return cadWorkerMeshResult(payload);
   if(!payload.bytes)return {...payload.metadata,topology:payload.topology};
-  const body=Object.assign(await deserializeBrep(payload.bytes),payload.metadata);
+  // Publish opaque bytes only after native synchronous consumers can use the
+  // main-thread heap. Instantiation reuses the page-owned compiled Module.
+  await loadCadKernel();
+  const deferred=deferSerializedBrep(payload.bytes,payload.metadata,payload.topology || [],{ownerFeatureId:id});
+  const body=deferred || Object.assign(await deserializeBrep(payload.bytes),payload.metadata);
   try {
-    hydrateSerializedBrepTopology(body,payload.topology || [],{ownerFeatureId:id});
+    if(!deferred)hydrateSerializedBrepTopology(body,payload.topology || [],{ownerFeatureId:id});
     if(payload.meshData){body.workerMeshData=payload.meshData;body.workerMeshData.topology=body.topology;}
     if(payload.massProperties)body.workerMassProperties=payload.massProperties;
     return body;
@@ -150,17 +215,24 @@ async function restore(payload,id) {
 // export or geometric operations, which keep using the default restore route.
 export function cadWorkerMeshResult(payload) {
   const result={...payload.metadata,topology:payload.topology || []};
-  if(payload.proof!=='exact-native-mesh')return result;
-  if(result.invalid || result.approximate || !payload.meshData?.positions?.length)throw new Error('The exact worker mesh proof is incomplete');
-  result.verifiedSerializedExact=true;
-  result.workerMeshData=payload.meshData;
-  result.workerMeshData.topology=result.topology;
+  if(payload.topologyOnly===true)result.topologyOnly=true;
+  else {
+    if(payload.proof!=='exact-native-mesh')return result;
+    if(result.invalid || result.approximate || !payload.meshData?.positions?.length)throw new Error('The exact worker mesh proof is incomplete');
+    result.verifiedSerializedExact=true;
+    result.workerMeshData=payload.meshData;
+    result.workerMeshData.topology=result.topology;
+  }
   if(payload.massProperties)result.workerMassProperties=payload.massProperties;
   return result;
 }
 export async function regenerateInCadWorker(document,options={}) {
   if(!cadWorkerAvailable())return regenerateFeatures(document,options);
-  const data=await browserClient().request({kind:'regenerate',document:cadWorkerDocument(document),options:{parameterOverrides:options.parameterOverrides,rollbackId:options.rollbackId},head:options.requestedHead,massProperties:!!options.massProperties,meshOnly:options.restoreMode==='mesh',coalesceKey:options.coalesceKey},options);
+  const request={kind:'regenerate',document:cadWorkerDocument(document),
+    options:{parameterOverrides:options.parameterOverrides,rollbackId:options.rollbackId},head:options.requestedHead,
+    massProperties:!!options.massProperties,meshOnly:options.restoreMode==='mesh',coalesceKey:options.coalesceKey};
+  if(Array.isArray(options.meshHeads))request.meshHeads=options.meshHeads;
+  const data=await browserClient().request(request,options);
   const results=new Map(),tracker=browserClient().track(options.scope || 'rebuild','Restoring exact geometry');
   const abort=()=>browserClient().cancel(options.scope || 'rebuild');
   options.signal?.addEventListener('abort',abort,{once:true});
@@ -174,9 +246,28 @@ export async function regenerateInCadWorker(document,options={}) {
   }catch(error){results.forEach(disposeBrep);throw error;}
   finally{options.signal?.removeEventListener('abort',abort);tracker.end();}
 }
+export async function measureHeadsInCadWorker(document,heads,options={}) {
+  options.signal?.throwIfAborted();
+  const massHeads=[...new Set(heads)];
+  if(!massHeads.length)return new Map();
+  if(!cadWorkerAvailable())throw new Error('Exact head measurement needs a browser CAD worker');
+  const compiled=compileKernelFeatureTree(document);
+  if(!compiled.ok)throw new Error(compiled.issues[0]?.message || 'Invalid feature history');
+  const result=await browserClient().request({kind:'regenerate',
+    document:cadWorkerDocument({...compiled.document,features:compiled.features}),
+    meshHeads:[],massHeads,options:{parameterOverrides:options.parameterOverrides,rollbackId:options.rollbackId},
+  },options);
+  options.signal?.throwIfAborted();
+  const measured=new Map(result.results);
+  return new Map(massHeads.map(head=>{
+    const payload=measured.get(head);
+    return [head,payload?.massProperties ? {massProperties:payload.massProperties}
+      : {error:payload?.error || 'The displayed body could not be rebuilt'}];
+  }));
+}
 export async function finishInCadWorker(document,head,type,operation,options={}) {
   if(!cadWorkerAvailable())throw new Error('Exact finish computation needs a browser CAD worker');
-  const result=await browserClient().request({kind:'finish',canonical:true,document:cadWorkerDocument(document),head,type,params:operation.params,amount:operation.amount,targets:operation.targets}, {...options,scope:'finish'});
+  const result=await browserClient().request({kind:'finish',canonical:true,document:cadWorkerDocument(document),head,type,params:operation.params,amount:operation.amount,targets:operation.targets,coalesceKey:options.coalesceKey}, {...options,scope:'finish'});
   const tracker=browserClient().track('finish','Restoring '+type),abort=()=>browserClient().cancel('finish');
   options.signal?.addEventListener('abort',abort,{once:true});let body;
   try{

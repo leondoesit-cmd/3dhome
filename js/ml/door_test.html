@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Door detector test</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; background: #fff; color: #111; }
+  canvas { max-width: 100%; border: 1px solid #ddd; }
+</style>
+</head>
+<body>
+<!-- Developer page: the trained door detector (models/<model>/) over a whole
+     plan page in the browser. The page is rendered at the training
+     resolution (0.35 px per plan cm, so the plan's cm per PDF unit `k` is
+     needed), cut into 640 px tiles, and the tiles' boxes merged.
+     http://localhost:8765/js/ml/door_test.html?plan=kardannadlan-45c459b3-p1&k=2.43 -->
+<h1>Door detector test</h1>
+<p id="status">loading…</p>
+<canvas id="view"></canvas>
+<script type="module">
+import { createSession, loadOrt, preprocess, decodeYoloE2E, decodeYoloRaw, nms, toFloat16 } from "./ort_runtime.js";
+
+const q = new URLSearchParams(location.search);
+const plan = q.get("plan") || "kardannadlan-45c459b3-p1", k = Number(q.get("k") || 2.43);
+const model = q.get("model") || "doors_v1", file = q.get("file") || "model_fp16.onnx", device = q.get("device") || "webgpu";
+const halfToFloat = (h) => {
+  const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
+  return e === 0 ? s * m * 2 ** -24 : e === 31 ? s * Infinity : s * (1 + m / 1024) * 2 ** (e - 15);
+};
+const TILE = 640, PX_PER_CM = 0.35, status = (s) => { document.getElementById("status").textContent = s; };
+
+(async () => {
+  const ort = await loadOrt();
+  const pdfjs = await import("../../vendor/pdfjs/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL("../../vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+  const doc = await pdfjs.getDocument({ url: `../../models/test/${plan}.pdf` }).promise;
+  const page = await doc.getPage(1);
+  const scale = Math.min(6, Math.max(0.75, PX_PER_CM * k));
+  const viewport = page.getViewport({ scale });
+  const canvas = document.getElementById("view");
+  canvas.width = Math.round(viewport.width); canvas.height = Math.round(viewport.height);
+  const g = canvas.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: g, viewport }).promise;
+  const config = await (await fetch(`../../models/${model}/config.json`)).json();
+  const t0 = performance.now();
+  const session = await createSession(`../../models/${model}/${file}`, device);
+  const loadMs = performance.now() - t0;
+  const W = canvas.width, H = canvas.height, step = Math.round(TILE * 0.8);
+  const xs = [], ys = [];
+  for (let x = 0; x < Math.max(1, W - TILE) + 1; x += step) xs.push(x);
+  for (let y = 0; y < Math.max(1, H - TILE) + 1; y += step) ys.push(y);
+  if (xs[xs.length - 1] + TILE < W) xs.push(W - TILE);
+  if (ys[ys.length - 1] + TILE < H) ys.push(H - TILE);
+  const tile = document.createElement("canvas"); tile.width = tile.height = TILE;
+  const tg = tile.getContext("2d");
+  let found = [];
+  const t1 = performance.now();
+  for (const ty of ys) for (const tx of xs) {
+    tg.fillStyle = "#fff"; tg.fillRect(0, 0, TILE, TILE);
+    tg.drawImage(canvas, tx, ty, TILE, TILE, 0, 0, TILE, TILE);
+    const input = preprocess(tg.getImageData(0, 0, TILE, TILE).data, TILE, TILE, TILE);
+    // an fp16 export takes half-precision input
+    const tensor = /fp16/.test(file) ? new ort.Tensor("float16", toFloat16(input), [1, 3, TILE, TILE]) : new ort.Tensor("float32", input, [1, 3, TILE, TILE]);
+    const out = await session.run({ [session.inputNames[0]]: tensor });
+    const o = out[session.outputNames[0]];
+    // half-precision output arrives as raw bits (Uint16Array) or, where the
+    // browser has Float16Array, as numbers already
+    const data = o.data instanceof Uint16Array ? Float32Array.from(o.data, halfToFloat) : o.data;
+    // [1, N, 6] end-to-end rows, or [1, 4 + C, anchors] classic output
+    const dets = o.dims[2] === 6 ? decodeYoloE2E(data, o.dims[1], TILE, 0.35) : decodeYoloRaw(data, o.dims[1], o.dims[2], TILE, 0.35);
+    for (const f of dets) {
+      found.push({ ...f, box: [tx + f.box[0] * TILE, ty + f.box[1] * TILE, tx + f.box[2] * TILE, ty + f.box[3] * TILE] });
+    }
+  }
+  const runMs = performance.now() - t1;
+  found = nms(found);
+  g.lineWidth = 3; g.strokeStyle = "#e0007a"; g.fillStyle = "#e0007a"; g.font = "14px system-ui";
+  for (const f of found) {
+    g.strokeRect(f.box[0], f.box[1], f.box[2] - f.box[0], f.box[3] - f.box[1]);
+    g.fillText(f.score.toFixed(2), f.box[0] + 2, f.box[1] + 13);
+  }
+  window.result = { doors: found.length, tiles: xs.length * ys.length, loadMs: Math.round(loadMs), runMs: Math.round(runMs), size: [W, H], boxes: found.map((f) => f.box.map(Math.round)), map50: config.map50 };
+  status(`${found.length} doors · ${xs.length * ys.length} tiles · model load ${Math.round(loadMs)} ms · detection ${Math.round(runMs)} ms (${device})`);
+})().catch((e) => status("error: " + (e.stack || e)));
+</script>
+</body>
+</html>

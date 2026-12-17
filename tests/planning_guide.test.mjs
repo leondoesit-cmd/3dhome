@@ -19,7 +19,8 @@ function fixture() {
 }
 
 test("old and malformed files have compatible, unprotected defaults", () => {
-  assert.deepEqual(normalizePlanningGuide(null), { version: 1, enabled: false, intention: "explore", details: { entrances: {}, routeWidth: 60, propertyType: "unspecified", usableAreaTarget: null }, rooms: [] });
+  assert.deepEqual(normalizePlanningGuide(null), { version: 1, enabled: false, intention: "explore", details: { entrances: {}, routeWidth: 60, propertyType: "unspecified", usableAreaTarget: null }, rooms: [],
+    stages: { status: { site: "todo", structure: "todo", services: "todo", interior: "todo", present: "todo" }, siteDocs: [], siteNote: "" } });
   const out = normalizePlanningGuide({ intention: "bad", details: { usableAreaTarget: -1 }, rooms: [null, { id: "a", type: "bad" }, { id: "a" }] });
   assert.equal(out.rooms.length, 1);
   assert.equal(out.rooms[0].type, "bedroom");

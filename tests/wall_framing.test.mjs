@@ -40,6 +40,27 @@ test("straight wall framing follows authored on-centre spacing and layer depth",
   assert.equal(result.quantities.find(group => group.kind === "stud").count, 6);
 });
 
+test("framing one wall reuses the catalogue and migrates legacy walls when needed", () => {
+  const wall = { id: 1, a: 0, b: 1, wallTypeId: "framed", height: 270 };
+  const legacy = { id: 2, a: 0, b: 1, thickness: 17 };
+  const state = project([wall, legacy]);
+  const first = wallFraming(state, wall);
+  const catalogue = state.wallTypes;
+  const override = legacy.layers;
+
+  assert.equal(legacy.wallTypeId, "generic");
+  assert.equal(legacy.thickness, 17);
+  assert.deepEqual(wallFraming(state, wall), first);
+  assert.equal(state.wallTypes, catalogue);
+  assert.equal(legacy.layers, override);
+
+  catalogue.find(type => type.id === "framed").layers[0].thickness = 12;
+  const edited = wallFraming(state, wall).members;
+  assert.equal(edited.length, first.members.length);
+  assert.ok(edited.every(member => member.depth === 12));
+  assert.equal(legacy.thickness, 17);
+});
+
 test("doors replace interrupted studs with king/jack studs and a header", () => {
   const wall = { id: 2, a: 0, b: 1, wallTypeId: "framed", height: 270 };
   const state = project([wall], [{ id: 8, wall: 2, type: "door", s: 150, width: 90, height: 210, sill: 0 }]);

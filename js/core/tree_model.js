@@ -13,6 +13,7 @@
 // nothing here touches the DOM, and the mode a document is in is reported
 // rather than changed.
 
+import { markTreeSeverity, recordIssues, recordSeverity } from "./tree_issue_marks.js";
 import { featureSpec } from "./feature_catalog.js";
 
 export const CANONICAL = "canonical";
@@ -177,6 +178,11 @@ function node(fields) {
     suppressed: !!fields.suppressed,
     rolled: !!fields.rolled,
     error: fields.error || null,
+    // issue marks (js/core/tree_issue_marks.js): own severity and issues; the
+    // subtree's worst mark and count are added once the tree is built
+    severity: fields.severity || null,
+    issues: fields.issues || [],
+    buildMs: Number.isFinite(fields.buildMs) ? fields.buildMs : null,
     selected: !!fields.selected,
     collapsed: !!fields.collapsed,
     shared: !!fields.shared,
@@ -343,6 +349,8 @@ function sketchNode(sketch, options, extra = {}) {
     icon: "newsketch",
     state: extra.state || "",
     error: extra.error || sketch.diagnostics?.[0]?.message || null,
+    severity: recordSeverity({ error: extra.error, diagnostics: sketch.diagnostics }),
+    issues: recordIssues({ error: extra.error, diagnostics: sketch.diagnostics }),
     suppressed: !!extra.suppressed,
     rolled: !!extra.rolled,
     shared: !!extra.shared,
@@ -412,6 +420,9 @@ function canonicalHistory(def, options) {
       suppressed: !!entry.suppressed,
       rolled,
       error: feature.error || feature.diagnostics?.[0]?.message || null,
+      severity: recordSeverity(feature),
+      issues: recordIssues(feature),
+      buildMs: def.lastRebuild?.buildMs?.[feature.id],
       selected: (options.selection?.features || []).includes(feature.id),
       collapsed: collapsedFor(options.collapsed, "feature:" + feature.id, false),
       can: { select: true, rename: true, edit: !!spec, suppress: true, rollback: true, remove: true, reorder: true },
@@ -528,7 +539,7 @@ export function buildTreeModel(def, options = {}) {
     children: grouped,
   }));
   // the count the rollback bar is compared with is in the same unit as rollbackAt
-  return { mode, nodes: sections, rollbackAt, historyCount: history.historyCount ?? rows.length };
+  return { mode, nodes: markTreeSeverity(sections), rollbackAt, historyCount: history.historyCount ?? rows.length };
 }
 
 /* Only rows that the history actually displays at its top level can belong to

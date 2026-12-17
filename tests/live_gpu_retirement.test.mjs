@@ -1,13 +1,17 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as THREE from '../vendor/three/three.module.js';
 import {withRetiredGpuChildren} from '../js/core/gpu_child_retirement.js';
 import {sourceFunctionText} from './helpers/source_function.mjs';
-const source=fs.readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+
+const modelerDeclarationNames = ["patchLivePreviewLayer", "patchEditedFeatureLayer"];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
 const primitiveSource=fs.readFileSync(new URL('../js/primitives.js',import.meta.url),'utf8');
 const clearGroup=new Function(sourceFunctionText(primitiveSource,'clearGroup')+';return clearGroup;')();
-const fn=(name,context)=>new Function(...Object.keys(context),sourceFunctionText(source,name)+';return '+name)(...Object.values(context));
+const fn=(name,context)=>new Function(...Object.keys(context),modelerDeclarations.get(name)+';return '+name)(...Object.values(context));
 function mesh(id){const m=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshBasicMaterial());m.userData.id=id;return m;}
 test('retirement detaches old objects before replacement but keeps shader references through render',()=>{
  const group=new THREE.Group(),old=mesh('old'),unrelated=mesh('keep');group.add(old,unrelated);let disposed=0;old.material.addEventListener('dispose',()=>disposed++);

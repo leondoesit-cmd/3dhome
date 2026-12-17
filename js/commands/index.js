@@ -24,10 +24,10 @@ export const PLANNER_COMMANDS = Object.freeze({
 });
 
 export const PLANNER_COMMAND_PARAMETERS = Object.freeze({
-  "opening.place": { required: ["wallId", "type", "s"], properties: { wallId: "existing wall id", type: "door | window | passage", s: "distance along wall in cm", width: "cm (optional)", height: "cm (optional)", sill: "cm (optional)" } },
+  "opening.place": { required: ["wallId", "type", "s"], properties: { wallId: "existing wall id", type: "door | window | passage", s: "cm from the wall's start (its from point) to the opening's centre", width: "cm (optional)", height: "cm (optional)", sill: "cm (optional)" } },
   "wall.draw": { required: ["from", "to"], properties: { from: "{x,z} cm", to: "{x,z} cm", type: "wall type id (optional)", thickness: "cm (optional)", height: "cm (optional)", loc: "center | face (optional)", dimSide: "-1 | 0 | 1 (optional)" } },
   "item.place": { required: ["type", "x", "z"], properties: { type: "catalog item id", x: "plan x in cm", z: "plan z in cm", rot: "degrees (optional)" } },
-  "item.duplicate": { required: ["sourceIds"], properties: { sourceIds: "existing item ids", offsetX: "cm (optional)", offsetZ: "cm (optional)", regroup: "boolean (optional)" } },
+  "item.duplicate": { required: ["sourceIds"], properties: { sourceIds: "existing item ids", offsetX: "cm (optional; 0 when only offsetZ is given, 30 when both are omitted)", offsetZ: "cm (optional; 0 when only offsetX is given, 30 when both are omitted)", regroup: "boolean (optional)" } },
   "item.move": { required: ["itemId"], properties: { itemId: "existing item id", x: "destination x in cm", z: "destination z in cm", deltaX: "relative x in cm", deltaZ: "relative z in cm", rot: "degrees (optional)" } },
   "room.create": { required: ["from", "to"], properties: { from: "one rectangle corner {x,z} in cm", to: "opposite corner {x,z} in cm", type: "wall type id (optional)", thickness: "cm (optional)", height: "cm (optional)", name: "room name (optional)", isCorridor: "boolean (optional)" } },
   "room.stamp": { required: ["preset", "x", "z"], properties: { preset: "room preset id (bedroom, bathroom, corridor, ...)", x: "room centre x in cm", z: "room centre z in cm", rot: "0 | 90 | 180 | 270 — swaps width and depth (optional)", w: "clear width in cm, defaults to the preset's (optional)", d: "clear depth in cm (optional)", dock: "false to place exactly where asked instead of snapping against a wall (optional)", abutOnly: "true to refuse the build-a-corridor answer (optional)", connect: "false to skip cutting the door through the shared wall (optional)" } },
@@ -59,6 +59,18 @@ const COMMAND_SEMANTICS = Object.freeze({
     ...COMMAND_SEMANTICS[entry[0].id],
   });
 });
+
+// One line per command for a tool schema's params description, so a client can
+// shape params without a list_model_commands round trip. "*" marks required.
+export function plannerCommandParamsGuide(ids) {
+  return (ids || Object.keys(PLANNER_COMMAND_PARAMETERS)).map(function (id) {
+    var spec = PLANNER_COMMAND_PARAMETERS[id];
+    if (!spec) return "";
+    return id + ": " + Object.keys(spec.properties).map(function (name) {
+      return name + (spec.required.indexOf(name) >= 0 ? "*" : "") + " (" + spec.properties[name].replace(/ \(optional\)$/, "") + ")";
+    }).join(", ");
+  }).filter(Boolean).join("\n");
+}
 
 export function plannerCommand(id) {
   return PLANNER_COMMANDS[String(id || "")] || null;

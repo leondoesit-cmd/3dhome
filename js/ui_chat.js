@@ -88,8 +88,12 @@ async function toggleMic() {
       flash(t("ch_offline"), "error");
       return;
     }
-    const ok = await net.startVoice();
-    if (ok) flash(t("ch_micOn"), "success");
+    micBtn.disabled = true;
+    try {
+      if (await net.startVoice()) flash(t("ch_micOn"), "success");
+    } finally {
+      micBtn.disabled = false;
+    }
   }
   micBtn.classList.toggle("active", net.voiceOn());
   micBtn.innerHTML = net.voiceOn()

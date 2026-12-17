@@ -3,7 +3,7 @@ import {
   projectAgentContext, queryAgentObjects, searchAgentTools, getAgentHistorySummary,
   getAgentObjectHistory, compareAgentHistory, searchAgentCatalog, livePlacementScene,
 } from "./agent_context.js";
-import { plannerCommandManifest } from "./commands/index.js";
+import { plannerCommandManifest, plannerCommandParamsGuide } from "./commands/index.js";
 import { previewPlannerCommand } from "./interaction.js";
 import { normalizeTutorDecision } from "./tutor/policy.js";
 import { buildAgentSystemPrompt, operationsFromAssistantContent, structuredAssistantContent } from "./agent_prompt.js";
@@ -21,6 +21,9 @@ const LIMIT_SCHEMA = { type: "integer", minimum: 1, maximum: 500 };
 const OFFSET_SCHEMA = { type: "integer", minimum: 0 };
 
 export const AGENT_TOOLS = Object.freeze([
+  tool("get_performance_trace", "Read the span profiler: op start clears and records, stop ends recording, dump returns the slowest spans by self time on the page and in the exact CAD worker (kernel, feature, command), status reports whether it records. Read only.", {
+    type: "object", properties: { op: { type: "string", enum: ["start", "stop", "status", "dump"] }, top: LIMIT_SCHEMA }, additionalProperties: false,
+  }, true),
   tool("get_project_summary", "Read compact live ModelForge state including descriptive walls, item centers/bounds, interaction, warnings, attention, mastery and context budgets.", EMPTY_SCHEMA, true),
   tool("get_app_context", "Read detailed ModelForge context. Prefer focused read tools when possible.", {
     type: "object", properties: { includeEntities: { type: "boolean" }, includeHistory: { type: "boolean" }, entityLimit: LIMIT_SCHEMA, historyLimit: LIMIT_SCHEMA }, additionalProperties: false,
@@ -48,7 +51,8 @@ export const AGENT_TOOLS = Object.freeze([
     type: "object", required: ["commandId", "params"],
     properties: {
       commandId: { type: "string", enum: ["opening.place", "wall.draw", "item.place", "item.duplicate", "item.move", "room.create"] },
-      params: { type: "object", description: "JSON parameters matching the selected command" },
+      params: { type: "object", description: "JSON parameters for the chosen command (* = required, cm, plan points are {x,z}):\n" +
+        plannerCommandParamsGuide(["opening.place", "wall.draw", "item.place", "item.duplicate", "item.move", "room.create"]) },
     }, additionalProperties: false,
   }, true),
   tool("preview_item_snap", "Snap or rotate one existing item using live geometry. Use this for wall snaps, beside-item placement, and facing (into-room, west/east/north/south). Omit face on a wall snap to preview both keep-facing and face-into-room. Do not compute x/z yourself.", {
@@ -244,6 +248,13 @@ function snapProposal(args, options) {
   }
   return proposal;
 }
+async function performanceTrace(args = {}) {
+  var api = typeof window !== "undefined" && window.__mfTrace;
+  if (!api) return { ok: false, reason: "PROFILER_UNAVAILABLE" };
+  var op = ["start", "stop", "status", "dump"].includes(args.op) ? args.op : "status";
+  var result = op === "dump" ? await api.dump({ top: args.top || 20 }) : await api[op]();
+  return Object.assign({ ok: true, op: op }, result);
+}
 export function executeAgentTool(name, args = {}, contextOptions = {}) {
   if (name === "get_project_summary") return projectAgentContext(Object.assign({}, contextOptions, { compact: true }));
   if (name === "get_app_context") return projectAgentContext(Object.assign({}, contextOptions, args || {}, { compact: false }));
@@ -256,6 +267,8 @@ export function executeAgentTool(name, args = {}, contextOptions = {}) {
   if (name === "list_model_commands") return plannerCommandManifest();
   if (name === "preview_model_command") return previewPlannerCommand(args.commandId, args.params, AI);
   if (name === "preview_item_snap") return snapProposal(args);
+  // asynchronous: callers await it (a plain value awaits as itself)
+  if (name === "get_performance_trace") return performanceTrace(args);
   return null;
 }
 
@@ -327,7 +340,7 @@ export async function runAgentTurn(config, conversation, options = {}) {
         } else roundFailures.push({ callId: call.id || "snap-" + round + "-" + i,
           name: name, reason: result && result.reason || "PREVIEW_FAILED" });
       } else {
-        var read = executeAgentTool(name, args, contextOptions);
+        var read = await executeAgentTool(name, args, contextOptions);
         result = read != null ? read : { ok: false, reason: "UNKNOWN_TOOL" };
       }
       messages.push({

@@ -1,6 +1,7 @@
 import { S } from "./state.js";
 import { openModal, flash, serialize, sceneObject, applyData, select, refreshTree, fillProps, setPlanStyle } from "./ui.js";
-import { render2D, fitView } from "./plan2d.js";
+import { render2D, render2DNow, fitView } from "./plan2d.js";
+import { waitForPlanPictures } from "./plan2d/items.js";
 import { pushHistory, beginHistory, commitPending, cancelPending } from "./history.js";
 import { markSaved } from "./persist.js";
 import { listProjects, saveProject, deleteProject, restoreVersion } from "./project_store.js";
@@ -17,13 +18,13 @@ import {
 import { addConstraint, removeConstraint, applyConstraints } from "./constraints.js";
 import { validateDesign, validationSummary } from "./validator.js";
 import { generateLayouts, applyLayout } from "./layouts.js";
-import { downloadText, toSVG, toDXF, toIFC, toScheduleCSV, toConstructionSVG } from "./exports_pro.js";
-import { printSheetSVG } from "./sheet_print.js";
+import { downloadText, toSVG, toDXF, toIFC, toScheduleCSV } from "./exports_pro.js";
 import { setQualityPreset } from "./view3d.js";
 import { wallCons, conSatisfied, removeCon, setConSuppressed, solveWallCons } from "./wall_constraints.js";
 import { initCollaboration, addComment, toggleResolved, presentScene, setRole } from "./collaboration.js";
 import { NET } from "./net.js";
 import { currentPlanRev } from "./plan_sync.js";
+import { draftText } from "./drafting_strings.js";
 import { t } from "./i18n.js";
 
 configureFloorIO({ sceneObject, applyData });
@@ -44,6 +45,10 @@ function openProjectData(raw) {
 
 let activeTab = "project";
 const editable = () => S.workspace.role !== "viewer";
+// a pro-ribbon command (js/pro_actions.js), loaded on use so this dialog never
+// pulls the ribbon's whole command set into its own import graph
+const proAction = (name) => import("./pro_actions.js").then((m) => m.PRO_ACTIONS[name]());
+
 function button(label, fn, cls) {
   const b = document.createElement("button"); b.type = "button"; b.textContent = label;
   if (cls) b.className = cls; b.onclick = fn; return b;
@@ -57,6 +62,15 @@ function section(title) {
 }
 function row(...children) { const el = document.createElement("div"); el.className = "ws-row"; children.forEach((c) => el.appendChild(c)); return el; }
 function refreshScene() { S.dirty3D = true; render2D(); refreshTree(); fillProps(); }
+
+async function printPlan() {
+  const printed = await waitForPlanPictures(() => {
+    render2DNow();
+    window.print();
+    return true;
+  });
+  if (!printed) flash(t("f_exportFail"), "error");
+}
 
 export async function openWorkspace(tab) {
   ensureFloors();
@@ -303,9 +317,11 @@ export async function openWorkspace(tab) {
   function drawExport() {
     const box = section(t("handoff_title"));
     box.append(row(
-      // the one detailed drawing: dimension strings, fixtures, area line
-      button(t("sheet_export_svg"), () => downloadText("home3d-construction-plan.svg", toConstructionSVG(), "image/svg+xml")),
-      button(t("sheet_print"), () => printSheetSVG(toConstructionSVG(), t("sheet_floor_plan"))),
+      // the one detailed drawing (dimension strings, fixtures, area line) to the
+      // project's drafting standard: the same commands the pro ribbon runs
+      button(draftText("pro_drawing"), () => proAction("proDrawing"), "btn-accent"),
+      button(t("sheet_export_svg"), () => proAction("sheetSvg")),
+      button(t("sheet_print"), () => proAction("sheetPrint")),
       // the marketing plan: textured floors, model pictures, room titles —
       // exported in the presentation style whatever the editor is showing
       button(t("handoff_presentation_png"), async () => {
@@ -320,7 +336,7 @@ export async function openWorkspace(tab) {
       /* The 3D handoff belongs on the same shelf as the 2D ones. Loaded on
          click because it pulls in three's glTF exporter (js/blender_export.js). */
       button(t("handoff_glb"), async () => (await import("./ui_blender.js")).openBlenderExport()),
-      button(t("handoff_print"), () => window.print())
+      button(t("handoff_print"), printPlan)
     )); content.append(box);
   }
 
@@ -345,7 +361,7 @@ export async function openWorkspace(tab) {
     box.append(row(role, comment, send, present));
     S.workspace.comments.slice().reverse().forEach((c) => {
       const text = document.createElement("span"); text.textContent = (c.resolved ? "✓ " : "") + c.text;
-      const meta = document.createElement("small"); meta.textContent = c.author + " · " + c.target.kind + " · " + new Date(c.at).toLocaleString();
+      const meta = document.createElement("small"); meta.textContent = (c.author || "") + " · " + ((c.target && c.target.kind) || "project") + " · " + new Date(c.at).toLocaleString();
       const resolve = button(c.resolved ? "Reopen" : "Resolve", () => { toggleResolved(c.id); draw(); }); resolve.disabled = !editable();
       box.append(row(text, meta, resolve));
     }); content.append(box);

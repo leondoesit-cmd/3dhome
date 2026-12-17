@@ -1,3 +1,4 @@
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,9 +11,12 @@ import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js'
 import {shapeToMeshData,shapeSolidCount} from '../js/cad_kernel.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
 import {partSupportsExactMesh} from '../js/modeler_part_geometry.js';
-const source=fs.readFileSync(new URL('../js/modeler.js',import.meta.url),'utf8');
+
+const modelerDeclarationNames = ["syncPreviewFromHistory", "cutTargetFeatureId", "exactDisplayBody", "queueExactMesh"];
+const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
+const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
 const fixture=JSON.parse(fs.readFileSync(new URL('./fixtures/ch4_rollback_native_source.json',import.meta.url),'utf8')).document;
-const fn=(name,context)=>new Function(...Object.keys(context),sourceFunctionText(source,name)+';return '+name)(...Object.values(context));
+const fn=(name,context)=>new Function(...Object.keys(context),modelerDeclarations.get(name)+';return '+name)(...Object.values(context));
 function historyHost(document){
  const E={def:document},queued=[];
  const sync=fn('syncPreviewFromHistory',{E,isCanonicalAuthoring:()=>true,applyHistoryToPreviewParts,isKernelBody:()=>false,
@@ -40,7 +44,7 @@ test('actual disk rollback native mesh, bounds and cold proof describe only the 
   setHistoryRollback(cold,null);const full=compileKernelFeatureTree(cold);assert.ok(full.ok);assert.ok(full.features.some(f=>f.id===d.features[2].id));assert.equal(verifiedFinalTopology(cold,full.features).length,0,'disk proof cannot validate full pattern');
   const workerSource=fs.readFileSync(new URL('../js/core/cad_worker_runtime.js',import.meta.url),'utf8');
   const pack=new Function('metadata','shapeSolidCount','shapeToMeshData',sourceFunctionText(workerSource,'packBody')+';return packBody;')(()=>({}),shapeSolidCount,shapeToMeshData);
-  const payload=await pack(native.brep,true,false,true);assert.equal(payload.proof,'exact-native-mesh');assert.equal(payload.meshData.nativeSolidCount,1);
+  const payload=await pack(native.brep,{mesh:body=>shapeToMeshData(body,{deflection:.24,angle:.16}),meshOnly:true});assert.equal(payload.proof,'exact-native-mesh');assert.equal(payload.meshData.nativeSolidCount,1);
   native.brep.workerMeshData=payload.meshData;
   const queue=fn('queueExactMesh',{E,exactPreviewWasCancelled:()=>false,partSupportsExactMesh,exactBuildTimers:new Map(),syncStatus(){},isKernelBody:()=>false,clearTopologyCache(){},refreshChangedPart(){},
    exactDisplayBody:async()=>({brep:native.brep,release(){}}),cloneData:structuredClone,shapeToMeshData,meshDataBounds,refreshParts(){},renderPreview(){},root:null});
