@@ -1,10 +1,10 @@
 import { canDrag, isLayerVisible, layerRank } from './layers.js';
-import { anchorPos, conSatisfied } from './wall_constraints.js';
-import { wallPointAt } from './geometry.js';
+import { conSatisfied } from './wall_constraints.js';
+import { relationMark, shownRelations, tagAt } from './planner_3d_relations.js';
 import { pushHistory } from './history.js';
 import { makeArcFromThreePoints, pointAtWall, arcPaintSteps } from './wall_curves.js';
 import { offsetGhost, resolveWallDrawDefaults } from './wall_draw.js';
-import { ghostLabels, ghostSpecs } from './build3d_ghost.js';
+import { ghostLabels, ghostSpecs, ghostRectangle } from './build3d_ghost.js';
 import { hideBuildGhost, syncBuildGhost } from './view3d/build_ghost.js';
 import { build3dPrefs } from './build3d_prefs.js';
 import { placementPose } from './build3d_pose.js';
@@ -12,16 +12,18 @@ import { groundSampleOk, isCabinetItem, planBounds, touchCommitsOnRelease, aimCo
 import { dragProbe3D, samplePlannerRay } from './view3d/drag_probe.js';
 import { initBuild3DUI, openDesigner, updateBuild3DUI } from './build3d_ui.js';
 import { openingDrawDefaults } from './opening_draw_defaults.js';
+import { dragReleaseLost } from './interaction/lost_release.js';
+import { schedulePlanCommit } from './plan_sync.js';
 import { fitCabDraftView } from './interaction/fit_cabinet_tool.js';
 import { ensureMEP, layerNodeY, layerRunY, nodeKindDef, snapMEPPoint } from './mep.js';
 import { footprint } from './layout_analysis.js';
 import { FURN, knownVSpan } from './furniture.js';
-import { S, SNAP_GRID } from './state.js';
+import { canEditPlan, S, SNAP_GRID } from './state.js';
 import { THREE } from './three_lazy.js';
 import { getMainCamera, has3D, plannerPointer3D, plannerPlanePoint3D, requestRender, toggleWalk, isWalk, toggleWalkView, walkViewMode, setPlannerRenderHook, setLegacyTouchEdit } from './view3d.js';
 import { editableSurveyFeature, previewSurveyVertex, surveyVertexPlane, snapSurveyVertex } from './survey_vertex.js';
 import { st } from './survey_strings.js';
-import { dispatchPlannerInput, cancelPlannerGesture, setPlannerInputView } from './planner_input.js';
+import { dispatchPlannerInput, pointerOpeningStation, cancelPlannerGesture, setPlannerInputView } from './planner_input.js';
 import { itemTransformHeld } from './picture_idle.js';
 import { touchClaims3D, isTouchTap } from './planner_touch.js';
 import { onAfterRender, render2D } from './plan2d.js';
@@ -29,7 +31,9 @@ import { movePlanToolsTo } from './plan_tools_dock.js';
 import { wallGeom, detectRooms } from './geometry.js';
 import { t, onLangChange } from './i18n.js';
 import { wallsButton } from './ui_wall_view.js';
+import { initCameraViews } from './camera_views_ui.js';
 import { fmtLen } from './display_units.js';
+import { clampTagX, placeTag } from './tag_stack.js';
 
 let pane, canvas, hud, modeButton, lookButton, personButton, dragId=null, lastInput=null, look=false, constraintHits=[];
 /* Touch in the 3D pane: see planner_touch.js for who owns a finger. A second
@@ -68,20 +72,25 @@ function set3DChrome(active){
   planLayersWereHidden=null;
   window.dispatchEvent(new Event('planner-viewport'));
 }
-function cancelVertex(){vertexDrag=null;requestRender();}
+function cancelVertex(){
+  if (vertexDrag && S.action === "surveyVertex") S.action = null;
+  schedulePlanCommit();
+  vertexDrag=null;requestRender();
+}
 function vertexInput(phase,e){
   if(phase==='down'){
-    if(!vertexHits.length||S.tool!=='select'||!S.workspace?.survey?.enabled||!isLayerVisible('structure')||layerRank('structure')!==0)return false;
+    if(!canEditPlan()||S.placeType||!vertexHits.length||S.tool!=='select'||!S.workspace?.survey?.enabled||!isLayerVisible('structure')||layerRank('structure')!==0)return false;
     const r=pane.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
     const hit=vertexHits.map(h=>({...h,distance:Math.hypot(h.x-x,h.y-y)})).filter(h=>h.distance<=(e.pointerType==='touch'?22:12)).sort((a,b)=>a.distance-b.distance)[0];
     const f=hit&&S.surveyFeatures.find(f=>f.id===hit.id);
     if(!editableSurveyFeature(S,f)||!f.points[hit.index])return false;
+    S.action="surveyVertex";
     vertexDrag={id:f.id,index:hit.index,plane:surveyVertexPlane(f,hit.index),original:JSON.stringify(f),floor:S.workspace?.activeFloor,preview:f};
     return true;
   }
   if(!vertexDrag)return false;
   const d=vertexDrag,current=S.surveyFeatures.find(f=>f.id===d.id);
-  if(phase==='cancel'||S.tool!=='select'||!S.workspace?.survey?.enabled||layerRank('structure')!==0||
+  if(phase==='cancel'||!canEditPlan()||S.tool!=='select'||!S.workspace?.survey?.enabled||layerRank('structure')!==0||
       !editableSurveyFeature(S,current)||d.floor!==S.workspace?.activeFloor||JSON.stringify(current)!==d.original){cancelVertex();return true;}
   const p=plannerPlanePoint3D(e.clientX,e.clientY,d.plane.origin,d.plane.normal);
   const candidate=p&&previewSurveyVertex(S,d.id,d.index,snapSurveyVertex(p,d.plane,S.gsnap?SNAP_GRID:0));
@@ -117,7 +126,7 @@ let holdCommit=false,touchDown=null,lastTouchTap=null;
 const hover=e=>({clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId,pointerType:e.pointerType,buttons:0});
 /* A double-click / double-tap on a cabinet opens the cabinet designer. */
 function cabinetAt(e){
-  if((S.tool&&S.tool!=='select')||S.placeType||S.workspace?.role==='viewer')return null;
+  if((S.tool&&S.tool!=='select')||S.placeType||!canEditPlan())return null;
   const hit=plannerPointer3D(e.clientX,e.clientY)?.hit;
   return hit?.kind==='item'&&isCabinetItem(hit.ref)&&canDrag(hit)?hit.ref:null;
 }
@@ -151,7 +160,7 @@ function sample(e) {
   if(!input||(!input.hit&&!groundSampleOk(input.point,plan?.plane?bounds:planBounds(S))))return null;
   if(!constraintHits.length)return {...input,event:e,constraint:null};
   const r=pane.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
-  const constraint=constraintHits.find(h=>Math.abs(h.x-x)<=h.w/2&&Math.abs(h.y-y)<=14)?.con||null;
+  const constraint=tagAt(constraintHits,x,y)?.con||null;
   return {...input,event:e,constraint};
 }
 function send(phase,e) {
@@ -165,6 +174,7 @@ function send(phase,e) {
   lastInput=input;
   const itemDrop = phase === 'up' && S.action === 'item';
   const sent=dispatchPlannerInput(phase,input);
+  if (phase === 'up' || phase === 'cancel') schedulePlanCommit();
   dragGrab=phase==='down'?itemDragGrabY(S,input.hit):phase==='move'?dragGrab:null;
   const selectMove = phase === 'move' && S.tool === 'select' && (!S.action || S.action === 'item');
   const itemPress = phase === 'down' && S.tool === 'select' && S.action === 'item';
@@ -206,14 +216,28 @@ export function initPlanner3D() {
   pane=document.getElementById('view-3d'); canvas=document.getElementById('v3d');
   if(!pane||!canvas)return;
   S.edit3D=true;
+  const cancelCapture = e => {
+    if (dragId == null || (e.pointerId != null && e.pointerId !== dragId)) return;
+    const id = dragId;
+    dragId = dragGrab = touchTap = touchDown = null;
+    holdCommit = false;
+    touchIds.clear();
+    cancelVertex();
+    cancelPlannerGesture();
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  };
+  canvas.addEventListener("lostpointercapture", cancelCapture);
+  window.addEventListener("blur", cancelCapture);
+  window.addEventListener("planner-cancel-gesture", cancelCapture);
   window.addEventListener('keydown',e=>{
     if(e.key!=='Escape')return;
     cancelVertex();
-    if(itemTransformHeld()){cancelPlannerGesture();dragId=null;dragGrab=null;}
+    if(dragId != null) cancelCapture({});
+    else if(itemTransformHeld()) cancelPlannerGesture();
   },true);
   window.addEventListener('blueprint:render',()=>{S.dirty3D=true;requestRender();});
   window.addEventListener('layers:changed',()=>{S.dirty3D=true;requestRender();});
-  window.addEventListener('planner-door-toggle',e=>{const o=e.detail.opening;if(o&&S.workspace?.role!=='viewer'){pushHistory();o.open=e.detail.open;S.dirty3D=true;requestRender();}});
+  window.addEventListener('planner-door-toggle',e=>{const o=e.detail.opening;if(o&&canEditPlan()){pushHistory();o.open=e.detail.open;S.dirty3D=true;requestRender();}});
   const old=document.getElementById('edit3dBtn');if(old)old.hidden=true;
   hud=document.createElement('canvas');hud.id='planner-3d-hud';hud.setAttribute('aria-hidden','true');pane.append(hud);
   const bar=document.createElement('div');bar.className='planner-navigation';bar.setAttribute('role','toolbar');
@@ -227,6 +251,7 @@ export function initPlanner3D() {
   bar.append(modeButton,lookButton,person,roofButton,wallsButton());pane.append(bar);
   // Preview (Transparent / Solid / Outline), the chain strip and the hint chip
   initBuild3DUI(pane,bar);
+  initCameraViews(pane,bar); // saved viewpoints and the lens
   window.addEventListener('build3d:prefs',()=>{requestRender();paintPlanner3D();});
   // a pane too narrow for the names keeps the icons; the names stay on the tooltips
   const fit=()=>{bar.classList.remove('pn-icons');if(bar.scrollWidth>bar.clientWidth+1)bar.classList.add('pn-icons');};
@@ -256,16 +281,26 @@ export function initPlanner3D() {
       const cab=twice&&cabinetAt(e);
       if(cab){lastTouchTap=null;touchDown=null;openDesigner(cab);e.preventDefault();e.stopImmediatePropagation();return;}
       const input=sample(e);
-      if(!touchClaims3D(S.tool,input&&input.hit,S.sel)){touchTap={id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now()};return;}
+      if(!touchClaims3D(S.tool,input&&input.hit,S.sel,S.placeType)){touchTap={id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now()};return;}
       if(touchCommitsOnRelease(S)){
         holdCommit=true;dragId=e.pointerId;canvas.setPointerCapture(e.pointerId);send('move',hover(e));
         e.preventDefault();e.stopImmediatePropagation();return;
       }
     }
+    if (!canEditPlan()) {
+      if (send("down", e)) send("up", e);
+      return;
+    }
     if(send('down',e)){dragId=e.pointerId;canvas.setPointerCapture(e.pointerId);e.preventDefault();e.stopImmediatePropagation();}
   },true);
   canvas.addEventListener('pointermove',e=>{
     if(!has3D()||gameActive()||look)return;
+    if(dragReleaseLost(dragId,e)){
+      dragId=null;
+      send('up',e);
+      if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);
+      return;
+    }
     if(touchTap&&touchTap.id===e.pointerId&&Math.hypot(e.clientX-touchTap.x,e.clientY-touchTap.y)>TAP_SLOP)touchTap=null;
     if(dragId===e.pointerId&&holdCommit)send('move',hover(e));
     else if(dragId===e.pointerId||(!e.buttons&&e.pointerType!=='touch'&&document.documentElement.dataset.plannerViewport==='3d'))send('move',e);
@@ -302,7 +337,7 @@ export function initPlanner3D() {
   // view's one-finger orbit and two-finger pinch/pan run as usual.
   setLegacyTouchEdit(false);
   for(const type of ['mousedown','touchstart','touchmove','touchend'])canvas.addEventListener(type,e=>{
-    if(gameActive()||look)return;
+    if(gameActive()||look||!canEditPlan())return;
     if(type.startsWith('touch')?dragId!=null:e.button===0){e.preventDefault();e.stopImmediatePropagation();}
   },{capture:true,passive:false});
   canvas.addEventListener('dblclick',e=>{if(!look&&!gameActive()){
@@ -367,7 +402,7 @@ function selectionChanged(){
 function ghostDeps(){
   const in3D=document.documentElement.dataset.plannerViewport==='3d'&&lastInput?.point;
   let wallDefaults;
-  return {get wallDefaults(){return wallDefaults??=resolveWallDrawDefaults();},openingDefaults:openingDrawDefaults,catalog:FURN,placePose:placementPose,
+  return {state:S,get wallDefaults(){return wallDefaults??=resolveWallDrawDefaults();},openingDefaults:openingDrawDefaults,openingStation:pointerOpeningStation,catalog:FURN,placePose:placementPose,
     fitCabDraft:fitCabDraftView,cursor:in3D?{x:lastInput.point.x,z:lastInput.point.z}:null,itemSpan:it=>knownVSpan(it),
     mepRunY:r=>layerRunY(r.sys,r.layer),
     mepNodeAt:(x,z)=>{const m=ensureMEP(),p=m.place&&snapMEPPoint(x,z),k=p&&nodeKindDef(m.place.sys,m.place.kind);return p?{x:p.x,z:p.z,y:layerNodeY({layer:m.layer,elev:k?k.elev:30})}:null;}};
@@ -402,17 +437,30 @@ export function paintPlanner3D() {
     }
     c.stroke();
   }
-  function label(p,text){const q=project(p);if(!q)return;c.font='12px system-ui';const tw=c.measureText(text).width;c.fillStyle='#10212ded';c.fillRect(q.x-tw/2-5,q.y-16,tw+10,22);c.fillStyle='#fff';c.textAlign='center';c.fillText(text,q.x,q.y);}
+  /* Where a tag anchored at `q` is drawn: held inside the pane and, with
+     `stack`, clear of the tags before it (js/tag_stack.js). Click boxes take
+     the returned point, never `q`. */
+  const tags=[],frame={w,h};
+  function place(q,tw,stack=true){
+    const box={x:q.x,y:q.y-5,w:tw+10,h:22},at=stack?placeTag(tags,box,frame):{x:clampTagX(box,frame),y:box.y};
+    tags.push({...box,x:at.x,y:at.y});
+    return {x:at.x,y:at.y+5};
+  }
+  function label(p,text,stack=false){const q=project(p);if(!q)return null;c.font='12px system-ui';const tw=c.measureText(text).width,at=place(q,tw,stack);c.fillStyle='#10212ded';c.fillRect(at.x-tw/2-5,at.y-16,tw+10,22);c.fillStyle='#fff';c.textAlign='center';c.fillText(text,at.x,at.y);return at;}
   /* The volumes (js/view3d/build_ghost.js) show what each tool will build;
      in Outline mode, and while walking, the thin lines below do it alone. */
   const prefs=build3dPrefs(),deps=ghostDeps(),wire=prefs.mode==='outline'||isWalk();
   syncBuildGhost(wire?[]:ghostSpecs(S,deps),prefs);
   updateBuild3DUI(isWalk());
   const end=S.previewPt;
-  if(end){const p=project(end);if(p){c.strokeStyle='#26b99a';c.beginPath();c.arc(p.x,p.y,5,0,Math.PI*2);c.stroke();}}
-  const start=S.nodes[S.drawFrom];
+  // the pointer's ring belongs to an armed tool; left behind, it marked nothing
+  if(end&&(S.placeType||(S.tool&&S.tool!=='select'))){const p=project(end);if(p){c.strokeStyle='#26b99a';c.beginPath();c.arc(p.x,p.y,5,0,Math.PI*2);c.stroke();}}
+  const start=(S.drawLanding || S.nodes[S.drawFrom]);
   if(start&&end&&S.drawing){if(wire){const wallH=deps.wallDefaults.height;path([start,end]);path([{...start,y:wallH},{...end,y:wallH}]);path([end,{...end,y:wallH}]);}label({x:(start.x+end.x)/2,z:(start.z+end.z)/2},fmtLen(Math.hypot(end.x-start.x,end.z-start.z)));}
-  if(wire&&S.rectDraft&&end)path([S.rectDraft,{x:end.x,z:S.rectDraft.z},end,{x:S.rectDraft.x,z:end.z}],undefined,true);
+  if((wire||end?.roomPending)&&S.rectDraft&&end){
+    const r=ghostRectangle(S,deps);
+    path([{x:r.x0,z:r.z0},{x:r.x1,z:r.z0},{x:r.x1,z:r.z1},{x:r.x0,z:r.z1}],r.blocked?"#ed705a":r.pending?"#faac38":undefined,true);
+  }
   if(wire&&S.roomGhost){const r=S.roomGhost.rect;path([{x:r.x0,z:r.z0},{x:r.x1,z:r.z0},{x:r.x1,z:r.z1},{x:r.x0,z:r.z1}],S.roomGhost.blocked?'#ed705a':'#26b99a',true);}
   if(wire&&S.arcDraft&&end){const a=S.nodes[S.arcDraft.startNode]||S.arcDraft.startPoint,arc=a&&S.arcDraft.through?makeArcFromThreePoints(a,S.arcDraft.through,end):null;if(arc){const n=arcPaintSteps(arc.L);path(Array.from({length:n+1},(_,i)=>pointAtWall(arc,arc.L*i/n)));}else if(a)path([a,end]);}
   if(S.offsetDraft){const w=S.walls.find(w=>w.id===S.offsetDraft.hostId),g=w&&offsetGhost(w,S.offsetDraft.dist,S.offsetDraft.side||1);if(g){if(wire)path([g.a,g.b],'#faac38');label(g.b,fmtLen(g.dist));}}
@@ -422,24 +470,25 @@ export function paintPlanner3D() {
   if(wire&&S.mep?.route){const r=S.mep.route;path([...r.pts,...(r.preview?[r.preview]:[])],'#faac38');}
   // sizes the plan prints on the same drafts: a rectangle / room's width × depth, an opening's width and its distance to the nearer wall end
   for(const l of ghostLabels(S,deps))label(l,l.lens.map(v=>fmtLen(v)).join(' × ')+(l.gap!=null?'  ↔ '+fmtLen(l.gap):''));
-  if(S.sel?.kind==='wall'){const g=wallGeom(S.sel.ref);if(g){path([g.a,g.b],'#f8be49');label({x:(g.a.x+g.b.x)/2,z:(g.a.z+g.b.z)/2,y:30},fmtLen(g.L));}}
-  if(S.sel?.kind==='room'){const r=detectRooms().find(r=>r.key===S.sel.ref);if(r)path(r.pts,'#f8be49',true);}
-  const cons=Number.isFinite(layerRank('annotations'))?S.wallCons||[]:[];
-  // one lookup per id instead of a scan of every wall per id per constraint
-  // (first match wins, as find() did; an opening's wall matches strictly)
-  const wallByKey=new Map(),wallById=new Map(),openingByKey=new Map();
+  if(S.sel?.kind==='wall'&&!isWalk()){const g=wallGeom(S.sel.ref);if(g){path([g.a,g.b],'#f8be49');label({x:(g.a.x+g.b.x)/2,z:(g.a.z+g.b.z)/2,y:30},fmtLen(g.L));}}
+  if(S.sel?.kind==='room'&&!isWalk()){const r=detectRooms().find(r=>r.key===S.sel.ref);if(r)path(r.pts,'#f8be49',true);}
+  const cons=!isWalk()&&Number.isFinite(layerRank('annotations'))?shownRelations():[];
   if(cons.length){
-    for(const w of S.walls){const k=String(w.id);if(!wallByKey.has(k))wallByKey.set(k,w);if(!wallById.has(w.id))wallById.set(w.id,w);}
-    for(const o of S.openings){const k=String(o.id);if(!openingByKey.has(k))openingByKey.set(k,o);}
-  }
-  for(const con of cons){
-    if(con.off&&S.sel?.ref?.id!==con.id)continue;
-    const points=[];for(const key of ['a','b','point','joint']){const p=con[key]&&typeof con[key]==='object'?anchorPos(con[key]):null;if(p)points.push(p);}
-    for(const id of [con.wall,con.ref,con.w1,con.w2,...(con.walls||[])]){const w=wallByKey.get(String(id));if(w){const g=wallGeom(w);if(g)points.push(wallPointAt(w,g.L/2));}}
-    for(const id of [con.opening,...(con.openings||[])]){const o=openingByKey.get(String(id)),w=o&&wallById.get(o.wall);if(w)points.push(wallPointAt(w,o.s));}
-    if(!points.length)continue;const at={x:points.reduce((v,p)=>v+p.x,0)/points.length,y:35,z:points.reduce((v,p)=>v+p.z,0)/points.length};
-    path(points,conSatisfied(con)?'#709fee':'#f17c6b');const text=con.value!=null?(/angle/i.test(con.type)?Math.round(con.value*10)/10+'°':fmtLen(con.value,{domain:'plan',suffix:false})):({parallel:'∥',perpendicular:'⊥',fixed:'●',coincident:'○',equalLength:'='})[con.type]||'↔';
-    const q=project(at);if(q){label(at,text);constraintHits.push({con,x:q.x,y:q.y-5,w:Math.max(28,c.measureText(text).width+14)});}
+    const byId=list=>{const map=new Map();for(const o of list)if(!map.has(String(o.id)))map.set(String(o.id),o);return id=>map.get(String(id));};
+    const find={wall:byId(S.walls),opening:byId(S.openings)};
+    for(const con of cons){
+      const mark=relationMark(con,find,v=>fmtLen(v,{domain:'plan'}));if(!mark)continue;
+      const color=conSatisfied(con)?'#3c78dc':'#e14646';
+      for(const line of mark.lines)path(line,color);
+      for(const tag of mark.tags){
+        const q=label(tag.at,tag.text,true);if(!q)continue;
+        const box={con,x:q.x,y:q.y-5,w:c.measureText(tag.text).width+10},end=project(tag.at);
+        constraintHits.push(box);
+        // a tag moved aside to stay readable keeps a thin line to its mark
+        const edge=box.y+Math.sign(end.y-box.y)*11;
+        if(Math.abs(end.y-box.y)>14||Math.abs(end.x-box.x)>box.w/2){c.strokeStyle=color;c.lineWidth=1;c.beginPath();c.moveTo(Math.max(box.x-box.w/2,Math.min(box.x+box.w/2,end.x)),edge);c.lineTo(end.x,end.y);c.stroke();}
+      }
+    }
   }
   vertexHits=[];
   const surveyVisible = S.workspace?.survey?.enabled && isLayerVisible('structure');
@@ -453,5 +502,5 @@ export function paintPlanner3D() {
     }
     if(vertexDrag?.id===f.id){const p=f.points[vertexDrag.index];label(p,`${fmtLen(p.x, { suffix: false })}, ${fmtLen(p.y, { suffix: false })}, ${fmtLen(p.z)}`);}
   }
-  window.dispatchEvent(new CustomEvent('planner-overlay-3d',{detail:{context:c,project,path,label,width:w,height:h,wire}}));
+  window.dispatchEvent(new CustomEvent('planner-overlay-3d',{detail:{context:c,project,path,label,place,width:w,height:h,wire}}));
 }

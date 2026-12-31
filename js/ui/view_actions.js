@@ -1,6 +1,7 @@
 /* The planner's view, panel, hint and marker actions, dispatched by runAction,
    split out of js/ui/run_action.js. It shares the editor's state through live
    imports from ../ui.js and ./ui_locals.js. */
+import { guardedWallTool } from "../interaction/wall_edit.js";
 import { pushHistory } from "../history.js";
 import { t, toggleLang } from "../i18n.js";
 import { setTool } from "../interaction.js";
@@ -15,11 +16,12 @@ import { refreshTree } from "../ui_tree.js";
 import { placeCardBy, followTrigger } from "../anchored_card.js";
 import { addFurnItem, flash, initDrawingPanel, lavaModule, loadLavaModule, loadRCModule, loadZombieModule, rcModule, setCutaway, setEdit3D, setPlanStyle, syncWalkView, zombieModule } from "../ui.js";
 import { frameView, rebuild3D, toggleDrawing3D, toggleFreeMove, toggleWalk, toggleWalkView } from "../view3d.js";
+import { openViews } from "../camera_views_ui.js";
 import { uiLocals } from "./ui_locals.js";
 
 export const RUN_PANEL_ACTIONS = new Set([
   "toggleToolNames", "workspace", "openModeler", "uikitCustomize", "plannerTutorial", "agent",
-  "friends", "toggleLegacy", "lang", "tree", "rc", "zombies", "lava", "openTextureGallery",
+  "friends", "lang", "tree", "rc", "zombies", "lava", "openTextureGallery", "openFinishes",
   "shortcuts", "coachTips",
 ]);
 
@@ -35,8 +37,6 @@ async function runPanelAction(act, ev) {
   else if (act === "friends") {
     var fb = document.getElementById("friendsBtn");
     if (fb) fb.click();
-  } else if (act === "toggleLegacy") {
-    if (window.__plannerChrome) window.__plannerChrome.toggleLegacyUI();
   } else if (act === "lang") toggleLang();
   else if (act === "tree") {
     document.getElementById("tree").classList.toggle("on");
@@ -83,6 +83,8 @@ async function runPanelAction(act, ev) {
   } else if (act === "openTextureGallery") {
     var { openTextureGallery } = await import("../ui_textures.js");
     openTextureGallery();
+  } else if (act === "openFinishes") {
+    await (await import("../ui_finishes.js")).openFinishes();
   } else if (act === "shortcuts") {
     uiLocals.showShortcuts();
   }
@@ -90,7 +92,7 @@ async function runPanelAction(act, ev) {
 
 export const RUN_VIEW_ACTIONS = new Set([
   "edit3d", "dollhouse", "togglePlanStyle", "drawing3d", "viewPlan", "view3d", "viewSplit", "viewDollhouse", "viewDrawing",
-  "frameReset", "walk", "walkview", "freemove", "physics", "hitmode", "clearDebris", "frame",
+  "frameReset", "walk", "walkview", "freemove", "physics", "hitmode", "clearDebris", "frame", "cameraViews",
 ]);
 
 // split out of runAction()
@@ -128,7 +130,7 @@ async function runViewAction(act, ev) {
     if (typeof window.__setViewMode === "function") window.__setViewMode("split");
     try { localStorage.setItem("home3d_viewmode", "split"); } catch (_) {}
   } else if (act === "frameReset") {
-    if (S.sel && S.sel.kind === "opening") {
+    if (S.sel && S.sel.kind === "opening") guardedWallTool(()=>{
       pushHistory();
       var fo = S.sel.ref;
       var fTargets = fo.paired
@@ -143,12 +145,14 @@ async function runViewAction(act, ev) {
       S.dirty3D = true;
       render2D();
       fillProps();
-    }
+    });
   } else if (act === "walk") {
     if (rcModule && rcModule.rcActive()) rcModule.toggleRC(false);
     if (zombieModule && zombieModule.zActive()) zombieModule.toggleZombies(false);
     if (lavaModule && lavaModule.lavaActive()) lavaModule.toggleLava(false);
     var on = toggleWalk();
+    // the plan alone cannot show a walk
+    if (on && document.getElementById("center-canvas")?.classList.contains("max-view-2d")) window.__setViewMode?.("3d");
     document.getElementById("walkBtn").classList.toggle("active", on);
     syncWalkView(on);
     if (!on && isPhysicsEnabled()) {
@@ -192,6 +196,9 @@ async function runViewAction(act, ev) {
     flash(hm === "hammer" ? "🔨 Hammer" : "👊 Punch");
   } else if (act === "clearDebris") {
     clearDebris();
+  } else if (act === "cameraViews") {
+    if (!document.getElementById("view-3d")?.offsetParent) window.__setViewMode?.("3d");
+    openViews();
   } else if (act === "frame") {
     fitView();
     render2D();

@@ -13,6 +13,7 @@ test("flash logs and toasts; Help > Messages re-reads, copies and clears", chrom
       const { openModeler } = await import("/js/modeler.js");
       const { flash } = await import("/js/modeler/drawing_sheet_touch.js");
       const log = await import("/js/modeler/messages_log.js");
+      document.querySelector(".start-x")?.click(); // the start screen takes Escape while it is up
       openModeler(null, { key: "messages_fixture", name: "Messages fixture", parts: [] }, null);
       log.clearMessageLog();
       const hint = document.querySelector("#mdHint");
@@ -23,6 +24,8 @@ test("flash logs and toasts; Help > Messages re-reads, copies and clears", chrom
       let undone = 0;
       flash("Export STEP failed: no solid", 4000, { actions: [{ label: "Retry", run: () => undone++ }] });
       r.errorText = hint.querySelector(".md-toast-text")?.textContent;
+      const shown = hint.querySelector(".md-toast-text");
+      r.errorCut = shown.scrollWidth > shown.clientWidth + 1;
       r.errorDot = hint.querySelector(".md-toast-sev")?.className;
       r.errorDotLabel = hint.querySelector(".md-toast-sev")?.getAttribute("aria-label");
       r.ring = getComputedStyle(hint.querySelector(".md-toast-ring")).animationName;
@@ -74,6 +77,7 @@ test("flash logs and toasts; Help > Messages re-reads, copies and clears", chrom
       return r;
     });
     assert.equal(out.errorText, "Export STEP failed: no solid");
+    assert.equal(out.errorCut, false, "a message that fits the pill is shown whole");
     assert.match(out.errorDot, /md-toast-sev-error/);
     assert.equal(out.errorDotLabel, "Error");
     assert.equal(out.ring, "md-toast-ring");

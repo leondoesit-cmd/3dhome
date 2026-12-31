@@ -1,8 +1,9 @@
 /* The plan view's glyphs, item drawing (cabinets, symbols, stairs), room labels
    and motion cones, split out of js/plan2d.js. It shares the editor's state
    through live imports from ../plan2d.js. */
+import { stampAnchor, symbolRadius } from "./stamp_slots.js";
 import { FURN, fcolor, flabel, isLamp, knownVSpan, lampColor, measureVSpanSoon, vspec } from "../furniture.js";
-import { hiddenSets, roomHidden, roomName, roomsTopologyKey, wallById, wallGeom } from "../geometry.js";
+import { hiddenSets, roomHidden, roomName, wallById, wallGeom } from "../geometry.js";
 import { t } from "../i18n.js";
 import { roomLabelFont, roomLabelLines } from "../plan_labels.js";
 import { spriteMode } from "../plan_sprite_key.js";
@@ -13,18 +14,20 @@ import "../plan_sprite_prewarm.js";
 import { isPresentation, planTheme } from "../plan_style.js";
 import { symbolPrims } from "../plan_symbols.js";
 import { planRotRad, rotatePx, sx, sz } from "../plan_view.js";
-import { conAngleOf, conLabel, drawAngleConstraint, drawConTargetHighlight, fmtDeg } from "../plan2d/constraints.js";
+import { conLabel, drawAngleConstraint, drawConTargetHighlight, fmtDeg } from "../plan2d/constraints.js";
 import { eraseHover, planLen } from "../plan2d/overlays.js";
 import { canvasDpr, traceWallCentre } from "../plan2d/walls.js";
+import { itemTagSlot } from "./room_labels.js";
+import { planLabelRooms } from "../renovation.js";
 import { roomMeasurements } from "../room_summary.js";
 import { devicePowered, isSmartType } from "../smarthome.js";
 import { S, hexStr } from "../state.js";
+import { meshOutline } from "../mesh_models.js";
 import { itemUserVis } from "../user_layers.js";
-import { anchorNode, anchorPos, conSatisfied, openingById, openingPos, wallCons } from "../wall_constraints.js";
+import { anchorNode, anchorPos, conSatisfied, openingById, openingPos, wallCons, sectorAngle } from "../wall_constraints.js";
 import {
-  ERASE_COL, GLYPH, LN, chromeOn, conHits, labelMeasCache, pc, rr,
+  ERASE_COL, GLYPH, LN, chromeOn, conHits, pc, rr,
   set_conForLabel, set_conHits, set_conHot, set_conLabelOcc,
-  set_labelMeasCache,
 } from "../plan2d.js";
 
 /* One short line naming a warning — shared by the canvas label and the list. */
@@ -32,7 +35,10 @@ export function warnLabel(wr) {
   if (wr.kind === "openEnd")
     return wr.ignored ? t("cw_intentionalEnd") : (wr.near ? t("cw_openEndNear") : t("cw_openEnd"));
   var a = wr && wr.angle;
-  return t("cw_angle", { a: Number.isFinite(a) ? Number(a).toFixed(1) : "?" });
+  if (wr.from != null) return t("cw_angleChanged", { from: wr.from.toFixed(1), to: a.toFixed(1) });
+  return t(wr.class === "oblique" ? "cw_oblique" : "cw_angle", {
+    a: Number.isFinite(a) ? a.toFixed(1) : "?", target: a > 135 ? 180 : 90,
+  });
 }
 
 function gStroke(lw) {
@@ -61,6 +67,26 @@ function doorsGlyph(w, d, n) {
 }
 
 export function drawCabinetPlanSwings(context,P,sx,sz) {
+  for (const hole of P.cutouts || []) {
+    const x = hole.x0 * sx, z = hole.z0 * sz;
+    const w = (hole.x1 - hole.x0) * sx, d = (hole.z1 - hole.z0) * sz;
+    context.save();
+    context.setLineDash([]);
+    context.strokeRect(x, z, w, d);
+    context.beginPath();
+    if (hole.kind === "sink") {
+      context.arc(x + w / 2, z + d / 2, Math.min(w, d) / 14, 0, Math.PI * 2);
+    } else if (hole.kind === "hob") {
+      const radius = Math.min(w, d) / 6;
+      for (const a of [0.25, 0.75]) for (const b of [0.25, 0.75]) {
+        const cx = x + w * a, cz = z + d * b;
+        context.moveTo(cx + radius, cz);
+        context.arc(cx, cz, radius, 0, Math.PI * 2);
+      }
+    }
+    context.stroke();
+    context.restore();
+  }
   var seen=new Set();
   (P.swings||[]).forEach(function(sw){
     var key=[sw.pivot.x,sw.pivot.z,sw.start,sw.sweep,sw.reach].join("|");if(seen.has(key))return;seen.add(key);
@@ -146,7 +172,7 @@ function drawItemInner(it) {
     if (it.locked) drawLock(it);
     return;
   }
-  rr(-w / 2, -d / 2, w, d, 5);
+  if (!traceMeshOutline(it, w, d)) rr(-w / 2, -d / 2, w, d, 5);
   pc.fillStyle = fcolor(it);
   var baseAlpha = pc.globalAlpha;
   if (it.type === "rug") pc.globalAlpha *= 0.85;
@@ -156,7 +182,9 @@ function drawItemInner(it) {
   pc.strokeStyle = isSel && eraseHover("item", it) ? ERASE_COL : isSel ? "#3f6b78" : "#b3a586";
   pc.stroke();
   var glyphFn = it.cab ? GLYPH.cabsys : GLYPH[it.type];
+  if (it.mirrored) pc.scale(-1, 1); // its glyph seen in a mirror; upright text below is not
   if (glyphFn && w > 16 && d > 12) glyphFn(w, d, it);
+  if (it.mirrored) pc.scale(-1, 1);
   if (it.type !== "rug" && it.type !== "cabsys" && !it.cab) {
     pc.strokeStyle = "#5b7a86";
     pc.lineWidth = 2.6;
@@ -166,23 +194,27 @@ function drawItemInner(it) {
     pc.lineTo(w / 2 - 6, d / 2 - 3);
     pc.stroke();
   }
-  if (w > 44 && d > 26) {
+  var slot = itemTagSlot(it); // null: no room among the other tags
+  if (w > 44 && d > 26 && (slot !== null || isSel)) {
     pc.rotate(-A - planRotRad()); // upright: cancel item + plan rotation
-    pc.fillStyle = "#2f2d28";
-    pc.textAlign = "center";
-    pc.textBaseline = "middle";
-    pc.font = it.type === "island" ? "bold 12px Arial" : "10px Arial";
-    var nm2 = flabel(it.type);
-    var tw = pc.measureText(nm2).width;
-    pc.fillStyle = "rgba(255,255,255,.55)";
-    pc.fillRect(-tw / 2 - 3, -7, tw + 6, 14);
-    pc.fillStyle = "#2f2d28";
-    pc.fillText(nm2, 0, 1);
+    drawBodyTag(it, slot || 0);
   }
   pc.restore();
   if (it.type === "motionSensor") drawMotionCone(it);
   if (isSmartType(it.type) && !isLamp(it)) drawSmartPip(it);
   if (it.locked) drawLock(it);
+}
+/* An imported model is drawn as its own silhouette (js/mesh_models.js). */
+function traceMeshOutline(it, w, d) {
+  const loops = meshOutline(it.type);
+  if (!loops?.length) return false;
+  const sign = it.mirrored ? -1 : 1;
+  pc.beginPath();
+  loops.forEach(loop => {
+    loop.forEach(([x, z], i) => pc[i ? "lineTo" : "moveTo"](sign * x * w, z * d));
+    pc.closePath();
+  });
+  return true;
 }
 /* Presentation furniture, drawn in the item's rotated frame (origin at its
    centre, +y toward its front). Returns false to let drawItem fall back to the
@@ -295,6 +327,7 @@ function drawSymbolPrims(prims, k, it) {
     } else if (p.k === "text") {
       pc.save();
       pc.translate(p.x * k, p.z * k);
+      if (it.mirrored) pc.scale(-1, 1);
       pc.rotate(-A - planRotRad());
       pc.font = "bold " + Math.max(9, Math.min(13, Math.round(p.size * k))) + "px Arial";
       pc.textAlign = "center";
@@ -316,6 +349,7 @@ function drawStairsUp(it, w, d) {
   var A = ((it.rot || 0) * Math.PI) / 180;
   pc.save();
   pc.translate(0, d / 2 - Math.min(16, d * 0.12));
+  if (it.mirrored) pc.scale(-1, 1);
   pc.rotate(-A - planRotRad());
   pc.font = "bold " + Math.max(9, Math.min(13, Math.round(w * 0.14))) + "px Arial";
   pc.textAlign = "center";
@@ -328,30 +362,43 @@ function drawStairsUp(it, w, d) {
   pc.restore();
 }
 
-function roomMeasFor(r) {
-  var k = roomsTopologyKey();
-  if (labelMeasCache.key !== k) set_labelMeasCache({ key: k, byRoom: {} });
-  if (!(r.key in labelMeasCache.byRoom)) {
-    var m = null;
-    try { m = roomMeasurements(S, r); } catch (e) { m = null; }
-    labelMeasCache.byRoom[r.key] = m;
-  }
-  return labelMeasCache.byRoom[r.key];
+function roomMeasFor(r, wallPool) {
+  // roomMeasurements keeps its own cache, which also knows about wall thickness
+  try { return roomMeasurements(S, r, wallPool); } catch (e) { return null; }
 }
 function drawPresentationRoomLabels(rooms) {
   var th = planTheme(), a = planRotRad(),
-    fTitle = roomLabelFont(S.SC, true), fSize = roomLabelFont(S.SC, false);
-  rooms.forEach(function (r) {
+    fTitle0 = roomLabelFont(S.SC, true), fSize0 = roomLabelFont(S.SC, false);
+  const labels = planLabelRooms(rooms);
+  labels.rooms.forEach(function (r) {
     if (roomHidden(r.key)) return;
-    var nm = roomName(r.key);
+    var nm = r.displayName ?? roomName(r.key);
     var lines = roomLabelLines({
       name: nm,
-      meas: S.showDims ? roomMeasFor(r) : null,
+      meas: S.showDims ? roomMeasFor(r, labels.wallPool) : null,
       fmt: function (cm) { return planLen(cm, { suffix: false }); },
       fmtLast: function (cm) { return planLen(cm); },
     });
     if (!lines.title && !lines.size) return;
-    var x = sx(r.cx), y = sz(r.cz);
+    const screen = pts => pts.map(p => ({ x: p.x, y: p.z }));
+    const anchor = stampAnchor({ x: r.cx, y: r.cz }, screen(r.pts || []), (r.holes || []).map(screen));
+    var x = sx(anchor.x), y = sz(anchor.y);
+    /* A name wider than its room (phone, zoomed out) spilled across the
+       neighbours' walls and names: shrink the pair to fit, down to 60%. */
+    var xs = (r.pts || []).map(function (p) { return sx(p.x); }),
+      roomW = xs.length ? Math.max.apply(null, xs) - Math.min.apply(null, xs) : Infinity,
+      fTitle = fTitle0, fSize = fSize0;
+    if (isFinite(roomW)) {
+      pc.save();
+      pc.font = "700 " + fTitle0 + "px 'Inter', 'Helvetica Neue', Arial, sans-serif";
+      var wide = lines.title ? pc.measureText(lines.title).width : 0;
+      pc.font = "500 " + fSize0 + "px 'Inter', 'Helvetica Neue', Arial, sans-serif";
+      wide = Math.max(wide, lines.size ? pc.measureText(lines.size).width : 0);
+      pc.restore();
+      var fit = wide > 0 ? Math.max(0.6, Math.min(1, (roomW - 8) / wide)) : 1;
+      fTitle = fTitle0 * fit;
+      fSize = fSize0 * fit;
+    }
     pc.save();
     if (a) { pc.translate(x, y); pc.rotate(-a); pc.translate(-x, -y); }
     pc.textAlign = "center";
@@ -463,7 +510,8 @@ function drawSmartPip(it) {
 function drawLamp(it, f, isSel) {
   var on = it.lightOn !== false,
     col = hexStr(lampColor(it)),
-    r = Math.max((Math.min(it.w, it.d) * S.SC) / 2, 11);
+    r = symbolRadius(S.SC, Math.max((Math.min(it.w, it.d) * S.SC) / 2, 11), 5, isSel),
+    ray = Math.min(1, r / 11);
   pc.save();
   pc.translate(sx(it.x), sz(it.z));
   if (on) {
@@ -481,8 +529,8 @@ function drawLamp(it, f, isSel) {
     for (var k = 0; k < 8; k++) {
       var aa = (k * Math.PI) / 4;
       pc.beginPath();
-      pc.moveTo(Math.cos(aa) * (r + 2), Math.sin(aa) * (r + 2));
-      pc.lineTo(Math.cos(aa) * (r + 6), Math.sin(aa) * (r + 6));
+      pc.moveTo(Math.cos(aa) * (r + 2 * ray), Math.sin(aa) * (r + 2 * ray));
+      pc.lineTo(Math.cos(aa) * (r + 6 * ray), Math.sin(aa) * (r + 6 * ray));
       pc.stroke();
     }
   }
@@ -497,14 +545,49 @@ function drawLamp(it, f, isSel) {
   pc.arc(0, 0, r * 0.42, 0, 7);
   pc.fillStyle = on ? col : "#b7b1a3";
   pc.fill();
+  var slot = itemTagSlot(it);
+  if (slot !== null || isSel) {
+    pc.rotate(-planRotRad()); // keep lamp label upright when the plan is rotated
+    drawLampTag(it, slot ?? r + 12);
+  }
+  pc.restore();
+  if (it.locked) drawLock(it);
+}
+/* The two name tags, in an upright frame at the item's centre; `dy` is the
+   tag's centre, screen px down. */
+function drawBodyTag(it, dy) {
+  pc.textAlign = "center";
+  pc.textBaseline = "middle";
+  pc.font = it.type === "island" ? "bold 12px Arial" : "10px Arial";
+  var nm = flabel(it.type);
+  var tw = pc.measureText(nm).width;
+  pc.fillStyle = "rgba(255,255,255,.55)";
+  pc.fillRect(-tw / 2 - 3, dy - 7, tw + 6, 14);
+  pc.fillStyle = "#2f2d28";
+  pc.fillText(nm, 0, dy + 1);
+}
+function drawLampTag(it, dy) {
   pc.fillStyle = "#2f2d28";
   pc.font = "10px Arial";
   pc.textAlign = "center";
   pc.textBaseline = "top";
-  pc.rotate(-planRotRad()); // keep lamp label upright when the plan is rotated
-  pc.fillText(flabel(it.type), 0, r + 7);
+  // a pale halo: the tag lands on floor colour, wall lines and other tags
+  pc.lineJoin = "round";
+  pc.lineWidth = 3;
+  pc.strokeStyle = "rgba(255,255,255,.85)";
+  pc.strokeText(flabel(it.type), 0, dy - 5);
+  pc.fillText(flabel(it.type), 0, dy - 5);
+}
+/* A hovered piece whose tag was dropped names itself on the HUD (a selected
+   one is redrawn whole by drawItem, tag included). */
+function drawHoverTag(it) {
+  if (!it || itemTagSlot(it) !== null) return;
+  pc.save();
+  pc.translate(sx(it.x), sz(it.z));
+  pc.rotate(-planRotRad());
+  if (isLamp(it)) drawLampTag(it, symbolRadius(S.SC, Math.max((Math.min(it.w, it.d) * S.SC) / 2, 11), 5) + 12);
+  else drawBodyTag(it, 0);
   pc.restore();
-  if (it.locked) drawLock(it);
 }
 /* The explicit dimensions, drawn on the plan (js/wall_constraints.js).
    A dimension that only exists in the inspector is a dimension nobody trusts —
@@ -707,19 +790,27 @@ function drawWallCons() {
       pc.arc(sx(hp.x), sz(hp.z), 4, 0, Math.PI * 2);
       pc.fillStyle = col;
       pc.fill();
-      conLabel((pa.x + pb.x) / 2, (pa.z + pb.z) / 2,
+      // along the selected wall the middle belongs to that wall's own dimension
+      const own = S.sel?.kind === "wall" && [anchorNode(c.a), anchorNode(c.b)].every(n => n != null && (n === S.sel.ref.a || n === S.sel.ref.b));
+      const at = own ? 0.25 : 0.5, long = Math.hypot(pb.x - pa.x, pb.z - pa.z) || 1;
+      // and beside it, on the side where the rest of the plan is
+      const mean = own && S.nodes.reduce((m, n) => ({ x: m.x + n.x / S.nodes.length, z: m.z + n.z / S.nodes.length }), { x: 0, z: 0 });
+      const beside = own ? 30 / S.SC * ((mean.x - pa.x) * -(pb.z - pa.z) + (mean.z - pa.z) * (pb.x - pa.x) < 0 ? -1 : 1) / long : 0;
+      conLabel(pa.x + (pb.x - pa.x) * at - (pb.z - pa.z) * beside, pa.z + (pb.z - pa.z) * at + (pb.x - pa.x) * beside,
         c.type === "dist" ? (report ? "(" + Math.round(c.value) + ")" : Math.round(c.value) + "") :
           c.type === "axisDistX" ? "ΔX " + Math.round(c.value) :
             c.type === "axisDistZ" ? "ΔZ " + Math.round(c.value) :
               c.type === "alignX" ? "X=" : "Z=", col);
     } else if (c.type === "angle") {
-      drawAngleConstraint({ joint: c.joint, w1: c.w1, w2: c.w2 }, Math.round(c.value) + "\u00b0", col, 26);
+      const angleLabel = c.measuredJoint ? fmtDeg(c.value) : Math.round(c.value) + "\u00b0";
+      const own = S.sel?.kind === "wall" && (S.sel.ref.id === c.w1 || S.sel.ref.id === c.w2);
+      drawAngleConstraint({ joint: c.joint, w1: c.w1, w2: c.w2 }, angleLabel, col, 26, hot || !ok || own);
     } else if (c.type === "equalAngle") {
       if (report) {
         /* Comparing, not equalising: show what each corner actually measures
            and the difference between them. "=" would be a lie here — they are
            precisely what is NOT being forced equal. */
-        var refA = conAngleOf(c.referenceAngle), drvA = conAngleOf(c.drivenAngle);
+        var refA = sectorAngle(c.referenceAngle), drvA = sectorAngle(c.drivenAngle);
         drawAngleConstraint(c.referenceAngle, fmtDeg(refA), col, 24);
         drawAngleConstraint(c.drivenAngle, fmtDeg(drvA), col, 31);
         if (refA != null && drvA != null) {
@@ -802,6 +893,6 @@ function drawWallCons() {
 }
 
 export {
-  doorsGlyph, drawItem, drawPresentationRoomLabels, drawStairsUp,
+  doorsGlyph, drawHoverTag, drawItem, drawPresentationRoomLabels, drawStairsUp,
   drawSymbolPrims, drawWallCons, gCirc, gStroke,
 };

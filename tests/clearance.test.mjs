@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { S } from "../js/state.js";
 import { itemOutline, isRoundItem, OUTLINE_SEGS } from "../js/item_outline.js";
-import { floorClearances, labelSpots, minSeparation, sideDirs, sweepGap, verticalClearances, wallGap } from "../js/clearance.js";
+import { floorClearances, labelSpots, minSeparation, sideDirs, sideHits, sweepGap, verticalClearances, wallGap } from "../js/clearance.js";
 import { measure4, measureSides, measureVertical } from "../js/measure.js";
 import { seedVSpan, vSpanKeyOf } from "../js/furniture_api.js";
 import { obstacleOutline } from "../js/item_outline.js";
@@ -361,4 +361,14 @@ test("wallGap / floorClearances: walls beside a piece are read at its back end (
   const east = { id: "e", a: { x: 400, z: 0 }, b: { x: 400, z: 400 }, t: 10 };
   const f = floorClearances({ poly: head, dirs: sideDirs(270, false), walls: [...room, east], others: [touching], behind: true });
   assert.deepEqual(f.filter((h) => h.dir === "front").map((h) => [h.kind, h.id, Math.round(h.gap)]), [["wall", "e", 195]]);
+});
+
+test("the 3D view labels one distance per side, not every neighbour", () => {
+  const hits = [
+    { dir: "left", kind: "item", gap: 14 }, { dir: "left", kind: "wall", gap: 90, behind: true },
+    { dir: "right", kind: "wall", gap: 100 }, { dir: "near", kind: "near", gap: 40 },
+  ];
+  assert.deepEqual(sideHits(hits).map((h) => h.gap), [14, 100]);
+  // nothing measured on any side: the neighbours are all there is to say
+  assert.deepEqual(sideHits([hits[3]]), [hits[3]]);
 });

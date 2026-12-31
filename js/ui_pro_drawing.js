@@ -16,7 +16,7 @@
    automatic: follows the code-check jurisdiction), saved and undone with the
    rest of the workspace like S.workspace.codeProfile. Paper, scale and phase are
    per-print choices and stay in the view. */
-import { S } from "./state.js";
+import { canEditPlan, planPlace, S } from "./state.js";
 import { detectRooms } from "./geometry.js";
 import { effectivePhaseView, isRenovation, PHASE_VIEWS } from "./phase_view.js";
 import { getLang, t, onLangChange } from "./i18n.js";
@@ -25,6 +25,7 @@ import { draftText } from "./drafting_strings.js";
 import { toConstructionSVG, currentDraftingStandard, downloadText } from "./exports_pro.js";
 import { printSheetSVG, PAPER_SIZES } from "./sheet_print.js";
 import { pushHistory } from "./history.js";
+import { roomScheduleToggle } from "./quant/sheet_toggle.js";
 import { onAfterRender } from "./plan2d.js";
 import { PX_PER_MM, zoomAbout, fitPage, sheetPageMm } from "./sheet_viewer.js";
 import { select } from "./ui_props.js";
@@ -156,8 +157,7 @@ function applyDrawingChoice(choice) {
 
 function setExportReady(ready) {
   V.renderedFor = ready ? {
-    project: S.workspace.documentKey,
-    floor: S.workspace.activeFloor,
+    place: planPlace(S),
     drawing: V.savedView?.selectedDrawing(),
   } : null;
   for (const button of V.exports ?? []) button.disabled = !ready;
@@ -267,7 +267,7 @@ function render(entry) {
 function scheduleRender() {
   if (!V.active) return;
   const rendered = V.renderedFor;
-  if (rendered && (rendered.project !== S.workspace.documentKey || rendered.floor !== S.workspace.activeFloor ||
+  if (rendered && (rendered.place !== planPlace(S) ||
       rendered.drawing !== V.savedView?.selectedDrawing())) setExportReady(false);
   clearTimeout(V.timer);
   V.timer = setTimeout(() => { if (V.active) render(); }, RERENDER_MS);
@@ -311,6 +311,7 @@ function toolbar() {
   box.addEventListener("change", () => { V.furniture = box.checked; render(); });
   furn.append(box, el("span", draftText("pro_drawing_furniture")));
   bar.appendChild(furn);
+  bar.appendChild(roomScheduleToggle(render));
   function button(icon, label, fn, cls) {
     const b = el("button", null, "sheet-btn" + (cls ? " " + cls : ""));
     b.type = "button";
@@ -350,6 +351,7 @@ function toolbar() {
     // and the debounced render has not caught up): its standard is its own
     if (V.savedView.selectedDrawing() || control("drawing").value) { fillChoices(); render(); return; }
     // the standard belongs to the project: an undoable edit that also autosaves
+    if (!canEditPlan()) return;
     pushHistory(draftText("pro_drawing_standard"));
     if (std.value === AUTO) delete S.workspace.draftingStandard;
     else S.workspace.draftingStandard = std.value;

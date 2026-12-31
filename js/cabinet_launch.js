@@ -2,6 +2,7 @@
 import { onLangChange, t } from "./i18n.js";
 import { S } from "./state.js";
 import { T, btn, el } from "./ui_cabinet_ctx.js";
+import { isCabinetItem } from "./build3d_input.js";
 import { proToast, registerEditor } from "./pro_shell.js";
 
 let pending = null, initialized = false;
@@ -41,6 +42,10 @@ export function initCabinetUI() {
     b.id = "cabDesignBtn";
     b.style.width = "100%";
     rowEl.appendChild(b);
+    // the main action for casework; on a sofa it is only possible, so it steps back
+    window.addEventListener("planner-selection", function () {
+      b.classList.toggle("btn-accent", S.sel?.kind === "item" && isCabinetItem(S.sel.ref));
+    });
     onLangChange(function () {
       b.querySelector("span").textContent = T("title");
     });

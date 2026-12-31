@@ -19,7 +19,8 @@
 // carryChildren (translate), rotateWith (turn), reseat (re-derive heights),
 // orphanChildren (host gone). A locked rider is freed at its original pose
 // before any of these edits.
-import { S, fin } from "./state.js";
+import { fin } from "./state.js";
+import { S } from "./wall_context.js";
 import { itemVSpan } from "./furniture.js";
 import { obstacleOutline } from "./item_outline.js";
 import { hiddenSets } from "./geometry.js";
@@ -98,10 +99,10 @@ export function selectedStackRoots(items) {
 }
 
 // direct children only
-export function childrenOf(it) {
+export function childrenOf(it, items = S.items) {
   if (!it) return [];
-  if (stackIndex) return stackIndex.children.get(it.id) || [];
-  return S.items.filter(function (o) {
+  if (stackIndex && items === S.items) return stackIndex.children.get(it.id) || [];
+  return items.filter(function (o) {
     return o.on === it.id;
   });
 }
@@ -157,7 +158,7 @@ function inFootprint(x, z, it) {
 
    Of the candidates, the HIGHEST top wins, so dropping onto an existing pile
    lands on the pile rather than tunnelling into the bottom of it. */
-export function findSupport(it, x, z, released) {
+export function findSupport(it, x, z, released, readTop = topOf) {
   if (!it || S.snapObj === false) return null;
   const hidden = hiddenSets().items;
   var best = null,
@@ -170,7 +171,7 @@ export function findSupport(it, x, z, released) {
     if (refLocked(o) || (it.on !== o.id && (hidden[o.id] || itemUserUnpickable(o)))) continue;
     if (wouldCycle(it, o)) continue;
     if (released && inLockedStack(o, released)) continue;
-    var top = topOf(o);
+    var top = readTop(o);
     if (!fin(top) || top < MIN_TOP || top > MAX_TOP) continue;
     if (top > bestTop) {
       bestTop = top;
@@ -206,13 +207,13 @@ function releaseInPlace(it) {
 
 /* A locked rider keeps its own stack. Only traverse through riders that
    would otherwise follow the edited hosts. */
-export function releaseLockedRiders(hosts, gestureReleased) {
+export function releaseLockedRiders(hosts, gestureReleased, items = S.items) {
   const released = [], seen = new Set();
   if (!hosts) return released;
   function visit(host) {
     if (host?.id == null || seen.has(host.id)) return;
     seen.add(host.id);
-    for (const rider of childrenOf(host)) {
+    for (const rider of childrenOf(host, items)) {
       if (seen.has(rider.id)) continue;
       if (refLocked(rider)) {
         releaseInPlace(rider);
@@ -231,16 +232,16 @@ export function releaseLockedRiders(hosts, gestureReleased) {
    raising a washing machine has to raise the dryer on it, and the shelf on the
    dryer. Called after any change to the host's own height or mount height:
    a size edit, a variant swap, or its own host moving. */
-export function reseat(it, seen) {
+export function reseat(it, seen, items = S.items) {
   if (!it) return;
   seen = seen || new Set();
   if (seen.has(it.id)) return; // corrupt file with a cycle: stop, don't hang
   seen.add(it.id);
   var top = topOf(it);
-  childrenOf(it).forEach(function (c) {
+  childrenOf(it, items).forEach(function (c) {
     if (refLocked(c)) return;
     if (fin(top)) c.elev = top;
-    reseat(c, seen);
+    reseat(c, seen, items);
   });
 }
 
@@ -305,17 +306,17 @@ export function rotateWith(it, deg, moved, out) {
 
 /* The host is gone (deleted, or filtered out on load). Unlocked children
    come down to the floor and locked children keep their height. */
-export function orphanChildren(hosts) {
-  var live = new Set(S.items.map(function (o) { return o.id; }));
-  var out = S.items.filter(function (o) {
+export function orphanChildren(hosts, items = S.items) {
+  var live = new Set(items.map(function (o) { return o.id; }));
+  var out = items.filter(function (o) {
     return o.on != null && (!live.has(o.on) || (hosts && hosts.has(o.on)));
   });
-  releaseLockedRiders(out);
+  releaseLockedRiders(out, undefined, items);
   out.forEach(function (o) {
     if (refLocked(o)) releaseInPlace(o);
     else detach(o);
   });
-  out.forEach(function (o) { if (!refLocked(o)) reseat(o); });
+  out.forEach(function (o) { if (!refLocked(o)) reseat(o, undefined, items); });
   return out;
 }
 

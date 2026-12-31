@@ -1,24 +1,4 @@
 /* Pro ribbon: every planner tool on tabs, under the top bar (desktop only). */
-.pro-ribbon {
-  flex-shrink: 0;
-  position: relative;
-  z-index: 90; /* under the top bar's menus and search popover (100) */
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border-color);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  color: var(--text-main);
-}
-.pr-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 34px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border-color);
-}
 .pr-editors {
   display: flex;
   padding: 2px;
@@ -61,247 +41,9 @@
   .pr-editors.md-editors .pr-ed-short,
   .pr-editors.cb-editors .pr-ed-short { display: inline; }
 }
-.pr-tabs {
-  display: flex;
-  align-self: stretch;
-  gap: 2px;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.pr-tab {
-  flex-shrink: 0;
-  padding: 0 11px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.pr-tab:hover { color: var(--text-main); }
-.pr-tab.on {
-  border-bottom-color: var(--accent);
-  color: var(--text-main);
-  font-weight: 700;
-}
-.pr-count {
-  margin-inline-start: auto;
-  font-size: max(11.5px, var(--fs-floor, 0px));
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-.pr-collapse {
-  width: 26px;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.pr-collapse:hover { background: var(--accent-soft); color: var(--text-main); }
-.pr-groups {
-  display: flex;
-  align-items: stretch;
-  height: 76px;
-  padding: 2px 6px 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-.pro-ribbon.collapsed .pr-groups { display: none; }
-.pr-group {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 0 6px;
-  border-inline-end: 1px solid var(--border-color);
-}
-.pr-items { display: flex; }
-.pr-glabel {
-  height: 15px;
-  text-align: center;
-  font-size: max(10px, var(--fs-floor, 0px));
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  opacity: 0.8;
-}
-.pr-tool {
-  position: relative;
-  width: 60px;
-  height: 56px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-main);
-  font: inherit;
-  cursor: pointer;
-}
-.pr-tool i { font-size: 20px; }
-.pr-tool span {
-  max-width: 100%;
-  font-size: max(10.5px, var(--fs-floor, 0px));
-  line-height: 1.1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pr-tool kbd {
-  position: absolute;
-  top: 2px;
-  inset-inline-end: 4px;
-  font-family: inherit;
-  font-size: max(8.5px, var(--fs-floor, 0px));
-  color: var(--text-muted);
-  background: none;
-  border: 0;
-  padding: 0;
-}
-.pr-tool:hover { background: var(--accent-soft); }
-.pr-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.pr-tool.on { background: var(--accent); color: #fff; }
-.pr-tool.on kbd { color: rgba(255, 255, 255, 0.75); }
-.pr-tool:disabled { opacity: 0.4; cursor: default; }
 
-/* ---- a tab too wide for its window (js/ribbon_fit.js) ----
-   dense: tighter tiles; then the last groups fold, each into one button that
-   drops its tools down; a window too narrow even for that gets ‹ › buttons. */
-.pro-ribbon.pr-dense:not(.pr-editor-ribbon) .pr-group { padding: 0 3px; }
-.pro-ribbon.pr-dense:not(.pr-editor-ribbon) .pr-tool { width: 54px; }
-/* js/pro_ribbon.js fitRibbon measures with easing off */
-.pr-measuring, .pr-measuring * { transition: none !important; }
-.pr-fold { display: none; }
-.pr-group.pr-g-folded > .pr-items { display: none !important; }
-.pr-group.pr-g-folded > .pr-glabel { visibility: hidden; }
-.pr-items > .pr-tool.pr-t-over, .pr-fold-more[hidden] { display: none !important; }
-.pr-group.pr-g-folded > .pr-fold,
-.pr-items > .pr-fold-more {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-width: 64px;
-  height: 56px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--ui-r, 8px);
-  background: transparent;
-  color: var(--text-main);
-  font: inherit;
-  cursor: pointer;
-}
-.pr-items > .pr-fold-more { min-width: 46px; flex-shrink: 0; }
-:is(.pr-fold, .pr-fold-more) > i:first-child { font-size: 20px; }
-:is(.pr-fold, .pr-fold-more) > span {
-  font-size: max(10.5px, var(--fs-floor, 0px));
-  font-weight: 600;
-  line-height: 1.1;
-  white-space: nowrap;
-}
-.pr-fold-caret { font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-muted); line-height: 1; }
-:is(.pr-fold, .pr-fold-more):hover, :is(.pr-fold, .pr-fold-more)[aria-expanded="true"] { background: var(--btn-bg-hover, var(--accent-soft)); }
-:is(.pr-fold, .pr-fold-more):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-:is(.pr-fold, .pr-fold-more).on {
-  background: var(--ui-on-bg, var(--accent-soft));
-  color: var(--ui-on-fg, var(--accent));
-  box-shadow: var(--ui-on-ring, none);
-}
-:is(.pr-fold, .pr-fold-more).on .pr-fold-caret { color: inherit; }
-
-.pr-fold-menu {
-  position: fixed;
-  z-index: 450; /* over the editors (300/305) and the Every command panel (400) */
-  display: flex;
-  flex-direction: column;
-  min-width: 200px;
-  max-width: min(320px, calc(100vw - 16px));
-  max-height: calc(100vh - 16px);
-  overflow-y: auto;
-  padding: 4px;
-  border-radius: var(--ui-r-lg, 12px);
-  background: var(--bg-panel);
-  box-shadow: 0 0 0 1px var(--border-color), 0 10px 28px rgba(0, 0, 0, 0.22);
-  color: var(--text-main);
-  font-family: "Inter", "Rubik", system-ui, sans-serif;
-}
-.pr-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 34px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--ui-r, 8px);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: var(--ui-fs, 13px);
-  text-align: start;
-  cursor: pointer;
-}
-.pr-menu-item i { font-size: 18px; flex: none; }
-.pr-menu-item span { flex: 1; min-width: 0; white-space: normal; }
-.pr-menu-item kbd {
-  flex: none;
-  margin-inline-start: 12px;
-  font-family: var(--pro-mono, inherit);
-  font-size: max(11px, var(--fs-floor, 0px));
-  color: var(--text-muted);
-  background: none;
-  border: 0;
-  padding: 0;
-}
-.pr-menu-item:hover, .pr-menu-item:focus { background: var(--btn-bg-hover, var(--accent-soft)); outline: none; }
-.pr-menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
-.pr-menu-item.on { background: var(--ui-on-bg, var(--accent-soft)); color: var(--ui-on-fg, var(--accent)); }
-.pr-menu-item:disabled { opacity: 0.45; cursor: default; }
-.pr-menu-item.planned { opacity: 0.6; }
-
-.pr-scroll {
-  display: none;
-  position: absolute;
-  bottom: 0;
-  z-index: 2;
-  width: 28px;
-  height: var(--pr-groups-h, 76px);
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  background: var(--bg-panel);
-  color: var(--text-main);
-  cursor: pointer;
-}
-.pr-scroll-prev { inset-inline-start: 0; box-shadow: 8px 0 10px -6px rgba(0, 0, 0, 0.25); }
-.pr-scroll-next { inset-inline-end: 0; box-shadow: -8px 0 10px -6px rgba(0, 0, 0, 0.25); }
-.pro-ribbon.pr-can-prev:not(.collapsed) > .pr-scroll-prev,
-.pro-ribbon.pr-can-next:not(.collapsed) > .pr-scroll-next { display: flex; }
-.pr-scroll:hover { background: var(--accent-soft); }
-.pr-scroll:dir(rtl) i { transform: scaleX(-1); }
-
-/* Phones, foldables in compact posture and narrow windows use the Tools sheet. */
 /* a narrow classic window keeps its own rows; the Round-6 layout (pro-skin,
    every mouse window over 500px) keeps the ribbon */
-@media (max-width: 1023px) {
-  body:not(.pro-skin) .pro-ribbon { display: none; }
-}
-body.compact-nav .pro-ribbon { display: none; }
 
 /* Phone Tools sheet: the full catalog under the drawing tools. */
 .pro-sheet { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
@@ -378,8 +120,7 @@ body.compact-nav .pro-toast { bottom: calc(96px + env(safe-area-inset-bottom, 0p
 }
 .pr-ask.listening .pr-mic { animation: pr-pulse 1s ease-in-out infinite; }
 @keyframes pr-pulse { 50% { box-shadow: 0 0 0 5px var(--accent-soft); } }
-@media (max-width: 1600px) { .pr-count { display: none; } }
-.pr-tabs { flex: 1 1 auto; }
+
 .pro-sheet-ask { width: auto; height: 44px; border-radius: 22px; padding: 0 5px 0 14px; }
 .pro-sheet-ask input { font-size: 15px; }
 .pro-sheet-ask .pr-mic { width: 36px; height: 36px; border-radius: 18px; }
@@ -400,9 +141,9 @@ body.compact-nav .pro-toast { bottom: calc(96px + env(safe-area-inset-bottom, 0p
 }
 
 /* Planned tools: part of the final layout, visibly not built yet. */
-.pr-tool.planned, .m-grid-btn.planned { opacity: 0.55; }
-.pr-tool.planned i, .m-grid-btn.planned i { opacity: 0.8; }
-.pr-tool.planned::after, .m-grid-btn.planned::after {
+.m-grid-btn.planned { opacity: 0.55; }
+.m-grid-btn.planned i { opacity: 0.8; }
+.m-grid-btn.planned::after {
   content: "";
   position: absolute;
   top: 4px;
@@ -413,7 +154,6 @@ body.compact-nav .pro-toast { bottom: calc(96px + env(safe-area-inset-bottom, 0p
   border: 1.5px dashed var(--text-muted);
 }
 .m-grid-btn.planned { position: relative; border-style: dashed; }
-.pr-tool.planned:hover { opacity: 0.8; }
 
 /* With the switcher in the header, its active pill names the editor, so the
    title stays for screen readers only and the summary line gives way first. */
@@ -490,30 +230,6 @@ body.compact-nav .m-editor-strip .pr-ed-full { display: none; }
 body.compact-nav .m-editor-strip .pr-ed-short { display: inline; }
 body.compact-nav .m-editor-strip .m-panes button i { font-size: 16px; vertical-align: -3px; }
 
-/* Keep the complete command set discoverable with a mouse or keyboard. The
-   tabs and tool rows can overflow on laptop windows and translated labels. */
-.pro-ribbon .pr-tab:focus-visible,
-.pro-ribbon .pr-every:focus-visible,
-.pro-ribbon .pr-collapse:focus-visible,
-.pro-ribbon .pr-groups:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-.pro-ribbon .pr-tabs:is(:hover, :focus-within),
-body.pro-skin .pro-ribbon .pr-groups:is(:hover, :focus-within) {
-  scrollbar-width: thin;
-  scrollbar-color: var(--text-muted) transparent;
-}
-.pro-ribbon .pr-tabs:is(:hover, :focus-within)::-webkit-scrollbar,
-body.pro-skin .pro-ribbon .pr-groups:is(:hover, :focus-within)::-webkit-scrollbar {
-  display: block;
-  height: 5px;
-}
-.pro-ribbon .pr-tabs:is(:hover, :focus-within)::-webkit-scrollbar-thumb,
-body.pro-skin .pro-ribbon .pr-groups:is(:hover, :focus-within)::-webkit-scrollbar-thumb {
-  border-radius: 3px;
-  background: var(--text-muted);
-}
 /* Too short to give up a row (a phone on its side), and the full-screen modes
    that hide the top bar: the strip goes and the block shrinks with it. */
 @media (max-height: 500px) {
@@ -529,7 +245,7 @@ body.lava-on .m-editor-strip { display: none !important; }
 /* ================================================================ Round-6 shell
    js/pro_shell.js: project name, AI switch, Share, the bottom "AI | › Cmd" bar
    and the AI status chip. Desktop chrome: phones keep their sheets. */
-.ps-project { display: inline-flex; align-items: center; min-width: 0; }
+.ps-project { display: inline-flex; align-items: center; min-width: 30px; }
 .ps-project-btn,
 .ps-project-input {
   height: 30px;
@@ -543,7 +259,7 @@ body.lava-on .m-editor-strip { display: none !important; }
   font-size: 13px;
   font-weight: 650;
 }
-.ps-project-btn { display: inline-flex; align-items: center; gap: 6px; cursor: text; }
+.ps-project-btn { display: inline-flex; align-items: center; gap: 6px; cursor: text; min-width: 0; }
 .ps-project-btn i { color: var(--text-muted); font-size: 15px; }
 .ps-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps-project-btn:not(:disabled):hover { border-color: var(--border-color); background: var(--accent-soft); }
@@ -613,6 +329,9 @@ body.lava-on .m-editor-strip { display: none !important; }
 .ps-modes button.unavailable { opacity: 0.45; cursor: not-allowed; }
 .ps-cmd-input { flex: 1 1 auto; min-width: 0; height: 32px; border: 0; background: transparent; color: var(--text-main); font: inherit; font-size: 13px; outline: none; }
 .ps-cmd-input::placeholder { color: var(--text-muted); }
+/* the app stays dir=ltr, so an empty Hebrew box needs its own direction or the
+   sentence's punctuation lands on the wrong end */
+:root:lang(he) .ps-cmd-input:placeholder-shown { direction: rtl; text-align: right; }
 .ps-mic { flex-shrink: 0; width: 36px; height: 36px; border: 0; border-radius: 18px; background: var(--accent); color: var(--on-accent, #fff); font-size: 16px; cursor: pointer; }
 .ps-cmdbar.listening .ps-mic { animation: pr-pulse 1s ease-in-out infinite; }
 .ps-suggest {
@@ -639,25 +358,6 @@ body.pro-ribbon-on #center-canvas.max-view-3d > .ps-cmdbar { bottom: 84px; }
 .ps-ai-status { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: auto; flex-shrink: 0; color: var(--accent); font-size: max(11px, var(--fs-floor, 0px)); font-weight: 600; white-space: nowrap; }
 .ps-ai-status.off { color: var(--text-muted); }
 .ps-ai-status i { font-size: 12px; }
-
-/* The ribbon's "Every command" opens the top bar's tool search. */
-.pr-every {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  height: 26px;
-  padding: 0 6px 0 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 13px;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.pr-every:hover { color: var(--text-main); border-color: var(--accent); }
-.pr-every kbd { padding: 1px 5px; border-radius: 5px; background: var(--accent-soft); font: inherit; font-size: max(10.5px, var(--fs-floor, 0px)); }
 
 /* Phones, folds and narrow windows keep their own chrome. */
 body.compact-nav .ps-project,
@@ -687,7 +387,7 @@ body:not(.compact-nav) #modeler .md-rail-bottom { bottom: 122px; max-height: cal
 #cabdes:not(.cb-compact) .cb-hint { bottom: 66px; }
 #cabdes.cb-compact .ps-project,
 #cabdes.cb-compact .ps-actions,
-#cabdes.cb-compact .ps-cmdbar { display: none !important; }
+#cabdes.cb-compact .ps-cmdbar:not(.ps-ask .ps-cmdbar) { display: none !important; }
 @media (max-width: 1023px) {
   body:not(.compact-nav) #modeler .md-rail-bottom { bottom: 64px; max-height: calc(50% - 66px); }
   #cabdes:not(.cb-compact) .cb-hint { bottom: 14px; }
@@ -702,22 +402,6 @@ body:not(.compact-nav) #modeler .md-rail-bottom { bottom: 122px; max-height: cal
   #cabdes .cb-head-main .cb-sub { display: none; }
   #cabdes .ps-share span, #cabdes .ps-ai > span:not(.ps-knob) { display: none; }
   #cabdes .ps-share { width: 30px; padding: 0; justify-content: center; }
-}
-/* The ribbon's first row: project · switcher · tabs · AI · Share · Every
-   command. Below 1600px the three on the end go icon-only so the tabs keep
-   their room; the tabs row scrolls when it still runs out. */
-.pr-bar > .ps-project { flex-shrink: 0; margin-inline-end: -4px; }
-.pr-bar .ps-project-btn { height: 26px; max-width: 180px; padding: 0 8px; }
-.pr-bar .ps-ai, .pr-bar .ps-share { height: 26px; }
-@media (max-width: 1600px) {
-  .pr-bar .ps-share span, .pr-bar .ps-ai > span:not(.ps-knob) { display: none; }
-  .pr-bar .ps-share { width: 26px; padding: 0; justify-content: center; }
-  .pr-every > span { display: none; }
-  .pr-every { padding: 0 5px 0 8px; }
-  .pr-bar .ps-project-btn { max-width: 150px; }
-  /* the mockup's own short names: Plan · Model · Cabinet */
-  .pr-bar .pr-editors .pr-ed-full { display: none; }
-  .pr-bar .pr-editors .pr-ed-short { display: inline; }
 }
 
 /* ================================================================ fold rail
@@ -952,7 +636,7 @@ body.pro-ribbon-on #center-canvas.max-view-3d #view-3d > .hint { bottom: var(--p
 #cabdes.cb-split .cb-tools { right: calc(50% + 10px); width: min(220px, calc(50% - 148px)); grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #cabdes.cb-split .cb-tools button { font-size: 0; justify-content: center; padding: 8px 0; }
 #cabdes.cb-split .cb-tools button i { font-size: 17px; }
-#cabdes.cb-split .cb-hint { left: 25%; box-sizing: border-box; max-width: calc(50% - 20px); overflow: hidden; text-overflow: ellipsis; }
+#cabdes.cb-split .cb-hint { left: 25%; max-width: calc(50% - 20px); }
 #cabdes.cb-compact .cb-vgroup > button[data-mode="split"] { display: none; }
 
 /* Part codes on the plan (js/part_code_labels.js): small tags, walls in the
@@ -1028,8 +712,8 @@ body.pro-ribbon-on #center-canvas.max-view-3d #view-3d > .hint { bottom: var(--p
 #cabdes .cb-elev-thumb:hover { box-shadow: inset 0 0 0 2px var(--accent); }
 #cabdes .cb-idcard { flex: none; display: flex; align-items: center; gap: 9px; padding: 10px 12px 4px; }
 #cabdes .cb-idcard-icon { width: 28px; height: 28px; flex: none; border-radius: 8px; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
-#cabdes .cb-idcard-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-#cabdes .cb-idcard-text b { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cabdes .cb-idcard-text { unicode-bidi: plaintext; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#cabdes .cb-idcard-text b { unicode-bidi: plaintext; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #cabdes .cb-idcard-text span { font-size: max(11.5px, var(--fs-floor, 0px)); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #cabdes .cb-idcard-code { flex: none; padding: 1px 7px; border-radius: 6px; background: var(--text-main); color: var(--bg-panel); font: 700 max(11px, var(--fs-floor, 0px))/1.6 "JetBrains Mono", ui-monospace, Consolas, monospace; }
 /* --bg-panel is translucent in most themes, so on its own it let the inspector
@@ -1039,7 +723,8 @@ body.pro-ribbon-on #center-canvas.max-view-3d #view-3d > .hint { bottom: var(--p
 #cabdes .cb-prodstats[hidden] { display: none; }
 #cabdes .cb-prodstat { padding: 6px 8px; border-radius: 8px; background: var(--btn-bg); display: flex; flex-direction: column; font: max(11px, var(--fs-floor, 0px))/1.3 "JetBrains Mono", ui-monospace, Consolas, monospace; }
 #cabdes .cb-prodstat span { color: var(--text-muted); }
-#cabdes .cb-prodstat b { font-size: 12.5px; }
+/* the mono face has no shekel sign that fits its cells */
+#cabdes .cb-prodstat b { font: 700 13px/1.3 Inter, Rubik, sans-serif; font-variant-numeric: tabular-nums; }
 #cabdes.cb-compact .cb-idcard, #cabdes.cb-compact .cb-prodstats, #cabdes.cb-compact .cb-elev-thumb { display: none; }
 /* the editing tabs read as words on desktop, a segmented control as drawn */
 #cabdes:not(.cb-compact) .cb-right .cb-icons.cb-seg { gap: 2px; padding: 3px; border-radius: 9px; background: var(--btn-bg); }

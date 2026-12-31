@@ -1,5 +1,5 @@
 // Smart-home dashboard (left "Home" tab) and per-item inspector controls.
-import { S, touchItem3D } from "./state.js";
+import { canEditPlan, S, touchItem3D } from "./state.js";
 import { t, getLang, onLangChange } from "./i18n.js";
 import { flabel } from "./furniture.js";
 import { render2D } from "./plan2d.js";
@@ -99,7 +99,6 @@ function tickHourAutomations() {
   });
   if (fired.length) {
     renderPanel();
-    S.dirty3D = true;
     render2D();
   }
 }
@@ -176,7 +175,7 @@ function energyCard() {
       var d = document.createElement("div");
       d.style.width = Math.round((s.w / tot) * 100) + "%";
       d.style.backgroundColor = s.col;
-      d.title = s.k + ": " + Math.round(s.w) + "W";
+      d.title = t("pw_" + s.k) + ": " + Math.round(s.w) + "W";
       bar.appendChild(d);
     }
   });
@@ -353,11 +352,10 @@ function sceneCard(hub) {
     btn.className = "sh-scene";
     btn.innerHTML = '<i class="ph ' + sceneIcon(sc) + '"></i><span>' + escapeHTML(sceneName(sc)) + "</span>";
     btn.onclick = function () {
+      if (!canEditPlan()) return;
       pushHistory();
       applyScene(sc, S.items, { source: "ui" });
       pushBoundScene(sc);
-      S.dirty3D = true;
-      (S.items || []).forEach(function (it) { if (isSmartType(it.type)) touchItem3D(it, "build"); });
       markDirty();
       render2D();
       fillProps();
@@ -453,6 +451,13 @@ function openCaptureSceneModal() {
   dlg.actions.appendChild(saveBtn);
 }
 
+/* The two states the simulator reports are translated; whatever a real hub
+   reports is shown as it came. */
+function applianceStatusLabel(status) {
+  var s = status || "idle";
+  return s === "idle" || s === "running" ? t("sh_st_" + s) : s;
+}
+
 function voiceCard() {
   var box = el("div", "sh-block");
   var row = el("div", "sh-voice");
@@ -470,6 +475,8 @@ function voiceCard() {
   var go = document.createElement("button");
   go.type = "button";
   go.innerHTML = '<i class="ph ph-paper-plane-tilt"></i>';
+  go.title = t("sh_voice_go");
+  go.setAttribute("aria-label", t("sh_voice_go"));
   go.onclick = function () { runVoice(input.value); };
   row.appendChild(input);
   row.appendChild(talk);
@@ -484,16 +491,15 @@ function runVoice(text) {
     flash(t("sh_voice_miss"), "error");
     return;
   }
+  if (!canEditPlan()) return;
   pushHistory();
   var n = executeParsedCommand(parsed, S.items);
   (S.items || []).forEach(function (it) {
     if (isSmartType(it.type)) {
-      touchItem3D(it, "build");
       if (bindingFor(it.id)) commandDevice(it, it.smart, { source: "voice" });
     }
   });
   markDirty();
-  S.dirty3D = true;
   render2D();
   renderPanel();
   fillProps();
@@ -721,7 +727,7 @@ function applianceControls(it) {
   });
   sel.onchange = function () { issue(it, { on: true, program: sel.value, status: "running" }); };
   row.appendChild(sel);
-  var stt = el("span", "sh-status-pill", escapeHTML(st.status || "idle"));
+  var stt = el("span", "sh-status-pill", escapeHTML(applianceStatusLabel(st.status)));
   row.appendChild(stt);
   return row;
 }

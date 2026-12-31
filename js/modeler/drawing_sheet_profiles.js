@@ -327,7 +327,7 @@ async function extrudeClosedSketch(options) {
     E.ssel=[];
     E.topologySelection=[];
     E.authoring.featureType=null;E.authoring.phase="model";refreshAll();
-    flash("✓ "+t("extrudeCut")+" · "+(params.endCondition || "through-all")+(cutCount>1?" · "+cutCount+" "+t("profileRegions"):"")+cutSkipNote());
+    flash("✓ "+t("extrudeCut")+" · "+(params.endCondition === "through-all" ? t("fcOptThroughAll") : params.endCondition)+(cutCount>1?" · "+cutCount+" "+t("profileRegions"):"")+cutSkipNote());
     return true;
   }
   var made=[],merged=[],holeCount=0;

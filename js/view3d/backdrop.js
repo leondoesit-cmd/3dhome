@@ -1,7 +1,9 @@
-import { pointInPoly, wallGeom, wallPointAt, wallTangentAt } from "../geometry.js";
+import { inRoom } from "../geometry/room_boundary.js";
+import { wallGeom, wallPointAt, wallTangentAt } from "../geometry.js";
 import { spotFlux } from "../room_bounce.js";
 import { legacyIntensity, PLANNER_FLUX_SCALE } from "../gpu.js";
 import { srgbToLinear } from "../sky_model.js";
+import { sunAt } from "../sun_position.js";
 import { S } from "../state.js";
 import { normalizeWallKind, normalizeWallProfile } from "../wall_curves.js";
 import { wallThickness } from "../wall_types.js";
@@ -62,7 +64,7 @@ export function backdropLook(mode, soft, day) {
     look.shadowSoften = 2;
   }
   if (soft) {
-    look.sunScale *= 0.62;
+    look.sunScale *= 0.75; // softer, yet a sun patch still stands clear of the fill
     look.envScale *= 1.12;
     look.exposureScale = 0.88;
     look.shadowSoften += 5;
@@ -112,13 +114,16 @@ const referenceGlass = clearWindowSize({ type: "window", width: 100, height: 100
 const apertureDaylight = spotFlux(legacyIntensity(0.9, 660), Math.PI * 0.44, 1) * 0.6 / referenceGlass;
 const apertureColour = [207, 226, 242].map(c => srgbToLinear(c / 255));
 
+// Luminance of the reference sky at full daylight, independent of the clock.
+export const windowReferenceY = apertureDaylight * daylightY(apertureColour);
+
 export function configurePlannerOutput(renderer, THREE) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.1;
 }
 
-export function daylightCalibration(solar, zen, hor, look) {
+export function daylightCalibration(solar, zen, hor, look, overview = false) {
   const lowSun = 1 - Math.min(1, Math.max(0, solar.elevation / 0.7));
   const sky = solar.sky;
   // Interior photographs keep a common working range for daylight and lamps.
@@ -130,19 +135,25 @@ export function daylightCalibration(solar, zen, hor, look) {
     (zen[k] * 0.55 * 2 / 2.55 + hor[k] * 0.6 * (1 - 2 / 2.55)));
   const moon = 0.05 * look.envScale * SCENE_PER_LUX / Math.max(1e-8, daylightY(horizontal));
   const envStrength = dayEnv * sky + moon * (1 - sky);
-  const exposure = (1.1 + 0.18 * sky) * look.exposureScale;
+  const exposure = (1.1 + 0.06 * sky) * look.exposureScale * (overview ? 1.1 : 1);
   const backgroundScale = sky + (1 - sky) * 0.6 * envStrength;
   const twilightRGB = windowSkyRGB(zen, hor, envStrength);
-  const windowRGB = apertureColour.map((c, i) => c * apertureDaylight * solar.day + twilightRGB[i] * (1 - sky));
-  return { direct, envStrength, exposure, windowRGB, backgroundScale };
+  // Bright overcast fill enters through the measured openings. Keeping the
+  // exterior background separate preserves the studio floor and wall tops.
+  const skyGain = overview ? 4.5 : 1;
+  const windowRGB = apertureColour.map((c, i) => skyGain * (c * apertureDaylight * solar.day + twilightRGB[i] * (1 - sky)));
+  return { direct, envStrength, exposure, windowRGB, backgroundScale, skyGain };
 }
 
-export function solarState(hour, north) {
+/* `place` (js/sun_position.js placedSun) puts the real sun of that date and
+   clock time in the sky; without one it rises at 6 and sets at 18. */
+export function solarState(hour, north, place) {
   const phase = (hour - 6) * Math.PI / 12;
   const sine = Math.sin(phase);
+  const real = place ? sunAt(place, hour) : null;
   // At sunset sin(pi) rounds slightly above zero and keeps the solar pass active.
-  const elevation = Math.abs(sine) < 1e-12 ? 0 : sine * 1.02;
-  const azimuth = ((north || 0) + 90) * Math.PI / 180 + phase;
+  const elevation = real ? real.elevation * Math.PI / 180 : Math.abs(sine) < 1e-12 ? 0 : sine * 1.02;
+  const azimuth = real ? ((north || 0) + real.azimuth) * Math.PI / 180 : ((north || 0) + 90) * Math.PI / 180 + phase;
   const day = Math.min(1, Math.max(0, Math.sin(elevation) / 0.85));
   // The disc falls below the horizon before the sky stops lighting a window.
   const twilight = Math.min(1, Math.max(0, (elevation + Math.PI / 30) / (Math.PI / 15)));
@@ -203,7 +214,7 @@ export function openingTransmittance(o, fraction) {
   return open + (1 - open) * closed;
 }
 
-export function exteriorWindow(o, wall, rooms, frame = frameSpec(o)) {
+export function exteriorWindow(o, wall, rooms, frame = frameSpec(o), overview = false) {
   if (!wall || !["window", "door", "passage"].includes(o.type) || o.paired?.length) return null;
   const gm = wallGeom(wall);
   if (!gm || !(gm.L > 1)) return null;
@@ -213,7 +224,7 @@ export function exteriorWindow(o, wall, rooms, frame = frameSpec(o)) {
   let side = 0, room;
   for (const sign of [-1, 1]) {
     const x = center.x - sign * tangent.uz * inset, z = center.z + sign * tangent.ux * inset;
-    const inside = rooms.find(r => pointInPoly(x, z, r.pts));
+    const inside = rooms.find(r => inRoom(r, x, z));
     if (inside) {
       if (side) return null; // internal glazing has no independent view of the sky
       side = sign;
@@ -233,8 +244,11 @@ export function exteriorWindow(o, wall, rooms, frame = frameSpec(o)) {
   // farthest corner. Walls/ceilings still stop the source at the boundary.
   const reach = 4 * Math.max(100, ...room.pts.map(p => Math.hypot(p.x - x, p.z - z, Math.max(y, (room.ceilH || 250) - y))));
   const transmission = openingTransmittance(o);
-  const fullBaseI = area / spotFlux(1, WINDOW_ANGLE, WINDOW_PENUMBRA);
-  return { x, y, z, nx, nz, room, area, w, h, depth, opening: o,
+  // A near-180° projection devotes very few shadow texels to the furniture
+  // in front of the window. Concentrate the same flux into its inward cone.
+  const angle = overview ? 1.35 : WINDOW_ANGLE;
+  const fullBaseI = area / spotFlux(1, angle, WINDOW_PENUMBRA);
+  return { x, y, z, nx, nz, room, area, w, h, depth, angle, opening: o,
     transmission, fullBaseI, baseI: fullBaseI * transmission, reach };
 }
 
@@ -364,7 +378,7 @@ export function bindWindowOccluders(ap, THREE, roots, storeyRoot) {
   }
   ap.skyView = clearSky / total;
   if (ap.area > 0) {
-    ap.fullBaseI = ap.area * ap.skyView / spotFlux(1, WINDOW_ANGLE, WINDOW_PENUMBRA);
+    ap.fullBaseI = ap.area * ap.skyView / spotFlux(1, ap.angle ?? WINDOW_ANGLE, WINDOW_PENUMBRA);
     ap.baseI = ap.fullBaseI * ap.transmission;
   }
   let visibility, revision;

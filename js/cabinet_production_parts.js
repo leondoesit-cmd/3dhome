@@ -1,7 +1,12 @@
 import { cabinetStockSignature, cabinetStockMapping } from './cabinet_stock_datum.js';
-import { layoutCab, cabRun, BOARD_ROLES, stockRole, sheetFor, bandLen } from './cabinet.js';
+import { layoutCab, cabRun, BOARD_ROLES, stockRole, bandLen } from './cabinet.js';
+import { partSheet } from './cabinet/hardware.js';
+import { sinkPart } from './cabinet/run_parts.js';
+import { grainPlaces } from './cabinet/grain_match.js';
+import { outlineMm } from './cabinet/shapes.js';
 import { bandById } from './stock.js';
-import { semanticCabinetParts } from './core/cabinet_parts.js';
+import { semanticCabinetPanelIds } from './core/cabinet_parts.js';
+import { S } from './state.js';
 
 // Unique source IDs are the job datum. Invalid jobs retain previewable parts,
 // but their fallback identities are explicitly unsuitable for production.
@@ -17,6 +22,7 @@ export function cabinetPartIdentity(itemId, partId) {
   return 'item:' + encodeURIComponent(String(itemId)) + ':' + partId;
 }
 export function cabinetPanelDimensions(p) {
+  if (p.board) return { t: p.board.t, gl: p.board.gl, gw: p.board.gw };
   if (p.k === 'poly') return { t: Math.abs(p.y1 - p.y0), gl: p.bw, gw: p.bd };
   if (p.k !== 'box' || p.tilt || p.cut || p.manufacturingIncomplete) return null;
   const dx = Math.abs(p.x1 - p.x0), dy = Math.abs(p.y1 - p.y0), dz = Math.abs(p.z1 - p.z0);
@@ -34,7 +40,7 @@ export function cabinetProductionTopologyBinding(layout) {
     columns:(sp.cols||[]).map(column=>({hid:column.hid||null,
       door:{type:column.door?.t,leaves:column.door?.leaves,hinge:column.door?.hinge,style:column.door?.style},
       sections:(column.secs||[]).map(section=>({hid:section.hid||null,type:section.t,count:section.n}))})),
-    parts:layout.parts.map(part=>({kind:part.k,role:part.role,material:part.mat,unit:part.unit,authoredPartId:part.authoredPartId}))});
+    parts:layout.parts.filter(part=>!sinkPart(part)).map(part=>({kind:part.k,role:part.role,material:part.mat,unit:part.unit,authoredPartId:part.authoredPartId}))});
 }
 
 function allowances(override, finished, datum, topologyBinding, add) {
@@ -62,6 +68,14 @@ function allowances(override, finished, datum, topologyBinding, add) {
 // Layout envelopes are finished design dimensions, not verified saw sizes.
 // Aggregate bandLen rules do not establish a per-edge thickness deduction,
 // machining stock or finish allowance: preserve those unknowns explicitly.
+/* The pieces a job's runs are read from. A job may be part of the plan (one
+   cabinet's cut plan or price): its units keep their place in their run, so the
+   run's worktop and trim are not cut a second time for each of them. */
+export function runNeighbours(items) {
+  const beside = (S.items || []).filter(other => other?.cab && !items.some(item => item === other || item?.id != null && item.id === other.id));
+  return beside.length ? [...items, ...beside] : items;
+}
+
 export function cabinetProductionParts(items = []) {
   const report = { schema: 'modelforge-cabinet-production-parts', version: 1, units: 'mm',
     status: 'review-required', machineReady: false, parts: [], issues: [] };
@@ -73,22 +87,18 @@ export function cabinetProductionParts(items = []) {
     try {
       const closedItem=JSON.parse(JSON.stringify(item));
       closedItem.cab.open=0;if(closedItem.runtimeState)closedItem.runtimeState.cabinetOpen=0;
-      const layout = layoutCab(closedItem, cabRun(item, items));
-      // semanticCabinetParts filters unsupported primitives; map each separately
-      // to preserve its source identity and never shift subsequent part indexes.
-      const semantic = semanticCabinetParts(layout);
+      const layout = layoutCab(closedItem, cabRun(item, runNeighbours(items)));
+      const panelIds = cabinetPanelLayoutIds(layout);
       const topologyBinding = cabinetProductionTopologyBinding(layout);
-      const bySource = new Map();
-      semantic.forEach(part => { const key = JSON.stringify(part.source); if (!bySource.has(key)) bySource.set(key,[]); bySource.get(key).push(part); });
+      const grain = grainPlaces(layout);
       layout.parts.forEach((source, partIndex) => {
         if (!BOARD_ROLES.includes(source.role)) return;
-        const semanticPart = bySource.get(JSON.stringify(source))?.shift();
-        const partId = source.authoredPartId || semanticPart?.id || 'unsupported:' + partIndex;
+        const partId = panelIds[partIndex];
         const id = identity.prefix + partId;
         const d = cabinetPanelDimensions(source);
         const valid = d && [d.t,d.gl,d.gw].every(v => Number.isFinite(v) && v > 0);
         const srole = stockRole(source.mat);
-        const sheet = valid ? sheetFor(layout.sp, srole, d.t) : null;
+        const sheet = valid ? partSheet(layout.sp, source, d.t) : null;
         // resolveSheet deliberately tolerates approximate thickness for visual
         // quotes. A cut blank cannot inherit that tolerance: nominal 3/4 in
         // stock is not an 18 mm board, nor is a 1/4 in back an 8 mm sheet.
@@ -106,12 +116,18 @@ export function cabinetProductionParts(items = []) {
           stockCandidateId: !stockMatches ? sheet?.id || null : null,
           grain: stockMatches ? !!sheet.grain : null,
           geometry, datum, topologyBinding, finished, ...sizes,
-          cutoutsMm: source.cutouts?.length ? source.cutouts.map(hole => ({kind:hole.kind,x0:mm(hole.x0-source.x0),x1:mm(hole.x1-source.x0),z0:mm(hole.z0-source.z0),z1:mm(hole.z1-source.z0)})) : [],
+          cutoutsMm: source.cutouts?.length ? source.cutouts.map(hole => ({kind:hole.kind,x0:mm(Math.max(hole.x0,source.x0)-source.x0),x1:mm(Math.min(hole.x1,source.x1)-source.x0),z0:mm(hole.z0-source.z0),z1:mm(hole.z1-source.z0)})) : [],
           banding: sizes.edges ? {stockId:null,byStock,lengthMm:Object.values(byStock).reduce((sum,value)=>sum+value,0),basis:'explicit-edges'} : { stockId: layout.sp.band, lengthMm: Number((bandLen(source) * 1000).toFixed(9)), basis: 'aggregate-layout-estimate' } };
+        const outline = outlineMm(source), place = ['door','drawerFront'].includes(source.role) ? grain.get(source.unit) : null;
+        if (outline) productionPart.outlineMm = outline;
+        if (source.bevel) productionPart.bevelDeg = source.bevel;
+        if (source.mitre) productionPart.mitredEnds = source.mitre;
+        if (place && place.count > 1) Object.assign(productionPart, { grainSet: identity.prefix + place.set, grainRow: place.row, grainCol: place.col });
         productionPart.stockSignature = cabinetStockSignature(productionPart);
         productionPart.stockMapping = cabinetStockMapping(productionPart,override?.machiningDatum,(code,message)=>add(code,message,identity.id,id));
         report.parts.push(productionPart);
         if (productionPart.cutoutsMm.length) add('worktop-cutout-review','Worktop cutouts are design geometry. Confirm the appliance template, clearances and machining instructions with the workshop.',identity.id,id);
+        if (source.cutouts?.some(hole => hole.x0 < source.x0 || hole.x1 > source.x1)) add('worktop-joint-in-cutout','A worktop joint runs through an appliance opening. Move the opening or change the run before cutting.',identity.id,id);
         if (!valid) add('unsupported-geometry', 'This board has no supported rectangular design envelope.', identity.id, id);
         if (geometry === 'polygon') add('polygon-machining-required', 'Nesting represents the bounding blank; its contour requires separate machining.', identity.id, id);
         if (!sheet) add('missing-stock', 'No sheet SKU matches this board.', identity.id, id);
@@ -127,4 +143,10 @@ export function cabinetProductionParts(items = []) {
   report.parts.sort((a,b) => a.id.localeCompare(b.id));
   report.issues.sort((a,b) => String(a.itemId || '').localeCompare(String(b.itemId || '')) || String(a.partId || '').localeCompare(String(b.partId || '')) || a.code.localeCompare(b.code));
   return report;
+}
+
+export function cabinetPanelLayoutIds(layout) {
+  const ids = semanticCabinetPanelIds(layout);
+  return layout.parts.map((part, i) => part.authoredPartId ||
+    (['box','cyl','sph'].includes(part.k) || part.k === 'poly' && Array.isArray(part.pts) ? ids[i] : `unsupported:${i}`));
 }

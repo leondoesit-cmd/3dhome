@@ -58,7 +58,7 @@ import {
 } from "./cad_sheet.js";
 import { isOrthoView, projectionBounds, viewBasis, viewForSight } from "./core/hidden_line.js";
 import { planModelItems } from "./core/model_items.js";
-import {DRAWING_PRIMITIVE_TOOLS, drawingPrimitiveItems, drawingPrimitiveHit, snapDrawingPrimitivePoint, validateDrawingPrimitive, drawingEllipseGeometry, drawingEllipsePoints} from "./core/drawing_primitives.js";
+import {DRAWING_PRIMITIVE_TOOLS, drawingPrimitiveItems, snapDrawingPrimitivePoint, validateDrawingPrimitive, drawingEllipseGeometry, drawingEllipsePoints} from "./core/drawing_primitives.js";
 import {canCropView,cropSplinePoints} from './core/drawing_crop.js';
 import {canBreakOutView,projectBrokenOutView} from './core/drawing_broken_out.js';
 import {auxiliaryFaceCandidates,resolveAuxiliaryBasis} from './core/drawing_auxiliary.js';
@@ -72,6 +72,9 @@ import {
 import {
   drawingDimensionsAndDrags,
 } from "./modeler_drawing/dimensions_drags.js";
+import { ANNOTATION_TOOL_ICONS } from "./drawing_annotation_commands.js";
+import { drawingAnnotationTools } from "./modeler_drawing/annotation_tools.js";
+import { drawingHitTest } from "./modeler_drawing/sheet_hit.js";
 import {
   drawingAutoDimensions, drawingZoomAndCommands,
 } from "./modeler_drawing/zoom_commands.js";
@@ -80,7 +83,7 @@ export { clamp };
 // for js/modeler_drawing/dimensions_drags.js (live bindings: it sees every reassignment)
 export { num };
 
-export const DRAWING_TOOLS = ["select", "dim", "angle", "diam", "baseline", "chain", "note", "insertimage", "insertprojectimage", "editimage", "removeimage", "saveformat", "applyformat", "savetemplate", "newtemplate", "section", "alignedsection", "detail", "crop", "uncrop", "brokenout", "unbrokenout", "break", "unbreak", "auxiliary", "alternateposition", "removealternateposition", ...Object.keys(DRAWING_PRIMITIVE_TOOLS)];
+export const DRAWING_TOOLS = ["select", "dim", "angle", "diam", "baseline", "chain", "note", "insertimage", "insertprojectimage", "editimage", "removeimage", "saveformat", "applyformat", "savetemplate", "newtemplate", "section", "alignedsection", "detail", "crop", "uncrop", "brokenout", "unbrokenout", "break", "unbreak", "auxiliary", "alternateposition", "removealternateposition", ...Object.keys(ANNOTATION_TOOL_ICONS), ...Object.keys(DRAWING_PRIMITIVE_TOOLS)];
 
 /** Axis-aligned picks have only one meaningful projected measurement.
  * Moving its label past an endpoint must not turn that measurement into zero. */
@@ -141,6 +144,7 @@ export function createDrawingController(host) {
     touchPointers.clear();
     state.pinching = false;
     state.drag = state.draft = state.snap = state.selection = state.hover = null;
+    state.issueLocation = null;
     invalidate();
   }
   let projector = null;
@@ -188,6 +192,7 @@ export function createDrawingController(host) {
     c.setLineDash([5, 4]);
     c.strokeStyle = "#e08030";
     c.lineWidth = 1.4;
+    if (draft.kind === "annotation") { annotationTools.paint(c, draft); return; }
     if (draft.kind==='primitive') {
       const points=['arc','ellipse'].includes(draft.type) && draft.points.length>=2 ? draft.points.slice(0,2).concat(state.cursor) : draft.points.concat(state.cursor);
       try { for(const item of drawingPrimitiveItems({type:draft.type,points,style:'outline'}))paintItem(c,{...item,style:'highlight'}); } catch { /* First pick may coincide with cursor. */ }
@@ -288,46 +293,13 @@ export function createDrawingController(host) {
 
   /* ---- hit testing ------------------------------------------------------- */
 
-  function distanceToSegment(px, py, x1, y1, x2, y2) {
-    const dx = x2 - x1, dy = y2 - y1, length = dx * dx + dy * dy;
-    const t = length ? clamp(((px - x1) * dx + (py - y1) * dy) / length, 0, 1) : 0;
-    return Math.hypot(px - (x1 + dx * t), py - (y1 + dy * t));
-  }
-
-  function hitTest(sheetPoint) {
-    const built = scene();
-    const reach = 4 / state.zoom;
-    for(const primitive of [...(host.doc().primitives || [])].reverse()) {
-      try { if(drawingPrimitiveHit(primitive,sheetPoint,reach))return {kind:'primitive',id:primitive.id}; } catch { /* Invalid imported annotations are diagnosed by the renderer. */ }
-    }
-    for (const item of built.items) {
-      if (!item.dimId && !item.noteId) continue;
-      let hit = false;
-      if (item.type === "line") hit = distanceToSegment(sheetPoint.x, sheetPoint.y, item.x1, item.y1, item.x2, item.y2) < reach;
-      else if (item.type === "text") {
-        const width = item.text.length * item.size * 0.62, height = item.size * 1.2;
-        const left = item.anchor === "middle" ? item.x - width / 2 : item.anchor === "end" ? item.x - width : item.x;
-        const angle=(item.rotate || 0)*Math.PI/180,dx=sheetPoint.x-item.x,dy=sheetPoint.y-item.y;
-        const pickX=item.x+dx*Math.cos(angle)+dy*Math.sin(angle),pickY=item.y-dx*Math.sin(angle)+dy*Math.cos(angle);
-        hit = pickX >= left - 1 && pickX <= left + width + 1 &&
-          pickY >= item.y - height && pickY <= item.y + height * 0.35;
-      } else if (item.type === "circle" || item.type === "arc") {
-        hit = Math.abs(Math.hypot(sheetPoint.x - item.cx, sheetPoint.y - item.cy) - item.r) < reach;
-      }
-      if (hit) return item.dimId ? { kind: "dim", id: item.dimId } : { kind: "note", id: item.noteId };
-    }
-    /* Views are picked last: a dimension drawn across one must stay reachable. */
-    for (let index = built.views.length - 1; index >= 0; index--) {
-      const place = built.views[index];
-      if (pointNearBox(sheetPoint, place.box, 3)) return { kind: "view", id: place.id };
-    }
-    return null;
-  }
+  const hitTest = (sheetPoint) => drawingHitTest(sheetPoint, { built: scene(), primitives: host.doc().primitives, zoom: state.zoom, pointNearBox });
 
   /* ---- tools ------------------------------------------------------------- */
 
   function setTool(id) {
     if(['saveformat','applyformat','savetemplate','newtemplate'].includes(id)){host.presetAction?.(id);return;}
+    if (id === "revisiontable") { annotationTools.editRevisions(); return; }
     state.tool = DRAWING_TOOLS.includes(id) ? id : "select";
     state.draft = null;
     state.snap = null;
@@ -353,17 +325,20 @@ export function createDrawingController(host) {
     return linearDimensionPreview(draft, place, cursor);
   }
 
-  const { signedOffset, commitLayout, cancelLayout, beginPinch, endPinch, pointerDown } = drawingDimensionsAndDrags(
+  const annotationTools = drawingAnnotationTools({ ...host, placeDim: (dim) => placeDim(dim) }, state,
+    { scene, snapAt, dimRef, bindAnchor, toScreen, pointNearBox, invalidateLayout });
+
+  const { placeDim, signedOffset, commitLayout, cancelLayout, beginPinch, endPinch, pointerDown } = drawingDimensionsAndDrags(
     host, projectionFor, state, dimRef, touchPointers, toSheetMm, editPaperImage, invalidateLayout,
     scene, pointNearBox, hitTest, createAuxiliary, commitPrimitive, snapAt, bindAnchor, previewDim,
-    placeNote, invalidate, commitAlternatePosition, commitBreak,
+    placeNote, invalidate, commitAlternatePosition, commitBreak, annotationTools,
   );
 
   const {
     pointerMove, pointerUp, pointerCancel, doubleClick, wheel, pinchBy, finishAlignedSection,
   } = drawingZoomAndCommands(
     state, toSheetMm, host, scene, signedOffset, snapAt, hitTest, touchPointers, commitLayout,
-    cancelLayout, editPrimitive, editDim, editNote, zoomBy, invalidate,
+    cancelLayout, editPrimitive, editDim, editNote, zoomBy, invalidate, annotationTools,
   );
 
   async function placeNote(draft) {
@@ -520,11 +495,11 @@ export function createDrawingController(host) {
 
   const {
     deleteSelection, autoComponentBalloons, addView, duplicateSelectedView, addHoleCallouts,
-    insertModelItems, autoDimension, setSheetOption, relayout, keyDown, draftActions, finishDraft,
+    insertModelItems, autoDimension, seedDrawing, setSheetOption, relayout, keyDown, draftActions, finishDraft,
     cancelDraft,
   } = drawingAutoDimensions(
     host, state, invalidate, invalidateLayout, scene, projectionFor, fit, finishAlignedSection,
-    commitBrokenOut, commitPrimitive, cancelLayout, setTool,
+    commitBrokenOut, commitPrimitive, cancelLayout, setTool, annotationTools,
   );
 
   async function commitAlternatePosition(place) {
@@ -656,7 +631,14 @@ export function createDrawingController(host) {
 
   /* ---- output ------------------------------------------------------------ */
 
-  function svg() { return sceneToSvg(scene()); }
+  /* The sheet as it leaves the editor: the selection's highlight is the
+     editor's, never ink on the paper. */
+  function printScene() {
+    const selected = state.selection;
+    state.selection = null;
+    try { return scene(); } finally { state.selection = selected; }
+  }
+  function svg() { return sceneToSvg(printScene()); }
 
   function status() {
     const doc = host.doc();
@@ -679,12 +661,19 @@ export function createDrawingController(host) {
   }
 
   return {
-    state, render, fit, invalidate, invalidateLayout, setTool, scene, svg, status,
+    state, render, fit, invalidate, invalidateLayout, setTool, scene, printScene, svg, status, editAnnotation: annotationTools.edit,
     getTool: () => state.tool,
     selection: () => state.selection,
-    select: (value) => { state.selection = value; state.scene = null; host.refresh(); },
+    select: (value) => { state.selection = value; state.issueLocation = null; state.scene = null; host.refresh(); },
+    revealIssue: ({selected,location}) => {
+      state.selection=selected;state.issueLocation=location;state.scene=null;
+      state.zoom=Math.max(3,state.zoom);state.fitted=true;
+      state.ox=host.width()/2-location.x*state.zoom;
+      state.oy=(host.height()-(host.viewportInsets?.()?.bottom || 0))/2-location.y*state.zoom;
+      host.refresh();
+    },
     pointerDown, pointerMove, pointerUp, pointerCancel, doubleClick, wheel, pinchBy, keyDown, beginPinch, endPinch, resetSession, draftActions, finishDraft, cancelDraft,
-    deleteSelection, addView, duplicateSelectedView, autoDimension, autoComponentBalloons, insertModelItems, addHoleCallouts, setSheetOption, relayout, editDim, editPrimitive,
+    deleteSelection, addView, duplicateSelectedView, autoDimension, seedDrawing, autoComponentBalloons, insertModelItems, addHoleCallouts, setSheetOption, relayout, editDim, editPrimitive,
     danglingDims: () => sheetDimIssues(scene()),
     document: () => host.doc(),
     availableViews: () => availableViewDirs(host.doc()),

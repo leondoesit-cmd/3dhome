@@ -9,6 +9,7 @@ import { cadWorkerAvailable, measureHeadsInCadWorker } from "../core/cad_worker_
 import { FEATURE_CATALOG } from "../core/feature_catalog.js";
 import { checkExpectations, expectationIssues, parameterIssues, summarizeBodies } from "../core/param_check.js";
 import { cloneData } from "../modeler_part_geometry.js";
+import { bodyStep } from "../core/layout_copies.js";
 import { cutTargetFeatureId } from "./feature_create.js";
 import { activeParts } from "./library_store.js";
 import { exactDisplayBody } from "./prefs_snap.js";
@@ -36,7 +37,7 @@ async function measure(doc, signal, scope) {
   const releases = [];
   try {
     const result = await evaluateMassProperties(doc, {
-      bodyKey: function (part) { return (doc.features || []).some(function (f) { return f.id === part.featureId; }) ? cutTargetFeatureId(part, doc) : part; },
+      bodyKey: function (part) { return (doc.features || []).some(function (f) { return f.id === part.featureId || f.id === part.derivedFeatureId; }) ? bodyStep(part, doc, cutTargetFeatureId) : part; },
       measureHeads: cadWorkerAvailable() ? measureHeadsInCadWorker : undefined,
       signal, scope,
       buildSolid: async function (part) {

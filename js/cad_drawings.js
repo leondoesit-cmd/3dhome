@@ -13,13 +13,14 @@
 
 import {
   buildSheetScene, createProjector, createSheetDoc, createView, effectiveViewSource, viewSourceOwner, ensureSheetDoc, sceneToSvg,
-  sheetFrame, titleBlockBox, TEXT_SIZES,
+  sheetFrame, titleBlockBox, TEXT_SIZES, overallDimensions,
 } from "./cad_sheet.js";
 import { assemblyDrawingBOM } from "./core/assembly_drawing_bom.js";
+import { assemblyDrawingText } from "./modeler/assembly_drawing_text.js";
 import { assemblyHasExplodedOffsets, drawingAssemblyPose } from "./cad_exploded_view.js";
 import { tessellateParts } from "./core/part_tessellate.js";
-import { projectionBounds, viewBasis, viewForSight } from "./core/hidden_line.js";
-import { calloutText, calloutTextById, holeCallouts, holeLeaderForViews } from "./core/hole_callout.js";
+import { viewBasis, viewForSight } from "./core/hidden_line.js";
+import { calloutTextById, holeCallouts, overallHoleNotes } from "./core/hole_callout.js";
 import { sheetTitleText } from "./core/custom_properties.js";
 import { drawingMaterialName } from "./cad_appearances.js";
 import { assemblySourceBodies, configuredBodiesForView, partSourceBodies } from "./cad_configured_drawing.js";
@@ -101,42 +102,6 @@ function standardSheet(def, options, bodies) {
   return doc;
 }
 
-/* The two sizes every drawing carries. Placed from the projection itself, so an
-   exported sheet is dimensioned even when nobody has drafted on it. */
-function autoOverallDims(doc, project) {
-  const primary = doc.views.find((view) => view.primary) || doc.views[0];
-  if (!primary) return;
-  const bounds = projectionBounds(project(primary));
-  if (!bounds) return;
-  doc.dims.push({
-    id: uid("d"), auto: effectiveViewSource(doc,primary) ? "extent" : true, viewId: primary.id, type: "horizontal",
-    refs: [{ u: bounds.u0, v: bounds.v0 }, { u: bounds.u1, v: bounds.v0 }], offset: -12,
-  });
-  doc.dims.push({
-    id: uid("d"), auto: effectiveViewSource(doc,primary) ? "extent" : true, viewId: primary.id, type: "vertical",
-    refs: [{ u: bounds.u1, v: bounds.v0 }, { u: bounds.u1, v: bounds.v1 }], offset: 12,
-  });
-}
-
-/* Hole callouts attach to a face-on view of the entry axis. A drawing without
-   such a view receives the callout text without a misleading leader. */
-function calloutNotes(doc, callouts) {
-  const views = doc.views.filter(view => !effectiveViewSource(doc, view));
-  if (!views.length) return;
-  callouts.forEach((row, index) => {
-    const leader=holeLeaderForViews(row,views);
-    doc.notes.push({
-      id: uid("n"),
-      x: 30 + index * 4, y: 34 + index * 8,
-      /* feature names WHICH hole this is; the text beside it is the last known
-         reading, re-derived from the feature on every build. */
-      feature: row.id,
-      text: calloutText(row),
-      leader,
-    });
-  });
-}
-
 /* Item balloons for an assembly sheet: each numbered target point is projected
    into the pictorial view and gets a leader that ends on it. */
 function balloonNotes(doc, targets) {
@@ -154,14 +119,14 @@ function balloonNotes(doc, targets) {
   });
 }
 
-function sheetNotes(doc,value) {
+export function sheetNotes(doc,value) {
   if(typeof value!=='string')return;
   doc.notes=doc.notes.filter(note=>note.id!=='sheet-user-notes');
   delete doc.notesBandHeight;
   if(!value.trim())return;
   const frame=sheetFrame(doc),title=titleBlockBox(doc),x=frame.x0+6;
   const maxChars=Math.max(12,Math.floor((title.x-x-8)/(TEXT_SIZES.dim*.55)));
-  const lines=['NOTES'];
+  const lines=[assemblyDrawingText("notesHeading")];
   for(const paragraph of value.trim().replace(/\r\n?/g,'\n').split('\n')){
     let line='';
     for(const word of paragraph.split(/\s+/).filter(Boolean)){
@@ -173,13 +138,13 @@ function sheetNotes(doc,value) {
     lines.push(line);
   }
   doc.notesBandHeight=Math.max(title.h,lines.length*TEXT_SIZES.dim*1.35+12);
-  doc.notes.push({id:'sheet-user-notes',x,y:frame.y1-doc.notesBandHeight+6,text:lines.join('\n')});
+  doc.notes.push({id:'sheet-user-notes',x,y:frame.y1-doc.notesBandHeight+6,text:lines.join('\n'),sourceText:value});
 }
 
 export function buildDrawingScene(def, options = {}) {
   const bodies = tessellateParts(def?.parts);
   const doc = options.doc || (def?.drawing && options.useStored !== false ? ensureSheetDoc(def) : standardSheet(def, options, bodies));
-  doc.assemblyLayout=def?.kind==="assembly";
+  doc.assemblyLayout=def?.kind==="assembly" || Array.isArray(def?.components);
   doc.enforceFit=options.requireFit===true;
   const namedNative=doc.views.some(view=>nativeConfiguredEligibility(def,configuredViewId(def,view)).eligible);
   if(namedNative && (doc.dims||[]).some(d=>d.modelItem||d.coneAngle||d.refs?.some(r=>r.pid||r.pid2)))throw new Error("Native configuration geometry requires per-view topology for associative dimensions");
@@ -236,8 +201,15 @@ export function buildDrawingScene(def, options = {}) {
   };
   const project = createProjector(doc, bodies, { bodiesForView: provider,topology,sourceToken:options.sourceToken,
     isExplodedView:view => geometryByView.get(view.id)?.exploded });
-  if (options.overallDimensions !== false && !doc.dims?.length) autoOverallDims(doc, project);
-  if (options.holeCallouts !== false && !doc.notes?.length) calloutNotes(doc, collectHoleCallouts(def,doc));
+  const fresh = !options.doc && (!def?.drawing || options.useStored === false);
+  if (fresh && options.overallDimensions !== false && !doc.dims?.length) {
+    const primary = doc.views.find(view => view.primary) || doc.views[0];
+    doc.dims.push(...overallDimensions(doc.views, project, primary?.id, false, doc.assemblyLayout));
+  }
+  if (fresh && options.holeCallouts !== false && !doc.notes?.length) {
+    const views = doc.views.filter(view => !effectiveViewSource(doc, view));
+    if (views.length) doc.notes.push(...overallHoleNotes(collectHoleCallouts(def,doc), views));
+  }
   sheetNotes(doc,options.notes);
   if (options.balloonTargets?.length) balloonNotes(doc, options.balloonTargets);
   const balloons = Array.isArray(options.balloons) ? options.balloons
@@ -256,7 +228,7 @@ export function buildDrawingScene(def, options = {}) {
     get explodeLines() { return options.explodeLines ?? followLines; },
     explodeLinesForView: view => geometryByView.get(view.id)?.lines,
     componentBalloonsForView: view => geometryByView.get(view?.id)?.targets,
-    bom: balloons.map((row) => ({ item: row.item, qty: row.qty, name: row.name, description: row.description, partNumber: row.partNumber, material: row.material })),
+    bom: balloons,
   });
 }
 

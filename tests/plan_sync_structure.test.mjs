@@ -1,383 +1,472 @@
-/* Keeping two people's WALLS in step.
- *
- * Every other op in js/plan_sync.js addresses an entity by a stable id. Walls
- * cannot: they hold their corners as indices into S.nodes, so a corner's
- * identity is a position in an append-only array, and that only means anything
- * while both peers hold the same array. Nothing used to keep them that way —
- * the nodeMove op carried a length and refused when it disagreed, which was an
- * honest guard over the hole rather than a fix for it.
- *
- * These are the claims the structSet op has to make good: the arrays end up
- * identical, indices keep meaning the same corners, nothing arrives by
- * reference, and a peer that adopts a structure does not post it straight back.
- */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readPlan, diffStates, diffPlans, rows } from "../js/plan_sync/changes.js";
+import { applyBatch } from "../js/plan_sync/batches.js";
+import { writePlan } from "../js/plan_sync/scene.js";
+import { createHost, createGuest, createSteps } from "../js/plan_sync/replica.js";
+import { reservePlanIds, usePlanIds, uid, S } from "../js/state.js";
+import { syncStructureIfChanged } from "../js/plan_sync.js";
 
-import { S } from "../js/state.js";
-import { applyPlanOp, structurePlanOp, syncStructureIfChanged } from "../js/plan_sync.js";
-import { NET } from "../js/net.js";
-
-function blank(state) {
-  state.nodes = [];
-  state.walls = [];
-  state.openings = [];
-  state.items = [];
-  state.roomMeta = {};
-  state.idc = 1;
-  return state;
+const floor = "g";
+function home() {
+  return {idc:42,workspace:{activeFloor:floor,documentKey:"doc",floors:[{id:floor},{id:"u",scene:{items:[],slabOpenings:[]}}]},
+    nodes:[{vid:"a",x:0,z:0},{vid:"b",x:300,z:0}],walls:[{id:1,a:0,b:1}],
+    items:[2,3].map(id=>({id,type:"table",x:50,z:25,w:100,d:60,h:75})),
+    openings:[{id:4,wall:1,s:60,width:80}],roomMeta:{},
+    mep:{nodes:[{id:5,x:50,z:0,wall:1,s:50},{id:6,x:300,z:0,wall:1,s:300}],
+      runs:[{id:7,a:5,b:6,pts:[{x:50,z:0},{x:300,z:0}]}]}};
+}
+function edit(s,fn) {
+  const after = structuredClone(s);
+  fn(after);
+  return diffStates(s,after);
+}
+function submit(host, author, sequence, changes) {
+  const result = host.accept({changes,sequence},author);
+  assert.ok(!result.reason,result.reason);
+  return result;
 }
 
-function room(state, x0, z0, x1, z1, first) {
-  const n = state.nodes.length;
-  state.nodes.push({ x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 });
-  for (let i = 0; i < 4; i++) {
-    state.walls.push({
-      id: first + i, a: n + i, b: n + ((i + 1) % 4), thickness: 10, height: 270,
-      wallTypeId: "generic", kind: "normal", loc: "center", dimSide: 0,
-    });
+test("1. Returning to a document never restarts the consumed interval", t=>{
+  const state=home(), old=S.idc;
+  t.after(()=>{usePlanIds();S.idc=old;});
+  const first=reservePlanIds(state);
+  usePlanIds(first,"host");
+  assert.equal(uid(),first);
+  usePlanIds();
+  usePlanIds(first,"host");
+  assert.equal(uid(),first+1);
+  state.idc=42;
+  assert.ok(reservePlanIds(state)>first+1);
+});
+
+test("4. Independent deletes and late edits cannot create partial records",()=>{
+  const state=home(), host=createHost(readPlan(state));
+  const guest=createGuest(host.plan,0,"a");
+  const batch={sequence:1,changes:edit(state,s=>s.items.shift())};
+  guest.submit(batch);
+  guest.receive(submit(host,"b",1,edit(state,s=>s.items.pop())));
+  guest.receive(submit(host,"a",1,batch.changes));
+  assert.equal(rows(guest.live,floor,"item").size,0);
+  assert.equal(host.accept({sequence:2,changes:edit(state,s=>s.items[0].x=99)},"a").reason,"deleted");
+  const late=host.accept({sequence:3,changes:[{floor,kind:"item",id:42,now:{id:42,on:2}}]},"a");
+  assert.equal(late.reason,"item");
+});
+
+test("5. Concurrent wall additions reference their own corners after reindexing",()=>{
+  const s=home(), host=createHost(readPlan(s));
+  for (const id of [20,30]) submit(host,"p"+id,1,edit(s,p=>{
+    p.nodes.push({vid:"v"+id,x:id,z:100});
+    p.walls.push({id,a:1,b:2,lockL:123,curve:{bulge:0.2}});
+  }));
+  const result=diffPlans(readPlan(s),host.plan);
+  writePlan(s,host.plan,result);
+  assert.deepEqual(s.walls.map(w=>s.nodes[w.b].vid),["b","v20","v30"]);
+  assert.equal(s.walls[1].lockL,123);
+  assert.equal(s.walls[2].curve.bulge,0.2);
+});
+
+function outlet(p, index, x) {
+  const device=p.mep.nodes[index];
+  device.x=device.s=x;
+  p.mep.runs[0].pts[index].x=x;
+}
+test("6. Acknowledging one endpoint leaves the other connected",()=>{
+  const s=home(), host=createHost(readPlan(s)), guest=createGuest(host.plan,0,"a");
+  const batch={sequence:1,changes:edit(s,p=>outlet(p,0,120))};
+  guest.submit(batch);
+  guest.receive(submit(host,"b",1,edit(s,p=>outlet(p,1,350))));
+  guest.receive(submit(host,"a",1,batch.changes));
+  const wire=rows(guest.live,floor,"run").get(7);
+  assert.deepEqual([wire.first.x,wire.last.x],[120,350]);
+});
+
+test("7. Undo an outlet after a structural resize preserves the far end and bends",()=>{
+  const s=home(), host=createHost(readPlan(s)), steps=createSteps();
+  steps.add(1,submit(host,"a",1,edit(s,p=>outlet(p,0,120))));
+  submit(host,"b",1,edit(s,p=>{
+    outlet(p,1,350);
+    p.nodes[1].x=350;
+    p.mep.runs[0].pts.splice(1,0,{x:200,z:40});
+  }));
+  submit(host,"a",2,steps.reverse(1));
+  const wire=rows(host.plan,floor,"run").get(7);
+  assert.deepEqual([wire.first.x,wire.last.x,wire.bends[0].z],[50,350,40]);
+});
+
+test("8. Removing and restoring a staircase includes the stored slab and rider link",()=>{
+  const s=home(), steps=createSteps();
+  s.items[0].type="stairs";
+  s.items[1].on=2;
+  s.workspace.floors[1].scene.slabOpenings.push({id:9,x:50,z:25,w:100,d:60,stairsId:2,stairsFloorId:"g"});
+  const host=createHost(readPlan(s));
+  const cut=edit(s,p=>{p.items.shift();delete p.items[0].on;p.workspace.floors[1].scene.slabOpenings=[];});
+  steps.add(1,submit(host,"a",1,cut));
+  assert.equal(rows(host.plan,"u","slab").size,0);
+  submit(host,"a",2,steps.reverse(1));
+  assert.deepEqual(diffPlans(readPlan(s),host.plan),[]);
+});
+
+test("13. In-place fields are visible without a revision change, visual paints skip the scan",()=>{
+  const s=home(), before=readPlan(s);
+  s.walls[0].thickness=11;
+  outlet(s,0,120);
+  const changes=diffPlans(before,readPlan(s,before));
+  assert.deepEqual(changes.map(c=>c.field),["thickness","x","s","first"]);
+  assert.equal(syncStructureIfChanged(true),false);
+});
+
+test("14. A 20,000-piece deletion uses a single indexed pass",t=>{
+  const state=home();
+  state.items=Array.from({length:20000},(_,i)=>({...state.items[0],id:i+1}));
+  const host=createHost(readPlan(state));
+  const times=[];
+  let visits=0;
+  for (let i=0;i<8;i++){
+    state.items.splice(1,1);
+    const items=state.items;
+    visits=0;
+    state.items=new Proxy(items,{get(target,key){
+      if (typeof key==="string" && /^\d+$/.test(key)) visits++;
+      return target[key];
+    }});
+    const start=performance.now();
+    const changes=diffPlans(host.plan,readPlan(state,host.plan));
+    state.items=items;
+    assert.ok(visits<=items.length*4,"unexpected repeated scans of the piece list: "+visits);
+    submit(host,"a",i,changes);
+    times.push(performance.now()-start);
+    assert.equal(changes.length,1);
   }
-  state.idc = first + 4;
-}
-
-/* A peer is any object shaped like the planner's state. applyPlanOp takes one
-   explicitly, which is what makes the two-sided claims testable at all. */
-function peer() {
-  return blank({});
-}
-
-test("a peer that has never seen a wall ends up with the same arrays", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  S.openings.push({ id: 20, wall: 2, s: 150, width: 80, height: 205, sill: 0, type: "door" });
-  S.roomMeta["1,2,3,4"] = { name: "Bedroom", floor: "wood", preset: "bedroom", cx: 200, cz: 150 };
-
-  const other = peer();
-  assert.equal(applyPlanOp(structurePlanOp(), other), true);
-  assert.deepEqual(other.nodes, S.nodes);
-  assert.deepEqual(other.walls, S.walls);
-  assert.deepEqual(other.openings.map((o) => [o.id, o.wall, o.s]), [[20, 2, 150]]);
-  assert.equal(other.roomMeta["1,2,3,4"].name, "Bedroom");
-  assert.equal(other.idc, S.idc);
+  times.sort((a,b)=>a-b);
+  t.diagnostic("Median ms "+times[4].toFixed(2));
+  assert.equal(rows(host.plan,state.workspace.activeFloor,"item").size,19992);
 });
 
-test("a wall arrives still holding the length it was holding", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  /* What the constraint engine writes on a wall the user has dimensioned. A
-     peer that gets the geometry without these has walls that look right and
-     hold nothing — they come apart the first time anything is solved. */
-  Object.assign(S.walls[0], { lock: 1, lockL: 400, lockClearL: 390, lockAng: 0, clearL: 390 });
-  const other = peer();
-  applyPlanOp(structurePlanOp(), other);
-  assert.deepEqual(
-    ["lock", "lockL", "lockClearL", "lockAng", "clearL"].map((k) => other.walls[0][k]),
-    [1, 400, 390, 0, 390],
-  );
+test("Wall defaults compare equal; a floor elevation or a lock put on purpose is an edit",()=>{
+  const state=home();
+  const changes=edit(state,p=>{
+    Object.assign(p.walls[0],{thickness:10,height:270,datum:"center",kind:"normal"});
+    p.items[0].elev=0;
+  });
+  assert.equal(changes.length,1);
+  assert.equal(changes[0].now,0);
+  assert.equal(changes[0].field,"elev");
+  assert.deepEqual(edit(home(),p=>{ p.walls[0].lock = true; }).map(c=>[c.field,c.now]),[["lock",true]]);
 });
 
-test("a corner's stable id travels with it, so dimensions still resolve", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  S.nodes.forEach((n, i) => { n.vid = "v" + (i + 1); });
-  const other = peer();
-  applyPlanOp(structurePlanOp(), other);
-  assert.deepEqual(other.nodes.map((n) => n.vid), ["v1", "v2", "v3", "v4"],
-    "an index says where a corner is; a vid says which corner it is");
+test("Rejection is atomic, including dangling references, prototype keys and incomplete records",()=>{
+  const plan=readPlan(home());
+  for (const bad of [
+    {kind:"wall",id:1,field:"a",now:"missing"},
+    {kind:"constraint",id:9,now:{id:9,type:"fixed",a:{k:"node",id:"missing"}}},
+    {kind:"item",id:2,field:"w"},
+    {kind:"item",id:2,field:"__proto__",now:{bad:true}},
+    {kind:"item",id:2,field:"keep",now:[JSON.parse('{"__proto__":{}}')]},
+    {kind:"opening",id:4,field:"wall",now:99},
+    {kind:"device",id:5,field:"x",now:120},
+    {kind:"node",id:"b"}
+  ]) {
+    const result=applyBatch(plan,[{floor,kind:"item",id:2,field:"z",now:123},{floor,...bad}]);
+    assert.ok(result.reason,bad.kind);
+    assert.equal(rows(plan,floor,"item").get(2).z,25);
+  }
 });
 
-test("a dimension anchored to a wall that did not arrive is dropped, not left dangling", () => {
-  const other = peer();
-  room(other, 0, 0, 400, 300, 1);
-  other.wallCons = [
-    { id: 90, type: "length", wall: 1 },
-    { id: 91, type: "parallel", wall: 1, ref: 3 },
-    { id: 92, type: "alignX", a: { k: "node", id: "v1", wall: 1 }, b: { k: "node", id: "v9", wall: 3 } },
+test("Rooms, guide, survey, redesign and baseline arrive detached",()=>{
+  const s=home();
+  const changes=edit(s,p=>{
+    p.roomMeta.r={floorTex:"data:1",roomType:"bedroom"};
+    p.workspace.guidance={rooms:[{name:"Guest"}]};
+    p.workspace.survey={photos:[{attachmentId:"photo"}]};
+    p.workspace.baselines=[{id:"b",floorId:"g",scene:{nodes:[],walls:[],openings:[],items:[]}}];
+    p.workspace.redesign={};
+    p.workspace.redesign.g={baselineId:"b",allowedWallIds:["1"]};
+  });
+  const result=applyBatch(readPlan(s),changes);
+  assert.ok(!result.reason,result.reason);
+  writePlan(s,result.plan,result.changes);
+  changes.find(c=>c.field==="guidance").now[0].name="changed";
+  assert.equal(s.workspace.guidance.rooms[0].name,"Guest");
+  assert.equal(s.roomMeta.r.floorTex,"data:1");
+  assert.equal(s.workspace.redesign.g.baselineId,"b");
+});
+
+test("concurrent opening edits reject new intersections but preserve existing ones", () => {
+  const s = home();
+  s.nodes[1].x = 400;
+  s.openings[0].s = 100;
+  const move = edit(s, p => p.openings[0].s = 300);
+  const insert = edit(s, p => p.openings.push({id:9, wall:1, width:80, s:300}));
+  const first = applyBatch(readPlan(s), move).plan;
+  assert.equal(applyBatch(first, insert).reason, "opening");
+  assert.equal(rows(first,floor,"opening").size, 1);
+  s.openings.push({id:9,wall:1,width:80,s:100});
+  assert.ok(applyBatch(readPlan(s), edit(s, p => p.items[0].x++)).plan);
+  s.openings[1].sill = 205;
+  assert.ok(applyBatch(readPlan(s), edit(s, p => p.walls[0].height = 280)).plan);
+  s.openings[0].locked = true;
+  assert.equal(applyBatch(readPlan(s), edit(s, p => p.openings[0].s = 160)).reason, "opening");
+  assert.equal(applyBatch(readPlan(s), edit(s, p => p.openings.shift())).reason, "opening");
+});
+
+test("explicit curve edits and shared history can restore a line", () => {
+  const s = home();
+  const host = createHost(readPlan(s));
+  const curve = submit(host,"a",1,edit(s,p => p.walls[0].bulge = 0.2)).token;
+  submit(host,"a",2,[{undo:curve}]);
+  submit(host,"a",3,[{undo:curve,redo:true}]);
+  s.walls[0].bulge = 0.2;
+  const line = submit(host,"a",4,edit(s,p => delete p.walls[0].bulge)).token;
+  submit(host,"a",5,[{undo:line},{undo:curve}]);
+  assert.equal(rows(host.plan,floor,"wall").get(1).bulge,undefined);
+  submit(host,"a",6,[{undo:curve,redo:true},{undo:line,redo:true}]);
+});
+
+test("redoing a door on a rotated wall checks the host's current structure lock", () => {
+  const s = home();
+  s.nodes[1].x = 400;
+  s.layers = {structure:{locked:false}};
+  const door = s.openings.pop();
+  door.s = 100;
+  const host = createHost(readPlan(s));
+  const {token} = submit(host,"a",1,edit(s,p => p.openings.push(door)));
+  submit(host,"a",2,[{undo:token}]);
+  submit(host,"b",1,edit(s,p => {
+    Object.assign(p.nodes[0],{x:200,z:-200});
+    Object.assign(p.nodes[1],{x:200,z:200});
+  }));
+  s.layers.structure.locked = true;
+  const redo = [{undo:token,redo:true}];
+  assert.equal(host.accept({sequence:3,changes:redo},"a").reason,"opening");
+  assert.equal(rows(host.plan,floor,"opening").size,0);
+  s.layers.structure.autoLock = true;
+  submit(host,"a",4,redo);
+});
+
+test("a locked destination blocks restoring a door and adding to a saved option", () => {
+  const s = home();
+  s.openings[0].ulayer = "doors";
+  s.workspace.userLayers = [{id:"doors",locked:false}];
+  s.workspace.designOption = {active:"A"};
+  s.workspace.designOptions = [{id:"B",floors:[{id:floor,scene:{openings:[]}}]}];
+  const host = createHost(readPlan(s));
+  const {token} = submit(host,"a",1,edit(s,p => p.openings.pop()));
+  submit(host,"b",1,edit(s,p => p.workspace.userLayers[0].locked = true));
+  assert.equal(host.accept({sequence:2,changes:[{undo:token}]},"a").reason,"opening");
+  const add = edit(s,p => p.workspace.designOptions[0].floors[0].scene.openings.push(p.openings[0]));
+  assert.equal(host.accept({sequence:3,changes:add},"a").reason,"opening");
+});
+
+test("a destination wall pin also blocks a restored opening", () => {
+  const s = home();
+  const host = createHost(readPlan(s));
+  const remove = submit(host,"a",1,edit(s,p => p.openings.pop())).token;
+  submit(host,"b",1,edit(s,p => p.walls[0].locked = true));
+  assert.equal(host.accept({sequence:2,changes:[{undo:remove}]},"a").reason,"opening");
+});
+
+test("an atomic jump cannot restore an item into a later furniture lock", () => {
+  const s = home();
+  s.layers = {furniture:{locked:false}};
+  const host = createHost(readPlan(s));
+  const remove = submit(host,"a",1,edit(s,p => p.items.pop())).token;
+  const move = submit(host,"a",2,edit(s,p => p.nodes[1].x++)).token;
+  const back = [{undo:move},{undo:remove}];
+  s.layers.furniture.locked = true;
+  assert.ok(host.accept({sequence:3,changes:back},"a").reason);
+  assert.equal(rows(host.plan,floor,"node").get("b").x,301);
+  assert.equal(rows(host.plan,floor,"item").size,1);
+  s.layers.furniture.autoLock = true;
+  submit(host,"a",4,back);
+  assert.equal(rows(host.plan,floor,"item").size,2);
+});
+
+test("a saved option can undo its own pinned addition but not a later pin", () => {
+  for (const later of [true,false]) {
+    const s = home();
+    s.workspace.designOptions = [{id:"B",floors:[{id:floor,scene:{openings:[]}}]}];
+    const host = createHost(readPlan(s));
+    const add = p => p.workspace.designOptions[0].floors[0].scene.openings.push({
+      ...p.openings[0],locked:!later,
+    });
+    const {token} = submit(host,"a",1,edit(s,add));
+    add(s);
+    if (later) {
+      submit(host,"b",1,edit(s,p => p.workspace.designOptions[0].floors[0].scene.openings[0].locked = true));
+    }
+    const result = host.accept({sequence:2,changes:[{undo:token}]},"a");
+    if (later) assert.ok(result.reason);
+    else assert.equal(result.reason,undefined);
+  }
+});
+
+test("a stale endpoint-only edit cannot flatten a shared arc", () => {
+  const s = home();
+  s.nodes[1].x = 200;
+  s.nodes[1].z = 200;
+  s.walls[0].geometry = {type:"arc",center:{x:0,z:200},radius:200,clockwise:false};
+  const host = createHost(readPlan(s));
+  const change = edit(s,p => p.nodes[1].x += 10);
+  const repaired = submit(host,"a",1,change);
+  assert.equal(rows(host.plan,floor,"node").get("b").x,210);
+  assert.ok(repaired.corrections.some(c=>c.kind==="wall"));
+  submit(host,"a",2,[{undo:repaired.token}]);
+  const translate = edit(s,p => {
+    p.nodes.forEach(n => n.x += 10);
+    p.walls[0].geometry.center.x += 10;
+  });
+  const {token} = submit(host,"b",1,translate);
+  submit(host,"b",2,[{undo:token}]);
+  submit(host,"b",3,[{undo:token,redo:true}]);
+  assert.equal(rows(host.plan,floor,"wall").get(1).geometry.center.x,10);
+});
+
+test("a stale rotation respects the host's current opening and user layer locks", () => {
+  for (const layer of ["user", "structure", "autoLock"]) {
+    const state = home();
+    state.nodes[1].x = 400;
+    state.openings[0].s = 100;
+    state.openings[0].ulayer = "doors";
+    state.workspace.userLayers = [{id:"doors", locked:false}];
+    state.layers = {structure:{locked:false}};
+    const rotation = edit(state, p => {
+      Object.assign(p.nodes[0], {x:200, z:-200});
+      Object.assign(p.nodes[1], {x:200, z:200});
+    });
+    const host = createHost(readPlan(state));
+    if (layer === "user") {
+      submit(host,"a",1,edit(state,p => p.workspace.userLayers[0].locked = true));
+    } else {
+      state.layers.structure.locked = true;
+      state.layers.structure.autoLock = layer === "autoLock";
+    }
+    assert.equal(host.accept({sequence:1,changes:rotation},"b").reason,
+      layer === "autoLock" ? undefined : "opening",layer);
+  }
+});
+
+test("undoing a pinned door addition respects a later layer lock", () => {
+  for (const layer of ["user","structure"]) {
+    const s = home();
+    const door = {...s.openings.pop(),locked:true,ulayer:"doors"};
+    s.workspace.userLayers = [{id:"doors",locked:false}];
+    s.layers = {structure:{locked:false}};
+    const host = createHost(readPlan(s));
+    const {token} = submit(host,"a",1,edit(s,p => p.openings.push(door)));
+    if (layer === "user") submit(host,"b",1,edit(s,p => p.workspace.userLayers[0].locked = true));
+    else s.layers.structure.locked = true;
+    assert.equal(host.accept({sequence:2,changes:[{undo:token}]},"a").reason,"opening",layer);
+    assert.equal(rows(host.plan,floor,"opening").get(door.id).locked,true);
+  }
+});
+
+test("a host padlock protects direct edits, history and saved options", () => {
+  const s = home();
+  s.layers = {structure:{locked:false}};
+  s.workspace.designOption = {active:"A"};
+  s.workspace.designOptions = [{id:"B",floors:[{id:floor,scene:{
+    nodes:structuredClone(s.nodes),walls:structuredClone(s.walls),openings:structuredClone(s.openings),
+  }}]}];
+  const host = createHost(readPlan(s));
+  const {token} = submit(host,"a",1,edit(s,p => p.openings[0].s = 120));
+  submit(host,"a",2,[{undo:token}]);
+  s.layers.structure.locked = true;
+  const changes = [
+    [{undo:token,redo:true}],
+    edit(s,p => p.openings[0].width = 90),
+    edit(s,p => p.workspace.designOptions[0].floors[0].scene.openings[0].s = 130),
   ];
-  // a structure with wall 3 gone
-  applyPlanOp({
-    type: "structSet",
-    nodes: [{ x: 0, z: 0 }, { x: 400, z: 0 }, { x: 400, z: 300 }],
-    walls: [{ id: 1, a: 0, b: 1 }, { id: 2, a: 1, b: 2 }],
-    openings: [],
-    idc: 9,
-  }, other);
-  assert.deepEqual(other.wallCons.map((c) => c.id), [90],
-    "the two that pointed at wall 3 went with it");
+  for (const [i,delta] of changes.entries()) {
+    assert.equal(host.accept({sequence:3+i,changes:delta},"a").reason,"opening");
+  }
+  assert.equal(rows(host.plan,floor,"opening").get(4).s,60);
+  s.layers.structure.autoLock = true;
+  submit(host,"a",6,[{undo:token,redo:true}]);
+  assert.equal(rows(host.plan,floor,"opening").get(4).s,120);
 });
 
-test("indices still mean the same corners afterwards, so nodeMove lands", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  const other = peer();
-  applyPlanOp(structurePlanOp(), other);
-
-  // the op the existing protocol sends for a dragged corner
-  const moved = applyPlanOp({ type: "nodeMove", index: 2, n: 4, x: 480, z: 360 }, other);
-  assert.equal(moved, true, "the length guard agrees, because the arrays agree");
-  assert.deepEqual(other.nodes[2], { x: 480, z: 360 });
-  const wall = other.walls.find((w) => w.id === 2);
-  assert.equal(wall.b, 2, "and wall 2 still ends at the corner that moved");
+test("history jumps follow opening locks in both directions and remain atomic", () => {
+  for (const action of ["unlock", "add", "lock"]) {
+    const s = home();
+    const door = s.openings[0];
+    door.locked = action === "unlock";
+    if (action === "add") s.openings.pop();
+    const host = createHost(readPlan(s));
+    let seq = 0;
+    const send = changes => host.accept({sequence:++seq,changes},"a");
+    const change = fn => {
+      const changes = edit(s,fn);
+      fn(s);
+      return send(changes);
+    };
+    const move = p => p.openings[0].s = 160;
+    const lock = p => p.openings[0].locked = true;
+    const unlock = p => p.openings[0].locked = false;
+    const steps = action === "add" ? [p => p.openings.push({...door,locked:true}),unlock,move,lock]
+      : action === "unlock" ? [unlock,move] : [move,lock];
+    const tokens = steps.map(fn => change(fn).token);
+    if (action !== "unlock") assert.equal(send(edit(s,p => p.openings[0].s = 200)).reason,"opening");
+    const back = tokens.slice().reverse().map(undo => ({undo}));
+    const forward = tokens.map(undo => ({undo,redo:true}));
+    for (const ops of [back,forward]) {
+      for (const op of ops) assert.equal(send([op]).reason,undefined);
+    }
+    assert.equal(send(back).reason,undefined,action);
+    assert.equal(rows(host.plan,floor,"opening").get(4)?.s,action === "add" ? undefined : 60);
+    assert.equal(send(forward).reason,undefined,action);
+    assert.equal(rows(host.plan,floor,"opening").get(4).s,160);
+    if (action === "lock") {
+      assert.equal(send(back.slice().reverse()).reason,"opening");
+      assert.equal(rows(host.plan,floor,"opening").get(4).locked,true);
+    }
+  }
 });
 
-test("a structure sent after a split, a weld and an erase replaces the old one whole", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  const other = peer();
-  applyPlanOp(structurePlanOp(), other);
-
-  // the kind of surgery a room stamp does: split one wall, drop another
-  S.nodes.push({ x: 400, z: 150 });
-  S.walls.find((w) => w.id === 2).b = 4;
-  S.walls.push({ id: 5, a: 4, b: 2, thickness: 10, height: 270 });
-  S.walls = S.walls.filter((w) => w.id !== 3);
-  S.idc = 6;
-
-  assert.equal(applyPlanOp(structurePlanOp(), other), true);
-  assert.equal(other.nodes.length, 5);
-  assert.deepEqual(other.walls.map((w) => w.id).sort(), [1, 2, 4, 5]);
-  assert.equal(other.walls.find((w) => w.id === 2).b, 4);
+test("personal reference controls stay local through shared settings changes", () => {
+  const s = home();
+  s.blueprintTrace = {dataUrl:"sheet", visible:false, opacity:0.25};
+  assert.deepEqual(edit(s,p => {
+    p.blueprintTrace.opacity = 0.7;
+    p.blueprintTrace.visible = true;
+  }), []);
+  const changes = edit(s, p => p.blueprintTrace.name = "Plan");
+  const local = structuredClone(s);
+  local.blueprintTrace.opacity = 0.9;
+  const result = applyBatch(readPlan(local),changes);
+  writePlan(local,result.plan,result.changes);
+  assert.equal(local.blueprintTrace.name, "Plan");
+  assert.equal(local.blueprintTrace.opacity, 0.9);
+  assert.equal(local.blueprintTrace.visible, false);
 });
 
-test("nothing arrives by reference, and nothing arrives on the prototype", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  S.walls[0].layers = [{ t: 5, mat: "brick" }];
-  const other = peer();
-  const op = structurePlanOp();
-  applyPlanOp(op, other);
-
-  other.nodes[0].x = 999;
-  other.walls[0].layers[0].t = 99;
-  assert.equal(S.nodes[0].x, 0, "the sender's corner is not the receiver's corner");
-  assert.equal(S.walls[0].layers[0].t, 5, "nor its wall layers");
-
-  /* JSON.parse makes __proto__ a real own key, so a hostile or corrupt payload
-     can carry one; assigning a wall wholesale would run the prototype setter. */
-  const hostile = JSON.parse('{"type":"structSet","nodes":[{"x":0,"z":0},{"x":10,"z":0}],'
-    + '"walls":[{"id":1,"a":0,"b":1,"__proto__":{"polluted":true}}],"openings":[],"idc":2}');
-  assert.equal(applyPlanOp(hostile, other), true);
-  assert.equal(other.walls[0].polluted, undefined);
-  assert.equal(({}).polluted, undefined, "and Object.prototype is untouched");
+test("a protected face wall can gain a neighbour but cannot accept an authored length",()=>{
+  const state = home();
+  Object.assign(state.walls[0],{locked:true,loc:"face",dimSide:-1,clearL:300,lockClearL:300,thickness:10});
+  const host = createHost(readPlan(state));
+  submit(host,"a",1,edit(state,s=>{
+    s.nodes.push({vid:"c",x:300,z:100});
+    s.walls.push({id:9,a:1,b:2,thickness:10});
+    Object.assign(s.walls[0],{clearL:305,lockClearL:305});
+  }));
+  const typed = [{floor,kind:"wall",id:1,field:"clearL",was:305,now:350}];
+  assert.equal(host.accept({sequence:2,changes:typed},"a").reason,"locked");
 });
 
-test("a wall whose corner does not exist is dropped rather than believed", () => {
-  const other = peer();
-  const ok = applyPlanOp({
-    type: "structSet",
-    nodes: [{ x: 0, z: 0 }, { x: 10, z: 0 }],
-    walls: [
-      { id: 1, a: 0, b: 1 },
-      { id: 2, a: 0, b: 9 },     // no such corner
-      { id: 3, a: 1, b: 1 },     // zero length
-    ],
-    openings: [
-      { id: 5, wall: 1, s: 5, width: 60 },
-      { id: 6, wall: 99, s: 5, width: 60 }, // no such wall
-    ],
-    idc: 7,
-  }, other);
-  assert.equal(ok, true);
-  assert.deepEqual(other.walls.map((w) => w.id), [1]);
-  assert.deepEqual(other.openings.map((o) => o.id), [5]);
-});
-
-test("the id counter only ever goes forwards", () => {
-  const other = peer();
-  other.idc = 50;
-  applyPlanOp({ type: "structSet", nodes: [], walls: [], openings: [], idc: 3 }, other);
-  assert.equal(other.idc, 50, "a peer that has already handed out ids keeps its counter");
-});
-
-test("a malformed structure is refused, not half-applied", () => {
-  const other = peer();
-  room(other, 0, 0, 100, 100, 1);
-  const before = JSON.stringify(other);
-  assert.equal(applyPlanOp({ type: "structSet", nodes: "nope", walls: [] }, other), false);
-  assert.equal(applyPlanOp({ type: "structSet", nodes: [], walls: null }, other), false);
-  assert.equal(JSON.stringify(other), before);
-});
-
-test("with nobody connected the detector stays quiet but keeps its baseline", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  // NET.connected is false in a bare Node process, which is the offline case
-  assert.equal(syncStructureIfChanged(), false);
-  S.walls.pop();
-  assert.equal(syncStructureIfChanged(), false, "still silent — there is nobody to tell");
-});
-
-/* With a peer present. `sendData` is a no-op without a live socket, so the
-   detector's decisions can be observed without a relay. */
-function shared(run) {
-  const was = NET.connected;
-  NET.connected = true;
-  try { return run(); } finally { NET.connected = was; }
-}
-
-test("connecting takes the plan as it stands as the baseline", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  assert.equal(syncStructureIfChanged(), false, "offline");
-  S.walls.pop();                            // an offline edit
-  shared(() => {
-    assert.equal(syncStructureIfChanged(), false,
-      "what was drawn while alone is not posted as an edit on connecting");
-    S.nodes[0].x += 50;
-    assert.equal(syncStructureIfChanged(), true, "an edit after connecting is");
+test("deleting a piece retains every untouched record without cloning it",t=>{
+  const state = home();
+  state.items = Array.from({length:20000},(_,i)=>({...state.items[0],id:i+1}));
+  const before = readPlan(state);
+  state.items.splice(1,1);
+  const clone = globalThis.structuredClone;
+  let copies = 0;
+  t.mock.method(globalThis,"structuredClone",value=>{
+    if (value?.type === "table") copies++;
+    return clone(value);
   });
-});
-
-test("the structure is sent once per change, not once per render", () => {
-  blank(S);
-  shared(() => {
-    syncStructureIfChanged();               // baseline: an empty plan
-    room(S, 0, 0, 400, 300, 1);
-    assert.equal(syncStructureIfChanged(), true, "the new room is news");
-    assert.equal(syncStructureIfChanged(), false, "the same plan, twice, is not");
-    assert.equal(syncStructureIfChanged(), false);
-  });
-});
-
-test("moving a room counts as a change, even though no wall was created", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  shared(() => {
-    syncStructureIfChanged();
-    S.nodes.forEach((n) => { n.x += 250; });
-    assert.equal(syncStructureIfChanged(), true,
-      "four corners moved and not one wall changed — the signature has to see it");
-  });
-});
-
-test("nothing is sent in the middle of a gesture", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  shared(() => {
-    syncStructureIfChanged();
-    S.action = "room";
-    S.nodes[0].x -= 90;
-    assert.equal(syncStructureIfChanged(), false,
-      "mid-drag the finer-grained nodeMove op carries the corner");
-    S.action = null;
-    assert.equal(syncStructureIfChanged(), true, "and the release settles up");
-  });
-});
-
-test("adopting a peer's structure does not post it straight back", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  const incoming = structurePlanOp();
-  blank(S);
-  shared(() => {
-    syncStructureIfChanged();               // baseline: an empty plan
-    assert.equal(applyPlanOp(incoming, S), true);
-    assert.equal(syncStructureIfChanged(), false,
-      "the structure just adopted is the baseline, so the render that follows is silent");
-  });
-});
-
-test("a peer's absolute structure during a room drag preserves both independent corner edits", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  shared(() => {
-    syncStructureIfChanged();
-    const incoming = structurePlanOp();
-    S.sel = {kind:"wall", ref:S.walls[0]};
-    S.action = "room";
-    S.nodes[0].x -= 90;
-    incoming.nodes[2].z += 25;
-    assert.ok(applyPlanOp(incoming, S));
-    assert.equal(S.nodes[0].x, -90);
-    assert.equal(S.nodes[2].z, incoming.nodes[2].z);
-    assert.equal(S.sel.ref, S.walls[0]);
-    S.action = null;
-    S.sel = null;
-    assert.equal(syncStructureIfChanged(), true);
-    assert.equal(syncStructureIfChanged(), false);
-  });
-});
-
-test("granular peer edits during a room drag advance the common baseline before the next full structure", () => {
-  blank(S);
-  room(S,0,0,400,300,1);
-  S.openings.push({id:20,wall:2,s:100,width:80});
-  shared(() => {
-    syncStructureIfChanged();
-    const reverted = structurePlanOp();
-    S.action = "room";
-    try {
-      S.nodes[0].x = -90;
-      S.nodes[2].x += 10;
-      assert.ok(applyPlanOp({type:"nodeMove",index:2,n:4,z:345},S));
-      assert.ok(applyPlanOp({type:"openingSet",id:20,fields:{s:135}},S));
-      assert.ok(applyPlanOp(reverted,S));
-      assert.deepEqual([S.nodes[0].x,S.nodes[2].x,S.nodes[2].z,S.openings[0].s],[-90,410,300,100]);
-    } finally { S.action=null; }
-  });
-});
-
-test("project guide and semantic room types synchronize without sharing references", () => {
-  blank(S);
-  room(S, 0, 0, 400, 300, 1);
-  S.roomMeta["1,2,3,4"] = { hid: "r5", name: "Guest", roomType: "bedroom" };
-  S.workspace.guidance = { version: 1, enabled: true, intention: "recreate", details: { displayUnit: "m", entrances: {"floor-1":"9"}, routeWidth: 90, propertyType: "apartment", usableAreaTarget: 80 },
-    rooms: [{ id: "wanted-1", type: "bedroom", name: "Guest", width: 181.25, depth: 202.75, floorId: "floor-1", roomHid: "r5", skipped: false }],
-    stages: { status: { site: "done", structure: "skipped", services: "todo", interior: "todo", present: "todo" },
-      siteDocs: ["survey", "photos"], siteNote: "Survey received" } };
-  const target = peer();
-  target.workspace = { activeFloor: "floor-1" };
-  const op = structurePlanOp();
-  assert.equal(applyPlanOp(op, target), true);
-  assert.deepEqual(target.workspace.guidance, S.workspace.guidance);
-  assert.equal(target.roomMeta["1,2,3,4"].roomType, "bedroom");
-  op.guidance.rooms[0].name = "Mutated transport";
-  assert.equal(target.workspace.guidance.rooms[0].name, "Guest");
-  delete S.workspace.guidance;
-});
-
-test('redesign synchronization keeps immutable archives, scope and document identity separate', async () => {
-  const {normalizeBaselines}=await import('../js/redesign.js');
-  const state={workspace:{documentKey:'doc-a',baselines:[],redesign:{}}};
-  const baselines=normalizeBaselines([{id:'survey',floorId:'f',name:'Original',scene:{nodes:[],walls:[],openings:[],items:[]}}]);
-  const op={type:'redesignSet',documentKey:'doc-a',baselines,redesign:{f:{baselineId:'survey',allowedWallIds:['1']}}};
-  assert.equal(applyPlanOp(op,state),true);
-  assert.ok(Object.isFrozen(state.workspace.baselines[0].scene));
-  assert.deepEqual(state.workspace.redesign.f.allowedWallIds,['1']);
-  assert.equal(applyPlanOp({...op,baselines:[{...baselines[0],name:'Overwrite'}],redesign:{}},state),true);
-  assert.equal(state.workspace.baselines[0].name,'Original');
-  assert.deepEqual(state.workspace.redesign,{});
-  assert.equal(applyPlanOp({...op,documentKey:'unrelated'},state),false);
-  assert.equal(applyPlanOp({type:'structSet',documentKey:'new-document',nodes:[],walls:[],openings:[],roomMeta:{}},state),true);
-  assert.equal(state.workspace.baselines.length,0);
-  assert.equal(state.workspace.documentKey,'new-document');
-});
-
-test('malformed structure operations cannot clear a redesign archive', () => {
-  const workspace={documentKey:'keep',baselines:[{id:'b'}],redesign:{f:{baselineId:'b',allowedWallIds:[]}}};
-  const before=JSON.stringify(workspace);
-  assert.equal(applyPlanOp({type:'structSet',documentKey:'other'},{workspace}),false);
-  assert.equal(JSON.stringify(workspace),before);
-});
-test('room finish metadata synchronizes including custom-image removal',()=>{
- const previous=S.roomMeta;
- try{
-  S.roomMeta={'1,2,3,4':{name:'Room',floor:'wood',wall:0x112233,floorTex:'custom-image',floorScale:150,floorBump:0.3}};
-  const peer=blank({workspace:{}});
-  assert.equal(applyPlanOp(structurePlanOp(),peer),true);
-  assert.equal(peer.roomMeta['1,2,3,4'].wall,0x112233);
-  assert.equal(peer.roomMeta['1,2,3,4'].floorTex,'custom-image');
-  delete S.roomMeta['1,2,3,4'].floorTex;S.roomMeta['1,2,3,4'].floor='tiles';
-  assert.equal(applyPlanOp(structurePlanOp(),peer),true);
-  assert.equal(peer.roomMeta['1,2,3,4'].floorTex,undefined);
-  assert.equal(peer.roomMeta['1,2,3,4'].floor,'tiles');
- }finally{S.roomMeta=previous;}
-});
-
-test("a remote cursor repaints the HUD only, where drawPlanCursors draws it", async () => {
-  const { readFileSync } = await import("node:fs");
-  const src = readFileSync(new URL("../js/plan_sync.js", import.meta.url), "utf8");
-  const branch = src.slice(src.indexOf('if (d.k === "plan_cursor")'), src.indexOf('if (d.k === "plan_hello")'));
-  assert.match(branch, /p\.requestRenderHUD\(\)/);
-  assert.doesNotMatch(branch, /p\.render2D\(\)/);
+  const after = readPlan(state,before);
+  assert.equal(copies,0);
+  const original = rows(before,floor,"item");
+  for (const [id,item] of rows(after,floor,"item")) assert.equal(item,original.get(id));
+  assert.equal(diffPlans(before,after).length,1);
 });

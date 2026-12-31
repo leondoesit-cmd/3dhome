@@ -512,6 +512,8 @@ function projectCircles(bodies, basis, grid, slack) {
         visible: true,
       };
       if (entry.kind === "oblique") continue;             // an ellipse earns no mark
+      // where the rim is in the model, for the hole table (not part of the drawn record)
+      Object.defineProperty(entry, "rim", { value: { body, circle } });
       if (grid) {
         /* A rim behind the body must not leave its centre mark floating on the
            front face. Four points around the rim vote; the mark survives when
@@ -756,15 +758,22 @@ export function projectSolid(bodies, view = "front", options = {}) {
       exactBounds.v0=Math.min(exactBounds.v0,v);exactBounds.v1=Math.max(exactBounds.v1,v);
     }
   }
-  const surfaces = options.shaded ? shadedSurfaces(store, basis) : [];
+  const surfaces = options.shaded ? shadedSurfaces(store, basis, options.owners === true) : [];
   return { visible: merged.visible, hidden: merged.hidden, circles, cuts, surfaces, bounds: grid.bounds, exactBounds, basis, view };
+}
+
+/** The shaded faces alone, for bodies too dense to search for hidden lines. */
+export function shadeSolid(bodies, view = "front") {
+  const basis = viewBasis(view), store = collectTriangles(bodies), grid = store.count ? buildDepthGrid(store, basis) : null;
+  return { visible: [], surfaces: grid ? shadedSurfaces(store, basis, true) : [], bounds: grid ? grid.bounds : null };
 }
 
 /* Surface ink comes from the same rebuilt triangle soup as HLR, including
    holes and fillets. Orthographic depth ordering keeps the far facets behind
    near ones; back-facing facets never fill a through-hole. No viewport image
    is embedded in a sheet, so exported shaded views remain vector geometry. */
-function shadedSurfaces(store, basis) {
+// `owners` adds the body and the tone of each face, for callers that colour bodies.
+function shadedSurfaces(store, basis, owners = false) {
   const light = unit({x:basis.forward.x + basis.up.x*.6 - basis.right.x*.4,
     y:basis.forward.y + basis.up.y*.6 - basis.right.y*.4,
     z:basis.forward.z + basis.up.z*.6 - basis.right.z*.4});
@@ -779,7 +788,7 @@ function shadedSurfaces(store, basis) {
     }
     const tone=Math.round(255*(.42+.5*Math.max(0,dot(normal,light))));
     const hex=tone.toString(16).padStart(2,"0");
-    surfaces.push({points,fill:"#"+hex+hex+hex,depth:points.reduce((sum,p)=>sum+p.w,0)/3});
+    surfaces.push({points,...(owners ? {owner:store.owner[tri],tone} : null),fill:"#"+hex+hex+hex,depth:points.reduce((sum,p)=>sum+p.w,0)/3});
   }
   return surfaces.sort((a,b)=>a.depth-b.depth);
 }

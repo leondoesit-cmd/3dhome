@@ -1,10 +1,16 @@
+import { copiesTitle, featurePatternTitle } from "./assembly_copy_text.js";
+import { emptyStartMarkup } from "./empty_start.js";
 /* The CAD editor's shell HTML template, lifted out of buildDOM, split out of
    js/modeler/build_dom.js. It shares the editor's state through live imports
    from ./build_dom.js. */
+import { evaluateRibbonButtons, referenceRibbonButtons } from "./evaluate_commands.js";
+import { annotationToolbarHTML, sheetDxfButtonHTML } from "../drawing_annotation_commands.js";
+import { mirrorText } from "../assembly_mirror_strings.js";
 import { getLang } from "../i18n.js";
+import { assemblyDrawingText } from "./assembly_drawing_text.js";
 import { cadIcon } from "../modeler_icons.js";
 import { t } from "../modeler_strings.js";
-import { RIBBON_RELATIONS, root } from "../modeler.js";
+import { E, RIBBON_RELATIONS, root } from "../modeler.js";
 import { commandBarHTML, editorSwitchHTML, projectChipHTML, shellActionsHTML } from "../pro_shell.js";
 import { commandButton, commandGroup, kt, relationButton, tab, tabstrip } from "./editor_dom.js";
 
@@ -42,7 +48,7 @@ function buildEditorShellMarkup() {
        still carry their live readout, but as a breadcrumb they cost 26px
        instead of 60 and stop competing with the ribbon for attention. */
     '<nav class="md-workflow" id="mdWorkflow" aria-label="' + t("wfAria") + '">' +
-      '<button type="button" data-workflow-step="context"><b>' + t("wfPart") + '</b><small id="mdWorkflowContext">cm · origin</small></button>' +
+      '<button type="button" data-workflow-step="context"><b>' + t("wfPart") + '</b><small id="mdWorkflowContext">cm · ' + t("mkOrigin") + '</small></button>' +
       '<button type="button" data-workflow-step="reference"><b>' + t("wfReference") + '</b><small id="mdWorkflowReference">' + t("wfNone") + '</small></button>' +
       '<button type="button" data-workflow-step="sketch"><b>' + t("wfSketch") + '</b><small id="mdWorkflowSketch">' + t("wfEmpty") + '</small></button>' +
       '<button type="button" data-workflow-step="feature"><b>' + t("wfFeature") + '</b><small id="mdWorkflowFeature">' + t("wfNone") + '</small></button>' +
@@ -189,6 +195,8 @@ function buildEditorShellMarkup() {
         commandButton("note", t("tool_note"), "N", "", t("tool_note_tip")),
         commandButton("standards", t("standardsAudit"), null, "", t("standardsAudit")),
         commandButton("fitcheck", t("fitCheck"), null, "", t("fitCheck")),
+        commandButton("tolerancestack", t("toleranceStack")),
+        commandButton("cutterreach", t("cutterReach")), ...evaluateRibbonButtons(),
       ]) +
       /* Configurations is neither analysis nor interop — it is saved document
          state, which is what the rest of this group is about. */
@@ -198,7 +206,7 @@ function buildEditorShellMarkup() {
         commandButton("bundle", t("projectBundle"), null, "", t("projectBundle")),
         commandButton("bundlein", t("importBundle"), null, "", t("importBundle")),
         commandButton("stepin", t("stepImport"), null, "", t("stepImport")),
-        commandButton("stepout", t("stepExport"), null, "", t("stepExport")),
+        ...referenceRibbonButtons(), commandButton("stepout", t("stepExport"), null, "", t("stepExport")),
         commandButton("igesout", t("exportIges"), null, "", t("exportIges")),
         commandButton("stlout", t("exportStl"), null, "", t("exportStlTip")),
         commandButton("layeranalysis", "Layer analysis"),
@@ -215,8 +223,9 @@ function buildEditorShellMarkup() {
     '<div class="md-command-pane" data-command-pane="assembly">' +
       commandGroup("grpInsert", [
         commandButton("components", t("insertComponent"), null, "primary", t("insertComponent")),
-        commandButton("formsubassembly",t("formSubassembly")),
-        commandButton("componentpattern","Component Pattern"),
+        commandButton("formsubassembly",t("formSubassembly")),commandButton("mirrorcomponent",mirrorText("command")),
+        commandButton("componentcopies", copiesTitle()),
+        commandButton("componentpattern", featurePatternTitle()),
         commandButton("editcomponentpattern","Edit Component Pattern"),
         commandButton("removecomponentpattern","Remove Component Pattern"),
       ]) +
@@ -228,8 +237,10 @@ function buildEditorShellMarkup() {
         commandButton("explode", t("explodeView"), null, "", t("explodeView")),
         commandButton("isolate", t("isolate"), null, "", t("isolate")),
         commandButton("interference", t("interferenceCheck")),
-        commandButton("bom", t("billOfMaterials"), null, "", t("billOfMaterials")),
+        commandButton("bom", assemblyDrawingText("parts"), null, "", t("billOfMaterials")),
         commandButton("motion", t("motionStudy"), null, "", t("motionStudy")),
+        commandButton("matejog", t("mateJog")),
+        commandButton("insertioncheck", t("insertionCheck")),
       ]) +
       commandGroup("grpFile", [
         commandButton("printsetup", "Print setup"),
@@ -267,7 +278,7 @@ function buildEditorShellMarkup() {
     '<aside class="md-quick-tools" id="mdQuickTools" aria-label="' + t("quickTools") + '">' +
     '<div class="md-quick-settings" id="mdQuickSettings" hidden></div>' +
     '</aside>' +
-    '<div id="mdLeftResizer" class="md-resizer md-resizer-left" role="separator" aria-orientation="vertical" aria-label="Resize feature tree" tabindex="0"></div>' +
+    '<div id="mdLeftResizer" class="md-resizer md-resizer-left" role="separator" aria-orientation="vertical" aria-label="' + t("mkResizeTree") + '" tabindex="0"></div>' +
     "</div>" +
 
     /* ---- middle: the drawing, full-bleed, with its controls floating on it ---- */
@@ -277,8 +288,9 @@ function buildEditorShellMarkup() {
       '<div class="md-dimension-editor-head"><span><i class="ph ph-ruler"></i> ' + t("dimEditorTitle") + '</span><button type="button" data-dim-cancel aria-label="' + t("m_cancel") + '"><i class="ph ph-x"></i></button></div>' +
       '<label class="md-dimension-value"><span>' + t("dimValue") + '</span><span class="md-dimension-input"><input id="mdDimValue" type="text" spellcheck="false" autocapitalize="off" required><b id="mdDimUnit">mm</b></span></label>' +
       '<div class="md-dimension-quick"><label><span>' + t("dimMode") + '</span><select id="mdDimMode"><option value="driving">' + t("dimDriving") + '</option><option value="reference">' + t("dimReference") + '</option></select></label><label><span>' + t("dimNameOptional") + '</span><input id="mdDimName" type="text" spellcheck="false"></label></div>' +
-      '<div class="md-dimension-quick"><label><span>Part tolerance</span><select id="mdDimTolerance"><option value="none">None</option><option value="deviation">Signed deviations</option></select></label><label><span>Upper / lower (dimension unit)</span><input id="mdDimTolUpper" type="text" aria-label="Upper tolerance deviation"><input id="mdDimTolLower" type="text" aria-label="Lower tolerance deviation"></label></div>' +
+      '<div class="md-dimension-quick"><label><span>' + t("mkPartTol") + '</span><select id="mdDimTolerance"><option value="none">' + t("mkTolNone") + '</option><option value="deviation">' + t("mkTolDev") + '</option></select></label><label><span>' + t("mkUpLow") + '</span><input id="mdDimTolUpper" type="text" aria-label="' + t("mkTolUp") + '"><input id="mdDimTolLower" type="text" aria-label="' + t("mkTolLow") + '"></label></div>' +
       '<div id="mdDimError" class="md-dimension-error" role="alert" hidden></div>' +
+      '<button type="button" id="mdPreviewDimension">' + (E.lang === 'he' ? 'תצוגה מקדימה של שינוי המידה' : 'Preview dimension change') + '</button>' +
       '<div class="md-dimension-actions"><button type="button" class="danger" data-dim-delete title="' + t("dimDelete") + '"><i class="ph ph-trash"></i></button><span></span><button type="button" data-dim-cancel>' + t("m_cancel") + '</button><button type="submit" class="accept" title="' + t("dimApply") + '"><i class="ph ph-check"></i><span>' + t("dimApply") + '</span></button></div>' +
     '</form>' +
     '<div id="md3dHost" class="md-3dhost"></div>' +
@@ -290,7 +302,7 @@ function buildEditorShellMarkup() {
     '<button data-mode="drawing" role="tab" aria-selected="false" data-tip="7">' + cadIcon("drawing") + ' ' + t("modeDrawing") + "</button>" +
     '<button data-mode="split" id="mdModeSplit" role="tab" aria-selected="false" title="' + t("modeSplitTip") + '"><i class="ph ph-columns"></i> ' + t("modeSplit") + "</button>" +
     "</div>" +
-    '<div class="md-drawing-tools" id="mdDrawingTools" role="toolbar" aria-label="Drawing tools">' +
+    '<div class="md-drawing-tools" id="mdDrawingTools" role="toolbar" aria-label="' + t("mkDrawingTools") + '">' +
     '<button type="button" data-drawing-tool="select" class="on">' + cadIcon("select") + '<span>' + t("drawToolSelect") + '</span><kbd>V</kbd></button>' +
     '<button type="button" data-drawing-tool="dim">' + cadIcon("dim") + '<span>' + t("drawToolDim") + '</span><kbd>D</kbd></button>' +
     '<button type="button" data-drawing-tool="angle"><i class="ph ph-angle"></i><span>' + t("drawToolAngle") + '</span><kbd>A</kbd></button>' +
@@ -304,26 +316,27 @@ function buildEditorShellMarkup() {
     '<button type="button" data-drawing-tool="sheetarc">' + cadIcon("sheetarc") + '<span>' + t("drawPaperArc") + '</span></button>' +
     '<button type="button" data-drawing-tool="sheetellipse">' + cadIcon("sheetellipse") + '<span>' + t("drawPaperEllipse") + '</span></button>' +
     '<button type="button" data-drawing-tool="note"><i class="ph ph-note-pencil"></i><span>' + t("drawToolNote") + '</span><kbd>N</kbd></button>' +
-    '<button type="button" data-drawing-tool="insertimage">' + cadIcon("insertimage") + '<span>Insert image</span></button>' +
-    '<button type="button" data-drawing-tool="insertprojectimage">' + cadIcon("insertprojectimage") + '<span>Insert project image</span></button>' +
-    '<button type="button" data-drawing-tool="editimage">' + cadIcon("editimage") + '<span>Edit image</span></button>' +
-    '<button type="button" data-drawing-tool="removeimage"><i class="ph ph-trash"></i><span>Remove image</span></button>' +
-    '<button type="button" data-drawing-tool="saveformat">' + cadIcon("saveformat") + '<span>Save sheet format</span></button>' +
-    '<button type="button" data-drawing-tool="applyformat">' + cadIcon("applyformat") + '<span>Apply sheet format</span></button>' +
-    '<button type="button" data-drawing-tool="savetemplate">' + cadIcon("savetemplate") + '<span>Save drawing template</span></button>' +
-    '<button type="button" data-drawing-tool="newtemplate">' + cadIcon("newtemplate") + '<span>New from drawing template</span></button>' +
+    annotationToolbarHTML() +
+    '<button type="button" data-drawing-tool="insertimage">' + cadIcon("insertimage") + '<span>' + t("mkInsertImage") + '</span></button>' +
+    '<button type="button" data-drawing-tool="insertprojectimage">' + cadIcon("insertprojectimage") + '<span>' + t("mkInsertProjectImage") + '</span></button>' +
+    '<button type="button" data-drawing-tool="editimage">' + cadIcon("editimage") + '<span>' + t("mkEditImage") + '</span></button>' +
+    '<button type="button" data-drawing-tool="removeimage"><i class="ph ph-trash"></i><span>' + t("mkRemoveImage") + '</span></button>' +
+    '<button type="button" data-drawing-tool="saveformat">' + cadIcon("saveformat") + '<span>' + t("mkSaveSheetFormat") + '</span></button>' +
+    '<button type="button" data-drawing-tool="applyformat">' + cadIcon("applyformat") + '<span>' + t("mkApplySheetFormat") + '</span></button>' +
+    '<button type="button" data-drawing-tool="savetemplate">' + cadIcon("savetemplate") + '<span>' + t("mkSaveDrawingTemplate") + '</span></button>' +
+    '<button type="button" data-drawing-tool="newtemplate">' + cadIcon("newtemplate") + '<span>' + t("mkNewFromDrawingTemplate") + '</span></button>' +
     '<button type="button" data-drawing-tool="section">' + cadIcon("drawingsection") + '<span>' + t("drawToolSection") + '</span><kbd>S</kbd></button>' +
-    '<button type="button" data-drawing-tool="alignedsection">' + cadIcon("alignedsection") + '<span>Aligned cut-face section</span></button>' +
+    '<button type="button" data-drawing-tool="alignedsection">' + cadIcon("alignedsection") + '<span>' + t("mkAlignedCutFaceSection") + '</span></button>' +
     '<button type="button" data-drawing-tool="detail"><i class="ph ph-magnifying-glass-plus"></i><span>' + t("drawToolDetail") + '</span></button>' +
-    '<button type="button" data-drawing-tool="auxiliary"><i class="ph ph-cube"></i><span>Auxiliary</span></button>' +
-    '<button type="button" data-drawing-tool="crop"><i class="ph ph-crop"></i><span>Crop</span></button>' +
-    '<button type="button" data-drawing-tool="uncrop"><i class="ph ph-arrow-counter-clockwise"></i><span>Remove crop</span></button>' +
-    '<button type="button" data-drawing-tool="brokenout">' + cadIcon("brokenout") + '<span>Broken-out section</span></button>' +
-    '<button type="button" data-drawing-tool="unbrokenout"><i class="ph ph-arrow-counter-clockwise"></i><span>Remove broken-out</span></button>' +
-    '<button type="button" data-drawing-tool="break">' + cadIcon("breakview") + '<span>Break view / edit</span></button>' +
-    '<button type="button" data-drawing-tool="unbreak"><i class="ph ph-arrow-counter-clockwise"></i><span>Remove Break</span></button>' +
-    '<button type="button" data-drawing-tool="alternateposition"><i class="ph ph-copy"></i><span>Alternate Position / edit</span></button>' +
-    '<button type="button" data-drawing-tool="removealternateposition"><i class="ph ph-arrow-counter-clockwise"></i><span>Remove Alternate Position</span></button>' +
+    '<button type="button" data-drawing-tool="auxiliary"><i class="ph ph-cube"></i><span>' + t("mkAuxiliary") + '</span></button>' +
+    '<button type="button" data-drawing-tool="crop"><i class="ph ph-crop"></i><span>' + t("mkCrop") + '</span></button>' +
+    '<button type="button" data-drawing-tool="uncrop"><i class="ph ph-arrow-counter-clockwise"></i><span>' + t("mkRemoveCrop") + '</span></button>' +
+    '<button type="button" data-drawing-tool="brokenout">' + cadIcon("brokenout") + '<span>' + t("mkBrokenOutSection") + '</span></button>' +
+    '<button type="button" data-drawing-tool="unbrokenout"><i class="ph ph-arrow-counter-clockwise"></i><span>' + t("mkRemoveBrokenOut") + '</span></button>' +
+    '<button type="button" data-drawing-tool="break">' + cadIcon("breakview") + '<span>' + t("mkBreakViewEdit") + '</span></button>' +
+    '<button type="button" data-drawing-tool="unbreak"><i class="ph ph-arrow-counter-clockwise"></i><span>' + t("mkRemoveBreak") + '</span></button>' +
+    '<button type="button" data-drawing-tool="alternateposition"><i class="ph ph-copy"></i><span>' + t("mkAlternatePositionEdit") + '</span></button>' +
+    '<button type="button" data-drawing-tool="removealternateposition"><i class="ph ph-arrow-counter-clockwise"></i><span>' + t("mkRemoveAlternatePosition") + '</span></button>' +
     '<span class="md-drawing-tools-sep"></span>' +
     '<button type="button" id="mdSheetAutoDim"><i class="ph ph-ruler"></i><span>' + t("drawAutoDim") + '</span></button>' +
     '<button type="button" id="mdSheetModelItems"><i class="ph ph-ruler"></i><span>' + t("drawModelItems") + '</span></button>' +
@@ -331,7 +344,7 @@ function buildEditorShellMarkup() {
     '<button type="button" id="mdSheetFit">' + cadIcon("fit") + '<span>' + t("zoomFit") + '</span><kbd>F</kbd></button>' +
     '<span class="md-drawing-tools-sep"></span>' +
     '<button type="button" id="mdSheetPrint"><i class="ph ph-printer"></i><span>' + t("drawPrint") + '</span></button>' +
-    '<button type="button" id="mdSheetExport"><i class="ph ph-file-svg"></i><span>' + t("drawExportSvg") + '</span></button>' +
+    '<button type="button" id="mdSheetExport"><i class="ph ph-file-svg"></i><span>' + t("drawExportSvg") + '</span></button>' + sheetDxfButtonHTML() +
     '</div>' +
     '<aside class="md-sheet-panel" id="mdSheetPanel" hidden aria-label="' + t("sheetSetup") + '"></aside>' +
     '<div class="md-views" id="mdViews" role="toolbar" aria-label="' + t("displayStyle") + '">' +
@@ -349,17 +362,17 @@ function buildEditorShellMarkup() {
     '<button data-view="left" data-tip="' + t("view_left") + '">' + cadIcon("view_left") + '<span>' + (getLang()==="en"?"Left":"שמאל") + ' · Z·Y</span></button>' +
     '<button type="button" id="mdNormalToView" data-tip="' + kt(t("normalTo"), "Ctrl+8") + '">' + cadIcon("normalTo") + "<span>" + t("normalTo") + "</span></button>" +
     "</div></div>" +
-    '<div class="md-vgroup md-projection"><button type="button" id="mdPerspectiveView" aria-label="Perspective" aria-pressed="true" title="Toggle perspective / orthographic orbit projection"><i class="ph ph-perspective" aria-hidden="true"></i><span>Perspective</span></button><button type="button" id="mdNamedViews" aria-label="Named views" title="Named views"><i class="ph ph-bookmark-simple" aria-hidden="true"></i><span>Named views</span></button></div>' +
+    '<div class="md-vgroup md-projection"><button type="button" id="mdPerspectiveView" aria-label="' + t("mkPerspective") + '" aria-pressed="true" title="' + t("mkToggleProj") + '"><i class="ph ph-perspective" aria-hidden="true"></i><span>' + t("mkPerspective") + '</span></button><button type="button" id="mdNamedViews" aria-label="' + t("mkNamedViews") + '" title="' + t("mkNamedViews") + '"><i class="ph ph-bookmark-simple" aria-hidden="true"></i><span>' + t("mkNamedViews") + '</span></button></div>' +
     '<div class="md-vgroup md-zoom">' +
     '<button data-zoom="in" data-tip="' + t("zoomIn") + '" aria-label="' + t("zoomIn") + '" title="' + t("zoomIn") + '">' + cadIcon("zoomIn") + '</button>' +
     '<button data-zoom="out" data-tip="' + t("zoomOut") + '" aria-label="' + t("zoomOut") + '" title="' + t("zoomOut") + '">' + cadIcon("zoomOut") + '</button>' +
     '<button data-zoom="fit" data-tip="' + kt(t("zoomFit"), "F") + '" aria-label="' + t("zoomFit") + '" title="' + kt(t("zoomFit"), "F") + '">' + cadIcon("fit") + '</button>' +
     '</div>' +
     '<div class="md-vgroup md-display" role="group" aria-label="' + t("displayStyle") + '">' +
-    '<button type="button" data-display="solid" class="on" aria-pressed="true">' + cadIcon("solidView") + '<span>' + t("solidView") + '</span></button>' +
-    '<button type="button" data-display="transparent" aria-pressed="false">' + cadIcon("transparentView") + '<span>' + t("transparentView") + '</span></button>' +
+    '<button type="button" id="mdDisplaySolid" data-display="solid" class="on" aria-pressed="true">' + cadIcon("solidView") + '<span>' + t("solidView") + '</span></button>' +
+    '<button type="button" id="mdDisplayClear" data-display="transparent" aria-pressed="false">' + cadIcon("transparentView") + '<span>' + t("transparentView") + '</span></button>' +
     '<button type="button" id="mdShowEdges" class="on" aria-pressed="true" title="' + t("modelEdgesTip") + '">' + cadIcon("modelEdges") + '<span>' + t("modelEdges") + '</span></button>' +
-    '<button type="button" id="mdTemporaryAxes" aria-pressed="false" title="Temporary axes"><i class="ph ph-crosshair-simple"></i><span>Temporary axes</span></button>' +
+    '<button type="button" id="mdTemporaryAxes" aria-pressed="false" title="' + t("mkTemporaryAxes") + '"><i class="ph ph-crosshair-simple"></i><span>' + t("mkTemporaryAxes") + '</span></button>' +
     '<button type="button" id="mdToggleNotesView" class="on" aria-pressed="true" title="' + t("toggleNotes") + '"><i class="ph ph-chat-circle-text"></i><span>' + t("notesAnnotations") + '</span></button>' +
     '</div><button type="button" id="mdFinishPlane" class="md-finish-plane">' + cadIcon("check") + '<span>' + t("exitPlane") + '</span></button></div>' +
     '<button type="button" id="mdSketchOnFace" class="md-sketch-on-face" hidden><i class="ph ph-pencil-line"></i><span>' + t("createSketchOnRef") + '</span></button>' +
@@ -416,7 +429,7 @@ function buildEditorShellMarkup() {
     Array.from({length:22},function(_,i){return '<option value="'+(i+3)+'">'+(i+3)+'</option>';}).join('') + '</select></label>' +
     '<button type="button" id="mdHintHelp" class="md-hint-help" aria-label="' + t("hint3d") + '" title="' + t("hint3d") + '"><i class="ph ph-question"></i></button>' +
     '<div id="mdEmptyStart" class="md-empty-start" role="group" aria-label="' + t("wfChoosePlane") + '" hidden>' +
-      ["top","front","right"].map(function(plane){return '<button type="button" data-origin-plane="'+plane+'">'+t("view_"+plane)+'</button>';}).join("") + '</div>' +
+      emptyStartMarkup(t) + '</div>' +
     '<div class="md-context-toolbar" id="mdContextToolbar" hidden></div>' +
     '<div class="md-entity-nav" id="mdEntityNav" hidden></div>' +
     '<div class="md-feature-nav" id="mdFeatureNav" hidden></div>' +
@@ -447,7 +460,7 @@ function buildEditorShellMarkup() {
     '<div class="md-pick-cycle" id="mdPickCycle" hidden></div>' +
     '<div class="md-marquee" id="mdMarquee" hidden></div>' +
     '<div class="md-paint-toolbar" id="mdPaintToolbar" hidden role="toolbar" aria-label="' + t("tool_paint") + '">' +
-      '<div class="md-paint-mode-toggle" role="group" aria-label="Paint mode">' +
+      '<div class="md-paint-mode-toggle" role="group" aria-label="' + t("mkPaintMode") + '">' +
         '<button type="button" data-paint-mode="face" class="on" title="' + t("paintModeFace") + '">' + t("paintModeFace") + '</button>' +
         '<button type="button" data-paint-mode="body" title="' + t("paintModeBody") + '">' + t("paintModeBody") + '</button>' +
       '</div>' +
@@ -465,18 +478,18 @@ function buildEditorShellMarkup() {
       '</button>' +
     '</div>' +
     '<div class="md-notes-toolbar" id="mdNotesToolbar" hidden role="toolbar" aria-label="' + t("tool_note") + '">' +
-      '<div class="md-notes-mode-toggle" role="group" aria-label="Note mode">' +
+      '<div class="md-notes-mode-toggle" role="group" aria-label="' + t("mkNoteMode") + '">' +
         '<button type="button" data-note-mode="callout" class="on" title="' + t("noteModeCallout") + '"><i class="ph ph-chat-circle-text"></i><span>' + t("noteModeCallout") + '</span></button>' +
         '<button type="button" data-note-mode="markup" title="' + t("noteModeMarkup") + '"><i class="ph ph-pencil-simple-line"></i><span>' + t("noteModeMarkup") + '</span></button>' +
         '<button type="button" data-note-mode="eraser" title="' + t("noteModeEraser") + '"><i class="ph ph-eraser"></i><span>' + t("noteModeEraser") + '</span></button>' +
       '</div>' +
       '<span class="md-paint-sep"></span>' +
       '<div class="md-markup-colors" id="mdMarkupColors">' +
-        '<button type="button" data-markup-color="#ef4444" class="on" style="background:#ef4444" title="Red"></button>' +
-        '<button type="button" data-markup-color="#eab308" style="background:#eab308" title="Yellow"></button>' +
-        '<button type="button" data-markup-color="#22c55e" style="background:#22c55e" title="Green"></button>' +
-        '<button type="button" data-markup-color="#3b82f6" style="background:#3b82f6" title="Blue"></button>' +
-        '<button type="button" data-markup-color="#ffffff" style="background:#ffffff" title="White"></button>' +
+        '<button type="button" data-markup-color="#ef4444" class="on" style="background:#ef4444" title="' + t("mkClrRed") + '"></button>' +
+        '<button type="button" data-markup-color="#eab308" style="background:#eab308" title="' + t("mkClrYellow") + '"></button>' +
+        '<button type="button" data-markup-color="#22c55e" style="background:#22c55e" title="' + t("mkClrGreen") + '"></button>' +
+        '<button type="button" data-markup-color="#3b82f6" style="background:#3b82f6" title="' + t("mkClrBlue") + '"></button>' +
+        '<button type="button" data-markup-color="#ffffff" style="background:#ffffff" title="' + t("mkClrWhite") + '"></button>' +
       '</div>' +
       '<span class="md-paint-sep"></span>' +
       '<button type="button" id="mdToggleNotesVisibility" class="md-paint-tool-btn on" title="' + t("toggleNotes") + '">' +
@@ -511,7 +524,7 @@ function buildEditorShellMarkup() {
 
     /* ---- right: the model as it will look, and the selected part ---- */
     '<div class="md-panel md-right" id="mdRightPanel">' +
-    '<div id="mdRightResizer" class="md-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector" tabindex="0"></div>' +
+    '<div id="mdRightResizer" class="md-resizer" role="separator" aria-orientation="vertical" aria-label="' + t("mkResizeInsp") + '" tabindex="0"></div>' +
     '<div class="md-prev-wrap">' +
     '<canvas id="mdPrev"></canvas>' +
     '<svg id="mdNotesSvg" class="md-notes-svg"></svg>' +

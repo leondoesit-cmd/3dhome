@@ -58,14 +58,42 @@ test('a furnishing suggestion places a desk chair facing the desk across a usabl
     assert.ok(length>=(chair.d+desk.d)/2-.1&&length<=(chair.d+desk.d)/2+25);
   }
 });
-test('automatic kitchen units share a contiguous wall run and individually face the aisle',()=>{
-  const s=plan([[0,0],[570,0],[570,350],[0,350]]);
-  s.required=['fridge','sink','cooktop'].map(type=>({type,w:60,d:60,h:90}));
-  const result=suggestRoomLayout(s,'furnish');assert.ok(result.ok);
-  for(const {moves} of result.options){
-    for(const unit of moves){assertWallContact(unit,s.scene.walls);assert.equal(unit.rot,moves[0].rot);}
-    const distances=moves.flatMap((v,i)=>moves.slice(i+1).map(w=>Math.hypot(v.x-w.x,v.z-w.z))).sort((a,b)=>a-b);
-    assert.ok(distances.slice(0,2).every(d=>Math.abs(d-60)<1));
+test('automatic kitchen units share a contiguous wall run, including mixed widths on angled walls',()=>{
+  for(const [angle,sizes] of [[0,[[60,60],[60,60],[60,60]]],[Math.PI/7,[[70,70],[80,60],[60,57]]]]){
+    const s=plan([[0,0],[570,0],[570,350],[0,350]],angle);
+    s.required=['fridge','sink','cooktop'].map((type,i)=>({type,w:sizes[i][0],d:sizes[i][1],h:90}));
+    const result=suggestRoomLayout(s,'furnish');assert.ok(result.ok);
+    for(const {moves} of result.options){
+      for(const unit of moves){
+        assertWallContact(unit,s.scene.walls);
+        assert.ok(Math.abs(unit.rot-moves[0].rot)<1e-9);
+        assert.equal(unit.configuration?.fittedKitchen,true);
+      }
+      const heading=moves[0].rot*Math.PI/180;
+      const station=item=>item.x*Math.cos(heading)+item.z*Math.sin(heading);
+      const sorted=moves.slice().sort((a,b)=>station(a)-station(b));
+      for(const [i,unit] of sorted.slice(1).entries()){
+        const prev=sorted[i];
+        assert.ok(Math.abs(station(unit)-station(prev)-(unit.w+prev.w)/2)<1e-6);
+      }
+      assert.deepEqual(checkRoomFit(s,moves),[]);
+      const [first,next,...rest]=sorted;
+      const overlap={...next,x:next.x-5*Math.cos(heading),z:next.z-5*Math.sin(heading)};
+      assert.ok(checkRoomFit(s,[first,overlap,...rest]).some(issue=>issue.kind==='physical'));
+    }
+  }
+});
+test('an automatic kitchen unit keeps its standalone worktop when an optional partner cannot fit',()=>{
+  const s=plan([[0,0],[570,0],[570,350],[0,350]],Math.PI/7);
+  s.required=[{type:'sink',w:80,d:60,h:90}];
+  s.optional=[{type:'dishwasher',w:800,d:60,h:90}];
+  const result=suggestRoomLayout(s,'furnish');
+  assert.ok(result.ok);
+  for(const {moves,omitted} of result.options){
+    assert.deepEqual(omitted,['dishwasher']);
+    assert.equal(moves.length,1);
+    assert.equal(moves[0].configuration?.fittedKitchen,undefined);
+    assert.deepEqual(checkRoomFit(s,moves),[]);
   }
 });
 test('bathrooms use a bathroom basin and dining defaults include a chair',()=>{

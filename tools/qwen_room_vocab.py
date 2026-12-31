@@ -209,7 +209,7 @@ def slice_onnx(source, folder, rows, old_rows):
         attrs = {a.name: a for a in op.attribute}
         assert attrs['bits'].i == 4 and attrs['block_size'].i == 32
         if is_head:
-            assert attrs['N'].i == old_rows and attrs['K'].i == 1024
+            assert attrs['N'].i == old_rows
             attrs['N'].i = len(rows)
             logits, = [item for item in graph.graph.output if item.name == 'logits']
             logits.type.tensor_type.shape.dim[-1].dim_value = len(rows)
@@ -219,6 +219,8 @@ def slice_onnx(source, folder, rows, old_rows):
             selected = [op.input[i] for i in (0, 2, 3)]
         tensors = {t.name: t for t in graph.graph.initializer if t.name in selected}
         assert len(tensors) == 3
+        if is_head:
+            assert attrs['K'].i == tensors[selected[0]].dims[1] * attrs['block_size'].i
         original, output = source / (path.name + '_data'), folder / (path.name + '_data')
         spans = [initializer_location(tensors[name], original.name) for name in selected]
         before = min(offset for offset, _ in spans)

@@ -30,7 +30,7 @@ const fnSource = (name) => {
   return src.slice(src.lastIndexOf('\n', start) + 1, end);
 };
 const context = { historyEntryRolled, leavesInputStanding, meshDataBounds, Set };
-vm.runInNewContext(fnSource('function cutTargetFeatureId').replace('document = E.def', 'document') + '\n' + fnSource('async function publishExactBodies') + '\nthis.publishExactBodies = publishExactBodies;', context);
+vm.runInNewContext(fnSource('function cutTargetFeatureId').replace('document = E.def', 'document') + '\n' + fnSource('function carriesFusedCopies').replace('document = E.def', 'document') + '\n' + fnSource('async function publishExactBodies') + '\nthis.publishExactBodies = publishExactBodies;', context);
 
 const record = () => JSON.parse(readFileSync(new URL('./fixtures/planchard_housing_record.json', import.meta.url), 'utf8'));
 const idOf = (doc, name) => doc.features.find((feature) => feature.name === name).id;

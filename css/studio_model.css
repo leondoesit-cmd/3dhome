@@ -1,0 +1,207 @@
+/* The new layout inside the model editor and the cabinet designer: one offer at a time, forms that fit
+   their panel, and the tree before the tools that filter it. */
+
+/* a feature form never grows wider than the panel it stands in */
+#modeler .md-quick-settings, #modeler .md-quick-settings .md-feature-group-body { grid-template-columns: minmax(0, 1fr); }
+#modeler .md-quick-settings .md-feature-group-body > :not(label) { white-space: normal; overflow-wrap: anywhere; }
+
+/* One next step on screen. The plane chooser, the "build what?" row and the
+   sketch's own Finish each say it already, so the strip that repeats them goes. */
+body.studio #modeler:has(#mdEmptyStart:not([hidden]), .md-profile-offer:not([hidden]), #mdSketchPlaneChip:not([hidden])) .md-status-row { display: none; }
+body.studio #modeler:has(#mdSketchPlaneChip:not([hidden])) #mdFinishPlane { display: none; }
+:is(body.studio, body.st-phone) #modeler:has(#mdEmptyStart:not([hidden])) :is(.md-tree-start, .md-empty-brief > :not(i, b)) { display: none; }
+
+/* the open part's name, short enough for the header */
+body.studio #modeler .st-head-project > span { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* the tree first; what it filters by after it */
+body.studio #mdParts { display: flex; flex-direction: column; }
+body.studio #mdParts > .md-dependency-panel { order: 1; }
+body.studio #mdParts > .md-history-summary { order: 2; }
+
+/* five tabs in a narrow panel: whole words */
+body.studio #modeler .md-right > .md-strip button { padding-inline: 3px; font-size: 12px; }
+
+/* the header's own name button and Part/Assembly switch say it */
+body.studio #modeler #mdSub { display: none; }
+/* an empty assembly already offers Insert component in its tree */
+body.studio #modeler.md-assembly:has(#mdParts > .md-empty) .md-status-row { display: none; }
+
+/* nothing to report is no pill */
+#modeler .md-diag-jump[hidden] { display: none; }
+/* four tabs share the panel by the length of their names */
+body.studio #modeler .md-right > .md-strip > button { flex: 1 1 auto; min-width: 0; }
+/* position and rotation: the name above, the whole number below */
+body.studio #modeler .md-right .md-grid-cell { flex-direction: column; align-items: stretch; gap: 0; height: auto; padding-block: 4px 2px; }
+
+/* the library shows what was saved first, then what can be done with it */
+body.studio #mdLib > .md-card { order: 1; }
+body.studio #mdLib > .md-wide { order: 2; }
+body.studio #mdLib > .md-backup-note { order: 3; }
+
+/* one line of guidance at a time: the next step, or where the work stands */
+body.studio #modeler .md-status-row:has(> #mdCoach:not([hidden])) > #mdWorkflow { display: none; }
+body.studio #modeler #mdCoach .md-coach-text span { white-space: normal; }
+/* an assembly has the move directions on the right; the guidance starts at the left */
+body.studio #modeler.md-assembly .md-status-row { left: 52px; right: auto; transform: none; max-width: calc(100% - 360px); }
+/* the hint is a sentence: it wraps, and reads in its own direction */
+body.studio #modeler :is(.md-mid, .md-rail) > .md-hint { white-space: normal; text-overflow: clip; unicode-bidi: plaintext; line-height: 1.35; }
+
+/* An empty assembly offers its first part, not sketch planes or a list with nothing in it. */
+#modeler #mdEmptyStart button[hidden] { display: none; }
+/* Nothing to move yet: no move bar. A phone's view choices live in its view menu, not in a panel over the model. */
+#modeler:has(#mdEmptyStart:not([hidden])) #mdAssemblyMoveMode.md-assembly-move-mode { display: none; }
+body.st-phone #modeler.md-assembly.md-is3d:not(.md-isdrawing) .md-views { display: none !important; }
+/* The first question of an empty model: a card with one line and a plane per button, drawn as it stands in the view. */
+html body:is(.studio, .st-phone) #modeler #mdEmptyStart:not([hidden]) { top: 35%; display: grid !important; grid-template-columns: repeat(3, minmax(84px, 1fr)); gap: 6px; width: max-content; max-width: calc(100% - 24px); padding: 12px; border-radius: var(--st-r-in); border-color: var(--border-color); background: var(--bg-panel); backdrop-filter: none; cursor: default; direction: ltr; }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) #modeler #mdEmptyStart:not([hidden]) { direction: rtl; }
+#modeler #mdEmptyStart:hover { transform: translate(-50%, -50%); }
+#modeler #mdEmptyStart .md-empty-q { grid-column: 1 / -1; margin-bottom: 2px; font-size: 15px; font-weight: 600; text-align: center; text-wrap: balance; }
+html body:is(.studio, .st-phone) #modeler #mdEmptyStart button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 60px; padding: 6px; border-radius: var(--st-r-in); font-size: 13px; white-space: nowrap; }
+html body:is(.studio, .st-phone) #modeler #mdEmptyStart button[hidden] { display: none; }
+#modeler #mdEmptyStart svg { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.4; stroke-linejoin: round; }
+html body:is(.studio, .st-phone) #modeler #mdEmptyStart :is([data-open-file], [data-first-part]) { grid-column: 1 / -1; flex-direction: row; gap: 8px; min-height: 40px; }
+#modeler .md-insert-component[hidden] { display: none !important; }
+body.studio #modeler #mdWelcomeStart { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+/* the picked edges take the room they need; an empty list is no hole in the form */
+body.studio #modeler .md-finish-edges-list { height: auto; }
+body.studio #modeler .md-finish-edges-list:empty { display: none; }
+/* the bar over the model gives the same instruction, beside the edges themselves */
+body.studio #modeler .md-feature-selection-note.is-collecting:has(+ .md-finish-edges) { display: none; }
+
+/* The sheet has no 3D to cut or to weigh: the cards that belong to the solid wait
+   for it, and the row whose lines are all put away leaves no empty pill. */
+body.studio #modeler.md-isdrawing :is(.md-section-controls, .md-eval-card, .md-effect-pills, .md-status-row) { display: none; }
+
+/* ---- cabinet designer: colours ---- */
+/* a label belongs to the row under it, and a swatch is large enough to hit */
+body.studio #cabdes .cb-note:has(+ .cb-swatches) { margin-top: 12px; }
+body.studio #cabdes .cb-swatches { margin-top: 6px; gap: 6px; }
+body.studio #cabdes .cb-sw { width: 26px; height: 26px; }
+
+/* The editor's own controls take the open look's corners and quiet surfaces, as the planner's do. */
+body.studio #modeler :is(#mdViews, .md-strip, #mdSelFilters, .md-context-toggle, #mdEmptyStart, #mdHint) { border-radius: var(--st-r-in); box-shadow: 0 0 0 1px var(--border-color); border-color: transparent; }
+body.studio #modeler :is(#mdViews, .md-strip, #mdSelFilters, #mdEmptyStart) button { border-radius: var(--st-r-in); box-shadow: none; }
+body.studio #modeler :is(#mdToggleLeft, #mdToggleRight, #mdSave, #mdClose) { border-radius: var(--st-r-in); }
+body.studio #modeler #mdEmptyStart { box-shadow: 0 0 0 1px var(--st-edge); }
+body.studio #modeler .ps-actions .ps-share { border-radius: var(--st-r-in); }
+/* The resting tip lies above the switches at the bottom, not over them. */
+body.studio #modeler.md-is3d:has(#mdRailRow .md-context-toggle) #mdRailBottom { margin-bottom: 38px; }
+@media (max-width: 1000px) { body.pro-skin:not(.studio, .st-phone) #modeler.md-is3d:has(#mdRailRow .md-context-toggle) #mdRailBottom { margin-bottom: 38px; } }
+
+/* The feature tree is a list, not a stack of cards; how long a step took to build is in its tooltip. */
+html[data-text-dir="rtl"] :is(body.studio, body.st-phone) #modeler .md-tree-unified { direction: rtl; }
+body.studio #modeler .md-tree-unified { gap: 0; }
+body.studio #modeler .md-tree-unified .md-tree-row { border: 0; border-radius: var(--st-r-in); background: none; }
+body.studio #modeler .md-tree-unified .md-tree-row:hover { background: var(--btn-bg-hover); }
+body.studio #modeler .md-tree-unified .md-tree-row.on { background: var(--accent-soft); }
+body.studio #modeler .md-tree-unified .md-tree-row[data-issue="error"] { box-shadow: inset 0 0 0 1px var(--danger); }
+:is(body.studio, body.st-phone) #modeler .md-tree-build-time { display: none; }
+/* The row's buttons stop before its warning, fade from the side the names come from, and a closed row's arrow points where it opens. */
+#modeler .md-tree-unified { --md-warn: 28px; }
+html body #modeler .md-tree-unified button.md-tree-warn { flex: none; box-sizing: border-box; width: var(--md-warn); min-width: 0; height: var(--md-warn); min-height: 0; margin: 0; padding: 0; }
+#modeler .md-tree-unified .md-tree-row[data-issue] > .md-history-actions { inset-inline-end: calc(var(--md-warn) + 12px); }
+html[data-text-dir="rtl"] :is(body.studio, body.st-phone) #modeler .md-tree-unified .md-history-actions { background: linear-gradient(to left, transparent, var(--bg-panel) 20px); }
+html[data-text-dir="rtl"] :is(body.studio, body.st-phone) #modeler .md-tree-unified .md-tree-caret .ph-caret-right { transform: scaleX(-1); }
+/* With a mouse the buttons sit on the row's second line: the name stays whole, only the details make room. */
+@media (pointer: fine) {
+  body.studio #modeler .md-tree-unified .md-tree-row:has(.nm > small) > .md-history-actions { top: auto; bottom: 1px; transform: none; }
+  body.studio #modeler .md-tree-unified .md-tree-row:has(.nm > small):is(:hover, :focus-within, .on) > .nm { padding-inline-end: 6px; }
+  body.studio #modeler .md-tree-unified .md-tree-row:is(:hover, :focus-within) > .nm > small {
+    padding-inline-end: calc(var(--md-act-fade) + var(--md-tree-acts, 0) * (var(--md-act-btn) + var(--md-act-gap)));
+  }
+}
+/* Fingers: no tooltip, so the chosen row says how long it took; targets grow. */
+@media (pointer: coarse) {
+  :is(body.studio, body.st-phone) #modeler .md-tree-row.on .md-tree-build-time { display: block; }
+  :is(body.studio, body.st-phone) #modeler .md-tree-unified .md-tree-row { --md-act-btn: 40px; min-height: 40px; }
+  #modeler .md-tree-unified { --md-warn: 40px; }
+  :is(body.studio, body.st-phone) #modeler .md-tree-unified .md-history-actions > .md-part-x { height: 40px; }
+  :is(body.studio, body.st-phone) #modeler .md-tree-caret { width: 40px; height: 40px; }
+  html body:is(.studio, .st-phone) #cabdes .cb-swatches .cb-sw { width: 40px; height: 40px; }
+}
+/* The sheet's own actions share one width. */
+body.studio #modeler .md-sheet-review-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); width: 100%; box-sizing: border-box; gap: 6px; }
+body.studio #modeler .md-sheet-review-actions button { min-width: 0; padding: 7px 6px; font-size: 13px; justify-content: center; border-radius: var(--st-r-in); }
+body.studio #modeler .md-sheet-review-actions button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+/* Phone and tablet: the editor's own controls take the look too, and a message is one row above everything it meets. */
+html body.st-phone #modeler :is(.ps-head > *:first-child, .ps-edknob, #mdModes, #mdModes > button, #mdFeatureNav, #mdFeatureNav > :is(button, select)) { border-radius: var(--st-r-in); }
+html body.st-phone #modeler .md-mid > #mdHint.md-toast.md-toast { display: flex; align-items: center; z-index: 8; border-radius: var(--st-r-in); text-align: start; }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) #modeler #mdHint.md-toast { direction: rtl; }
+html body.st-phone #modeler .md-mid:has(> #mdHint:not([hidden], .hidden, :empty)) > #mdHintHelp { visibility: hidden; }
+html body:is(.studio, .st-phone) #modeler :is(.md-decision, .md-decision button) { border-radius: min(var(--st-r-in), 14px); }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) #modeler .md-decision p { unicode-bidi: isolate; direction: rtl; text-align: right; }
+html body.st-phone #modeler .md-mid > .md-hint { border-radius: var(--st-r-in); }
+/* The tree's sheet on a phone opens on the tree itself: its filter, its steps, then the rest. */
+body.st-phone #modeler #mdParts > :is(.md-tree-create-sketch, .md-history-summary, .md-dependency-panel) { order: 2; }
+body.st-phone #modeler #mdParts > .md-feature-filter { order: -1; min-height: 44px; padding-block: 0; }
+body.st-phone #modeler #mdParts > .md-tree-mount { flex: none; }
+/* Small screens: closed sections share one line as buttons, a step is one row with its details beside its name. */
+html body.st-phone #modeler .md-tree-unified { flex-flow: row wrap; align-content: flex-start; gap: 0 6px; padding-block: 0; }
+html body.st-phone #modeler .md-tree-unified > * { flex: 1 0 100%; box-sizing: border-box; margin-block: 0; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row { min-height: 40px; height: auto; padding-block: 0; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-section[aria-expanded="false"] { flex: 0 1 auto; padding-inline: 4px 10px; margin-bottom: 4px; border: 1px solid var(--border-color); border-radius: var(--st-r-in); }
+html body.st-phone #modeler .md-tree-unified > .md-tree-section[aria-expanded="false"] .md-tree-icon { display: none; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row > .nm { flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row > .nm > b { flex: 0 1 auto; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row:not(.md-tree-section) > .nm > small { flex: 1 1 0; min-width: 0; }
+html body.st-phone #modeler .md-tree-unified .md-tree-caret { width: 40px; height: 40px; box-shadow: none; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-section[aria-expanded="false"] { gap: 2px; padding-inline: 0 8px; letter-spacing: 0; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-section[aria-expanded="false"] > .md-tree-caret { width: 24px; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-section > .nm { gap: 5px; padding: 0; letter-spacing: 0; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row:not(.md-tree-section) { width: 100%; max-width: 100%; border-width: 0; border-radius: 0; background: none; box-shadow: none; border-bottom: 1px solid var(--separator); }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row.on { background: var(--accent-soft); }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row[data-issue="error"] { box-shadow: inset 0 0 0 1px var(--danger); }
+/* The chosen step alone opens a second line for its buttons, so its name stays whole. */
+html body.st-phone #modeler .md-tree-unified > .md-tree-row.on:has(> .md-history-actions) { align-items: flex-start; min-height: 84px; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row.on > :not(.md-history-actions, .md-tree-warn) { min-height: 40px; align-items: center; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row.on > .nm { padding-inline-end: 6px; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row.on > .md-history-actions { top: auto; bottom: 2px; transform: none; inset-inline-end: 4px; background: none; gap: 8px; }
+html body.st-phone #modeler .md-tree-unified .md-tree-warn { box-shadow: none; background: none; }
+html body.st-phone #modeler .md-tree-unified .md-history-actions > .md-part-x { width: 40px; height: 40px; min-height: 0; box-shadow: none; background: none; }
+html body.st-phone #modeler #mdParts > .md-feature-filter { min-height: 40px; height: 40px; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row.on > .md-history-index { line-height: 40px; }
+/* A last step has no arrow to press: its place goes to the name. A tablet's narrow tree puts the details below the name. */
+html body.st-phone #modeler .md-tree-unified .md-tree-caret-empty { width: 14px; }
+html body.st-phone.dock-rail #modeler .md-tree-unified > .md-tree-row:not(.md-tree-section) > .nm { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; }
+html body.st-phone.dock-rail #modeler .md-tree-unified > .md-tree-row:not(.md-tree-section) > .nm > small { flex: none; }
+html body:is(.studio, .st-phone) #modeler .md-dependency-callouts { border-radius: var(--st-r-in); background: var(--bg-panel); }
+/* Fingers: the buttons belong to the chosen step only; a tap on another step must not lay them over its name. */
+html body.st-phone #modeler .md-tree-unified > .md-tree-row:not(.on) > .md-history-actions { display: none; }
+html body.st-phone #modeler .md-tree-unified > .md-tree-row:not(.md-tree-section, .on):is(:hover, :focus, :focus-within) > .nm { padding-inline-end: 6px; }
+/* The view picker: rows of one width that start where the language starts, the key at the far end. */
+body:is(.studio, .st-phone) #modeler .md-view-selector { min-width: 232px; padding: 8px; border-radius: var(--st-r-in); box-shadow: 0 0 0 1px var(--st-edge); }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) #modeler .md-view-selector { direction: rtl; }
+body:is(.studio, .st-phone) #modeler .md-view-selector button { width: 100%; justify-content: space-between; min-height: 36px; border-radius: var(--st-r-in); box-shadow: none; font-size: 14px; text-align: start; }
+body:is(.studio, .st-phone) #modeler .md-view-selector kbd { color: var(--text-muted); font-size: 12px; direction: ltr; }
+body.st-phone #modeler .md-view-selector button { min-height: 44px; }
+body.st-phone #modeler .md-view-selector kbd { display: none; }
+/* An open list is on top: the step bar steps aside. */
+body.st-phone:has(.st-sheet) #modeler #mdFeatureNav { visibility: hidden; }
+/* Right to left, the previous step is on the right (‹ and › turn by themselves). */
+html[data-text-dir="rtl"] body.st-phone #modeler :is(#mdFeatureNav, .md-feature-nav-select) { direction: rtl; }
+/* The tutorial card wears the look, and in Hebrew runs from the right: step numbers, buttons and arrows. */
+body:is(.studio, .st-phone) #modeler .md-tour-card { border-radius: var(--st-r); background: var(--bg-panel); border-color: var(--st-edge); }
+body:is(.studio, .st-phone) #modeler .md-tour-card :is(button, .md-tour-tip, .md-tour-demo) { border-radius: var(--st-r-in); }
+body:is(.studio, .st-phone) #modeler .md-tour-card > p { font-size: 14px; }
+html[data-text-dir="rtl"] body #modeler .md-tour-card { direction: rtl; }
+html[data-text-dir="rtl"] body #modeler .md-tour-actions :is(.ph-arrow-left, .ph-arrow-right) { transform: scaleX(-1); }
+/* A row of the task panel fills its panel, so its ring is drawn inside. */
+body.studio #modeler :is(.st-rail, .st-dock) .md-tour-target { outline-offset: -3px; border-radius: var(--st-r-in); }
+/* One instruction at a time: the canvas hint waits while a tutorial speaks. */
+body:is(.studio, .st-phone) #modeler:has(#mdTour:not([hidden])) #mdHint { visibility: hidden; }
+/* On a phone the card keeps its buttons in view, and makes room for an open sheet by moving to the top. */
+html body.st-phone.compact-nav #modeler .md-tour-card { max-height: min(46vh, 380px); box-shadow: 0 0 0 1px var(--st-edge); }
+html body.st-phone:has(.st-sheet) #modeler .md-tour-card { top: calc(var(--md-head-block, 48px) + 8px); bottom: auto; max-height: calc(44dvh - var(--md-head-block, 48px) - 76px); }
+body.st-phone :is(.st-tabs, .st-sheet) .md-tour-target { outline-offset: -3px; border-radius: var(--st-r-in); }
+/* While a sheet is open the card says only what to press, so both fit. */
+html body.st-phone:has(.st-sheet) #modeler .md-tour-card :is(.md-tour-tip, .md-tour-status, .md-tour-demo) { display: none; }
+/* The list of views grows with every saved one, so it scrolls inside the window. */
+body:is(.studio, .st-phone) #modeler .md-view-selector { max-height: calc(100% - 16px); box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; }
+
+/* The task panel opens over the tree column: the column is as wide as it, so the
+   panel never hangs over the view buttons, and its close button is not under the
+   column's resize handle. */
+body.studio #modeler:not(.md-left-collapsed) #mdLeftPanel { min-width: calc(var(--st-dock) + 2 * var(--st-gap)); }
+body.studio #modeler:has(.st-dock:not([hidden])) .md-resizer-left { visibility: hidden; }

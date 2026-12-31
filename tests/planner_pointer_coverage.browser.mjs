@@ -23,7 +23,7 @@ for(const walk of [false,true])for(const [tool,points,wallCount]of cases)test(`r
   S.wallDrawDefaults={typeId:'generic',height:270,thickness:10};S.structLocked=false;S.gsnap=false;S.snap=false;S.snapGrid=false;S.mep.nodes=[];S.mep.runs=[];S.mep.route=null;S.drawFrom=null;S.drawing=false;
   // Wall-surface tools require visible walls, rather than the default near-wall cutaway.
   (await import('/js/wall_view.js')).setNearCut(false);
-  if(tool==='walljoin'){setTool('wallbreak');for(const phase of ['down','up'])dispatchPlannerInput(phase,{point:{x:200,z:0},scale:1,width:1000,height:800,event:{pointerId:1}});}
+  if(tool==='walljoin'){setTool('wallbreak');for(const phase of ['down','up'])dispatchPlannerInput(phase,{point:{x:200,z:0},scale:1,width:1000,height:800,event:{pointerId:1}});/* Break asks for a size: take the one offered */{window.dispatchEvent(new Event('pointerup'));await new Promise(r=>setTimeout(r,60));document.querySelector('.wb-break .btn-accent')?.click();}}
   if(tool==='wallpaint')S.wallDrawDefaults={typeId:'exterior',height:300};
   setTool(tool);if(tool==='roomstamp')armRoomStamp('bedroom');if(tool.startsWith('mep')){S.mep.place={sys:'power',kind:tool==='mepNode'?'outlet':'circuit'};S.mep.wallRoute=false;}
   window.__setViewMode('3d');const v=await import('/js/view3d.js');while(!v.has3D())await new Promise(requestAnimationFrame);
@@ -44,6 +44,7 @@ for(const walk of [false,true])for(const [tool,points,wallCount]of cases)test(`r
   samples.push(await page.eval(async(p)=>({point:p,element:document.elementFromPoint(p.x,p.y)?.outerHTML.slice(0,180),tool:(await import('/js/state.js')).S.tool,hit:(await import('/js/view3d.js')).plannerPointer3D(p.x,p.y)?.point}),aim));
   for(const type of phase?[phase]:['mouseMoved','mousePressed','mouseReleased'])await page.send('Input.dispatchMouseEvent',{type,...aim,button:'left',buttons:type==='mousePressed'||(phase&&type==='mouseMoved')?1:0,clickCount:1});
  }
+ if(tool==='wallbreak')await page.eval(async()=>{window.dispatchEvent(new Event('pointerup'));await new Promise(r=>setTimeout(r,60));document.querySelector('.wb-break .btn-accent')?.click();});
  if(tool==='mepRoute')await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
  const result=await page.eval(async()=>{const {S}=await import('/js/state.js');return {walls:S.walls.length,openings:S.openings.length,markers:S.markers.length,voids:S.slabOpenings.length,mepNodes:S.mep.nodes.length,mepRuns:S.mep.runs.length,selection:S.sel?.kind,wallType:S.walls[0]?.wallTypeId,layersReversed:S.walls[0]?.layersReversed,draft:S.arcDraft,drawFrom:S.drawFrom,route:S.mep.route};});
  assert.equal(result.walls,wallCount,JSON.stringify({result,samples}));

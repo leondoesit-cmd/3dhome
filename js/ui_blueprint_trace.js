@@ -1,6 +1,6 @@
 // Manual blueprint tracing workflow: rasterize an image/PDF locally, calibrate
 // its scale from two picked points, then leave it under the normal wall tool.
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { t } from "./i18n.js";
 import { flash } from "./ui.js";
 import {
@@ -21,7 +21,19 @@ function closeOverlay(overlay) {
   if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
 }
 
-export function openBlueprintTraceModal() {
+export async function startBlueprintTrace(ref, fresh) {
+  if (!canEditPlan() || (fresh && S.workspace.documentKey !== fresh.documentKey)) return false;
+  if (fresh) {
+    const name = S.workspace.name;
+    if (!await fresh.begin()) return false;
+    S.workspace.name = name;
+  }
+  setBlueprintReference(ref);
+  fresh?.finish();
+  return true;
+}
+
+export function openBlueprintTraceModal(given = null, { page = 1, fresh } = {}) {
   var file = null;
   var raster = null;
   var points = [];
@@ -258,7 +270,7 @@ export function openBlueprintTraceModal() {
   overlay.addEventListener("click", function (e) {
     if (e.target === overlay) closeOverlay(overlay);
   });
-  start.addEventListener("click", function () {
+  start.addEventListener("click", async function () {
     if (!raster || points.length !== 2) return;
     try {
       var ref = makeBlueprintReference(
@@ -269,7 +281,7 @@ export function openBlueprintTraceModal() {
         straighten.checked,
         file && file.name,
       );
-      setBlueprintReference(ref);
+      if (!await startBlueprintTrace(ref, fresh)) return;
       closeOverlay(overlay);
       window.dispatchEvent(new CustomEvent("blueprint:trace-walls"));
       flash(t("bp_trace_ready"), "success");
@@ -278,6 +290,7 @@ export function openBlueprintTraceModal() {
     }
   });
 
-  useExisting();
+  if (!given) useExisting();
   updateInstruction();
+  if (given) readFile(given, page);
 }

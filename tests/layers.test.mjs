@@ -273,15 +273,39 @@ test("initLayers falls back to defaults on corrupt or hostile stored JSON", () =
 });
 
 test("layer state stays out of the history snapshot", async () => {
-  // Undo must never un-hide a layer or move the work set: snap() whitelists
-  // model fields, and none of the layer keys appear in it.
+  // Undo must never un-hide a layer or move the work set. They are kept only
+  // beside the document they belong to, for an undo that brings that other
+  // document back.
   const src = await (await import("node:fs/promises")).readFile(
     new URL("../js/history.js", import.meta.url),
     "utf8",
   );
   const snapBody = src.slice(src.indexOf("function snap()"), src.indexOf("function apply("));
   assert.ok(snapBody.length > 0, "found snap()");
+  assert.match(src, /\(kind === "project-import" \|\| previous\?\.documentKey !== S\.workspace\.documentKey\) && s\.documentSettings\) \{\s*Object\.assign\(S, s\.documentSettings\)/);
+  assert.equal(src.match(/s\.documentSettings/g).length, 2, "nothing else reads them back");
+  const model = snapBody.replace(/documentSettings: \{[^}]*\}/, "");
   ["S.layers", "S.workSet", "S.lockStruct"].forEach((k) => {
-    assert.equal(snapBody.includes(k), false, k + " must not be snapshotted");
+    assert.equal(model.includes(k), false, k + " must not be snapshotted");
   });
+});
+
+import { revealServiceLayers, setWorkLayer } from "../js/layers.js";
+
+test("Services respects a manual lock and still releases automatic locks", () => {
+  fresh();
+  const layer = layerState("mep");
+  layer.autoLock = false;
+  layer.locked = true;
+  layer.vis = "hide";
+  revealServiceLayers();
+  assert.equal(layer.locked, true);
+  setWorkLayer("structure");
+  assert.equal(layer.locked, true);
+  assert.equal(layer.vis, "hide");
+  layer.autoLock = true;
+  revealServiceLayers();
+  assert.equal(layer.locked, false);
+  setWorkLayer("furniture");
+  assert.equal(layer.locked, true);
 });

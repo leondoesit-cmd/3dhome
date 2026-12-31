@@ -13,12 +13,7 @@ async function openEditor(width, height, lang) {
   // autosave after a storage removal and reopen a recovery dialog over the form.
   if (page) await page.close();
   page = await openPage({ width, height, lang, mobile: width < 1000, touch: width < 1000 });
-// These tests are about the classic compact chrome — the five-slot navigation
-  // and the sheets measured against it. The Round-6 phone chrome replaces it by
-  // default (tests/pro_compact.browser.mjs covers that), so they ask for the
-  // classic one with localStorage mf.proSkin = "0".
   await page.setLang(lang);
-  await page.eval(() => localStorage.setItem("mf.proSkin", "0"));
   await page.goto("/");
   await page.waitForBoot();
   // Each viewport case starts a fresh document. A preceding case may have
@@ -27,7 +22,8 @@ async function openEditor(width, height, lang) {
     localStorage.removeItem("home3d_modeler_draft");
     document.getElementById("openModelerTop").click();
   });
-  await page.waitUntil(() => !!document.getElementById("mdWelcomeClose"));
+  // Without a graphics card the first 3D picture can hold the page for 20 s.
+  await page.waitUntil(() => !!document.getElementById("mdWelcomeClose"), { ms: 60000, what: "the editor to open" });
   await page.eval(() => document.getElementById("mdWelcomeClose").click());
 }
 
@@ -118,15 +114,10 @@ for (const [width, height, lang] of [[344, 812, "en"], [390, 844, "he"], [717, 8
       // Simulate the inset supplied by visualViewport. This tests layout, not
       // an actual OS keyboard, which still needs physical-device verification.
       await page.eval(() => document.documentElement.style.setProperty("--kb", "280px"));
-      const keyboard = await page.eval(() => {
-        const ctx = document.getElementById("md-ctx").getBoundingClientRect();
-        const nav = document.getElementById("md-nav").getBoundingClientRect();
-        const sheet = document.getElementById("md-sheet").getBoundingClientRect();
-        return { bottom: nav.bottom, boundary: innerHeight - 280, ctxBottom: ctx.bottom, navTop: nav.top, sheetBottom: sheet.bottom, ctxTop: ctx.top };
-      });
-      assert.ok(keyboard.bottom <= keyboard.boundary + 1, JSON.stringify(keyboard));
-      assert.ok(Math.abs(keyboard.ctxBottom - keyboard.navTop) < 2, JSON.stringify(keyboard));
-      assert.ok(Math.abs(keyboard.sheetBottom - keyboard.ctxTop) < 3, JSON.stringify(keyboard));
+      const keyboard = await page.eval(() => ({
+        sheetBottom: document.getElementById("md-sheet").getBoundingClientRect().bottom,
+        head: document.querySelector("#md-sheet .m-sheet-head").getBoundingClientRect().top, boundary: innerHeight - 280 }));
+      assert.ok(Math.abs(keyboard.sheetBottom - keyboard.boundary) < 3 && keyboard.head >= 0, "the form sits on the keyboard: " + JSON.stringify(keyboard));
       await page.eval(() => document.documentElement.style.setProperty("--kb", "0px"));
     }
     await page.eval(() => {
@@ -157,7 +148,7 @@ for (const [width, height, lang] of [[344, 812, "en"], [390, 844, "he"], [717, 8
     await page.eval(() => document.getElementById("mdAcceptCommand").click());
     await page.waitUntil(() => window.cadLoopSnapshot().authoring === null);
     const committed = await page.eval(() => window.cadLoopSnapshot());
-    assert.equal(Number(committed.lastFeature.params.depth), 25);
+    assert.equal(Number(committed.lastFeature.params.depth), 2.5, "25 mm typed, kept in centimetres");
     assert.equal(committed.undoDepth - before.undoDepth, 1);
     assert.ok(committed.parts > before.parts);
     if (width < 600) assert.equal(await page.eval(() => document.getElementById("md-sheet").classList.contains("on")), false, "Apply must return to the canvas");

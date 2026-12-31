@@ -34,6 +34,8 @@ const AUDIT_CONFIGS = [
 
 const args = process.argv.slice(2);
 const isQuick = args.includes("--quick");
+// --look=studio|precision|friendly audits the new layout (js/studio_shell.js) in that look
+const look = args.find((a) => a.startsWith("--look="))?.split("=")[1];
 const isVerbose = args.includes("--verbose");
 const themeFilter = args.find((a) => a.startsWith("--theme="))?.split("=")[1];
 
@@ -313,6 +315,7 @@ async function runColorAudit() {
   for (const cfg of activeConfigs) {
     process.stdout.write(`\n[${cfg.name}] Initializing... `);
     const page = await openPage(cfg);
+    if (look) await page.eval(async (id) => (await import("/js/studio_shell/look_menu.js")).chooseLook(id), look);
 
     try {
       // Inject auditor and apply theme
@@ -329,7 +332,12 @@ async function runColorAudit() {
         document.head.appendChild(s);
       }, INJECTED_CONTRAST_ENGINE, cfg.theme);
 
+      // Choosing a look and theme starts colour fades: measure the colours they end on.
       await page.eval(() => new Promise((r) => setTimeout(r, 120)));
+      await page.eval(() => Promise.race([
+        Promise.allSettled(document.getAnimations().map((a) => a.finished)),
+        new Promise((r) => setTimeout(r, 2000)),
+      ]).then(() => 0));
 
       async function auditStage(stageName) {
         const res = await page.eval((sn, thm) => window.__runColorContrastAudit(sn, thm), stageName, cfg.theme);

@@ -1,20 +1,22 @@
 /* The plan view's pointer-move handling (hover, drags, previews), lifted out of
    initInteraction, split out of js/interaction.js. It shares the editor's state
    through live imports from ../interaction.js. */
-import { entryOpen } from "../cad_hud.js";
+import { entryOpen, rectFollowsPointer } from "../cad_hud.js";
 import { fitCabHover, fitCabMove } from "../interaction/fit_cabinet_tool.js";
-import { canWeld, enforceLocks, hitWarning, snapshotNodes } from "../constraint_engine.js";
-import { elevDragItemTo, elevDragOpeningTo, elevDragTo, elevPick, elevationHit } from "../elevation.js";
+import { canWeld, hitWarning, snapshotNodes } from "../constraint_engine.js";
+import { elevDragItemTo, elevDragOpeningTo, elevDragTo, elevPick, elevationHit, panElevation } from "../elevation.js";
 import { itemVSpan } from "../furniture.js";
-import { detectRooms, equalWallAngleTranslation, snapAdj, usedNodes, wallById, wallGeom, wallProject } from "../geometry.js";
+import { equalWallAngleTranslation, snapAdj, usedNodes, wallById, wallGeom, wallProject } from "../geometry.js";
 import { commitPending } from "../history.js";
+import { stillPressing } from "../interaction/press_slack.js";
 import { openingDragStation, hitItem, hitNode, hitWall, planPickSurface, tolCm, updateWallProbe } from "../interaction/hit_test.js";
 import { auditDragProxy, groupWallMove, moveItemTo, weldNodes } from "../interaction/layout_drag.js";
 import { itemRotateMove } from "../interaction/item_rotate.js";
-import { dragMEP } from "../interaction/mep_tools.js";
+import { roomDraftBounds } from "../commands/room_create.js";
+import { dragMEP, roomCreateEnvironment } from "../interaction/mep_tools.js";
 import { corridorHasBothWalls, roomOwnWalls, updateRoomGhost } from "../interaction/room_tools.js";
 import { furniturePickAt } from "./pointer_down.js";
-import { pickErase, resolveLanding, splitIntersectionWalls, wallHalfAt } from "../interaction/wall_edit.js";
+import { pickErase, resolveLanding, wallHalfAt } from "../interaction/wall_edit.js";
 import { snapPoint, snapWallPoint } from "../interaction/wall_snap.js";
 import { gripModeMove } from "../interaction/grip_modes.js";
 import { layerRank } from "../layers.js";
@@ -25,15 +27,15 @@ import { mepOverlayOnHud, plan, render2D, render2DObjectMove, render2DViewport, 
 import { modelHoverUnchanged } from "../plan2d/select_hover.js";
 import { inputScale, planRotRad, wx, wz } from "../planner_input.js";
 import { corridorRect, solveDock, translateRect } from "../room_dock.js";
-import { detachRoomSeam } from "../room_graph.js";
 import { carryChildren, descendantsOf, detach as stackDetach, inLockedStack, refreshSupport, releaseLockedRiders, reseat, withStackIndex } from "../stack.js";
-import { S, SNAP_GRID, clamp, fin, touchItem3D } from "../state.js";
+import { snapOpeningStation } from "../opening_snap.js";
+import { canEditPlan, S, SNAP_GRID, clamp, fin, touchItem3D } from "../state.js";
 import { touchPrecisionTrialOwns, updateTouchPrecisionTrial } from "../touch_precision_ui.js";
 import { setConstraintHover, syncWarnHighlight } from "../ui_warn.js";
 import { fillProps, select } from "../ui.js";
 import { refreshDraggedWall } from "../ui_props/cons.js";
-import { solveWallCons } from "../wall_constraints.js";
-import { offsetSideFromCursor } from "../wall_draw.js";
+import { pinnedNodes } from "../wall_constraints.js";
+import { offsetSideFromCursor, resolveWallDrawDefaults } from "../wall_draw.js";
 import {
   armDragProxy, dropDragProxy, interactionLocals, isElevation, pickCon,
 } from "../interaction.js";
@@ -43,6 +45,10 @@ import {
    and its angle arc jump to the constrained (or freed) aim with the mouse
    still. The window losing focus releases it. */
 var lastMovePtr = null;
+// a press is a position too: Shift right after it must not replay an older hover
+export function notePointer(e) {
+  if (e.pointerType !== "touch" && fin(e.offsetX) && fin(e.offsetY)) lastMovePtr = { x: e.offsetX, y: e.offsetY };
+}
 function replayOrthoHold(on) {
   if (S.orthoHold === on) return;
   S.orthoHold = on;
@@ -132,10 +138,22 @@ function readPlanDragModifiers(e) {
 }
 
 // lifted out of initInteraction()
+function moveElevationViewport(e) {
+  const start = S.panStart;
+  panElevation(e.offsetX - start.px, e.offsetY - start.py);
+  start.px = e.offsetX;
+  start.py = e.offsetY;
+  render2D();
+}
+
 function wirePlanMove() {
   wireOrthoHoldKeys();
   interactionLocals.planMove = function (e) {
+    const editable = canEditPlan();
+    if (!editable && S.action) return;
     if (isElevation()) {
+      if (S.navigation === "pan") return moveElevationViewport(e);
+      if (!editable || stillPressing(S.action, e)) return;
       if (S.action === "markerElev" && S.sel && S.sel.kind === "marker") {
         commitPending();
         var dp = elevDragTo(S.sel.ref, e.offsetX, e.offsetY);
@@ -157,11 +175,11 @@ function wirePlanMove() {
         render2D();
         return;
       }
-      if (S.tool === "point") {
+      if (editable && S.tool === "point") {
         S.markerPreview = elevPick(e.offsetX, e.offsetY);
         render2D();
       }
-      if (S.tool === "erase") {
+      if (editable && S.tool === "erase") {
         var ee = elevationHit(e.offsetX, e.offsetY);
         S.eraseHover = ee && ee.kind !== "room" ? ee : null;
         if (S.action === "erase" && S.eraseHover) (0, interactionLocals.strokeErase)(S.eraseHover);
@@ -176,14 +194,16 @@ function wirePlanMove() {
     if (e.pointerType === "touch" && interactionLocals.pointers[e.pointerId])
       interactionLocals.pointers[e.pointerId] = { x: e.offsetX, y: e.offsetY };
     readPlanDragModifiers(e);
-    if (e && e.pointerType !== "touch" && fin(e.offsetX) && fin(e.offsetY))
-      lastMovePtr = { x: e.offsetX, y: e.offsetY };
+    notePointer(e);
     (0, interactionLocals.trackLongPress)(e);
-    if (S.action === "pinch") {
+    if (S.navigation === "pinch") {
       (0, interactionLocals.updatePinch)();
       return;
     }
-    var movePoint = (0, interactionLocals.planPrecisionPoint)(e, e.offsetX, e.offsetY, null, false);
+    // after the bookkeeping: a second finger or Shift needs the true position
+    if (stillPressing(S.action, e)) return;
+    var movePoint = editable ? (0, interactionLocals.planPrecisionPoint)(e, e.offsetX, e.offsetY, null, false)
+      : { x: e.offsetX, y: e.offsetY };
     var px = wx(movePoint.x, movePoint.y),
       pz = wz(movePoint.x, movePoint.y);
     sendPlanCursor(px, pz);
@@ -192,18 +212,23 @@ function wirePlanMove() {
        the next wall. It is the question you are asking whenever the cursor is
        over a wall, and it used to need a measure-tool detour. */
     updateWallProbe(px, pz);
-    if (S.action === "pan") {
+    if (S.navigation === "pan") {
       // before the tool branches (a middle / Space drag pans under any tool); screen drag -> base-frame shift rotated by −planRot
       var pa = -planRotRad();
       var dpx = e.offsetX - S.panStart.px, dpy = e.offsetY - S.panStart.py;
+      // A finger that moves the drawing chooses nothing: what was selected stays selected.
+      if (S.touchDrag && !S.panStart.moved && Math.hypot(dpx, dpy) > 8) {
+        S.panStart.moved = true;
+        if (S.sel !== interactionLocals.preTouchSel) select(interactionLocals.preTouchSel || null);
+      }
       S.OX = S.panStart.ox + dpx * Math.cos(pa) - dpy * Math.sin(pa);
       S.OY = S.panStart.oy + dpx * Math.sin(pa) + dpy * Math.cos(pa);
       render2DViewport();
       return;
     }
-    if (S.action === "fitcab") { fitCabMove(px, pz); return; }
-    if (S.tool === "fitcab" && !S.action) { fitCabHover(px, pz); return; }
-    if (S.tool === "wall") {
+    if (editable && S.action === "fitcab") { fitCabMove(px, pz); return; }
+    if (editable && S.tool === "fitcab" && !S.action) { fitCabHover(px, pz); return; }
+    if (editable && S.tool === "wall") {
       /* The four-way overlay and snap mark follow the cursor from the moment
          the tool is armed — not only after the first click — so you can read
          distances to walls and objects before placing the start corner. */
@@ -222,7 +247,7 @@ function wirePlanMove() {
       requestRenderHUDVisual();
       return;
     }
-    if (S.tool === "walloffset") {
+    if (editable && S.tool === "walloffset") {
       if (S.offsetDraft && S.offsetDraft.hostId != null) {
         var oh = wallById(S.offsetDraft.hostId);
         if (oh) {
@@ -242,55 +267,59 @@ function wirePlanMove() {
       render2D();
       return;
     }
-    if (S.tool === "wallbreak" || S.tool === "walljoin" || S.tool === "wallreverse" || S.tool === "wallpaint" || S.tool === "wallbite") {
+    if (editable && (S.tool === "wallbreak" || S.tool === "walljoin" || S.tool === "wallreverse" || S.tool === "wallpaint" || S.tool === "wallbite")) {
       S.previewPt = { x: px, z: pz };
       render2D();
       return;
     }
-    if (S.tool === "erase") {
+    if (editable && S.tool === "erase") {
       S.eraseHover = pickErase(px, pz, e.offsetX, e.offsetY);
       if (S.action === "erase" && S.eraseHover) (0, interactionLocals.strokeErase)(S.eraseHover);
       render2D();
       return;
     }
-    if (S.tool === "arcwall") {
+    if (editable && S.tool === "arcwall") {
       var ap = snapPoint(px, pz, null);
       S.previewPt = fin(ap.x) && fin(ap.z) ? { x: ap.x, z: ap.z } : null;
       requestRenderHUDVisual(); // the arc's rubber band: HUD only, as the wall tool's
       return;
     }
-    if (S.tool === "rect" || S.tool === "slabvoid") {
+    if (editable && (S.tool === "rect" || S.tool === "slabvoid")) {
       var rrp = snapPoint(px, pz, null);
+      if (S.tool === "rect" && S.rectDraft && fin(rrp.x) && fin(rrp.z) && !rectFollowsPointer(rrp)) return;
       S.previewPt = fin(rrp.x) && fin(rrp.z) ? { x: rrp.x, z: rrp.z } : null;
+      if (S.tool === "rect" && S.rectDraft && S.previewPt) checkRestingRoom(S.rectDraft,S.previewPt);
       requestRenderHUDVisual(); // the rectangle's ghost: HUD only, as the wall tool's
       return;
     }
-    if (S.tool === "roomstamp") {
+    if (editable && S.tool === "roomstamp") {
       S.previewPt = fin(px) && fin(pz) ? { x: px, z: pz } : null;
       updateRoomGhost(px, pz);
       render2D();
       return;
     }
-    if (S.placeType && (!S.tool || S.tool === "select")) {
-      var plp = snapPoint(px, pz, null);
-      S.previewPt = { x: plp.x, z: plp.z };
-      render2D();
+    if (editable && S.placeType && (!S.tool || S.tool === "select")) {
+      // the raw point: the click seats the piece itself (placeFurnAt), not on corners
+      S.previewPt = { x: px, z: pz };
+      S.snapGuides = [];
+      requestRenderHUDVisual(); // the ghost is drawn on the HUD
       return;
     }
-    if (S.tool === "door" || S.tool === "window" || S.tool === "passage") {
-      render2D(); // refresh the direct-touch lens while sliding along its host
+    if (editable && (S.tool === "door" || S.tool === "window" || S.tool === "passage")) {
+      S.previewPt = { x: px, z: pz };
+      render2D(); // the ghost, and the direct-touch lens, while sliding along its host
       return;
     }
     // placeholder-point tool: ghost the snapped landing spot (snapPoint also
     // fills S.snapGuides, so the alignment run to a corner is visible too)
-    if (S.tool === "point") {
+    if (editable && S.tool === "point") {
       var pp = snapPoint(px, pz, null);
       S.markerPreview = fin(pp.x) && fin(pp.z) ? planPickSurface(pp, px, pz) : null;
       render2D();
       return;
     }
     // MEP route rubber-band + CAD angle readout
-    if (S.tool === "mepRoute") {
+    if (editable && S.tool === "mepRoute") {
       var mr = ensureMEP();
       if (mr.route && mr.route.pts.length) {
         var last = mr.route.pts[mr.route.pts.length - 1];
@@ -328,7 +357,7 @@ function wirePlanMove() {
     }
     // always-on distance overlay: track the cursor + the item under it while
     // idle on the select tool (over empty floor it measures from the point).
-    if (!S.action && S.tool === "select") {
+    if (!S.action && (!editable || S.tool === "select")) {
       /* Hover follows the FOCUSED layers only — rank 0, not merely "hittable".
          Rank 1 stays clickable on purpose, but hover is the readout that runs
          with no click at all, and a hover card that keeps inspecting the wall
@@ -422,20 +451,12 @@ function wirePlanMove() {
       return;
     }
     if (S.action === "node" && S.nodeDrag) {
-      commitPending();
       var ni = S.nodeDrag.node;
       if (!S.nodes[ni]) return;
+      if (pinnedNodes()[ni] || S.nodes[ni].locked) return;
+      commitPending();
       if (gripModeMove(e, px, pz)) return; // Rotate / Move grip modes (Tab)
-      /* Which walls this gesture is allowed to reshape. Grabbing the end of the
-         wall you already had selected edits THAT wall — everything else meeting
-         the corner keeps its locked length and angle and lets go of the joint.
-         Grabbing a bare corner is a direct move of the joint itself, so all of
-         its walls follow it (and re-record their measurements when it lands). */
-      var active = [];
-      S.walls.forEach(function (w) {
-        if (w.a !== ni && w.b !== ni) return;
-        if (!S.nodeDrag.wall || S.nodeDrag.wall === w.id) active.push(w.id);
-      });
+      const active = S.walls.filter(w => w.a === ni || w.b === ni).map(w => w.id);
       // Every wall meeting this corner is a valid angle reference, plus the
       // corner itself so it can't snap onto its own position. Using only the
       // first neighbour (as this did) let one edge of a rectangle stay square
@@ -449,24 +470,11 @@ function wirePlanMove() {
       // same rule as the wall tool: dropped near a wall's own corner, it IS
       // that corner — splitting there would leave a stub with no length
       var p = resolveLanding(snapPoint(px, pz, connected));
-      if (p.walls && p.walls.length) {
-        var crossing = splitIntersectionWalls(p);
-        if (crossing != null) {
-          S.nodeDrag.topologyChanged = true;
-          p = { x: p.x, z: p.z, node: crossing, wall: null };
-        }
-      }
       if (p.node != null) {
         S.nodeDrag.landOn = null; // a corner-to-corner weld is not a wall landing
         S.nodes[ni].x = S.nodes[p.node].x;
         S.nodes[ni].z = S.nodes[p.node].z;
-        S.jointsReleased += enforceLocks(before, active);
-        (0, interactionLocals.dragSolve)([ni, p.node]);
         auditDragProxy(before);
-        // coincident is not connected — merge, or the shape only LOOKS closed.
-        // The walls being dragged may change shape to make the joint; anything
-        // else at that corner may not, and enforceLocks has already given those
-        // their own corner back, so this weld can only touch the dragged ones.
         if (canWeld(p.node, ni, active)) {
           weldNodes(p.node, ni);
           S.nodeDrag.topologyChanged = true;
@@ -477,7 +485,7 @@ function wirePlanMove() {
           if (!S.nodeDrag.wall) select({ kind: "node", ref: ni });
           S.nodeDrag.node = ni;
         }
-      } else if (p.wall) {
+      } else if (p.wall || p.walls?.length) {
         /* Dropping a corner onto a wall joins it there — but that join is a
            topology commit (a split AND a weld), and doing it on every
            pointermove shredded the host. Each frame split what was left of it
@@ -487,16 +495,13 @@ function wirePlanMove() {
            commit once when the gesture ends. */
         S.nodes[ni].x = p.x;
         S.nodes[ni].z = p.z;
-        S.nodeDrag.landOn = p.wall.id;
-        S.jointsReleased += enforceLocks(before, active);
-        (0, interactionLocals.dragSolve)([ni]);
+        if (p.wall) S.nodeDrag.landOn = p.wall.id;
+        else S.nodeDrag.landOn = { x: p.x, z: p.z, walls: p.walls };
         auditDragProxy(before);
       } else {
         S.nodes[ni].x = p.x;
         S.nodes[ni].z = p.z;
         S.nodeDrag.landOn = null;
-        S.jointsReleased += enforceLocks(before, active);
-        (0, interactionLocals.dragSolve)([ni]);
         auditDragProxy(before);
       }
       S.dirty3D = true;
@@ -510,7 +515,6 @@ function wirePlanMove() {
        corners snaps to any other corner they line up with, so a wall slid
        across the plan still lands square with the rest of it. */
     if (S.action === "wall" && S.wallDrag) {
-      commitPending();
       var wd = S.wallDrag;
       var wdx = Math.round((px - wd.sx) / SNAP_GRID) * SNAP_GRID,
         wdz = Math.round((pz - wd.sz) / SNAP_GRID) * SNAP_GRID,
@@ -596,27 +600,14 @@ function wirePlanMove() {
           }
         }
       }
+      const pins = pinnedNodes();
+      if (wd.orig.some(o => pins[o.i] || S.nodes[o.i].locked)) return;
+      commitPending();
       var beforeWall = snapshotNodes();
       wd.orig.forEach(function (o) {
         S.nodes[o.i].x = o.x + moveX;
         S.nodes[o.i].z = o.z + moveZ;
       });
-      /* Every wall meeting either corner is part of this edit and may change
-         shape — the same rule as grabbing a bare corner, applied to both of a
-         wall's corners at once. Handing enforceLocks an empty active list (as
-         a room drag does) would be wrong here: a room drag tears loose only
-         the walls that BRIDGE it to something else, but every neighbour of a
-         single wall is such a bridge, so the wall would leave the plan open
-         behind it on every drag. */
-      var wact = S.walls
-        .filter(function (w) {
-          return mine[w.a] || mine[w.b];
-        })
-        .map(function (w) {
-          return w.id;
-        });
-      S.jointsReleased += enforceLocks(beforeWall, wact);
-      (0, interactionLocals.dragSolve)(Object.keys(mine).map(Number));
       auditDragProxy(beforeWall);
       S.dirty3D = true;
       render2D();
@@ -626,7 +617,7 @@ function wirePlanMove() {
       var o = S.sel.ref,
         w = wallById(o.wall),
         gm = wallGeom(w);
-      const station = clamp(openingDragStation(w, px, pz, gm) - S.dragOff.s, o.width / 2, gm.L - o.width / 2);
+      const station = snapOpeningStation(w, openingDragStation(w, px, pz, gm) - S.dragOff.s, o.width, S, 8 / inputScale(), o, true);
       if (station === o.s) return;
       commitPending();
       o.s = station;
@@ -637,11 +628,8 @@ function wirePlanMove() {
     if (S.action === "room" && S.dragRoom) {
       if (!S.dragRoom.started) {
         if (Math.hypot(px - S.dragRoom.sx, pz - S.dragRoom.sz) * inputScale() < 3) return;
-        commitPending();
-        var carry = detachRoomSeam(S, S.dragRoom.key, detectRooms());
-        if (carry) S.dragRoom.orig = carry.map(function (i) {
-          return { i: i, x: S.nodes[i].x, z: S.nodes[i].z };
-        });
+        const pins = pinnedNodes();
+        if (S.dragRoom.orig.some(o => pins[o.i] || S.nodes[o.i].locked)) return;
         S.dragRoom.started = true;
       }
       commitPending();
@@ -712,17 +700,10 @@ function wirePlanMove() {
       S.dragRoom.corridor = roomDock && roomDock.mode === "corridor"
         ? corridorRect(translateRect(roomRect, roomDock.dx, roomDock.dz), roomDock)
         : null;
-      var beforeRoom = snapshotNodes();
       S.dragRoom.orig.forEach(function (o) {
         S.nodes[o.i].x = o.x + dx + ax;
         S.nodes[o.i].z = o.z + dz + az;
       });
-      /* The room's own walls travel rigidly, so none of their dimensions change
-         and enforceLocks leaves them alone. A wall that BRIDGES this room and
-         something else does get stretched — that one lets go instead, which is
-         the whole rule: the room moves, the corridor wall keeps its length. */
-      S.jointsReleased += enforceLocks(beforeRoom, []);
-      solveWallCons();
       moveRoomItems(S.dragRoom, dx + ax, dz + az);
       if (S.dragRoom.corridor && !corridorHasBothWalls(S.dragRoom.corridor, S.dragRoom.dock)) S.dragRoom.corridor = null;
       S.dirty3D = true;
@@ -730,6 +711,38 @@ function wirePlanMove() {
       return;
     }
   };
+  interactionLocals.planMove = guardPlanMove(interactionLocals.planMove);
+}
+
+function guardPlanMove(move) {
+  return e=>{
+    const gesture = interactionLocals.wallGesture;
+    const running = gesture?.running;
+    if (gesture) gesture.running = true;
+    try {
+      if (gesture && e.pointerId != null && e.pointerId !== gesture.pointerId) return;
+      return move(e);
+    } catch (error) {
+      gesture?.cancel();
+      throw error;
+    } finally {
+      if (gesture) gesture.running = running;
+    }
+  };
 }
 
 export { wirePlanMove };
+
+// A full trial can checkpoint a large plan. During movement draw only the
+// rubber band. Each pointer sample is a fresh object, also after typing.
+let roomTimer;
+function checkRestingRoom(start,point) {
+  clearTimeout(roomTimer);
+  point.roomPending = true;
+  roomTimer = setTimeout(()=>{
+    if (S.tool!=="rect" || S.rectDraft!==start || S.previewPt!==point) return;
+    delete point.roomPending;
+    point.roomPreview = roomDraftBounds(S,start,point,resolveWallDrawDefaults(),undefined,roomCreateEnvironment());
+    requestRenderHUDVisual();
+  },80);
+}

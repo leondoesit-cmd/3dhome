@@ -42,11 +42,34 @@ function fingerprint(def) {
   sigs.set(def, s);
   return s;
 }
+/* A picture can also be asked for with a look: a variant or part finishes
+   (js/ui_finishes.js previews). The look travels in the request string, so
+   the queue, the cache and the deduplication work on it unchanged. Such
+   pictures stay in memory: there are far too many combinations to keep. */
+const LOOK = "\u0001";
+// The user's own photo is megabytes of text: the request carries its number.
+const PHOTO = "photo#", photos = [];
+function shortName(photo) {
+  const known = photos.indexOf(photo);
+  return PHOTO + (known < 0 ? photos.push(photo) - 1 : known);
+}
+export function lookRequest(type, look) {
+  const { variant, finishColor, materialOverrides, tex, texScale, texBump, texTint, texParts, cab } = look;
+  // a designed cabinet is drawn as designed, at its own size
+  const size = cab ? { w: look.w, d: look.d, h: look.h } : {};
+  return type + LOOK + JSON.stringify({ variant, finishColor, materialOverrides, tex, texScale, texBump, texTint, texParts, cab, ...size },
+    (key, value) => (typeof value === "string" && value.length > 400 ? shortName(value) : value));
+}
+const plainType = (type) => type.split(LOOK, 1)[0];
+const lookOf = (type) => (type.includes(LOOK) ? JSON.parse(type.slice(type.indexOf(LOOK) + 1), (key, value) =>
+  (typeof value === "string" && value.startsWith(PHOTO) ? photos[+value.slice(PHOTO.length)] : value)) : null);
+const entryOf = (type) => FURN[plainType(type)];
+const LOOKS_KEPT = 160;
 function keyOf(type) {
-  const f = FURN[type];
+  const f = entryOf(type);
   return f && f.custom && typeof f.custom === "object" ? type + "#" + fingerprint(f.custom) : type;
 }
-const THUMB_DB = "home3d_thumbnails_v6";
+const THUMB_DB = "home3d_thumbnails_v7";
 const THUMB_STORE = "images";
 
 function thumbDB() {
@@ -142,19 +165,20 @@ const TEX_PX = 256;
 // `rebuilds`: the caller builds again once the library bitmaps it asked for
 // have landed, so the procedural stand-ins for them can be skipped.
 function buildModel(parent, type, rebuilds) {
-  const f = FURN[type];
+  const f = entryOf(type);
   // Quiet: a library material this asks for must not rebuild the 3D view
   // and re-bake the plan sprites when it lands (see quietPbrLoads).
   quietPbrLoads(() => buildItem(parent, {
     // A thumbnail is not a project instance. Registering the synthetic
     // "thumb" item could replace a newer shared definition with the catalog
     // snapshot and populate the project's runtime cache while browsing.
-    type: type,
-    x: 0,
-    z: 0,
     w: f.w,
     d: f.d,
     h: f.h,
+    ...lookOf(type),
+    type: plainType(type),
+    x: 0,
+    z: 0,
     rot: 0,
   }), rebuilds);
 }
@@ -213,7 +237,9 @@ function render(g, type) {
 
 function remember(key, url) {
   cache.set(key, url);
-  persistThumb(key, url).catch(() => {});
+  if (!key.includes(LOOK)) return void persistThumb(key, url).catch(() => {});
+  const looks = [...cache.keys()].filter((k) => k.includes(LOOK));
+  if (looks.length > LOOKS_KEPT) cache.delete(looks[0]);
 }
 
 // Rendered icon for a catalog type, or "" if it cannot be drawn. Memoized:
@@ -228,7 +254,7 @@ export function modelThumb(type) {
   // Backend still coming up: hand back flat art for now, but do not memoize it —
   // the catalogUpdated fired on init will bring us back here for the real icon.
   if (!g && offscreenPending()) return "";
-  if (g && FURN[type]) {
+  if (g && entryOf(type)) {
     const failures = new Set();
     let loading;
     try {
@@ -254,7 +280,7 @@ export function modelThumb(type) {
    idle moment for the warm-up, a prompt yield for a tile on screen. */
 async function warmOne(type, slot = idleSlot) {
   const key = keyOf(type);
-  if (cache.has(key) || !FURN[type]) return;
+  if (cache.has(key) || !entryOf(type)) return;
   const model = new THREE.Group();
   let proxies = [];
   const since = warmSince;
@@ -266,7 +292,7 @@ async function warmOne(type, slot = idleSlot) {
     for (let i = 0; loading && i < 2; i++) {
       await Promise.race([loading, wait(10000)]);
       if (pictureIdleStep(slot !== idleSlot, since).waitMs) await slot(since);
-      if (cache.has(key) || !FURN[type] || keyOf(type) !== key) return;
+      if (cache.has(key) || !entryOf(type) || keyOf(type) !== key) return;
       clearGroup(model);
       failures.clear();
       loading = pictureMaterialLoads(() => buildModel(model, type, i === 0), failures);
@@ -288,7 +314,7 @@ async function warmOne(type, slot = idleSlot) {
     useRig(g, "thumb");
     await compilePictureModels(g, model, async () => {
       if (pictureIdleStep(slot !== idleSlot, since).waitMs) await slot(since);
-      return !offscreenDead() && FURN[type] && keyOf(type) === key && !cache.has(key);
+      return !offscreenDead() && entryOf(type) && keyOf(type) === key && !cache.has(key);
     });
     await offscreenIdle(g);
     await slot(since);
@@ -320,7 +346,7 @@ async function warmOne(type, slot = idleSlot) {
       g.root.remove(model);
     }
     const url = await capture;
-    if (!cache.has(key) && FURN[type] && keyOf(type) === key) remember(key, url);
+    if (!cache.has(key) && entryOf(type) && keyOf(type) === key) remember(key, url);
   } finally {
     clearGroup(model);
     proxies.forEach((p) => p.dispose());
@@ -380,7 +406,7 @@ async function warmLoop() {
       await spritesFirst();
       if (pictureIdleStep(false, warmSince).waitMs) continue;
       const type = warmQueue.shift();
-      if (!type || !FURN[type] || hasThumb(type)) continue;
+      if (!type || !entryOf(type) || hasThumb(type)) continue;
       try {
         await warmOne(type);
       } catch (e) {
@@ -425,7 +451,7 @@ async function soon() {
 export function thumbAsync(type) {
   const key = keyOf(type), hit = cache.get(key);
   if (hit !== undefined) return Promise.resolve(hit);
-  if (!FURN[type] || typeof document === "undefined") return Promise.resolve("");
+  if (!entryOf(type) || typeof document === "undefined") return Promise.resolve("");
   let job = jobs.get(key);
   if (job) {
     const at = urgent.indexOf(job);
@@ -476,7 +502,7 @@ async function drawSoon({ type, key }) {
   for (let tries = 0; tries < 3; ) {
     const hit = cache.get(key);
     if (hit !== undefined) return hit;
-    if (!FURN[type] || keyOf(type) !== key) return "";
+    if (!entryOf(type) || keyOf(type) !== key) return "";
     if (pictureIdleStep(true).waitMs) await soon();
     if (!gl()) {
       if (!offscreenPending()) return ""; // no GPU: the tile keeps its flat art

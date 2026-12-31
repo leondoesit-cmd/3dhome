@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {withSetters} from './helpers/source_function.mjs';
-import {createExplodedView,applyExplodedView,applyExplodedProgress,assemblyHasExplodedOffsets} from '../js/cad_exploded_view.js';
+import {poseExplodedGroup} from '../js/core/explode_video.js';
+import {createExplodedView,applyExplodedView,assemblyHasExplodedOffsets} from '../js/cad_exploded_view.js';
 
 const [createEmptyExplodedViewSource, openExplodedPlaybackSource] = modelerFunctionTexts(["createEmptyExplodedView", "openExplodedPlayback"]);
 
@@ -14,7 +15,7 @@ test('New exploded view preserves the previous groups, resets nested offsets and
   applyExplodedView(assembly,'old',1);
   const original=JSON.stringify(assembly.explodedViews[0]),poses=JSON.stringify([parent.transform,child.transform,assembly.components[1].transform]);
   const E={docType:'assembly',assembly};let undo,opens=0,stops=0,refreshes=0,fits=0;
-  const context={E,createExplodedView,applyExplodedView,explodedPlaybackStop:()=>stops++,pushUndo:()=>{undo=structuredClone(assembly);},refreshAll:()=>refreshes++,fitPreview:()=>fits++,syncHead(){},openExplodedPlayback:()=>opens++};
+  const context={E,cadflowText:()=>"Exploded View",createExplodedView,applyExplodedView,explodedPlaybackStop:()=>stops++,pushUndo:()=>{undo=structuredClone(assembly);},refreshAll:()=>refreshes++,fitPreview:()=>fits++,syncHead(){},openExplodedPlayback:()=>opens++};
   const create=Function(...Object.keys(context),withSetters('return ('+createEmptyExplodedViewSource+');'))(...Object.values(context));
   create();
   assert.equal(assembly.explodedViews.length,2);assert.equal(JSON.stringify(assembly.explodedViews[0]),original);
@@ -31,10 +32,10 @@ test('New exploded view preserves the previous groups, resets nested offsets and
 test('playback exposes New exploded view and ignores a callback belonging to a replaced assembly',()=>{
   const assembly={components:[],activeExplodedView:'v',explodedViews:[{id:'v',steps:[]}]},E={assembly,docType:'assembly'};
   let created=0;const actions={children:[],appendChild:x=>actions.children.push(x)};
-  const context={E,applyExplodedProgress,assemblyHasExplodedOffsets,t:key=>key,explodedPlaybackStop:null,root:{querySelector:()=>({querySelector:()=>actions,appendChild(){}})},
+  const context={E,poseExplodedView:(a,id,p)=>poseExplodedGroup(E.pv?.grp,a,id,p,c=>c.transform),cadflowText:key=>key,openExplodeVideo(){},assemblyHasExplodedOffsets,t:key=>key,explodedPlaybackStop:null,root:{querySelector:()=>({querySelector:()=>actions,appendChild(){}})},
     openQuickForm:()=>({duration:{value:4,addEventListener(){}}}),el:()=>({}),btn:(label,click)=>({label,click}),createEmptyExplodedView:()=>created++};
   const open=Function(...Object.keys(context),withSetters('return ('+openExplodedPlaybackSource+');'))(...Object.values(context));
-  open();const button=actions.children.find(x=>x.label==='New exploded view');assert.ok(button);
+  open();const button=actions.children.find(x=>x.label==='animNewView');assert.ok(button);
   button.click();assert.equal(created,1);
   E.assembly={components:[]};button.click();assert.equal(created,1);
 });

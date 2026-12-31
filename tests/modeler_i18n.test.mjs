@@ -101,14 +101,14 @@ test("featureEditorGroups stays English until a resolver is registered", () => {
 
 test("a registered resolver localizes group, field and choice labels", () => {
   const table = new Map([
-    ["fcGrpExtent", "מידת האקסטרוד"],
+    ["fcGrpExtent", "מידת השליפה"],
     ["fcFldEndCondition", "תנאי סיום"],
     ["fcOptBlind", "עומק קבוע"],
   ]);
   setFeatureLabelResolver((key, fallback) => (table.has(key) ? table.get(key) : fallback));
   try {
     const groups = featureEditorGroups("extrude");
-    assert.equal(groups[0].label, "מידת האקסטרוד");
+    assert.equal(groups[0].label, "מידת השליפה");
     assert.equal(groups[0].fields[0].label, "תנאי סיום");
     assert.equal(groups[0].fields[0].choices[0].label, "עומק קבוע");
     // Untranslated key: English, never the raw key.

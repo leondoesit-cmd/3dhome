@@ -185,6 +185,13 @@ export async function findChrome() {
 
 /* ---- a minimal CDP client ----------------------------------------------- */
 
+/* A real drag names the held button on every move. A move that only says
+   `buttons: 1` makes Chrome drop the pointer capture, which ends the drag. */
+export function heldButton(method, params) {
+  if (method !== "Input.dispatchMouseEvent" || params?.type !== "mouseMoved" || params.buttons !== 1 || (params.button || "none") !== "none") return params;
+  return { ...params, button: "left" };
+}
+
 /* Whoever calls send() gets the promise and may await it, catch it, or — if
    the page closed underneath them — never look at it again. Attaching a
    throwaway handler stops that last case being reported as an unhandled
@@ -461,7 +468,7 @@ export async function openPage({ width = 375, height = 812, lang = "en", mobile 
 
   const page = {
     consoleErrors: cdp.consoleErrors,
-    send: (method, params) => cdp.send(method, params),
+    send: (method, params) => cdp.send(method, heldButton(method, params)),
 
     async eval(fn, ...args) {
       return page.evalWithTimeout(30000, fn, ...args);

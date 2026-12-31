@@ -23,6 +23,7 @@ import { FURN } from "./furniture.js";
 import { getLang, onLangChange } from "./i18n.js";
 import { refreshCatalogSelect } from "./model_catalog.js";
 import { registerEditor } from "./pro_shell.js";
+import { readLocalProject } from "./persist.js";
 
 /* These two labels moved here with the buttons they title.
 
@@ -81,8 +82,9 @@ export function projectNeedsBuilder(d) {
   if (!d || typeof d !== "object") return false;
   if (Array.isArray(d.customModels) && d.customModels.length) return true;
   var floors = d.workspace && d.workspace.floors;
-  if (!Array.isArray(floors)) return false;
-  return floors.some(function (f) {
+  const options = Array.isArray(d.workspace?.designOptions) ? d.workspace.designOptions : [];
+  const stored = options.flatMap(option => Array.isArray(option?.floors) ? option.floors : []);
+  return (Array.isArray(floors) ? floors.concat(stored) : stored).some(function (f) {
     var defs = f && f.scene && f.scene.customModels;
     return Array.isArray(defs) && defs.length;
   });
@@ -110,7 +112,7 @@ function libraryLooksNonEmpty() {
      can actually reach on its own. */
   for (var i = 0; i < PROJECT_KEYS.length; i++) {
     try {
-      var saved = JSON.parse(localStorage.getItem(PROJECT_KEYS[i]));
+      var saved = JSON.parse(PROJECT_KEYS[i] === "home3d" ? readLocalProject() : localStorage.getItem(PROJECT_KEYS[i]));
       if (!saved) continue;
       // the autosave wraps the project as {json: "<serialized>"}
       if (typeof saved.json === "string") saved = JSON.parse(saved.json);

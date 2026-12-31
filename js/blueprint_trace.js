@@ -2,8 +2,8 @@
 // snapping. The stored reference is deliberately plain JSON (including the
 // raster data URL), so Save/Export keeps the sheet with the plan and reopening
 // a project does not depend on the original local file still existing.
-import { S, fin } from "./state.js";
-import { t } from "./i18n.js";
+import { S, fin, canEditPlan, beforeWallEdit, installReferenceControls } from "./state.js";
+import { getLang, onLangChange, t } from "./i18n.js";
 import { straightenCanvas } from "./blueprint_straighten.js";
 
 const PDF_MODULE = "../vendor/pdfjs/pdf.min.mjs";
@@ -250,6 +250,25 @@ function normalizeVector(v) {
   return out;
 }
 
+// Keep the root image for older readers and leave the live floor intact.
+export function packSheet(data) {
+  const workspace = data.workspace;
+  const active = workspace?.floors?.find(f => f.id === workspace.activeFloor);
+  const trace = active?.scene?.blueprintTrace;
+  if (!trace?.dataUrl || trace.dataUrl !== data.blueprintTrace?.dataUrl) return data;
+  const scene = { ...active.scene, blueprintTrace: { ...trace, dataUrl: undefined } };
+  const floors = workspace.floors.map(f => f === active ? { ...f, scene } : f);
+  return { ...data, workspace: { ...workspace, floors } };
+}
+
+export function unpackSheet(value, workspace) {
+  const sheet = normalizeBlueprintReference(value);
+  const active = workspace?.floors?.find(f => f.id === workspace.activeFloor);
+  const trace = active?.scene?.blueprintTrace;
+  if (sheet?.dataUrl && trace && !trace.dataUrl) trace.dataUrl = sheet.dataUrl;
+  return sheet;
+}
+
 export function normalizeBlueprintReference(value) {
   if (!value || typeof value !== "object") return null;
   var vector = normalizeVector(value.vector);
@@ -395,9 +414,9 @@ function drawVectorTexts(ctx, texts, paint, k) {
 
 /* Line work stays sharp at any zoom: hairlines one screen pixel wide, text
    only once it is large enough to read. */
-function drawVectorUnderlay(ctx, ref, sx, sz) {
+export function drawVectorUnderlay(ctx, ref, sx, sz, scale = S.SC) {
   if (typeof Path2D !== "function") return;
-  var k = S.SC * ref.cmPerPx;
+  var k = scale * ref.cmPerPx;
   if (!(k > 0)) return;
   var paint = vectorPaint(ref.vector);
   ctx.save();
@@ -424,10 +443,37 @@ function drawVectorUnderlay(ctx, ref, sx, sz) {
    them, before furniture and walls): a picture is traced before rooms exist,
    but a DXF arrives with its rooms already recognized, and the fixtures,
    notes and anything the recognizer left out sit inside them. */
-export function drawBlueprintLinework(ctx, sx, sz) {
+export function drawBlueprintLinework(ctx, sx, sz, rooms) {
   var ref = S.blueprintTrace;
-  if (!ref || !ref.vector || ref.visible === false || !(S.SC > 0)) return;
-  drawVectorUnderlay(ctx, ref, sx, sz);
+  if (!ref || ref.visible === false || !(S.SC > 0)) return;
+  if (ref.vector) drawVectorUnderlay(ctx, ref, sx, sz);
+  else if (rooms && rooms.length) drawRasterThroughFloors(ctx, ref, sx, sz, rooms);
+}
+
+/* Is a picture being traced? The presentation plan then leaves out its lawn
+   and paving, which reach metres past the first closed room. */
+export function tracingPicture() {
+  var ref = S.blueprintTrace;
+  return !!ref && ref.visible !== false && !ref.vector;
+}
+
+/* A closed room's floor covers the picture under it. Its lines are multiplied
+   back over the floor, so the walls still to be traced stay in view. */
+function drawRasterThroughFloors(ctx, ref, sx, sz, rooms) {
+  var img = imageFor(ref);
+  if (!img || !img.complete || !img.naturalWidth) return;
+  ctx.save();
+  ctx.beginPath();
+  rooms.forEach(function (r) {
+    r.pts.forEach(function (p, i) {
+      if (i) ctx.lineTo(sx(p.x), sz(p.z)); else ctx.moveTo(sx(p.x), sz(p.z));
+    });
+    ctx.closePath();
+  });
+  ctx.clip();
+  ctx.globalCompositeOperation = "multiply";
+  drawBlueprintRaster(ctx, ref, img, sx, sz, S.SC);
+  ctx.restore();
 }
 
 export function drawBlueprintUnderlay(ctx, sx, sz) {
@@ -438,10 +484,14 @@ export function drawBlueprintUnderlay(ctx, sx, sz) {
   if (!ref || ref.visible === false || !(S.SC > 0) || ref.vector) return;
   var img = imageFor(ref);
   if (!img || !img.complete || !img.naturalWidth) return;
+  drawBlueprintRaster(ctx, ref, img, sx, sz, S.SC);
+}
+
+export function drawBlueprintRaster(ctx, ref, img, sx, sz, scale) {
   ctx.save();
   ctx.translate(sx(ref.originX || 0), sz(ref.originZ || 0));
   ctx.rotate(ref.rotation || 0);
-  ctx.scale(S.SC * ref.cmPerPx, S.SC * ref.cmPerPx);
+  ctx.scale(scale * ref.cmPerPx, scale * ref.cmPerPx);
   ctx.globalAlpha = fin(ref.opacity) ? ref.opacity : 0.55;
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(img, -ref.width / 2, -ref.height / 2, ref.width, ref.height);
@@ -466,13 +516,17 @@ export function clearBlueprintReference() {
 
 let controlsWired = false;
 let controlsSig = null;
+onLangChange(syncBlueprintTraceControls);
+installReferenceControls(syncBlueprintTraceControls);
 export function syncBlueprintTraceControls() {
   if (typeof document === "undefined") return;
   var cur = S.blueprintTrace;
+  const editable = canEditPlan() && !S.readOnly;
   var sig = cur
-    ? (cur.name || "") + "|" + cur.opacity + "|" + (cur.visible !== false) + "|" + cur.cmPerPx + "|" + !!cur.vector + '|' + document.documentElement.dataset.plannerViewport
+    ? (cur.name || "") + "|" + cur.opacity + "|" + (cur.visible !== false) + "|" + cur.cmPerPx + "|" + !!cur.vector + '|' + document.documentElement.dataset.plannerViewport + '|' + getLang()
     : "";
   // cheap early-out: nothing the bar renders has moved since the last repaint
+  sig += "|" + editable;
   if (sig === controlsSig && document.getElementById("bp-trace-controls")) return;
   controlsSig = sig;
   var host = document.getElementById(document.documentElement.dataset.plannerViewport === "3d" ? "view-3d" : "view-2d");
@@ -508,6 +562,9 @@ export function syncBlueprintTraceControls() {
   bar.querySelector('[data-act="importBlueprintTrace"]').style.display = ref.vector ? "none" : "";
   bar.querySelector('[data-act="importBlueprintTrace"]').title = t("bp_trace_recalibrate");
   bar.querySelector('[data-bptrace="remove"]').title = t("bp_trace_remove");
+  bar.querySelector('[data-bptrace="remove"]').disabled = !editable;
+  bar.querySelector('[data-bptrace="walls"]').disabled = !editable;
+  bar.querySelector('[data-act="importBlueprintTrace"]').disabled = !editable;
   if (controlsWired) return;
   controlsWired = true;
   range.addEventListener("input", function () {
@@ -519,11 +576,15 @@ export function syncBlueprintTraceControls() {
     var btn = e.target.closest("[data-bptrace]");
     if (!btn || !S.blueprintTrace) return;
     var action = btn.getAttribute("data-bptrace");
+    if (action !== "visible" && (!canEditPlan() || S.readOnly)) return;
     if (action === "walls") event("blueprint:trace-walls");
     else if (action === "visible") {
       S.blueprintTrace.visible = S.blueprintTrace.visible === false;
       syncBlueprintTraceControls();
       event("blueprint:render");
-    } else if (action === "remove") clearBlueprintReference();
+    } else if (action === "remove") {
+      beforeWallEdit(S);
+      clearBlueprintReference();
+    }
   });
 }

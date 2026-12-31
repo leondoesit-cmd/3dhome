@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {formSubassembly} from '../js/core/assembly_form_subassembly.js';
 import {flattenAssembly,resolveComponentPath} from '../js/core/assembly_structure.js';
+import {mirroredOccurrence,mirrorPlane} from '../js/core/assembly_mirror.js';
 import {solveAssemblyMates} from '../js/cad_mate_solver.js';
 import {setRackPinionMateDrive} from '../js/cad_rack_pinion_controls.js';
 import {createMotionStudy,addRackPinionMotor,evaluateMotionStudy} from '../js/cad_motion_study.js';
@@ -50,4 +51,13 @@ test('study baseline is migrated deliberately; unsupported selected-body motion 
   const before=JSON.stringify(trial);let undo=0;assert.equal(formSubassembly(trial,selected(trial),fields,()=>undo++).ok,false);assert.equal(JSON.stringify(trial),before);assert.equal(undo,0);
  }
 });
-
+test('a linked mirrored copy and its original are grouped together or not at all',()=>{
+ const a=clone(),column=selected(a),source=a.components.find(c=>c.id===column[0]),plane=mirrorPlane('right',50);
+ a.components.push(mirroredOccurrence(source,{id:'copy',plane,axis:'x',centre:{x:0,y:0,z:0},linked:true,name:'Copy'}));
+ const before=JSON.stringify(a);let undo=0;
+ for(const ids of [column,['copy',column[1]]]){const r=formSubassembly(a,ids,fields,()=>undo++);assert.equal(r.ok,false);assert.equal(r.issues[0].code,'unsupported-subassembly-mirror-link');}
+ assert.equal(undo,0);assert.equal(JSON.stringify(a),before);
+ const pose={...a.components.at(-1).transform},r=formSubassembly(a,[...column,'copy'],fields);assert.equal(r.ok,true,JSON.stringify(r.issues));
+ flattenAssembly(a);const copy=r.component.asm.components.find(c=>c.id==='copy');
+ assert.ok(copy.mirrorOf);for(const key of ['x','y','z'])assert.ok(Math.abs(copy.transform[key]-pose[key])<1e-7);
+});

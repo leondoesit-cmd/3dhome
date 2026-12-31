@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import { access, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CDP, closeHarnessResources, navigateAndWaitForLoad, waitForOpen } from "../tools/browser_harness.mjs";
+import { CDP, closeHarnessResources, heldButton, navigateAndWaitForLoad, waitForOpen } from "../tools/browser_harness.mjs";
 
 /* Enough of a ws to drive the client: it records what was sent and lets a test
    decide whether a reply, a close, or an error happens next. */
@@ -173,4 +173,13 @@ test("partial harness startup is fully cleaned up", async () => {
     "browser-terminate", "kill:SIGKILL", "server-close",
   ]);
   await assert.rejects(access(profile), /ENOENT/, "the temporary Chrome profile was left behind");
+});
+
+test("a scripted drag names the button it holds, and a plain hover does not", () => {
+  const move = (extra) => heldButton("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 2, ...extra });
+  assert.equal(move({ buttons: 1 }).button, "left");
+  assert.equal(move({ buttons: 1, button: "none" }).button, "left");
+  assert.equal(move({ buttons: 0 }).button, undefined);
+  assert.equal(move({ buttons: 2 }).button, undefined);
+  assert.equal(heldButton("Page.enable", undefined), undefined);
 });

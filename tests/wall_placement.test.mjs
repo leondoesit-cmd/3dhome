@@ -10,7 +10,8 @@ const interaction = moduleSource("js/interaction.js");
 const state = await readFile(new URL("../js/state.js", import.meta.url), "utf8");
 
 test("committing a wall carries its endpoint into a continuous placement run", () => {
-  const body = sourceFunctionText(interaction, "wallPoint");
+  assert.match(sourceFunctionText(interaction, "wallPoint"), /drawWallPoint\(p,join\)/);
+  const body = sourceFunctionText(interaction, "drawWallPoint");
 
   assert.match(body, /S\.drawFrom\s*=\s*nb/);
   assert.match(body, /S\.drawing\s*=\s*true/);

@@ -84,18 +84,13 @@ test("draw the kitchen remodel with the wall tool and typed sizes", opts, async 
       const start = document.getElementById("start-screen");
       if (start) start.hidden = false;
       await q.clickEl('[data-start="recreate"]');
-      const unit = document.querySelector('[data-guide-field="guide_display_unit"]');
-      if (unit) { unit.value = "ft"; unit.dispatchEvent(new Event("change", { bubbles: true })); }
-      const prop = document.querySelector('[data-guide-field="guide_property"]');
-      if (prop) { prop.value = "house"; prop.dispatchEvent(new Event("change", { bubbles: true })); }
+      // feet and inches are typed as such: the plan's own unit need not change
       await q.frame();
       return {
         intention: q.S.workspace?.guidance?.intention,
-        unit: q.S.workspace?.guidance?.details?.displayUnit,
       };
     });
     assert.equal(started.intention, "recreate");
-    assert.equal(started.unit, "ft");
 
     const drawn = await page.evalWithTimeout(150000, async () => {
       const q = window.__apt;

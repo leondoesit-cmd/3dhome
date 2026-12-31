@@ -7,7 +7,7 @@ test('reordered boundary packing applies every checklist room at its exact size 
  const r=await page.eval(async()=>{
   const {S}=await import('/js/state.js');const {detectRooms}=await import('/js/geometry.js');const {roomMeasurements}=await import('/js/room_summary.js');const {undo}=await import('/js/history.js');
   const {openPlanningGuide,renderPlanningGuide,editPlanningGuide}=await import('/js/ui_planning_guide.js');
-  document.querySelector('[data-start="recreate"]').click();
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
   for(const [i,[width,depth]] of [[100,100],[100,200],[300,200]].entries()){
    editPlanningGuide({action:'add',id:`packed-${i}`,type:'bedroom',name:`Room ${i}`});
    editPlanningGuide({action:'edit',id:`packed-${i}`,width,depth});
@@ -31,7 +31,7 @@ test('a checklist draft keeps requested non-grid interior sizes after Apply and 
  const r=await page.eval(async()=>{
   const {S}=await import('/js/state.js');const {detectRooms}=await import('/js/geometry.js');const {roomMeasurements}=await import('/js/room_summary.js');const {undo}=await import('/js/history.js');
   const {openPlanningGuide,renderPlanningGuide,editPlanningGuide}=await import('/js/ui_planning_guide.js');
-  document.querySelector('[data-start="recreate"]').click();
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
   editPlanningGuide({action:'add',id:'sized-bedroom',type:'bedroom',name:'Measured room'});editPlanningGuide({action:'edit',id:'sized-bedroom',width:181.25,depth:202.75});
   openPlanningGuide();renderPlanningGuide();await new Promise(requestAnimationFrame);
   document.querySelector('[data-guide-action="draft_preview"]').click();
@@ -46,7 +46,7 @@ test('leaving the project guide discards an uncommitted draft',opts,async()=>{
  const page=await openPage({width:1280,height:900});try{
  const r=await page.eval(async()=>{
   const {S}=await import('/js/state.js');const {openPlanningGuide,renderPlanningGuide}=await import('/js/ui_planning_guide.js');
-  document.querySelector('[data-start="recreate"]').click();openPlanningGuide();renderPlanningGuide();await new Promise(requestAnimationFrame);
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));openPlanningGuide();renderPlanningGuide();await new Promise(requestAnimationFrame);
   document.querySelector('[data-guide-action="draft_preview"]').click();
   for(let i=0;i<300&&!document.querySelector('[data-guide-action="draft_apply"]');i++)await new Promise(r=>setTimeout(r,30));
   if(!document.querySelector('[data-guide-action="draft_apply"]'))throw new Error('Missing preview');
@@ -62,7 +62,7 @@ test('guided draft is an unfurnished preview and one undoable replacement-free a
  const r=await page.eval(async()=>{
   const {S}=await import('/js/state.js');const {detectRooms}=await import('/js/geometry.js');const {undo}=await import('/js/history.js');
   const {openPlanningGuide,renderPlanningGuide}=await import('/js/ui_planning_guide.js');
-  document.querySelector('[data-start="recreate"]').click();openPlanningGuide();renderPlanningGuide();await new Promise(requestAnimationFrame);
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));openPlanningGuide();renderPlanningGuide();await new Promise(requestAnimationFrame);
   // Exercise the three-room draft explicitly; the UI defaults to a large plan.
   const size=document.querySelector('[data-guide-field="draft_size"]');size.value='small';size.dispatchEvent(new Event('change',{bubbles:true}));
   document.querySelector('[data-guide-action="draft_preview"]').click();
@@ -78,7 +78,7 @@ test('split preserves the primary identity and records both descendant rooms',op
   const {S}=await import('/js/state.js');const {detectRooms}=await import('/js/geometry.js');const {undo}=await import('/js/history.js');
   const {armRoomStamp,updateRoomGhost,commitRoomStamp}=await import('/js/interaction.js');const {select}=await import('/js/ui_props.js');
   const {openPlanningGuide,renderPlanningGuide}=await import('/js/ui_planning_guide.js');
-  document.querySelector('[data-start="recreate"]').click();armRoomStamp('bedroom');updateRoomGhost(0,0);commitRoomStamp();const room=detectRooms()[0],hid=S.roomMeta[room.key].hid;
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));armRoomStamp('bedroom');updateRoomGhost(0,0);commitRoomStamp();const room=detectRooms()[0],hid=S.roomMeta[room.key].hid;
   select({kind:'room',ref:room.key});openPlanningGuide();renderPlanningGuide();document.querySelector('[data-guide-action="split_preview"]').click();const pure=detectRooms().length===1;
   document.querySelector('[data-guide-action="split_apply"]').click();const rooms=detectRooms(),ids=rooms.map(r=>S.roomMeta[r.key]?.hid),relationships=rooms.map(r=>S.roomMeta[r.key]?.relationships?.[0]?.kind);undo();return {pure,count:rooms.length,kept:ids.includes(hid),relationships,undone:detectRooms().length};
  });assert.equal(r.pure,true);assert.equal(r.count,2,JSON.stringify(r));assert.equal(r.kept,true);assert.deepEqual(r.relationships,['split','split']);assert.equal(r.undone,1);
@@ -89,11 +89,12 @@ test('bounded corridor joins two existing exterior openings without removing the
  const r=await page.eval(async()=>{
   const {S}=await import('/js/state.js');const {stampClosedLoop}=await import('/js/room_graph.js');const {detectRooms,reconcileRoomMeta}=await import('/js/geometry.js');
   const {openPlanningGuide,renderPlanningGuide}=await import('/js/ui_planning_guide.js');const {undo}=await import('/js/history.js');
-  document.querySelector('[data-start="recreate"]').click();const poly=x=>[{x,z:0},{x:x+300,z:0},{x:x+300,z:300},{x,z:300}];
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));const poly=x=>[{x,z:0},{x:x+300,z:0},{x:x+300,z:300},{x,z:300}];
   stampClosedLoop(S,poly(0),{});stampClosedLoop(S,poly(800),{});
   detectRooms().forEach((r,i)=>{S.roomMeta[r.key]={name:'Room '+i,roomType:'bedroom'};});reconcileRoomMeta();
   const source=S.walls.find(w=>S.nodes[w.a].x===300&&S.nodes[w.b].x===300),target=S.walls.find(w=>S.nodes[w.a].x===800&&S.nodes[w.b].x===800);
   S.openings.push({id:S.idc++,wall:source.id,s:150,width:90,height:205,sill:0,type:'door'},{id:S.idc++,wall:target.id,s:150,width:90,height:205,sill:0,type:'door'});
+  (await import('/js/plan2d.js')).render2D();for(let i=0;i<200&&!S.walls.every(w=>w.phase&&w.datum);i++)await new Promise(r=>setTimeout(r,30)); // the first drawing completes raw walls; a proposal for the earlier plan is dropped
   openPlanningGuide();renderPlanningGuide();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
   document.querySelector('[data-guide-field="corridor_permitted"]').checked=true;document.querySelector('[data-guide-action="corridor_preview"]').click();
   for(let i=0;i<300&&!document.querySelector('[data-guide-action="corridor_apply"]');i++)await new Promise(r=>setTimeout(r,30));

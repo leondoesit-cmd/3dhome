@@ -1,0 +1,35 @@
+/* Apartment generator dialog and the room inspector's furnishing block. */
+.bp-modal.gen-modal { width: min(940px, 94vw); max-width: none; max-height: 92vh; display: flex; flex-direction: column; }
+.gen-modal .gen-body { display: grid !important; grid-template-columns: minmax(210px, 250px) 1fr; gap: 18px !important; overflow: auto; min-height: 0; }
+.gen-form { display: flex; flex-direction: column; gap: 10px; }
+.gen-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-main); text-align: start; }
+.gen-modal .gen-field, .gen-room-box .gen-field { align-items: stretch; }
+.gen-field > span { align-self: flex-start; }
+.gen-field select, .gen-field input { width: 100%; }
+.gen-extras { border: 1px solid var(--border-color); border-radius: 8px; margin: 0; padding: 6px 10px 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.gen-extras legend { font-size: 12px; color: var(--text-muted); padding: 0 4px; }
+.gen-check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-main); min-height: 24px; }
+.gen-choices { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.gen-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.gen-nav { display: flex; gap: 6px; }
+.gen-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.gen-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px; border: 2px solid var(--border-color); border-radius: 8px; background: var(--bg-panel); color: var(--text-main); cursor: pointer; min-width: 0; font-size: 12px; }
+.gen-card[aria-checked="true"] { border-color: var(--accent); }
+.gen-card .gen-plan { width: 100%; height: 78px; }
+.gen-detail { display: grid; place-items: center; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px; min-height: 0; }
+.gen-detail .gen-plan { width: 100%; height: min(42vh, 360px); }
+.gen-plan .gen-room { stroke: var(--text-main); fill: var(--bg-panel); }
+.gen-plan .gen-day { fill: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+.gen-plan .gen-cook { fill: color-mix(in srgb, var(--accent) 26%, var(--bg-panel)); }
+.gen-plan .gen-wet { fill: color-mix(in srgb, var(--text-muted) 32%, var(--bg-panel)); }
+.gen-plan .gen-hall { fill: color-mix(in srgb, var(--text-muted) 12%, var(--bg-panel)); }
+.gen-plan .gen-out { fill: transparent; stroke-dasharray: 26 14; }
+.gen-plan .gen-gap { stroke: var(--bg-panel); }
+.gen-plan .gen-front { stroke: var(--accent); }
+.gen-plan .gen-label { fill: var(--text-main); text-anchor: middle; }
+.gen-note { margin: 0; font-size: 12px; color: var(--text-muted); }
+.gen-room-box { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+@media (max-width: 760px) {
+  .gen-modal .gen-body { grid-template-columns: 1fr; }
+  .gen-grid { grid-template-columns: repeat(3, 1fr); }
+}

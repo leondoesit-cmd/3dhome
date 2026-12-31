@@ -13,7 +13,8 @@
  * @param {{ref:*}|null} sel  S.sel
  * @returns {boolean} true → the planner edits with this finger; false → orbit
  */
-export function touchClaims3D(tool, hit, sel) {
+export function touchClaims3D(tool, hit, sel, placeType) {
+  if (placeType) return true;
   if (tool && tool !== "select") return true;
   if (!hit) return false;
   return !!sel && (sel.ref === hit.ref || (sel.kind === "items" && hit.kind === "item" && sel.refs?.includes(hit.ref)) ||

@@ -1,8 +1,9 @@
 import {onAfterRender} from './plan2d.js';
 import {S} from './state.js';
+import {workspaceStamp} from './workspace_stamp.js';
 import {currentHistoryId} from './history.js';
 const activities=new Set(),sections=new Map();let scheduled=false;
-export const planningVersion=()=>JSON.stringify([currentHistoryId(),S.workspace,S.nodes,S.walls,S.wallTypes,S.openings,S.items,S.slabOpenings,S.mep,S.roomMeta,S.sel]);
+export const planningVersion=()=>JSON.stringify([currentHistoryId(),workspaceStamp(S.workspace),S.nodes,S.walls,S.wallTypes,S.openings,S.items,S.slabOpenings,S.mep,S.roomMeta,S.sel]);
 function check(){
  scheduled=false;
  const shown=!!document.getElementById('planningGuide')?.getClientRects().length;

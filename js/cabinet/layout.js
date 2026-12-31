@@ -1,13 +1,24 @@
 /* Cabinet spec/family lookup, cabinet and corner layout, open sections and door
    runs, split out of js/cabinet.js. It shares the editor's state through live
    imports from ../cabinet.js. */
-import { addHandle, countHardware, foldingLeaf, hingeCount, leafWeight, sheetFor } from "../cabinet/hardware.js";
+import { drawerBox } from "./drawer_box.js";
+import { addHandle, countHardware, foldingLeaf, hingeCount, leafWeight, settleHinges, sheetFor } from "../cabinet/hardware.js";
 import { defaultPreset, makeSpec, normalizeSpec, presetById } from "../cabinet/presets.js";
 import { applyCabinetLayoutEdits } from "../core/cabinet_parts.js";
+import { doorKey, drawerKey } from "./handles.js";
+import { addHobs, addSinks, addNicheAppliance, applCovered, floorColumn, ventBehind } from "./appliances.js";
+import { addLegs, addPlinth, bottomRuns } from "./floor_bays.js";
+import { slabEdges, topBoards } from "./worktop_cut.js";
+import { applySlope, noteFitting, slopeCuts, slopeOf } from "./slope.js";
+import { addTrim, endPanelWidth } from "./trim.js";
+import { addScribes } from "./plumb.js";
 import { S, fin } from "../state.js";
 import {
   OPEN_SEC, STD, cabRun, cornerCut, cornerPoly, defaultShelfCount, isCorner, isFloat, sec,
 } from "../cabinet.js";
+
+export const WORKTOP_OVERHANG = 1.5;
+export const DOOR_OPEN_ANGLE = 1.75;
 
 /* The spec of an item, creating a default one on first use.
 
@@ -93,6 +104,7 @@ export function layoutCab(it, run, options) {
   }
   L.part = part;
   L.unit = unit;
+  L.slope = slopeOf(sp, w, h, d);
 
   /* --- floating shelves: no carcass, so nothing below applies ---
      One board per compartment, sitting at its foot and spanning the full depth,
@@ -146,34 +158,17 @@ export function layoutCab(it, run, options) {
   }
 
   /* --- carcass --- */
-  if (ph > 0 && sp.plinthType !== "legs") {
-    /* A real plinth is a front rail with return pieces, not a solid block —
-       which is also what has to appear on the cutting list. Across a run the
-       rail is continuous, so the returns exist only at the two ends that are
-       actually visible; the joints in the middle have nothing to close. */
-    var inset = sp.plinthType === "flush" ? 0 : STD.toeInset,
-      pz = sp.plinthType === "flush" ? zc + STD.doorT : zc - inset;
-    part({ k: "box", role: "plinth", x0: -hw, x1: hw, y0: 0, y1: ph, z0: pz - t, z1: pz, mat: "carcass" });
-    [-1, 1].forEach(function (sx) {
-      if (sx < 0 ? !R.first : !R.last) return;
-      var x0 = sx < 0 ? -hw : hw - t;
-      part({ k: "box", role: "plinth", x0: x0, x1: x0 + t, y0: 0, y1: ph, z0: zb, z1: pz - t, mat: "carcass" });
-    });
-  } else if (sp.plinthType === "legs" && ph > 0) {
-    var legXs = [-hw + Math.min(6, w / 4), hw - Math.min(6, w / 4)], dividerX = -hw + t;
-    sp.cols.slice(0,-1).forEach(function(c){dividerX += c.w;legXs.push(dividerX + t / 2);dividerX += t;});
-    legXs.sort(function(a,b){return a-b;});
-    // Include intermediate supports across a very wide single bay too.
-    var supports = [];
-    legXs.forEach(function(x,i){if(i){var prev=legXs[i-1],n=Math.ceil((x-prev)/STD.maxSpan);for(var j=1;j<n;j++)supports.push(prev+(x-prev)*j/n);}supports.push(x);});
-    supports.forEach(function(x,i){if(i && Math.abs(x-supports[i-1])<0.1)return;
-      [-1,1].forEach(function(sz){part({k:"cyl",role:"leg",x:x,y:ph/2,z:sz*(hd-Math.min(8,d/4)),r:1.8,hgt:ph,mat:"metal"});});
-    });
-  }
+  if (ph > 0 && sp.plinthType !== "legs") addPlinth(L);
+  else if (sp.plinthType === "legs" && ph > 0) addLegs(L);
   part({ k: "box", role: "side", x0: -hw, x1: -hw + t, y0: ph, y1: h - topT, z0: zb - sp.back, z1: zc, mat: "carcass" });
   part({ k: "box", role: "side", x0: hw - t, x1: hw, y0: ph, y1: h - topT, z0: zb - sp.back, z1: zc, mat: "carcass" });
-  part({ k: "box", role: "bottom", x0: -hw + t, x1: hw - t, y0: ph, y1: yb, z0: zb, z1: zc, mat: "carcass" });
-  part({ k: "box", role: "top", x0: -hw + t, x1: hw - t, y0: yt, y1: h - topT, z0: zb, z1: zc, mat: "carcass" });
+  // a dishwasher or a washing machine stands on the floor: no board under it
+  bottomRuns(L).forEach(function (r) {
+    part({ k: "box", role: "bottom", x0: r[0], x1: r[1], y0: ph, y1: yb, z0: zb, z1: zc, mat: "carcass" });
+  });
+  topBoards(L, zb, zc).forEach(function (b) {
+    part(Object.assign({ k: "box", role: "top" }, { x0: b.x0, x1: b.x1, y0: yt, y1: h - topT, z0: b.z0, z1: b.z1, mat: "carcass" }));
+  });
   /* An open-backed unit (a grid shelf, a room divider) has no back to cut.
      A closed one does not get a single board across the whole run either: the
      back is a piece per carcass box, butt-jointed behind a divider, which is
@@ -223,17 +218,22 @@ export function layoutCab(it, run, options) {
      and the area are right; the others carry none. The pieces are drawn in this
      unit's own frame, which is why they run off past its sides. */
   if (topT && R.first) {
-    var runW = R.span + 3,
-      nTop = Math.max(1, Math.ceil(runW / STD.maxTop)),
-      pw = runW / nTop,
-      tx = -hw - 1.5;
-    for (var ti = 0; ti < nTop; ti++) {
-      var cutouts = (sp.worktopCutouts || []).map(function(hole) {
+    var ends = endPanelWidth(L),
+      runW = R.span + 2 * WORKTOP_OVERHANG + ends.left + ends.right,
+      tx = -hw - WORKTOP_OVERHANG - ends.left,
+      holes = (sp.worktopCutouts || []).map(function(hole) {
         return { kind: hole.kind, x0: -hw + hole.x0, x1: -hw + hole.x1, z0: hole.z0, z1: hole.z1 };
-      }).filter(function(hole) { return hole.x1 > tx && hole.x0 < tx + pw; });
-      part({ k: "box", role: "worktop", x0: tx, x1: tx + pw, y0: h - topT, y1: h, z0: -hd - 1.5, z1: hd + 1.5, mat: "top", run: 1, cutouts: cutouts, exposedReturns: (ti === 0 ? 1 : 0) + (ti === nTop - 1 ? 1 : 0) });
-      tx += pw;
+      }),
+      slabs = slabEdges(tx, runW, holes, STD.maxTop),
+      nTop = slabs.edges.length - 1;
+    L.topJointClash = slabs.clash;
+    for (var ti = 0; ti < nTop; ti++) {
+      var sx0 = slabs.edges[ti], sx1 = slabs.edges[ti + 1];
+      var cutouts = holes.filter(function(hole) { return hole.x1 > sx0 && hole.x0 < sx1; });
+      part({ k: "box", role: "worktop", x0: sx0, x1: sx1, y0: h - topT, y1: h, z0: -hd - WORKTOP_OVERHANG, z1: hd + WORKTOP_OVERHANG, mat: "top", run: 1, cutouts: cutouts, exposedReturns: (ti === 0 ? 1 : 0) + (ti === nTop - 1 ? 1 : 0) });
     }
+    addHobs(L);
+    addSinks(L);
   }
 
   /* --- columns --- */
@@ -271,7 +271,7 @@ export function layoutCab(it, run, options) {
     rawSecs.forEach(function (s, si) {
       var sh = Math.max(0, fin(s.h) ? s.h : 0);
       if (si > 0 && cw > 0.001 && sh > 0.001) {
-        part({ k: "box", role: "fixedShelf", x0: cx0, x1: cx1, y0: y, y1: y + st, z0: zb, z1: zc - 1.5, mat: "carcass" });
+        part({ k: "box", role: "fixedShelf", x0: cx0, x1: cx1, y0: y, y1: y + st, z0: zb + ventBehind(rawSecs, si), z1: zc - 1.5, mat: "carcass" });
         y += st;
       }
       var cell = { i: si, y0: y, y1: y + sh, ref: s, col: col };
@@ -282,14 +282,18 @@ export function layoutCab(it, run, options) {
       }
       y += sh;
     });
+    col.floorBay = floorColumn(c, sp);
     if (cw > 0.001) {
       buildDoor(L, col, c);
     }
     x = cx1;
   });
 
+  addTrim(L, STD.doorT);
+  addScribes(L, STD.doorT);
+  applySlope(L, hingeCount);
   countHardware(L);
-  return finish(L);
+  return settleHinges(finish(L));
 }
 
 /* --- the corner unit ---
@@ -378,7 +382,7 @@ function layoutCorner(L, part) {
     // authored along +x from the pivot, then turned onto the diagonal by the unit
     var lx0 = hingeLeft ? px : px - front,
       lx1 = lx0 + front;
-    frontLeaf(L, u, lx0, lx1, ph + sp.gap, h - sp.gap, pz - STD.doorT, pz, "front", "door");
+    frontLeaf(L, u, lx0, lx1, ph + sp.gap, h - sp.gap, pz - STD.doorT, pz, "front", "door", { key: doorKey(col, 0, 0), openSide: hingeLeft ? "right" : "left" });
     addHandle(L, ["edge", "gola"].includes(sp.hw.handle) ? (lx0 + lx1) / 2 : hingeLeft ? lx1 - 5 : lx0 + 5, (ph + h) / 2, pz, front, h - ph, "v", u);
     col.doorLeaves = 1;
     col.doorH = h - ph;
@@ -393,7 +397,7 @@ function layoutCorner(L, part) {
 }
 
 export function sectionOpen(s) {
-  return !!(s && (s.nodoor || OPEN_SEC[s.t]));
+  return !!(s && (s.nodoor || (OPEN_SEC[s.t] && !applCovered(s))));
 }
 function doorRuns(c) {
   var dr = c.door || { t: "none" };
@@ -461,6 +465,7 @@ function fillSection(L, col, cell, s) {
     if (n === 0) return;
     for (var i = 1; i <= n; i++) {
       var sy = y0 + (H * i) / (n + 1);
+      noteFitting(L, "shelf", cell, L.parts.length, i);
       L.part({
         k: "box", role: "shelf", x0: x0 + 0.2, x1: x1 - 0.2, y0: sy - st / 2, y1: sy + st / 2,
         z0: shelfBack, z1: shelfFront, mat: "carcass", tilt: tilt || 0,
@@ -468,6 +473,7 @@ function fillSection(L, col, cell, s) {
     }
   }
   function railAt(y) {
+    noteFitting(L, "rail", cell, L.parts.length, 1);
     L.part({
       k: "cyl", role: "rail", x: (x0 + x1) / 2, y: y, z: (zb + zc) / 2 + 4,
       r: 1.5, hgt: x1 - x0 - 1, rz: Math.PI / 2, mat: "rail",
@@ -570,6 +576,7 @@ function fillSection(L, col, cell, s) {
        costed; what matters is that the hole is the right size and the front of
        the machine, not a cabinet door, closes it. */
     case "appl": {
+      if (addNicheAppliance(L, col, cell, s)) break;
       var aW = x1 - x0,
         aH = y1 - y0,
         ax0 = x0 + 1,
@@ -652,19 +659,45 @@ function drawerStack(L, col, cell, s, behindDoor) {
       dy1 = y + dh;
     if (behindDoor)
       L.part({ k: "box", role: "drawerFront", x0: dx0, x1: dx1, y0: dy0, y1: dy1, z0: fz0, z1: fz1, mat: "carcass", unit: u });
-    else frontLeaf(L, u, dx0, dx1, dy0, dy1, fz0, fz1, "front", "drawerFront");
-    // the box behind the front, so an open drawer is not a floating panel
-    var bz1 = fz0,
-      bz0 = L.zb + 3,
-      bh = Math.min(dh - 3, 16), bt = sp.panel;
-    L.part({ k: "box", role: "drawerBox", x0: dx0 + 1, x1: dx0 + 1 + bt, y0: dy0 + 1.5, y1: dy0 + 1.5 + bh, z0: bz0, z1: bz1, mat: "carcass", unit: u });
-    L.part({ k: "box", role: "drawerBox", x0: dx1 - 1 - bt, x1: dx1 - 1, y0: dy0 + 1.5, y1: dy0 + 1.5 + bh, z0: bz0, z1: bz1, mat: "carcass", unit: u });
-    L.part({ k: "box", role: "drawerBox", x0: dx0 + 1, x1: dx1 - 1, y0: dy0 + 1.5, y1: dy0 + 1.5 + bh, z0: bz0, z1: bz0 + bt, mat: "carcass", unit: u });
-    L.part({ k: "box", role: "drawerBottom", x0: dx0 + 1, x1: dx1 - 1, y0: dy0 + 1.5, y1: dy0 + 2.3, z0: bz0, z1: bz1, mat: "back", unit: u });
+    else frontLeaf(L, u, dx0, dx1, dy0, dy1, fz0, fz1, "front", "drawerFront", { key: drawerKey(col, cell, i), openSide: "none" });
+    var runner = null;
+    if (sp.drawerBox) runner = runnerBoxParts(L, col, { dy0: dy0, dy1: dy1, gap: gap, front: fz0 }, u);
+    else {
+      // the box behind the front, so an open drawer is not a floating panel
+      var bz1 = fz0,
+        bz0 = L.zb + 3,
+        bh = Math.min(dh - 3, 16), bt = sp.panel;
+      L.part({ k: "box", role: "drawerBox", x0: dx0 + 1, x1: dx0 + 1 + bt, y0: dy0 + 1.5, y1: dy0 + 1.5 + bh, z0: bz0, z1: bz1, mat: "carcass", unit: u });
+      L.part({ k: "box", role: "drawerBox", x0: dx1 - 1 - bt, x1: dx1 - 1, y0: dy0 + 1.5, y1: dy0 + 1.5 + bh, z0: bz0, z1: bz1, mat: "carcass", unit: u });
+      L.part({ k: "box", role: "drawerBox", x0: dx0 + 1, x1: dx1 - 1, y0: dy0 + 1.5, y1: dy0 + 1.5 + bh, z0: bz0, z1: bz0 + bt, mat: "carcass", unit: u });
+      L.part({ k: "box", role: "drawerBottom", x0: dx0 + 1, x1: dx1 - 1, y0: dy0 + 1.5, y1: dy0 + 2.3, z0: bz0, z1: bz1, mat: "back", unit: u });
+    }
     if (!behindDoor) addHandle(L, (dx0 + dx1) / 2, dy1 - Math.min(dh / 2, 6), fz1, dx1 - dx0, dh, "h", u);
-    cell.drawers.push({ y0: dy0, y1: dy1 });
+    cell.drawers.push(runner ? { y0: dy0, y1: dy1, runner: runner } : { y0: dy0, y1: dy1 });
     y += dh + gap;
   });
+}
+
+// Box, bottom and drilling from the chosen runner family (js/cabinet/drawer_box.js).
+function runnerBoxParts(L, col, at, u) {
+  var sp = L.sp,
+    box = drawerBox({ family: sp.drawerBox.family, params: sp.drawerBox.params, width: (col.x1 - col.x0) * 10,
+      height: (at.dy1 - at.dy0 + at.gap) * 10, depth: (at.front - L.zb) * 10 });
+  if (!box.ok) return box;
+  var p = box.params, t = p.boxThickness / 10, mid = (col.x0 + col.x1) / 2,
+    x0 = mid - box.outer / 20, x1 = mid + box.outer / 20,
+    y0 = at.dy0 - at.gap / 2 + p.bottomClearance / 10, y1 = y0 + box.height / 10,
+    z1 = at.front, z0 = z1 - box.length / 10,
+    by = y0 + p.bottomRecess / 10, groove = p.grooveDepth / 10, bt = p.bottomThickness / 10;
+  function board(role, a, b, c, d, e, f, mat) {
+    L.part({ k: "box", role: role, x0: a, x1: b, y0: c, y1: d, z0: e, z1: f, mat: mat || "carcass", unit: u });
+  }
+  board("drawerBox", x0, x0 + t, y0, y1, z0, z1);
+  board("drawerBox", x1 - t, x1, y0, y1, z0, z1);
+  board("drawerBox", x0 + t, x1 - t, by, y1, z0, z0 + t);
+  board("drawerBox", x0 + t, x1 - t, by, y1, z1 - t, z1);
+  board("drawerBottom", x0 + t - groove, x1 - t + groove, by, by + bt, z0 + t - groove, z1 - t + groove, "back");
+  return box;
 }
 
 function basketStack(L, col, cell, s) {
@@ -693,15 +726,17 @@ function basketStack(L, col, cell, s) {
    one is a run of battens — so it reads correctly from any angle and the cut
    list gets the pieces that actually have to be made.
    `role` keeps the cutting list honest about what the part is. */
-function frontLeaf(L, u, x0, x1, y0, y1, z0, z1, mat, role) {
+function frontLeaf(L, u, x0, x1, y0, y1, z0, z1, mat, role, id) {
   var st = mat === "glass" || mat === "mirror" ? "glazed" : L.sp.front || "flat",
     w = x1 - x0,
     h = y1 - y0,
     t = z1 - z0;
   if (w <= 0.01 || h <= 0.01 || t <= 0.001 || !fin(w) || !fin(h) || !fin(t)) return;
+  // a frame cannot follow a slope: a leaf the ceiling cuts is made as one slab
+  if (L.slope && slopeCuts(L.slope, x0, x1, y1, z0)) st = "flat";
   if (role === "door" || role === "drawerFront") {
     L.fronts ||= [];
-    L.fronts.push({ unit: u, x0, x1, y0, y1, z0, z1, style: st, role });
+    L.fronts.push({ unit: u, x0, x1, y0, y1, z0, z1, style: st, role, ...id });
   }
   function p(a, b, c, d, e, f, m, r) {
     L.part({ k: "box", role: r || role, x0: a, x1: b, y0: c, y1: d, z0: e, z1: f, mat: m, unit: u });
@@ -761,7 +796,7 @@ function buildDoor(L, col, c) {
       // rear-track leaves stay put, so nothing ever leaves the carcass
       slide = lane ? -open * (col.x1 - col.x0) : 0,
       u = L.unit({ type: "slide", tx: slide, ty: 0, tz: 0, px: 0, py: 0, pz: 0 });
-    frontLeaf(L, u, col.x0 - gap, col.x1 + gap, y0 + 2, y1 - 2, z0, z1, mat, "door");
+    frontLeaf(L, u, col.x0 - gap, col.x1 + gap, y0 + 2, y1 - 2, z0, z1, mat, "door", { key: doorKey(col, 0, 0), openSide: col.i % 2 ? "left" : "right" });
     addHandle(L, col.i % 2 ? col.x0 + 5 : col.x1 - 5, (y0 + y1) / 2, z1, 4, y1 - y0, "v", u);
     if (!L._hasSlidingTracks) {
       L.part({ k: "box", role: "track", x0: -L.w / 2, x1: L.w / 2, y0: y1 - 2, y1: y1, z0: hd - 6, z1: hd, mat: "metal" });
@@ -783,7 +818,7 @@ function buildDoor(L, col, c) {
   col.hinges = 0;
   col.doorH = 0;
 
-  runs.forEach(function (run) {
+  runs.forEach(function (run, runIx) {
     var last = col.secs.length - 1,
       ry0 = run.i0 === 0 ? y0 : col.secs[run.i0].y0 - L.t / 2,
       ry1 = run.i1 === last ? y1 : col.secs[run.i1].y1 + L.t / 2,
@@ -804,10 +839,10 @@ function buildDoor(L, col, c) {
            cabinet's front is +z — so a leaf hinged on its left edge has to swing
            through a NEGATIVE angle to open outwards. Getting this backwards sent
            every door through the back panel and into the wall. */
-        ang = open * 1.75 * (hingeLeft ? -1 : 1),
+        ang = open * DOOR_OPEN_ANGLE * (hingeLeft ? -1 : 1),
         u2;
       if (dr.t === "folding") {
-        foldingLeaf(L, lx0, lx1, ry0 + gap, ry1 - gap, z0d, z1d, mat, hingeLeft, open, gap);
+        foldingLeaf(L, lx0, lx1, ry0 + gap, ry1 - gap, z0d, z1d, mat, hingeLeft, open, gap, doorKey(col, runIx, i));
         col.hinges += 2 + hingeCount(rh); // carcass hinges plus the centre knuckles
         continue;
       }
@@ -816,7 +851,7 @@ function buildDoor(L, col, c) {
       } else {
         u2 = L.unit({ type: "door", px: px, py: 0, pz: z0d, rot: "y", ang: ang });
       }
-      frontLeaf(L, u2, lx0, lx1, ry0 + gap, ry1 - gap, z0d, z1d, mat, "door");
+      frontLeaf(L, u2, lx0, lx1, ry0 + gap, ry1 - gap, z0d, z1d, mat, "door", { key: doorKey(col, runIx, i), openSide: dr.t === "lift" ? "none" : hingeLeft ? "right" : "left" });
       var hx = hingeLeft ? lx1 - 5 : lx0 + 5;
       if (dr.t === "lift") addHandle(L, (lx0 + lx1) / 2, ry0 + 4, z1d, lw, 6, "h", u2);
       else addHandle(L, hx, (ry0 + ry1) / 2, z1d, 5, rh, "v", u2);

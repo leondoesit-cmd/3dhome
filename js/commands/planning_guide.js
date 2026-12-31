@@ -1,3 +1,4 @@
+import { canEditPlan } from "../state.js";
 import { normalizePlanningGuide, planningGuide, assignChecklistRoom, PROJECT_INTENTIONS, PROPERTY_TYPES } from "../planning_guide.js";
 import { roomPreset } from "../room_presets.js";
 import {PLANNING_UNITS} from '../planning_units.js';
@@ -7,7 +8,7 @@ export const planningGuideCommand = Object.freeze({
   id: "project.guide",
   prepare(params, env) {
     const state = env.state;
-    if (state.workspace && state.workspace.role === "viewer") return { ok: false, reason: "READ_ONLY" };
+    if (!canEditPlan(state)) return { ok: false, reason: "READ_ONLY" };
     const guide = planningGuide(state);
     const action = params.action;
     let roomKey = null;

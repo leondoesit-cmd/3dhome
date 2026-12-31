@@ -14,7 +14,8 @@
      group    "gallery" (Material Library presets) | "floor" (room floor
               types) | "detail" (near-neutral tintable surface detail for
               furniture, multiplied by the part's colour) | "surface"
-              (roof, ground, ceiling, worktops, veneers)
+              (roof, ground, ceiling, worktops, veneers);
+              "finish" entries (material_finishes.js) recolour one of these
      legacy   the key this replaces: "preset:<PRESET_TEXTURES id>",
               "floor:<PAINT key>", "pbr:<pbr_textures family>"
      subject  what Codex is asked to draw
@@ -27,6 +28,8 @@
               vein is colour, not a groove) | "fabric" | "metal" | "glass"
      tint     true → the colour map is neutral and multiplies a tint colour
    ========================================================================== */
+
+import { FINISHES } from "./material_finishes.js";
 
 function M(id, group, legacy, subject, sizeCm, rough, metal, kind, tint) {
   return Object.freeze({
@@ -165,7 +168,7 @@ export function isOrganic(id) {
   return ORGANIC.has(id);
 }
 
-const BY_ID = new Map(MATERIALS.map((m) => [m.id, m]));
+const BY_ID = new Map([...MATERIALS, ...FINISHES].map((m) => [m.id, m]));
 const BY_LEGACY = new Map(MATERIALS.filter((m) => m.legacy).map((m) => [m.legacy, m]));
 
 /** The catalogue entry for an id, or null. */
@@ -194,22 +197,30 @@ export function materialFromRef(value) {
 export const MATERIAL_TIERS = Object.freeze(["2k", "1k"]);
 export const MATERIAL_MAPS = Object.freeze(["color", "normal", "orm"]);
 
+/* A derived finish (material_finishes.js) recolours another entry's maps. */
+export function bakedId(id) {
+  return BY_ID.get(id)?.base || id;
+}
+
 /** Relative URL of one baked map: map ∈ MATERIAL_MAPS, tier ∈ MATERIAL_TIERS.
     ORM (AO/roughness/metalness) is baked at 1k only — at 2k it would add
     ~22 MB of GPU memory per material for detail nobody can see — so any tier
     asked for "orm" resolves to the 1k file. */
 export function materialUrl(id, map, tier) {
   const t = map === "orm" ? "1k" : tier;
-  return "assets/materials/" + id + "/" + map + "_" + t + ".webp";
+  return "assets/materials/" + bakedId(id) + "/" + map + "_" + t + ".webp";
 }
 export function materialThumbUrl(id) {
-  return "assets/materials/" + id + "/thumb.webp";
+  return "assets/materials/" + bakedId(id) + "/thumb.webp";
 }
 
 /** An image a UI chip can show for a saved texture value: the baked ball
-    for a "mat:" ref, the value itself for any URL. */
+    for a "mat:" ref (a derived finish: a plain chip of its colour), the value
+    itself for any URL. */
 export function previewUrlFor(value) {
   const m = materialFromRef(value);
+  if (m && m.base) return "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path fill="#' +
+    m.color.toString(16).padStart(6, "0") + '" d="M0 0h8v8H0z"/></svg>');
   return m ? materialThumbUrl(m.id) : value;
 }
 

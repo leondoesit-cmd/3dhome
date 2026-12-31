@@ -3,15 +3,16 @@
    ../interaction.js. */
 import { wallById, wallGeom } from "../geometry.js";
 import { itemVSpan } from "../furniture.js";
+import { constrainStackElevation, fitsSurfacePose } from "../item_surface_limits.js";
 import { beginHistory, cancelPending, commitPending, pushHistory } from "../history.js";
 import { finalizeItemPlacement, moveItemTo } from "../interaction/layout_drag.js";
-import { blockedDrag } from "../interaction/wall_edit.js";
+import { protectedOpening } from "../wall_protection.js";
+import { blockedDrag, sayWallLocked } from "../interaction/wall_edit.js";
 import { markManualRot } from "../item_orient.js";
 import { canDrag } from "../layers.js";
-import { broadcastPlanOp, itemMovePlanOp, itemMovePlanOps } from "../plan_sync.js";
 import { render2D } from "../plan2d.js";
 import { descendantsOf, detach as stackDetach, releaseLockedRiders, reseat as stackReseat } from "../stack.js";
-import { S, clamp, touchItem3D } from "../state.js";
+import { canEditPlan, S, clamp, touchItem3D } from "../state.js";
 import { fillProps, select, syncStairVoids } from "../ui.js";
 import { refLocked } from "../user_layers.js";
 
@@ -32,19 +33,14 @@ import { refLocked } from "../user_layers.js";
 export function select3DTarget(sel) {
   if (!sel || !sel.ref) return false;
   select(sel, { selectionOnly: true });
-  S.action = "item";
   render2D();
   return true;
 }
 var itemDragged3D = false;
 const released3DRiders = new Set();
 
-export function broadcastItemDrag(roots, released) {
-  itemMovePlanOps(roots, S.items).forEach(broadcastPlanOp);
-  for (const rider of released) broadcastPlanOp(itemMovePlanOp(rider));
-}
-
 export function begin3DItemDrag(it) {
+  if (!canEditPlan()) return false;
   if (!it) return false;
   /* One permission for both views. The 3D drag used to consult only the
      piece's own `locked` flag, so a work set or a layer padlock that stopped
@@ -67,6 +63,7 @@ export function begin3DItemDrag(it) {
   return true;
 }
 export function drag3DItemTo(it, nx, nz) {
+  if (!canEditPlan()) return;
   moveItemTo(it, nx, nz, {
     released: released3DRiders,
     onMove: () => { itemDragged3D = true; },
@@ -76,8 +73,9 @@ export function drag3DItemTo(it, nx, nz) {
 // raise/lower the piece off its floor (Alt-drag in 3D). Detaches from a host,
 // because "hovering 40cm over the table" is a manual height, not a stack.
 export function drag3DItemElev(it, elev) {
+  if (!canEditPlan()) return;
   if (!it || refLocked(it)) return;
-  const next = Math.max(0, Math.round(elev));
+  const next = constrainStackElevation(it, Math.round(elev));
   if (next === itemVSpan(it).lo) return;
   commitPending();
   itemDragged3D = true;
@@ -96,9 +94,14 @@ export function drag3DItemElev(it, elev) {
    into. Walls themselves stay fixed: their geometry is the frame everything
    else is measured against, and the plan is the place to redraw it. */
 export function begin3DOpeningDrag(o) {
+  if (!canEditPlan()) return false;
   if (!o || !wallById(o.wall)) return false;
-  select({ kind: "opening", ref: o });
+  if (protectedOpening(S,o)) return sayWallLocked();
+  const sel = { kind: "opening", ref: o };
+  select(sel, { selectionOnly: true });
+  if (!canDrag(sel)) { blockedDrag(sel); return false; }
   beginHistory();
+  S.action = "opening";
   render2D();
   return true;
 }
@@ -112,6 +115,8 @@ export function opening3DPos(o, x, z) {
   return (x - gm.a.x) * gm.ux + (z - gm.a.z) * gm.uz;
 }
 export function drag3DOpeningTo(o, x, z, offS) {
+  if (!canEditPlan()) return;
+  if (protectedOpening(S,o)) return sayWallLocked();
   var s = opening3DPos(o, x, z);
   if (s == null) return;
   commitPending();
@@ -121,17 +126,18 @@ export function drag3DOpeningTo(o, x, z, offS) {
   render2D();
 }
 export function end3DOpeningDrag() {
+  S.action = null;
   cancelPending();
   fillProps();
   render2D();
 }
 
 export function end3DItemDrag() {
+  S.action = null;
   cancelPending();
-  if (itemDragged3D && S.sel && S.sel.kind === "item") {
+  if (canEditPlan() && itemDragged3D && S.sel && S.sel.kind === "item") {
     finalizeItemPlacement(S.sel.ref, { releaseMarker: true, holdWallId: S.itemSnapWall });
     if (syncStairVoids(S.sel.ref)) render2D();
-    broadcastItemDrag([S.sel.ref], released3DRiders);
   }
   released3DRiders.clear();
   itemDragged3D = false;
@@ -141,17 +147,15 @@ export function end3DItemDrag() {
     S.stackHost = null;
     S.alignX = S.alignZ = null;
   }
-  S.action = null;
   fillProps();
   render2D();
 }
 
 export function rotateItems(deg) {
+  if (!canEditPlan()) return;
   if (!S.sel || S.sel.kind !== "items" || !deg) return;
   var roots = S.sel.refs.filter(it => !refLocked(it));
   if (!roots.length) return;
-  pushHistory();
-  releaseLockedRiders(roots);
   var cx = 0, cz = 0;
   roots.forEach(function(it) { cx += it.x; cz += it.z; });
   cx /= roots.length; cz /= roots.length;
@@ -162,13 +166,18 @@ export function rotateItems(deg) {
   var spun = new Set(roots),
     riders = [];
   roots.forEach(function (it) { descendantsOf(it, spun, riders); });
-  roots.concat(riders).forEach(function(it) {
-      var dx = it.x - cx, dz = it.z - cz;
-      it.x = cx + dx * ca - dz * sa;
-      it.z = cz + dx * sa + dz * ca;
-      it.rot = ((((it.rot || 0) + deg) % 360) + 360) % 360;
-      // turned by hand -> the automatic facing leaves it alone from here
-      markManualRot(it);
+  const turns = roots.concat(riders).map(it => {
+    const dx = it.x - cx, dz = it.z - cz;
+    const pose = { ...it, x: cx + dx * ca - dz * sa, z: cz + dx * sa + dz * ca,
+      rot: ((((it.rot || 0) + deg) % 360) + 360) % 360 };
+    return { it, pose };
+  });
+  if (!turns.every(({ pose }) => fitsSurfacePose(pose))) return;
+  pushHistory();
+  releaseLockedRiders(roots);
+  turns.forEach(({ it, pose }) => {
+    it.x = pose.x; it.z = pose.z; it.rot = pose.rot;
+    markManualRot(it);
   });
   S.dirty3D = true;
   fillProps();

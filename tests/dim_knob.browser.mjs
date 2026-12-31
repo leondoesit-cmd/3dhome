@@ -21,17 +21,27 @@ async function centimetreFixture(page) {
 /* A wall has to be selected for the length field to be bound to anything, so
    every case here starts from the same real selection rather than poking a
    detached input. */
-async function planWithWallSelected() {
+async function planWithWallSelected(shape) {
   const page = await openPage({ width: 390, height: 844, lang: "en", mobile: true, touch: true });
   await centimetreFixture(page);
-  await page.eval(async () => {
+  await page.eval(async shape => {
     const start = document.getElementById("start-screen");
     if (start) start.hidden = true;
     const { S } = await import("/js/state.js");
     const { select } = await import("/js/ui_props.js");
+    if (shape) {
+      const { applyData } = await import("/js/ui.js");
+      const nodes = (shape === "loose" ? [[0,0],[200,0]] : [[0,0],[300,0],[300,250],[0,250]])
+        .map(([x,z]) => ({x,z}));
+      const walls = nodes.slice(0, shape === "loose" ? 1 : 4).map((_, i) =>
+        ({ id: i + 1, a: i, b: (i + 1) % nodes.length, thickness: 10, height: 270, lock: false }));
+      await applyData({ nodes, walls, idc: 10, items: [], openings: [], roomMeta: {} });
+      (await import("/js/history.js")).resetSharedDocumentHistory();
+      document.getElementById("w_len").step = "1";
+    }
     select({ kind: "wall", ref: S.walls[0] });
     window.__testWall = () => S.walls[0];
-  });
+  }, shape || null);
   return page;
 }
 
@@ -87,8 +97,8 @@ test("tapping a dimension field on a phone opens the dial instead of the keyboar
   }
 });
 
-test("turning the dial scrubs the wall live, in one undo step", opts, async () => {
-  const page = await planWithWallSelected();
+test("turning the dial scrubs a loose wall live, in one undo step", opts, async () => {
+  const page = await planWithWallSelected("loose");
   try {
     await page.eval((tapSrc) => {
       eval("window.__tap = " + tapSrc);
@@ -165,6 +175,43 @@ test("turning the dial scrubs the wall live, in one undo step", opts, async () =
   } finally {
     await page.close();
   }
+});
+
+test("a joined wall waits for Done, then previews the dial length before moving its neighbour", opts, async () => {
+  const page = await planWithWallSelected("joined");
+  try {
+    const result = await page.eval(async tapSrc => {
+      eval("window.__tap = " + tapSrc);
+      const { wallClearLength } = await import("/js/geometry.js");
+      const { undo, canUndo } = await import("/js/history.js");
+      const field = document.getElementById("w_len");
+      const length = () => wallClearLength(window.__testWall());
+      const before = length();
+      window.__tap(field);
+      const nudge = document.querySelector("#dim-knob .dk-nudge[data-dir='1']");
+      const during = [];
+      for (let i = 0; i < 2; i++) {
+        window.__tap(nudge);
+        nudge.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }));
+        await new Promise(requestAnimationFrame);
+        during.push([Number(field.value), length(), !!document.querySelector(".wb-slide")]);
+      }
+      document.querySelector("#dim-knob .dk-done").click();
+      await new Promise(requestAnimationFrame);
+      const preview = length();
+      document.querySelector(".wb-slide .btn-accent").click();
+      const after = length();
+      const undone = undo();
+      return { before, during, preview, after, undone, restored: length(), extra: canUndo() };
+    }, tap.toString());
+    const n = result.before;
+    assert.deepEqual(result.during, [[n + 1, n, false], [n + 2, n, false]]);
+    assert.equal(result.preview, n);
+    assert.equal(result.after, n + 2);
+    assert.equal(result.undone, true);
+    assert.equal(result.restored, n);
+    assert.equal(result.extra, false);
+  } finally { await page.close(); }
 });
 
 test("a fast flick climbs the step ladder; the strip scrubs the same value", opts, async () => {

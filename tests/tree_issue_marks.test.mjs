@@ -31,6 +31,18 @@ test('a folder carries the worst mark of what is inside it, and the count', () =
   assert.equal(tree[0].children[1].worst, 'error', 'a nested error lifts every level above it');
 });
 
+test('assembly row tooltips identify the broken occurrence even before solids are measured', () => {
+  for (const parent of ['cold', 'hot']) {
+    const detail = '0 body projections · solid count not yet measured';
+    const error = parent + ' / sleeve · Missing context occurrence';
+    const row = { name: 'Faucet', detail, error };
+    const t = key => key === 'treeIssueError' ? 'Error' : key;
+    const expected = 'Faucet · ' + detail + '\nError: ' + error;
+    assert.equal(issueTooltip(row, t), expected);
+    assert.equal(issueTooltip({ ...row, issues: recordIssues(row) }, t), expected);
+  }
+});
+
 test('the tooltip lists issues by severity, issues inside and the build time', () => {
   const t = key => ({ treeIssueError: 'Error', treeIssueWarning: 'Warning', treeIssuesInside: 'Issues inside', treeBuiltIn: 'Built in' })[key] || key;
   const row = { name: 'Fillet1', detail: 'Fillet', issues: [{ severity: 'error', message: 'Radius too large' }], issueCount: 1, buildMs: 42.4 };

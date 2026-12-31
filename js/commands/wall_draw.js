@@ -2,7 +2,16 @@
 // (split/weld/join) is injected by the planner; the fallback intentionally does
 // only exact endpoint reuse so programmatic and Node clients stay predictable.
 
+import { applyDefaultLayers, wallDefault } from "../wall_limits.js";
+import { wallHeights } from "../wall_curves.js";
+import { setWallDatum } from "../wall_types.js";
+import { allocatePlanId } from "../state.js";
+import { manualLayerLocked } from "../layers.js";
+import { guardWallEdit } from "../wall_protection.js";
+import { insertWallSegment, wallBetween } from "../room_graph.js";
+
 export const WALL_DRAW_CODES = Object.freeze([
+  "HOST_WALL_LOCKED",
   "INVALID_WALL_POINT",
   "ZERO_LENGTH_WALL",
   "INVALID_WALL_VALUE",
@@ -24,7 +33,7 @@ function finite(value) {
 
 function point(value) {
   if (!value || !finite(Number(value.x)) || !finite(Number(value.z))) return null;
-  return { x: Number(value.x), z: Number(value.z) };
+  return { x: Math.round(value.x * 1000) / 1000, z: Math.round(value.z * 1000) / 1000 }; // 0.01 mm: no pointer noise
 }
 
 function failure(reason) {
@@ -38,17 +47,30 @@ function versionOf(env) {
   return null;
 }
 
+// Headless clients have no pointer adapter. Use the graph builder to test
+// their proposed segment, including the splits at through crossings.
+function graphRefusal(params,env) {
+  if (!env?.state || env.exactCorners || env.services?.materializeWall) return null;
+  const state = env.state;
+  const trial = guardWallEdit(state,()=>insertWallSegment(state,params.from,params.to,params,{tol:0.5}),
+    "HOST_WALL_LOCKED",{preview:true});
+  return trial?.reason === "HOST_WALL_LOCKED" ? trial : null;
+}
+
 export function prepareWallDraw(params, env) {
   params = params || {};
+  if (manualLayerLocked(env?.state || {},"wall",params)) return failure("HOST_WALL_LOCKED");
   var from = point(params.from), to = point(params.to);
   if (!from || !to) return failure("INVALID_WALL_POINT");
   if (Math.hypot(to.x - from.x, to.z - from.z) <= 1e-9)
     return failure("ZERO_LENGTH_WALL");
 
-  var type = params.type == null ? DEFAULTS.type : String(params.type).trim();
+  const project = params.type == null && params.thickness == null &&
+    (!params.kind || params.kind === "normal") && wallDefault(env?.state || {}, params.wallClass || "interior");
+  var type = params.type == null ? (project?.typeId || DEFAULTS.type) : String(params.type).trim();
   var kind = params.kind == null ? DEFAULTS.kind : String(params.kind).trim();
   var height = params.height == null ? DEFAULTS.height : Number(params.height);
-  var thickness = params.thickness == null ? DEFAULTS.thickness : Number(params.thickness);
+  var thickness = params.thickness == null ? (project?.thickness ?? DEFAULTS.thickness) : Number(params.thickness);
   var loc = params.loc === "face" ? "face" : params.loc == null || params.loc === "center" ? "center" : "";
   var dimSide = params.dimSide == null ? (loc === "face" ? -1 : 0) : Number(params.dimSide);
   if (!type || !kind || !finite(height) || height <= 0 || !finite(thickness) || thickness <= 0 ||
@@ -64,11 +86,17 @@ export function prepareWallDraw(params, env) {
     kind: kind,
     loc: loc,
     dimSide: dimSide,
+    ...wallHeights(params),
     height: height,
     thickness: thickness,
   };
-  if (params.datum != null && String(params.datum).trim()) normalized.datum = String(params.datum).trim();
+  if (params.datum != null && String(params.datum).trim()) setWallDatum(normalized, String(params.datum).trim());
+  if (params.thickness != null) normalized.thicknessGiven = true;
+  if (params.layersReversed === true) normalized.layersReversed = true;
+  if (params.ulayer != null) normalized.ulayer = params.ulayer;
   if (params.phase != null && String(params.phase).trim()) normalized.phase = String(params.phase).trim();
+  const refusal = graphRefusal(normalized,env);
+  if (refusal) return refusal;
   return {
     ok: true,
     plan: {
@@ -120,18 +148,24 @@ export function materializeWallFallback(params, env) {
   var a = nodeAt(params.from), b = nodeAt(params.to);
   if (a === b) return failure("ZERO_LENGTH_WALL");
   var wall = {
-    id: state.idc++,
+    id: null,
     a: a,
     b: b,
     thickness: params.thickness,
-    height: params.height,
+    ...wallHeights(params),
     wallTypeId: params.type,
     kind: params.kind,
     loc: params.loc,
     dimSide: params.dimSide,
   };
-  if (params.datum) wall.datum = params.datum;
+  if (params.datum) setWallDatum(wall, params.datum);
+  if (params.layersReversed === true) wall.layersReversed = true;
+  if (params.ulayer != null) wall.ulayer = params.ulayer;
   if (params.phase) wall.phase = params.phase;
+  applyDefaultLayers(wall, state, params.thicknessGiven);
+  const existing = wallBetween(state,a,b);
+  if (existing) return {ok:true,wall:existing,reused:true,end:b};
+  wall.id = allocatePlanId(state);
   state.walls.push(wall);
   return { ok: true, wall: wall, createdNodeIds: createdNodeIds, changedNodeIds: [] };
 }
@@ -141,8 +175,16 @@ function semanticNodes(ids) {
 }
 
 export function applyWallDraw(plan, env) {
+  if (!plan?.params || !env?.state) return failure("WALL_MATERIALIZATION_FAILED");
+  const refusal = graphRefusal(plan.params,env);
+  if (refusal) return refusal;
+  return guardWallEdit(env.state,()=>applyWallDrawEdit(plan, env),"HOST_WALL_LOCKED");
+}
+
+function applyWallDrawEdit(plan, env) {
   var params = plan && plan.params;
   if (!params) return failure("WALL_MATERIALIZATION_FAILED");
+  if (manualLayerLocked(env.state,"wall",params)) return failure("HOST_WALL_LOCKED");
   var service = env && env.services && env.services.materializeWall;
   var result;
   try {
@@ -154,6 +196,7 @@ export function applyWallDraw(plan, env) {
   }
   if (!result || result.ok === false || !result.wall || result.wall.id == null)
     return failure(result && result.reason || "WALL_MATERIALIZATION_FAILED");
+  if (result.reused) return {ok:true,created:[],changed:[],reusedEnd:result.end};
   var created = semanticNodes(result.createdNodeIds);
   created.push({ kind: "wall", id: result.wall.id });
   return {

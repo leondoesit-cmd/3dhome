@@ -1,7 +1,20 @@
 import {blueprintDoorSwing} from './blueprint_door_swing.js';
+import {rectOfPoints} from '../room_graph.js';
 import {blueprintRoomKind,normalizeBlueprintRoomLabel} from './blueprint_text.js';
 
 const OPEN_KINDS=new Set(['dining','living','kitchen']);
+
+// A box reader can miss a small WC or hall. A door is strong evidence even
+// for a narrow space. Require more usable width for a sealed enclosure.
+export function unclaimedBlueprintRoom(room,openings){
+  if(room.area<10000||room.area>600000)return null;
+  const boundary=new Set(room.key.split(','));
+  const access=openings.some(o=>o.type==='door'&&boundary.has(String(o.wall)));
+  const {x0,z0,x1,z1}=rectOfPoints(room.pts);
+  const width=Math.min(x1-x0,z1-z0);
+  if(width<60||!access&&(width<120||room.area<25000))return null;
+  return {name:'to name',floor:'wood',cx:room.cx,cz:room.cz};
+}
 const PRIVATE_KINDS=new Set(['bath','bed','safe']);
 const BOX_KINDS={bedroom:'bed',bathroom:'bath',entrance:'entry',living:'living',dining:'dining',kitchen:'kitchen',balcony:'balcony'};
 const direction=w=>Math.abs(w[0]-w[2])<1?1:Math.abs(w[1]-w[3])<1?0:-1;
@@ -38,7 +51,7 @@ export function blueprintRoomRegions({width,height},walls){
     const id=map[Math.floor(y)*width+Math.floor(x)];
     return id>0&&!regions[id-1].edge?id:0;
   };
-  return {regionAt,regions};
+  return {regionAt,regions,map};
 }
 
 // Some foreground walls end at a perpendicular jamb. The swing extends the
@@ -198,20 +211,27 @@ export function closeBlueprintBalcony(image,walls,labels,wallKinds){
   }
 }
 
-function boxSeed(room,regionAt){
+// Count actual enclosed pixels. A point at the centre can land on a wall,
+// and a small closed cupboard inside an open room is poor evidence.
+function boxSeed(room,topology,image){
   const [x0,y0,x1,y1]=room.box;
+  const {regions,map}=topology;
   const groups=new Map();
-  for(const fx of [.1,.3,.5,.7,.9])for(const fy of [.1,.3,.5,.7,.9]){
-    const x=x0+(x1-x0)*fx,y=y0+(y1-y0)*fy,id=regionAt(x,y);
-    if(!id)continue;
-    const group=groups.get(id)||{count:0,point:{x,y},distance:Infinity};
-    const distance=Math.hypot(x-room.x,y-room.y);
-    if(distance<group.distance)Object.assign(group,{point:{x,y},distance});
-    group.count++;
-    groups.set(id,group);
+  for(let y=Math.max(0,Math.ceil(y0));y<Math.min(y1,image.height);y++){
+    for(let x=Math.max(0,Math.ceil(x0));x<Math.min(x1,image.width);x++){
+      const id=map[y*image.width+x];
+      if(id<=0||regions[id-1].edge)continue;
+      let group=groups.get(id);
+      if(!group)groups.set(id,group={id,count:0,distance:Infinity});
+      group.count++;
+      const distance=(x-room.x)**2+(y-room.y)**2;
+      if(distance<group.distance)Object.assign(group,{x,y,distance});
+    }
   }
+  const area=(x1-x0)*(y1-y0);
   const best=[...groups.values()].sort((a,b)=>b.count-a.count||a.distance-b.distance)[0];
-  return best?.count>=5?best.point:null;
+  if(!best||best.count<area*.2||best.count<regions[best.id-1].area*.1)return null;
+  return {...best,coverage:best.count/area};
 }
 
 function withinRoomBox(point,[x0,y0,x1,y1]){
@@ -219,39 +239,39 @@ function withinRoomBox(point,[x0,y0,x1,y1]){
 }
 
 function matchLabels(image,walls,ocr,vision){
-  const {regionAt}=blueprintRoomRegions(image,walls);
+  const topology=blueprintRoomRegions(image,walls),{regionAt}=topology;
   const output=[];
   for(const source of [ocr,vision])for(const raw of source){
     if(!Number.isFinite(raw?.x)||!Number.isFinite(raw?.y))continue;
     const box=Array.isArray(raw.box)&&raw.box.length===4&&raw.box.every(Number.isFinite)?raw.box:null;
-    const label=box||raw.source==='ocr'?raw.label:normalizeBlueprintRoomLabel(raw.label);
+    const label=box?(raw.label||raw.name||('name' in raw?raw.type:'')):raw.source==='ocr'?raw.label:normalizeBlueprintRoomLabel(raw.label);
     const kind=blueprintRoomKind(label)||BOX_KINDS[raw.type]||'';
     if(!box&&!label)continue;
-    let {x,y}=raw,region=regionAt(x,y);
+    let {x,y}=raw,region=regionAt(x,y),coverage=0;
     if(box){
-      const seed=boxSeed(raw,regionAt);
-      if(seed){({x,y}=seed);region=regionAt(x,y);}
+      const seed=boxSeed(raw,topology,image);
+      if(seed){({x,y,coverage}=seed);region=seed.id;}
       else region=0;
     }else if(!region&&kind&&kind!=='entry'&&kind!=='balcony'){
       for(const [dx,dy] of [[5,0],[-5,0],[0,5],[0,-5],[10,0],[-10,0],[0,10],[0,-10]]){
         region=regionAt(x+dx,y+dy);if(region){x+=dx;y+=dy;break;}
       }
     }
-    if(!region&&!['entry','balcony'].includes(kind))continue;
+    if(!box&&!region&&!['entry','balcony'].includes(kind))continue;
     if(box){
       const close=Math.max(8,Math.min(box[2]-box[0],box[3]-box[1])*.2);
       const match=output.find(r=>{
-        if(r.source!=='ocr'||!withinRoomBox(r,box))return false;
+        if(r.source!=='ocr'||r.box||!region||r.region!==region||!withinRoomBox(r,box))return false;
         const compatible=r.kind&&r.kind===kind||kind==='bed'&&r.kind==='safe'||r.label===label;
         const nearby=Math.hypot(r.x-raw.x,r.y-raw.y)<close;
-        return compatible&&(nearby||r.region===region)||r.kind&&nearby&&r.region===region;
+        return compatible||!r.kind&&nearby;
       });
-      if(match){match.box=box;match.dims=raw.dims;continue;}
+      if(match){match.box=box;match.dims=raw.dims;match.coverage=coverage;match.kind=match.kind||kind;continue;}
     }
     if(!label)continue;
-    if(source===vision&&output.some(r=>r.region===region&&
+    if(!box&&source===vision&&output.some(r=>r.region===region&&
       (r.kind===kind&&(!!kind||r.label.toLowerCase()===label.toLowerCase())||!r.kind&&!!kind&&Math.hypot(r.x-x,r.y-y)<20)))continue;
-    output.push({label,kind,x,y,region,source:source===ocr?'ocr':'vision',box,dims:raw.dims});
+    output.push({label,kind,x,y,region,source:source===ocr?'ocr':'vision',box,coverage,dims:raw.dims});
   }
   return output;
 }
@@ -305,13 +325,15 @@ export function reconcileBlueprintRooms(image,walls,wallKinds,ocr=[],vision=[]){
     wallKinds[walls.length]='roomDivider';
     walls.push(divider);
   }
-  const {regionAt}=blueprintRoomRegions(image,walls),claimed=new Set(),rooms=[],notes=[];
+  const {regionAt}=blueprintRoomRegions(image,walls),claimed=new Set(),rooms=[],notes=[],unclosed=[];
   for(const label of labels.sort((a,b)=>Number(!!b.kind)-Number(!!a.kind)||Number(b.source==='ocr')-Number(a.source==='ocr'))){
     const region=regionAt(label.x,label.y);
     if(region&&!claimed.has(region)){claimed.add(region);rooms.push(label);}
+    else if(label.box)unclosed.push({unclosed:true,box:label.box,name:label.label,
+      type:({bed:'bedroom',bath:'bathroom',safe:'safeRoom',entry:'entrance'})[label.kind]||label.kind||'other'});
     else if(OPEN_KINDS.has(label.kind)||['entry','balcony'].includes(label.kind)){
       if(!notes.some(r=>r.label===label.label&&Math.hypot(r.x-label.x,r.y-label.y)<20))notes.push(label);
     }
   }
-  return {rooms,notes};
+  return {rooms,notes,unclosed};
 }

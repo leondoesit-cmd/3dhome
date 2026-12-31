@@ -89,6 +89,16 @@ export function proRibbonLocationEntries(tools, name) {
   });
 }
 
+/* The ribbon names some commands differently from their menu names (Hebrew
+   "סיבוב" for "גוף סיבוב"), so what is printed on a button must find it too.
+   `name` turns a ribbon label into the UI language. */
+export function withRibbonNames(catalog, tools, name) {
+  var names = Object.create(null);
+  proRibbonLocationEntries(tools.map(function (tool) { return { bind: tool.bind, tab: tool.label }; }), name)
+    .forEach(function (entry) { names[entry.id] = (names[entry.id] || "") + " " + entry.tab; });
+  return catalog.map(function (command) { return names[command.id] ? { ...command, terms: (command.terms || "") + names[command.id] } : command; });
+}
+
 /* Where a command lives: its ribbon place, else the catalog's group (commands
    with no ribbon button are reached through search alone). */
 export function commandLocation(command, index) {
@@ -130,7 +140,13 @@ export function matchCommands(catalog, query, index, limit) {
     var hit = matchCommand(command, query, index);
     if (hit) { hit.order = order; hits.push(hit); }
   });
-  hits.sort(function (a, b) { return a.rank - b.rank || a.order - b.order; });
+  // equally good names: the one that can run now comes first
+  var ready = new Map();
+  var blocked = function (hit) {
+    if (!ready.has(hit)) ready.set(hit, hit.command.available && !hit.command.available() ? 1 : 0);
+    return ready.get(hit);
+  };
+  hits.sort(function (a, b) { return a.rank - b.rank || blocked(a) - blocked(b) || a.order - b.order; });
   return limit ? hits.slice(0, limit) : hits;
 }
 

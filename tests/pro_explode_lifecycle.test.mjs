@@ -18,25 +18,27 @@ function fixture(){
   const doc={createElement:()=>node(),querySelector:selector=>selector.includes('data-command="explode"')?command:null,
     querySelectorAll:()=>buttons};
   const context={document:doc,window:{MutationObserver:Observer},MutationObserver:Observer,
-    requestAnimationFrame:callback=>{frame=callback;},L:label=>label,M:key=>key,runProBinding:()=>{},railBindActive:()=>false,syncFolds:()=>{}};
-  const api=new Function(...Object.keys(context),'var ribbon=null;'+['syncModelDocumentRibbon','syncExplodeBinding','toolButton','watchEditorCommandState','syncActive'].map(name=>sourceFunctionText(source,name)).join('\n')+';return {toolButton,watchEditorCommandState,syncActive};')(...Object.values(context));
+    requestAnimationFrame:callback=>{frame=callback;},L:label=>label,M:key=>key,runProBinding:()=>{},railBindActive:()=>false};
+  const api=new Function(...Object.keys(context),['syncExplodeBinding','watchEditorCommandState','syncActive'].map(name=>sourceFunctionText(source,name)).join('\n')+';return {syncExplodeBinding,watchEditorCommandState,syncActive};')(...Object.values(context));
+  // a tool of the task panel (js/studio_shell/panel.js), as the first sync finds it
+  api.toolButton=tool=>{const b=node();b.dataset.proBind=tool.bind;b.span.textContent=tool.label;b.setAttribute('aria-label',tool.label);api.syncExplodeBinding(b);return b;};
   return{api,command,document:doc,set buttons(value){buttons=value;},get observer(){return observer;},get options(){return observeOptions;},runFrame(){const callback=frame;frame=null;callback();},node};
 }
 
-test('Pro ribbon creation and recreation inherit current explode label, tooltip and pressed state',()=>{
+test('a tool button, new or drawn again, takes the current explode label, tooltip and pressed state',()=>{
   const f=fixture(),tool={label:'Exploded view',bind:'mcmd:explode',icon:'ph-arrows-out'};
   const first=f.api.toolButton(tool);assert.equal(first.span.textContent,'Collapse exploded view');assert.equal(first.getAttribute('aria-pressed'),'true');
   f.command.setAttribute('aria-label','Explode assembly');f.command.setAttribute('aria-pressed','false');f.command.title='Explode assembly · Assembly assembled';
   const recreated=f.api.toolButton(tool);assert.equal(recreated.span.textContent,'Explode assembly');assert.equal(recreated.getAttribute('aria-label'),'Explode assembly');assert.equal(recreated.getAttribute('aria-pressed'),'false');assert.match(recreated.title,/Assembly assembled/);
 });
 
-test('ordinary modeler command refresh publishes explode state before the Pro Assembly tab is recreated',async()=>{
+test('ordinary modeler command refresh publishes explode state before the Assembly tools are drawn again',async()=>{
   const {assemblyHasExplodedOffsets}=await import('../js/cad_exploded_view.js');
   const f=fixture(),tool={label:'Exploded view',bind:'mcmd:explode',icon:'ph-arrows-out'};
   f.command.setAttribute('data-command','explode');f.command.setAttribute('aria-label','Exploded view');delete f.command.attributes['aria-pressed'];
   const first=f.api.toolButton(tool);f.buttons=[first];
   const E={docType:'assembly',assembly:{components:[{id:'base'},{id:'bolt'}]}};
-  const bindings={E,assemblyHasExplodedOffsets,applyCommandHelp,t:key=>key,syncRelationCommands:()=>{},commandCatalog:()=>[{id:'explode',label:'Exploded view'}],
+  const bindings={E,assemblyHasExplodedOffsets,applyCommandHelp,t:key=>key,syncRelationCommands:()=>{},registerEditor:()=>{},commandUnavailableReason:()=>"",commandCatalog:()=>[{id:'explode',label:'Exploded view'}],
     isCanonicalAuthoring:()=>false,FEATURE_COMMAND:{},COMMAND_TOOLTIP:{},root:{ownerDocument:f.document,querySelector:()=>null,querySelectorAll:()=>[f.command]}};
   const refresh=new Function(...Object.keys(bindings),syncExplodeCommandStateSource+syncCommandManagerSource+';return syncCommandManager;')(...Object.values(bindings));
   refresh();assert.equal(f.command.getAttribute('aria-label'),'explodeAssembly');assert.equal(first.span.textContent,'explodeAssembly');

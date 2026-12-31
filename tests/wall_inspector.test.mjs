@@ -1,6 +1,7 @@
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
-import { readI18nSource } from "./helpers/i18n_source.mjs";
+import HE from "../js/i18n/he.js";
+import EN from "../js/i18n/en.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -8,7 +9,6 @@ import { readFile } from "node:fs/promises";
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
 const props = moduleSource("js/ui_props.js");
 const ui = moduleSource("js/ui.js");
-const i18n = await readI18nSource();
 
 const panel = html.slice(html.indexOf('id="wallProps"'), html.indexOf('id="wallMultiProps"'));
 
@@ -65,7 +65,7 @@ test("the section sets the datum and the elevation dimensions an opening", () =>
   ["exterior", "main-exterior", "center", "main-interior", "interior"].forEach((datum) => {
     assert.ok(props.includes(`datum: "${datum}"`), `${datum} is a clickable face`);
   });
-  assert.match(props, /S\.sel\.ref\.datum = el\.getAttribute\("data-datum"\)/);
+  assert.match(props, /setWallReference\(S\.sel\.ref, \{ datum: el\.getAttribute\("data-datum"\) \}\)/);
   // an opening focuses in place first and only opens its own panel on request
   assert.match(props, /function focusOpening/);
   assert.match(props, /S\.wallOpenFocus/);
@@ -73,8 +73,6 @@ test("the section sets the datum and the elevation dimensions an opening", () =>
 });
 
 test("the wall panel's strings are translated in both languages", () => {
-  const he = i18n.slice(i18n.indexOf("  he: {"), i18n.indexOf("  en: {"));
-  const en = i18n.slice(i18n.indexOf("  en: {"));
   const keys = new Set(
     [...panel.matchAll(/data-i18n(?:-title|-aria|-ph)?="([\w]+)"/g)].map((m) => m[1]),
   );
@@ -85,9 +83,9 @@ test("the wall panel's strings are translated in both languages", () => {
     "wallReverseNA", "wallReverseWhat",
   ].forEach((k) => keys.add(k));
   keys.forEach((key) => {
-    const re = new RegExp(`^    "?${key}"?:`, "m");
-    assert.match(he, re, `he is missing ${key}`);
-    assert.match(en, re, `en is missing ${key}`);
+    // the merged tables: a key may live in a sibling file spread into them
+    assert.ok(key in HE, `he is missing ${key}`);
+    assert.ok(key in EN, `en is missing ${key}`);
   });
 });
 

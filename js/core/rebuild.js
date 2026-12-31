@@ -104,7 +104,7 @@ export function sketchDiagnostics(definition, parameters) {
       try{
         const result=solveHoleWizardSketch(sketch,document);
         if(result.status==='inconsistent')issues.push({severity:'error',code:'sketch-solve-failed',sketchId:sketch.id,message:result.error || sketch.name+' is inconsistent'});
-        else if(result.degreesOfFreedom>0)issues.push({severity:'warning',code:'under-constrained-sketch',sketchId:sketch.id,dof:result.degreesOfFreedom,message:sketch.name+' has '+result.degreesOfFreedom+' degrees of freedom'});
+        else if(result.degreesOfFreedom>0)issues.push({severity: "info", code: "under-constrained-sketch",sketchId:sketch.id,dof:result.degreesOfFreedom,message:sketch.name+' has '+result.degreesOfFreedom+' degrees of freedom'});
       }catch(error){issues.push({severity:'error',code:'sketch-solve-failed',sketchId:sketch.id,message:String(error.message || error)});}
       return;
     }
@@ -129,7 +129,7 @@ export function sketchDiagnostics(definition, parameters) {
       else {
         const dof = Number(result.degreesOfFreedom ?? result.dof);
         if (dof > 0) issues.push({
-          severity: "warning", code: "under-constrained-sketch", sketchId: sketch.id, dof,
+          severity: "info", code: "under-constrained-sketch", sketchId: sketch.id, dof,
           message: (sketch.name || sketch.id) + " has " + dof + " " + (dof === 1 ? "degree" : "degrees") + " of freedom",
         });
       }
@@ -417,7 +417,7 @@ export function rebuildDefinition(definition, overrides = {}, options = {}) {
         severity: "error", code: resolution.status === "ambiguous" ? "ambiguous-sketch-support" : "missing-sketch-support",
         sketchId: sketch.id, reference: support.persistentId,
         candidates: resolution.candidates?.map((item) => item.persistentId) || [],
-        message: (sketch.name || sketch.id) + " has an " + resolution.status + " support face: " + support.persistentId,
+        message: (sketch.name || sketch.id) + " has " + (resolution.status === "ambiguous" ? "an " : "a ") + resolution.status + " support face: " + support.persistentId,
       });
     });
   }

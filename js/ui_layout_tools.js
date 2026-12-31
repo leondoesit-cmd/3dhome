@@ -1,12 +1,13 @@
 import {roomResizeCommand} from "./commands/room_resize.js";
 import {checkRoomFit} from "./layout_analysis.js";
+import {isKitchenRunUnit} from "./item_embedding.js";
 import {roomMeasurements} from "./room_summary.js";
 import {detectRooms,wallPointAt} from "./geometry.js";
 import {planningGuide} from './planning_guide.js';
 import {openingCorners} from './slab_openings.js';
 import {resizeSelectedRoom,editRoomDetails} from "./ui_planning_guide.js";
 import {currentHistoryId} from "./history.js";
-import {S} from './state.js';
+import {S, planPlace} from './state.js';
 import {FURN,flabel} from './furniture.js';
 import {t} from './i18n.js';
 import {planningPlacementScene} from './planning_scene.js';
@@ -19,7 +20,7 @@ import {LAYOUT_TYPES,LAYOUT_ACCESS,defaultRequiredItems} from './layout_preferen
 import {toDisp,fromDisp} from './display_units.js';
 let worker=null,revision=0,pending=null,result=null,selectedOption=0,lastRoom=null;
 const required=new Map(),optional=new Map(),preferences=new Map();
-const fingerprint=()=>JSON.stringify([currentHistoryId(),S.workspace?.activeFloor,S.workspace?.documentKey,S.workspace?.role,S.workspace?.guidance,S.nodes,S.walls,S.wallTypes,S.openings,S.items,S.slabOpenings,S.roomMeta,S.workspace?.redesign]);
+const fingerprint=()=>JSON.stringify([currentHistoryId(),planPlace(S),S.workspace?.role,S.workspace?.guidance,S.nodes,S.walls,S.wallTypes,S.openings,S.items,S.slabOpenings,S.roomMeta,S.workspace?.redesign]);
 const changed=()=>window.dispatchEvent(new CustomEvent('planner-analysis-change'));
 export function cancelLayoutAnalysis(){
  worker?.terminate();worker=null;pending=null;result=null;revision++;clearAgentPreview();changed();
@@ -52,6 +53,7 @@ export function roomFitSnapshot(roomKey){
  return snapshot;
 }
 export function currentRoomFit(roomKey){return checkRoomFit(roomFitSnapshot(roomKey));}
+export function reportRoomFit(roomKey){return checkRoomFit(roomFitSnapshot(roomKey),undefined,{report:true});}
 export function startLayoutAnalysis(roomKey,mode){
  worker?.terminate();clearAgentPreview();result=null;selectedOption=0;
  const snapshot=roomFitSnapshot(roomKey);
@@ -69,11 +71,14 @@ export function startLayoutAnalysis(roomKey,mode){
 }
 export function applyLayoutAnalysis(){
  if(!pending||pending.fingerprint!==fingerprint()){cancelLayoutAnalysis();return {ok:false,reason:'PREVIEW_INVALIDATED'};}
- if(result?.size){const applied=resizeSelectedRoom({roomKey:pending.roomKey,...result.size,preserveContents:true,generated:true});if(applied.ok)cancelLayoutAnalysis();return applied;}
+ if(result?.size)return resizeSelectedRoom({roomKey:pending.roomKey,...result.size,preserveContents:true,generated:true},cancelLayoutAnalysis);
  const option=result?.options?.[selectedOption];if(!option)return {ok:false,reason:'NO_OPTION'};
+ const movingItemIds=option.moves.map(item=>item.id);
  const commands=option.moves.map(item=>(String(item.id).startsWith('new-')||String(item.id).startsWith('optional-'))
-  ?previewPlannerCommand('item.place',{type:item.type,x:item.x,z:item.z,rot:item.rot,w:item.w,d:item.d,h:item.h})
-  :previewPlannerCommand('item.move',{itemId:item.id,x:item.x,z:item.z,rot:item.rot,rotationProvenance:'automatic'}));
+  ?previewPlannerCommand('item.place',{type:item.type,x:item.x,z:item.z,rot:item.rot,w:item.w,d:item.d,h:item.h,
+    ...(isKitchenRunUnit(item.type)&&{exactPosition:true}),
+    ...(item.configuration?.fittedKitchen&&{fittedKitchen:true})})
+  :previewPlannerCommand('item.move',{itemId:item.id,x:item.x,z:item.z,rot:item.rot,rotationProvenance:'automatic'},{movingItemIds}));
  if(commands.some(c=>!c.ok))return {ok:false,reason:'PREVIEW_INVALIDATED'};
  const roomKey=pending.roomKey;
  const applied=executePlannerProposal({commands},{postValidate:()=>currentRoomFit(roomKey).length===0?{ok:true}:{ok:false,reason:'LAYOUT_NO_LONGER_FITS'}});
@@ -113,7 +118,7 @@ export function layoutToolsSection(room,helpers){
  if(result?.review){
   node.append(el('p',t(result.review.walkable==null?'layout_route_unresolved':result.review.walkable.includes(room.key)?'layout_route_found':'layout_route_blocked'),'guide-note'));
   if(result.review.blockedItems?.length)node.append(el('p',t('access_items').replace('{ids}',result.review.blockedItems.join(', ')),'guide-note'));
-  node.append(button('access_title',()=>{const review=document.querySelector('[data-guide-section="access-review"]');if(review){review.open=true;review.scrollIntoView({block:'nearest'});}}));
+  node.append(button('access_title',()=>{const review=document.querySelector('[data-guide-section="access-review"]');if(review){review.open=true;const more=review.closest('.guide-more');if(more)more.open=true;review.scrollIntoView({block:'nearest'});}}));
  }
  if(result&&!result.ok)node.append(el('p',t('layout_failure_'+result.reason),'guide-note'));
  if(result?.blockedItems?.length)node.append(el('p',t('layout_blocked_items').replace('{items}',result.blockedItems.map(flabel).join(', ')),'guide-note'));

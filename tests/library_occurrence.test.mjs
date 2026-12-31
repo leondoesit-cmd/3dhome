@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createHistorySnapshotCodec } from "../js/core/history_value_pool.js";
 import { createNestedComponentEdit, nestedEditStillCurrent, nestedComponentOccurrence, commitNestedComponentEdit, restoreNestedComponentEdit } from "../js/core/nested_component_edit.js";
-import { serializeModelerDraft, parseModelerDraft } from "../js/modeler_draft.js";
+import { draftHasContent, serializeModelerDraft, parseModelerDraft } from "../js/modeler_draft.js";
 import { setComponentPattern } from "../js/core/assembly_component_pattern.js";
 import { flattenAssembly } from "../js/core/assembly_structure.js";
 import { buildDrawingScene } from "../js/cad_drawings.js";
@@ -274,7 +274,7 @@ async function pendingAssemblySave(original,options={}){
   const { sourceFunctionText, withSetters, documentHistoryText }=await import("./helpers/source_function.mjs");
   const { createHistory }=await import("../js/edit_history.js");
   await putAssemblyLibraryRecord(original);
-  const E={open:true,docType:"assembly",assembly:structuredClone(original),def:{name:"Part"}};
+  const E={open:true,docType:"assembly",assembly:structuredClone(original),def:{name:"Part",parts:[{id:"body"}]}};
   let drafts=0,discards=0,writes=0,finishWrite,prompts=0,reports=0;
   let draft;
   const noop=()=>{};
@@ -284,7 +284,7 @@ async function pendingAssemblySave(original,options={}){
     root:{classList:{remove:noop},querySelector:selector=>selector==="#mdSave"?button:{value:selector==="#mdName"?(E.docType==="part"?E.def:E.assembly).name:""}},setDocumentDescription:noop,applyTrackedUpdates:()=>false,
     applyAssemblyMates:noop,rejectFlexibleSpringPreview:()=>false,refreshLib:noop,syncDirty:noop,
     discardModelerDraft:()=>{discards++;draft=null;},flash:noop,t:k=>k,
-    saveModelerDraftRecord:async record=>{drafts++;draft=structuredClone(record);},serializeModelerDraft,parseModelerDraft,
+    saveModelerDraftRecord:async record=>{drafts++;draft=structuredClone(record);},draftHasContent,serializeModelerDraft,parseModelerDraft,
     S:{idc:0},newDef:()=>({key:"new-part",parts:[]}),newAssembly:()=>({key:"new-assembly",components:[]}),nextDocumentNumericId:()=>1,ensureParametricDocument:doc=>doc,restoreNestedComponentEdit,
     ensureSketchDoc:noop,migrateDefinitionProfileCuts:noop,restoreKernelBodies:noop,ensureSketch:()=>({id:"s"}),solveSketch:noop,scheduleExactRestore:noop,
     updateTourProgress:noop,syncDraftStatus:noop,syncAssemblyWorkflow:noop,closeEvalCard:noop,
@@ -562,7 +562,7 @@ test("a discard decision cannot authorize a later coalesced edit in the same his
 test("legacy recovery protects both residents until their individual saves",async()=>{
   const original={key:"legacy-residents",name:"Assembly",components:[]};
   const {api,E,finishWrite,draft}=await pendingAssemblySave(original);
-  api.restoreModelerDraft({docType:"assembly",assembly:structuredClone(original),def:{name:"Old Part"},assemblyBaselineJson:JSON.stringify(original)});
+  api.restoreModelerDraft({docType:"assembly",assembly:structuredClone(original),def:{name:"Old Part",parts:[{id:"body"}]},assemblyBaselineJson:JSON.stringify(original)});
   assert.deepEqual(api.residentDirtyState(),{part:true,assembly:true});
   const pending=api.saveCurrentDocument();finishWrite();await pending;
   assert.deepEqual(draft().dirty,{part:true,assembly:false});assert.equal(E.def.name,"Old Part");
@@ -571,7 +571,7 @@ test("legacy recovery protects both residents until their individual saves",asyn
 
 test("Undo of a pending Part write while Assembly is active retains the restored Part and its correct baseline",async()=>{
   const {api,E,finishWrite,draft}=await pendingAssemblySave({key:"parent-part-race",components:[]});
-  E.docType="part";Object.assign(E.def,{key:"resident-part-write",name:"Before",parts:[]});api.markDocumentClean();
+  E.docType="part";Object.assign(E.def,{key:"resident-part-write",name:"Before",parts:[{id:"body"}]});api.markDocumentClean();
   api.history.push("rename");E.def.name="After";const write=api.saveCurrentDocument();
   await new Promise(setImmediate);
   E.docType="assembly";api.history.undo();finishWrite();await write;
@@ -581,4 +581,11 @@ test("Undo of a pending Part write while Assembly is active retains the restored
   E.docType="part";const retry=api.saveCurrentDocument();await new Promise(setImmediate);finishWrite();await retry;
   assert.equal(api.partBaseline().name,"Before");assert.equal(draft(),null);
   E.docType="assembly";assert.equal(await api.confirmDiscardDocument("unsavedClose"),true);
+});
+
+test("an opposite-hand part was never in the library, so it is not reported as a missing record", () => {
+  const made = { id: "m", modelKey: "block-mirror-7", def: { key: "block-mirror-7", parts: [] } };
+  const resolver = createReferenceResolver(() => undefined);
+  assert.equal(resolver.occurrence(made, "owner").issue, "missing");
+  assert.deepEqual(resolver.occurrence({ ...made, mirrorSource: "abc" }, "owner"), {});
 });

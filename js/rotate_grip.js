@@ -8,6 +8,7 @@
 
 export var GRIP_GAP_PX = 26;
 export var GRIP_SNAP_DEG = 15;
+const GRIP_RELEASE_DEG = 2;
 
 /* World positions of the stem's foot (the back edge's middle) and the
    handle, `gapPx` screen pixels beyond it at `pxPerCm` zoom. */
@@ -19,12 +20,16 @@ export function rotateGrip(it, pxPerCm, gapPx) {
   return { stem: w(0, -hd), handle: w(0, -hd - gap) };
 }
 
-/* The item's angle with its handle under the pointer: snapped to 15° unless
-   `free` (then whole degrees), in [0, 360). */
-export function gripAngle(it, px, pz, free) {
+/* Keep the last snapped angle until the pointer clears the next step's
+   midpoint by two degrees. Shift (free) always rounds to whole degrees. */
+export function gripAngle(it, px, pz, free, snapped) {
   var dx = px - it.x, dz = pz - it.z;
   if (Math.hypot(dx, dz) < 1e-6) return ((Number(it.rot) || 0) % 360 + 360) % 360;
   var deg = (Math.atan2(dx, -dz) * 180) / Math.PI;
+  if (!free && Number.isFinite(snapped) && snapped % GRIP_SNAP_DEG === 0) {
+    const delta = ((deg - snapped + 540) % 360) - 180;
+    if (Math.abs(delta) <= GRIP_SNAP_DEG / 2 + GRIP_RELEASE_DEG) return snapped;
+  }
   deg = free ? Math.round(deg) : Math.round(deg / GRIP_SNAP_DEG) * GRIP_SNAP_DEG;
   return ((deg % 360) + 360) % 360;
 }

@@ -60,7 +60,7 @@ function crc32(bytes) {
 }
 
 // OPC permits ZIP storage method 0. No dependency or external resource needed.
-function storedZip(files) {
+export function storedZip(files) {
   const encoded=files.map(([name,content])=>({name:new TextEncoder().encode(name),data:new TextEncoder().encode(content)}));
   const localSize=encoded.reduce((n,f)=>n+30+f.name.length+f.data.length,0), centralSize=encoded.reduce((n,f)=>n+46+f.name.length,0);
   if(localSize+centralSize+22>0x7fffffff)throw new Error('3MF package is too large');

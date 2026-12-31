@@ -104,14 +104,23 @@ export function htmlToText(html) {
   return normalizeText(decodeEntities(chunks.join(""))).replace(/\s+/g, " ").trim();
 }
 
+var NAMED = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", times: "×", quot2: '"',
+  ndash: "\u2013", mdash: "\u2014", lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d", laquo: "«", raquo: "»",
+  prime: "\u2032", hellip: "…", bull: "•", middot: "·", deg: "°", oslash: "ø", aelig: "æ", oelig: "œ", szlig: "ß",
+  euro: "€", pound: "£", yen: "¥", copy: "©", reg: "®", trade: "™", ensp: " ", emsp: " ", thinsp: " ", shy: "", zwnj: "",
+  frac12: "½", frac14: "¼", frac34: "¾", frac18: "⅛", frac38: "⅜", frac58: "⅝", frac78: "⅞" };
+// &eacute; is an e and an acute accent, and so on
+var ACCENT = { grave: "\u0300", acute: "\u0301", circ: "\u0302", tilde: "\u0303", uml: "\u0308", ring: "\u030a", cedil: "\u0327", caron: "\u030c" };
+
 export function decodeEntities(s) {
-  var named = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", times: "×", quot2: '"' };
   return String(s || "")
     .replace(/&#x([0-9a-f]+);/gi, function (_, h) { return cp(parseInt(h, 16)); })
     .replace(/&#(\d+);/g, function (_, d) { return cp(+d); })
-    .replace(/&([a-z]+\d?);/gi, function (m, n) {
-      n = n.toLowerCase();
-      return named[n] != null ? named[n] : m;
+    .replace(/&([a-z]+\d{0,2});/gi, function (m, n) {
+      var accented = /^([a-z])(grave|acute|circ|tilde|uml|ring|cedil|caron)$/i.exec(n);
+      if (accented) return (accented[1] + ACCENT[accented[2].toLowerCase()]).normalize("NFC");
+      var small = n.toLowerCase(), value = NAMED[small];
+      return value == null ? m : /^[A-Z]/.test(n) && /slash|lig$/.test(small) && small !== "szlig" ? value.toUpperCase() : value;
     });
   function cp(n) {
     try { return String.fromCodePoint(n); } catch (e) { return " "; }

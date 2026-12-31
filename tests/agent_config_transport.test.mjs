@@ -18,6 +18,25 @@ function response(data, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => data };
 }
 
+test("blocked storage falls back to defaults on load and returns cleaned settings on save", () => {
+  const blocked = () => { throw new DOMException("Storage blocked", "SecurityError"); };
+  const settings = { model: "  local model  ", externalBridge: true };
+  const expected = { ...AGENT_DEFAULTS, model: "local model", externalBridge: true };
+  assert.deepEqual(loadAgentConfig({ getItem: blocked }), AGENT_DEFAULTS);
+  assert.deepEqual(saveAgentConfig(settings, { setItem: blocked }), expected);
+
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, get: blocked });
+  try {
+    assert.deepEqual(loadAgentConfig(), AGENT_DEFAULTS);
+    assert.deepEqual(saveAgentConfig(settings), expected);
+    assert.deepEqual(loadAgentConfig(memoryStorage()), AGENT_DEFAULTS);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  }
+});
+
 test("agent settings persist connection metadata but keep the API key session-only", () => {
   const storage = memoryStorage();
   setAgentApiKey("secret-token");
@@ -31,7 +50,8 @@ test("agent settings persist connection metadata but keep the API key session-on
 });
 
 test("agent configuration validates providers, model and HTTP endpoints", () => {
-  assert.equal(validateAgentConfig(AGENT_DEFAULTS).reason, "MODEL_REQUIRED");
+  assert.equal(validateAgentConfig(AGENT_DEFAULTS).ok, true); // the in-browser model needs no name, address or key
+  assert.equal(validateAgentConfig({ provider: "lmstudio", model: "" }).reason, "MODEL_REQUIRED");
   assert.equal(validateAgentConfig({ provider: "ollama", endpoint: "http://localhost:11434", model: "" }).reason, "MODEL_REQUIRED");
   assert.equal(validateAgentConfig({ provider: "openai", endpoint: "file:///tmp/model", model: "x" }).reason, "INVALID_AGENT_ENDPOINT");
   assert.equal(validateAgentConfig({ provider: "server" }).ok, true);

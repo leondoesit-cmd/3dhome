@@ -22,7 +22,7 @@ import { cloneData, migrateBoundaryChangingProfileCuts, movePart, normalizeTrans
 import { t } from "../modeler_strings.js";
 import { cutTargetFeatureId } from "../modeler/feature_create.js";
 import { updatePreview } from "../modeler/library_panel.js";
-import { scheduleExactMesh } from "../modeler/prefs_snap.js";
+import { newDef, scheduleExactMesh } from "../modeler/prefs_snap.js";
 import { isCanonicalAuthoring } from "../modeler/sketch_workflow.js";
 import { sharedRepeat } from "../pbr_material.js";
 import { loadCustomBitmap, usePendingBitmap } from "../primitives.js";
@@ -91,6 +91,7 @@ function newAssembly() {
   return {
     key: "asm_" + Date.now().toString(36),
     name: t("newAssembly"),
+    context: { kind: "assembly", units: newDef().context.units },
     components: [],
     mates: [],
   };
@@ -380,6 +381,10 @@ function normalizeDef(def) {
     reference.origin.x+=dx;reference.origin.y+=dy;reference.origin.z+=dz;
   });
   translateTopologyReferences({sketches:def.sketches,parts:def.parts,features:def.features},dx,dy,dz);
+  (def.referenceMeshes || []).forEach(function(mesh){
+    var at=mesh.transform || (mesh.transform={});
+    at.x=(Number(at.x)||0)+dx;at.y=(Number(at.y)||0)+dy;at.z=(Number(at.z)||0)+dz;
+  });
   translateNotes(def.notes, dx, dy, dz);
   translateMarkups(def.markups, dx, dy, dz);
   b = defBounds(def);
@@ -475,7 +480,7 @@ function topologyEntriesForPart(part) {
 
 export {
   addPart, applyTexTo, applyTrackedUpdates, assemblyBounds, assemblyMateCount,
-  brokenMateCount, committedRenderedParts, componentDef, componentFreedom,
+  brokenMateCount, committedRenderedParts, componentDef, componentFreedom, componentWorldBounds,
   countLabel, defBounds, featureTypeLabel, freedomLabel, livePreviewParts,
   loadAssemblies, loadLib, mateIssueLabel, mateIssuesFor, mateReboundFor,
   migrateDefinitionProfileCuts, mirrorLibraryToDisk, newAssembly,

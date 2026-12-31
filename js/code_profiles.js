@@ -1,3 +1,6 @@
+import { isIsraeliSite } from "./unit_settings.js";
+import { SAFE_ROOM_SOURCE, safeRoomRules } from "./safe_room_rules.js";
+
 /* Building-code profiles: the LEGAL minimums a plan is checked against, kept
    apart from the design advice in js/apartment_rules.js (which is what the
    generator holds itself to and may be stricter or looser than any code).
@@ -12,8 +15,9 @@
    fractions — and the profile's `units` says how a report should print them.
    US values are exact conversions of the inch/foot figures in the code.
 
-   NONE of these values has been checked against the official text: they come
-   from secondary summaries (see each profile's `sources`) and carry
+   Except the Israeli safe-room rules (js/safe_room_rules.js), NONE of these
+   values has been checked against the official text: they come from secondary
+   summaries (see each profile's `sources`) and carry
    `verified: false`. A check built on them is advisory and says so; it is not
    a permit review. Codes change (Israel amended room heights on 19.10.2025;
    the 2024 IRC renumbered Chapter 3), so each profile records its edition. */
@@ -25,7 +29,7 @@ const rule = (value, clause, extra) => Object.freeze({ value, clause, verified: 
 const IL_SOURCES = [
   "https://massad-group.com/%D7%AA%D7%99%D7%A7%D7%95%D7%9F-%D7%92%D7%95%D7%91%D7%94-%D7%9E%D7%99%D7%A0%D7%99%D7%9E%D7%9C%D7%99-%D7%AA%D7%A7%D7%A0%D7%95%D7%AA-%D7%94%D7%91%D7%A0%D7%99%D7%94-2025/",
   "https://www.sh-lawyer.co.il/single-post/%D7%A9%D7%98%D7%97%D7%9D-%D7%94%D7%9E%D7%99%D7%A0%D7%99%D7%9E%D7%9C%D7%99-%D7%A9%D7%9C-%D7%97%D7%93%D7%A8%D7%99-%D7%94%D7%91%D7%99%D7%AA",
-  "https://adrk.co.il/mamad-takni",
+  SAFE_ROOM_SOURCE,
   "https://www.bedekb.co.il/2022/08/%D7%AA%D7%A7%D7%9F-%D7%9E%D7%A2%D7%A7%D7%94-%D7%9E%D7%93%D7%A8%D7%92%D7%95%D7%AA/",
 ];
 const IRC_SOURCES = [
@@ -87,12 +91,7 @@ const PROFILES = [
       stairMaxRiser: rule(17.5, { en: "Second Schedule — stairs", he: "תוספת שנייה — מדרגות" }, { conflicting: true }),
       stairMinTread: rule(26, { en: "Second Schedule — stairs", he: "תוספת שנייה — מדרגות" }, { conflicting: true }),
       guardMinHeight: rule(105, { en: "SI 1142 — guards on landings and balconies", he: "ת״י 1142 — מעקות במשטחים ובמרפסות" }),
-      safeRoomRequired: rule(true, { en: "Civil Defence (shelter specification) regulations — new dwellings", he: "תקנות ההתגוננות האזרחית (מפרטים לבניית מקלטים) — דירות חדשות" }),
-      safeRoomArea: rule(9, { en: "Home Front Command spec — net area", he: "מפרט פיקוד העורף — שטח נטו" }),
-      safeRoomAbsoluteMinArea: rule(5, { en: "Home Front Command spec — reduced area with approval", he: "מפרט פיקוד העורף — שטח מוקטן באישור" }),
-      safeRoomMinWidth: rule(160, { en: "Home Front Command spec — width", he: "מפרט פיקוד העורף — רוחב" }),
-      safeRoomCeiling: rule(250, { en: "Home Front Command spec — net height", he: "מפרט פיקוד העורף — גובה נטו" }),
-      safeRoomWallThickness: rule(20, { en: "Home Front Command spec — reinforced-concrete walls", he: "מפרט פיקוד העורף — קירות בטון מזוין" }, { conflicting: true }),
+      ...safeRoomRules(),
     },
   },
   {
@@ -334,10 +333,31 @@ export function codeProfileIds() {
   return PROFILES.map((p) => p.id);
 }
 
-/* The profile a new project starts with: Israel for a Hebrew UI, the current
-   model IRC otherwise. The user picks the real jurisdiction in the check. */
-export function defaultCodeProfileId(lang) {
-  return lang === "he" ? "il" : "us-irc-2024";
+export function defaultCodeProfileId(lang, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  return lang === "he" || ["Asia/Jerusalem", "Asia/Tel_Aviv", "Israel"].includes(timeZone)
+    ? "il" : "us-irc-2024";
+}
+
+export function codeCheckProfileId(state, lang, timeZone) {
+  const saved = state.workspace?.codeProfile;
+  if (BY_ID.has(saved)) return saved;
+  if (lang === "he" || state.workspace?.draftingStandard === "il") return "il";
+  return projectCodeProfileId(state, lang, timeZone);
+}
+
+export function projectCodeProfileId(state, lang, timeZone) {
+  const saved = state.workspace?.codeProfile;
+  if (BY_ID.has(saved)) return saved;
+  const site = state.site;
+  const label = String(site?.label || "").trim();
+  if (isIsraeliSite(site)) return "il";
+  if (/\b(?:england|united kingdom|uk|london)\b|אנגליה|לונדון/i.test(label))
+    return /\blondon\b|לונדון/i.test(label) ? "uk-london" : "uk-eng";
+  if (/\bgermany\b|גרמניה/i.test(label)) return "de-mbo";
+  const hasCoordinates = site?.lat != null && site.lon != null &&
+    Number.isFinite(Number(site.lat)) && Number.isFinite(Number(site.lon));
+  if (hasCoordinates || label) return "us-irc-2024";
+  return defaultCodeProfileId(lang, timeZone);
 }
 
 export function localized(text, lang) {

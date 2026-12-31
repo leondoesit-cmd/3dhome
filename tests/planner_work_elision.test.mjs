@@ -1,3 +1,4 @@
+import { settleBeforeRead } from "../js/wall_protection.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -12,6 +13,8 @@ import { labelsSVG } from "../js/drawing_sheet/labels.js";
 import { moveSurveyWalker, navigationFloorTransition } from "../js/navigation_geometry.js";
 import { headingDelta } from "../js/net.js";
 import { layoutCab, makeSpec, SEC } from "../js/cabinet.js";
+import { partCorners } from "../js/cabinet/view_geometry.js";
+import { drawCabinetPanelTargets } from "../js/ui_cabinet_panel_selection.js";
 import { exportSpatialProject } from "../js/core/spatial_project.js";
 
 // Evaluate the actual browser functions with deterministic DOM/GPU boundaries.
@@ -143,12 +146,14 @@ test("one walking movement scans inactive storey items once and sees edits next 
   assert.equal(navigationFloorTransition(state,{x:0,z:150},profile),null);
 });
 
+import { packSheet } from "../js/blueprint_trace.js";
+
 test("serialization borrows spatial data only during stringify and snapshots the floor", () => {
   const S = {items:[{id:"it", nested:[1]}],workspace:{activeFloor:"a",floors:[{id:"a"}]}};
   const modes = [];
-  const api = harness("ui.js", ["serialize","sceneObject"], {S,CLEAR_RULE:"v",exportSpatialProject(state,opts) {
+  const api = harness("ui.js", ["serialize","sceneObject"], {settleBeforeRead,S,packSheet,CLEAR_RULE:"v",exportSpatialProject(state,opts) {
     modes.push(opts?.detached !== false); return exportSpatialProject(state,opts);
-  }, ensureSmartHome:()=>({}), snapshotSmart:()=>({}), usedCustomModels:()=>[], exportParametricProject:()=>({})});
+  }, ensureSmartHome:()=>({}), snapshotSmart:()=>({}), usedCustomModels:()=>[], attachMeshModels:()=>{}, projectBoards:()=>undefined, exportParametricProject:()=>({})});
   const retained = api.sceneObject(true), expected = JSON.stringify(retained);
   assert.equal(api.serialize(),expected);
   assert.deepEqual(modes,[true,false]);
@@ -226,8 +231,8 @@ test("camera frames reuse the front layout and queued edits take precedence", ()
   const it = {type:"cabsys",w:120,h:200,d:60,x:0,z:0,rot:0,cab:makeSpec("w_classic",120,200,60)};
   const E = {open:true,axis:"front",vw:500,vh:400,it,cx};
   const {draw,queueDraw,hit,pan} = harness("ui_cabinet_view.js",
-    ["draw","queueDraw","hit","drawSecDetail","dimTick","dimTickV"], {
-      E,SEC,requestAnimationFrame:f=>frames.push(f), hintPad:x=>x, css:(name,fallback)=>fallback,
+    ["draw","queueDraw","hit","drawSecDetail","dimTick","dimTickV","partCorners"], {
+      E,SEC,drawCabinetPanelTargets,drawElevationExtras:()=>{},partCorners,requestAnimationFrame:f=>frames.push(f), hintPad:x=>x, css:(name,fallback)=>fallback,
       dimLen:String,secLabel:String,legibleInk:()=>"#111",layoutCab:it=>(layouts++,layoutCab(it))
     }, "let viewZoom=1, viewPanX=0, viewPanY=0;", "draw,queueDraw,hit,pan:()=>{viewZoom=1.25;viewPanX=8;viewPanY=-6}");
   draw();

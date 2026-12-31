@@ -1,3 +1,4 @@
+import { updateStoredFloorItems } from "./floor_scene.js";
 /* User layers: named groups of furniture the user makes ("Kitchen", "Phase 2",
    "Rented"), each with its own visibility and padlock, on top of the five
    built-in work-set layers (js/layers.js).
@@ -20,7 +21,7 @@
 
    geometry.js (hiddenSets), layers.js (canDrag), plan2d.js and view3d.js all
    read this policy, so its imports stay limited to state and item categories. */
-import { S } from "./state.js";
+import { S } from "./wall_context.js";
 import { ITEM_CATEGORIES, categoryKey, itemCategoryLocked, itemCategoryVis } from "./item_categories.js";
 
 export function userLayers() {
@@ -66,7 +67,13 @@ export function itemUserUnpickable(it) {
 /* Selection refs also include walls, openings, markers and nodes. Category
    locks only apply to placed items, including items without a catalog type. */
 export function refLocked(r) {
-  return !!(r && (r.locked || itemOwnUserLocked(r) || (itemCategoryLocked(r) && S.items?.includes(r))));
+  return !!r?.locked || refLayerLocked(S,r,S.items?.includes(r));
+}
+
+export function refLayerLocked(state, r, item) {
+  if (!r) return false;
+  return !!((r.ulayer && state.workspace?.userLayers?.some(l => l?.id === r.ulayer && l.locked)) ||
+    (item && itemCategoryLocked(r,state)));
 }
 
 export function itemsOnUserLayer(id) {
@@ -133,18 +140,7 @@ export function removeUserLayer(id) {
   if (i < 0) return false;
   ls.splice(i, 1);
   assignUserLayer((S.items || []).filter(it => it?.ulayer === id), null);
-  const ws = S.workspace;
-  for (const floor of ws.floors || []) {
-    const scene = floor?.scene;
-    if (!scene || floor.id === ws.activeFloor) continue;
-    const items = withoutUserLayer(scene.items, id);
-    const instances = withoutUserLayer(scene.spatial?.instances, id);
-    if (items !== scene.items || instances !== scene.spatial?.instances) {
-      floor.scene = { ...scene };
-      if (items !== scene.items) floor.scene.items = items;
-      if (instances !== scene.spatial?.instances) floor.scene.spatial = { ...scene.spatial, instances };
-    }
-  }
+  updateStoredFloorItems(S.workspace, items => withoutUserLayer(items, id));
   return true;
 }
 

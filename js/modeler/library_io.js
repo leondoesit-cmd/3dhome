@@ -1,16 +1,19 @@
 /* The CAD editor's library JSON import/export, disk backups, draft recovery and
    library thumbnails, split out of js/modeler.js. It shares the editor's state
    through live imports from ../modeler.js. */
+import { dateText } from "../date_text.js";
 import { addFeature } from "../cad_feature_tree.js";
 import { projectedHingeTool } from "../cad_sheet_hinge.js";
-import { garbageCollectAttachments } from "../core/attachment_gc.js";
+import { packLibrary } from "../core/library_transfer.js";
+import { evalText } from "./evaluate_strings.js";
+import { collectUnusedAttachments } from "../core/attachment_gc.js";
 import { installAttachmentRecords } from "../core/attachment_store.js";
 import { cancelCadWorkerWork } from "../core/cad_worker_client.js";
 import { documentDescription } from "../core/custom_properties.js";
 import { nextDocumentNumericId } from "../core/document_ids.js";
 import { fetchDiskBackup, listDiskBackups, missingFromLibrary, modelBackupStatus } from "../core/model_backup_client.js";
 import { formatDocumentLength } from "../core/document_length_units.js";
-import { claimLegacyModelerDraftRecord, collidingLibraryKeys, importKeptLibraryBundle, libraryBundle, listModelerDraftRecords, loadAssemblyLibrary, loadModelLibrary, loadModelerDraftRecord, parseLibraryBundle, resolvedLibraryAssembly } from "../core/model_library_store.js";
+import { claimLegacyModelerDraftRecord, collidingLibraryKeys, importKeptLibraryBundle, listModelerDraftRecords, loadAssemblyLibrary, loadModelLibrary, loadModelerDraftRecord, parseLibraryBundle, resolvedLibraryAssembly } from "../core/model_library_store.js";
 import { drawingOnlyContentSummary } from "../core/model_save_policy.js";
 import { rigidTransformIsIdentity } from "../core/pattern_geometry.js";
 import { compactAssemblyTopologySnapshots } from "../core/project_topology_budget.js";
@@ -45,7 +48,7 @@ import { invalidateInterference, saveAssemblies, saveLib, solveAssembly } from "
 import { retainingExactPreview, updatePreview } from "../modeler/library_panel.js";
 import { applyTrackedUpdates, assemblyMateCount, countLabel, loadAssemblies, loadLib, mirrorLibraryToDisk, signalLibraryChange, topologyEntriesForPart, writeAssemblyIndex, writeLibraryIndex } from "../modeler/library_store.js";
 import { sizeSketch, syncStatus } from "../modeler/sketch_entities.js";
-import { fitSketch, modelLengthUnit, syncModelPlane } from "../modeler/sketch_workflow.js";
+import { cancelFacePick, fitSketch, modelLengthUnit, syncModelPlane, setTab } from "../modeler/sketch_workflow.js";
 import { resolveTopologyPick } from "../modeler/topology_pick.js";
 import { applyDimensionEditor, emptyState } from "../modeler/tree_assembly.js";
 import { fitPreview, layout3DHost } from "../modeler/view_modes.js";
@@ -225,7 +228,12 @@ function beginSmartMateDrag(event, view) {
    Anything that needs the full model (finishing the sketch, picking a face,
    the drawing sheet) leaves Split; a workflow that asks for "2d" keeps it.
    Parts only, and not on phones: there is no room for two views. */
-function setMode(m) {
+function fitDrawingOnOpen() {
+  E.fitSheetOnMeasure = !sizeSketch();
+  if (!E.fitSheetOnMeasure) drawingSheet().fit();
+}
+
+function setMode(m, frameModel = fitPreview) {
   if (E.dimEditor && !applyDimensionEditor()) return;
   var askedSplit = m === "split";
   m = m === "3d" ? "3d" : m === "drawing" ? "drawing" : "2d";
@@ -253,6 +261,9 @@ function setMode(m) {
       panelHost: root.querySelector("#mdRightPanel"),
     }));
   }
+  /* Evaluate cards read the 3D model: without it on screen they would only
+     cover the sheet or the sketch with numbers and picks that lead nowhere. */
+  if (m !== "3d" && !split && (E.evaluateTool || E.evalCard === "measure" || E.evalCard === "bom")) closeEvalCard();
   root.classList.toggle("md-split", split);
   // Relocating the preview must not compile its hidden shader on a 2D sheet.
   swapView(m === "3d" || split, E.pv, { render: m !== "drawing" });
@@ -264,7 +275,7 @@ function setMode(m) {
   root.classList.toggle("md-isdrawing", m === "drawing");
   syncModelPlane();
   layout3DHost();
-  if (m === "3d") fitPreview();
+  if (m === "3d") frameModel();
   else if (split !== wasSplit) {
     /* The sketch pane changes width under the user's zoom: keep the zoom and
        the point in the middle, frame the model half for what it now shows. */
@@ -278,6 +289,8 @@ function setMode(m) {
   }
   if (m === "drawing") {
     E.ssel=[]; E.sel=null; E.poly=null; E.arcPts=null; E.wallPts=null;
+    // "click a face to sketch" has no face to click on a drawing sheet
+    if (E.facePick) cancelFacePick(false);
     /* Entering the sheet re-projects: the model may have changed since the last
        visit, and a stale projection is a drawing that lies. */
     invalidateDrawing();
@@ -287,14 +300,8 @@ function setMode(m) {
        toggle the inspector uses. */
     root.classList.toggle("md-sheet-collapsed", document.body.classList.contains("compact-nav"));
     drawingSheet().setTool("select");
-    drawingSheet().fit();
-    /* A sheet nobody has drafted on still states the two overall sizes — the
-       first thing anyone reads off a drawing — and seeding them is not an edit
-       the user made, so it opens no undo step. */
-    if (!sheetDoc.dims.length && !sheetDoc.seeded) {
-      sheetDoc.seeded = true;
-      drawingSheet().autoDimension(true);
-    }
+    // Only newly created drawings request initial dimensions and hole notes.
+    if (sheetDoc.seeded === false && !sheetDoc.dims.length) drawingSheet().seedDrawing();
   }
   root.querySelectorAll("#mdModes button").forEach(function (b) {
     var active = b.getAttribute("data-mode") === (split ? "split" : m);
@@ -304,6 +311,7 @@ function setMode(m) {
   syncTools();
   syncCoach();
   syncSheetPanel();
+  if (m === "drawing") fitDrawingOnOpen();
   drawSketch();
   /* A sketch opened over the 3D model inherits the model camera. Switching to
      the dedicated 2D editor must frame its plane rather than keep that camera's
@@ -319,9 +327,9 @@ async function exportLibraryJson() {
   try { set_modelLibraryCache(await loadModelLibrary()); set_assemblyLibraryCache(await loadAssemblyLibrary()); }
   catch (e) { flash(t("saveStorageFull")); return; }
   writeLibraryIndex(modelLibraryCache); writeAssemblyIndex(assemblyLibraryCache);
-  var text = JSON.stringify(libraryBundle(loadLib(), loadAssemblies()), null, 2);
+  var packed = await packLibrary(loadLib(), loadAssemblies()), text = JSON.stringify(packed.bundle, null, 2);
   downloadBytes(text, "modelforge-library.json", "application/json");
-  flash("✓ " + t("libraryExported"));
+  flash(packed.missing ? t("libraryExported") + ". " + evalText("geometryMissing", { n: packed.missing }) : "✓ " + t("libraryExported"));
 }
 
 function importLibraryJson() {
@@ -350,6 +358,8 @@ function importLibraryJson() {
         if (choice == null) return;
         conflict = choice ? "replace" : "keep-both";
       }
+      // Geometry first: a record must never arrive before what it refers to.
+      await installAttachmentRecords(bundle.attachments);
       if (conflict === "keep-both") {
         const imported = await importKeptLibraryBundle(bundle);
         set_modelLibraryCache(imported.models);
@@ -434,7 +444,7 @@ function appendLegacyDraftRecovery(host) {
 
 async function recoverSavedModelerDraft() {
   var records;
-  try { records=await listModelerDraftRecords(); }
+  try { records=await listModelerDraftRecords(modelerDraftStorage()); }
   catch(error) { flash(String(error.message || error)); return; }
   var dialog=document.createElement("dialog");
   dialog.className="md-properties-dialog";
@@ -446,7 +456,7 @@ async function recoverSavedModelerDraft() {
     var doc=record.docType==="assembly" ? record.assembly : record.def;
     var row=el("div","md-card");
     row.appendChild(el("strong","",doc && doc.name || t("title")));
-    row.appendChild(el("p","",new Date(record.at || 0).toLocaleString()+" · "+((doc && doc.history || []).length)+" "+t("steps")));
+    row.appendChild(el("p","",dateText(record.at || 0)+" · "+((doc && doc.history || []).length)+" "+t("steps")));
     var recover=btn(getLang()==="en" ? "Recover here" : "שחזור כאן",async function(){
       dialog.close();dialog.remove();
       if(!await confirmDiscardDocument("unsavedOpen"))return;
@@ -538,6 +548,7 @@ async function saveAssemblyCopyAndOpen(assembly) {
   }
   if(!isCurrent() || E.quickFormInstance?.hasPendingEdits()){refreshLib();flash("✓ "+tf("savedNamed",{name:name}));return true;}
   abandonDocumentExactWork();closeEvalCard();
+  for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
   E.assembly=cloneData(compactAssemblyTopologySnapshots(resolvedLibraryAssembly(copy)));set_assemblyOpenBaseline(cloneData(copy));E.componentSel=[];E.sel=null;
   S.idc=nextDocumentNumericId(E.assembly,S.idc);invalidateInterference();H.clear().seed();markDocumentClean();reconcileModelerDraft();
   syncHead();refreshAll();refreshLib();fitPreview();flash("✓ "+tf("savedNamed",{name:name}));return true;
@@ -572,6 +583,7 @@ function refreshLib() {
         if (!await confirmDiscardDocument("unsavedOpen")) return;
         abandonDocumentExactWork();closeEvalCard();
         var occurrenceSnapshot=compactAssemblyTopologySnapshots(assembly);
+        for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
         E.assembly = cloneData(occurrenceSnapshot); set_assemblyOpenBaseline(cloneData(assembly)); E.componentSel = []; E.sel = null;
         if(E.assembly.components?.some(c=>c.libraryLink))applyTrackedUpdates(E.assembly);
         S.idc = nextDocumentNumericId(E.assembly, S.idc);
@@ -605,7 +617,7 @@ function refreshLib() {
      while this pane shows only parts. Give its library a direct route here. */
   var savedAssemblies=loadAssemblies().length;
   if(savedAssemblies) host.appendChild(btn('<i class="ph ph-stack"></i> ' + t("assemblies") + " · " + savedAssemblies,
-    function () { requestDocumentType("assembly"); }, "md-wide"));
+    function () { requestDocumentType("assembly", function () { setTab("lib"); }); }, "md-wide"));
   libraryTransferButtons(host);
   appendLegacyDraftRecovery(host);
   appendDiskBackupNote(host);
@@ -672,7 +684,8 @@ function refreshLib() {
       delete PRICE[m.key];
       refreshCatalogSelect();
       refreshLib();
-      garbageCollectAttachments([S,E.def,loadLib(),loadAssemblies()]).catch(function(){});
+      /* Undo can bring back what the open documents no longer show. */
+      collectUnusedAttachments([S,E.def,E.assembly,E.contextEdit,H.retainedSnapshots(),loadLib(),loadAssemblies()]).catch(function(){});
     }, "md-card-x");
     x.title = t("delModel");
     card.appendChild(x);
@@ -700,6 +713,7 @@ function syncHead() {
   // says whether saving replaces a library entry or re-points a placed piece
   var sub = root.querySelector("#mdSub");
   if (sub) sub.textContent = E.docType === "assembly" ? "· " + t("docAssembly") : E.srcItem ? "· " + (flabel ? flabel(E.srcItem.type) : E.srcItem.type) : "";
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("modeler-document-name"));
 }
 
 /* The exact-tree twin of the `merges3d` fusion the viewport performs.

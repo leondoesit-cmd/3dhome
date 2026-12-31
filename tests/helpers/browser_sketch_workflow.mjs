@@ -9,6 +9,8 @@ export async function startDatumSketch(page, referenceId = "plane:top") {
       .find(button => button.querySelector("small")?.textContent.trim().endsWith(id));
     if (!option || picker.hidden) throw new Error("Missing visible datum option: " + id);
     option.click();
+    // A real press on the canvas takes the focus off the last button; made events do not.
+    document.activeElement?.blur();
   }, referenceId);
   await page.waitUntil(() => window.cadSketchSnapshot?.().phase === "sketch",
     { what: "the selected datum sketch to open" });

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
@@ -13,7 +14,7 @@ registerHooks({ resolve(name, context, next) {
 globalThis.window = Object.assign(new EventTarget(), { location: { search: "" } });
 globalThis.location = window.location;
 const v = await import("../js/view3d.js");
-const { THREE, TSL, loadThree } = await import("../js/three_lazy.js");
+const { THREE, TSL, ADDONS, loadThree } = await import("../js/three_lazy.js");
 await loadThree();
 const { buildItem, buildWall, placeItem } = await import("../js/view3d/wall_build.js");
 const { fitBounceLights, fitPracticalLights, itemBouncePlacement, roomContaining, settlePracticalLights } = await import("../js/view3d/lighting.js");
@@ -21,17 +22,44 @@ const { createLightLoop } = await import("../js/light_loop.js");
 const { S } = await import("../js/state.js");
 const { detectRooms, wallById } = await import("../js/geometry.js");
 const { exteriorWindow, WINDOW_ANGLE, WINDOW_PENUMBRA } = await import("../js/view3d/backdrop.js");
-const { FURN } = await import("../js/furniture.js");
+const { FURN, mkItem } = await import("../js/furniture.js");
 const { pointFlux, spotFlux } = await import("../js/room_bounce.js");
 const { fixtureLamp, photoLampPower } = await import("../js/primitives.js");
 const { PLANNER_FLUX_SCALE, legacyIntensity } = await import("../js/gpu.js");
-const { apartmentGenerateCommand } = await import("../js/generator.js");
-const { executeCommand } = await import("../js/commands/executor.js");
+// The furnished "large" apartment these light budgets were captured on. A fixed
+// scene, so a better generator does not move the lamps under the assertions.
+const captured = readFileSync(new URL("./fixtures/seed3-large-apartment.json", import.meta.url), "utf8");
+function loadCapturedApartment() { Object.assign(S, JSON.parse(captured), { sel: null }); return { ok: true }; }
+
+test("a daylight overview keeps pendants, hides flush fittings and restores each saved switch", t => {
+  const saved = { workspace: S.workspace, cutaway: S.cutaway, showCeiling: S.showCeiling, roof: S.roof };
+  const root = v.itemsRoot, walk = v.isWalk();
+  t.after(() => { Object.assign(S, saved); v.set_itemsRoot(root); v.set_walk(walk); });
+  Object.assign(S, { workspace: { daylightOverview: true }, showCeiling: false, roof: null, cutaway: { on: false } });
+  v.set_itemsRoot(new THREE.Group());
+  const items = ["ceilingLight", "trackLight", "pendant", "floorLamp"].map(type => mkItem(type, 0, 0, 0));
+  items[3].lightOn = false;
+  const groups = items.map(buildItem);
+  function check(shown, powered) {
+    groups.forEach((g, index) => {
+      placeItem(g, items[index]);
+      const meshes = [];
+      g.traverse(o => { if (o.isMesh) meshes.push(o); });
+      assert.ok(meshes.length && meshes.every(m => m.layers.isEnabled(0) === shown[index]));
+      assert.equal(g.fixture.lights.some(l => l.intensity > 0), powered[index]);
+      assert.equal(g.fixture.surfaces.some(s => s.material.emissiveIntensity > 0), powered[index]);
+    });
+  }
+  check([false, false, true, true], [false, false, false, false]);
+  S.cutaway = { on: true, height: 150 };
+  check([false, false, true, true], [false, false, false, false]);
+  v.set_walk(true);
+  check([true, true, true, true], [true, true, true, false]);
+  assert.deepEqual(items.map(it => it.lightOn), [undefined, undefined, undefined, false]);
+});
 
 test("seed 3 has shadowed furniture under the same sources at 17:00 and after dusk", t => {
-  const made = executeCommand(apartmentGenerateCommand, {
-    size: "large", replace: true, replaceInfrastructure: true, infrastructure: true, seed: 3,
-  }, { domain: "planner", state: S, itemCatalog: FURN }, { history: false });
+  const made = loadCapturedApartment();
   assert.ok(made.ok);
   const root = v.set_itemsRoot(new THREE.Group());
   const sun = v.set_sun(new THREE.DirectionalLight());
@@ -57,22 +85,28 @@ test("seed 3 has shadowed furniture under the same sources at 17:00 and after du
   const casting = casters(17);
   assert.deepEqual(casting, casters(22));
   assert.equal(casting.length, 8);
-  assert.deepEqual(windows.map(w => w.castShadow), [true, true, true, false, false]);
+  assert.deepEqual(windows.map(w => w.castShadow), [true, false, false, false, false]);
   const lamps = casting.filter(o => o.parent?.userData.item);
-  assert.ok(lamps.some(l => ["ceilingLight", "pendant"].includes(l.parent.userData.item.type)));
-  assert.ok(lamps.some(l => l.parent.userData.item.type === "floorLamp"));
-  assert.ok(lamps.some(l => l.parent.userData.item.type === "tableLamp"));
+  const practicalFilters = casting.filter(o => o !== sun).map(o => o.shadow.filterNode);
+  assert.equal(new Set(practicalFilters).size, practicalFilters.length, "each emitter owns its shadow filter graph");
+  const litRooms = new Set(lamps.map(l => {
+    const p = l.getWorldPosition(new THREE.Vector3());
+    return roomContaining(p.x, p.z)?.key;
+  }));
+  assert.deepEqual(litRooms, new Set(detectRooms().map(r => r.key)));
+  assert.ok(lamps.every(l => ["ceilingLight", "pendant", "trackLight"].includes(l.parent.userData.item.type)));
   assert.ok(lamps.every(l => !l.userData.diffuseShade));
 
-  const floorLamp = lamps.find(o => o.parent.userData.item.type === "floorLamp");
+  const floorLamp = fixtures.find(g => g.userData.item.type === "floorLamp").fixture.lights[0];
   const bulb = floorLamp.parent.children.find(o => o.material?.userData.glow);
   assert.ok(floorLamp.position.y < bulb.position.y && floorLamp.position.distanceTo(bulb.position) < 5,
     "lower aperture virtual source lies within the real bulb radius");
   assert.equal(floorLamp.decay, 2);
   assert.ok(floorLamp.isSpotLight && floorLamp.penumbra > 0.1);
-  const overhead = lamps[0], source = overhead.getWorldPosition(new THREE.Vector3());
+  const overhead = lamps.find(l => l.parent.userData.item.type === "pendant");
+  const source = overhead.getWorldPosition(new THREE.Vector3());
   const shadow = overhead.shadow;
-  // Project into one face of the cube as r185 does. Even with both biases
+  // Project into the pendant shadow camera. Even with both biases
   // a surface 1 cm in front of the floor must win the depth comparison.
   const project = cm => new THREE.Vector3(0, 0, -cm).applyMatrix4(shadow.camera.projectionMatrix).z * 0.5 + 0.5;
   assert.ok(project(250 - shadow.normalBias) + shadow.bias > project(249));
@@ -230,7 +264,8 @@ test("each built catalogue fitting distributes its own rated flux at its emitter
     assert.ok(lights.every(l => l.decay === 2 && l.intensity > 0 && Number.isFinite(l.intensity)), type);
     const rated = fixtureLamp(FURN[type]).lumens * PLANNER_FLUX_SCALE;
     const escaped = lights.reduce((sum, l) => sum + emittedFlux(l), 0);
-    const photoFlux = lights.reduce((sum,l) => sum + photoLampPower(l, 0.5), 0) * 4*Math.PI*Math.PI*70000;
+    // the worker's Lambertian term already divides by pi: the power must not do it again
+    const photoFlux = lights.reduce((sum,l) => sum + photoLampPower(l, 0.5), 0) * 4*Math.PI*70000;
     assert.ok(Math.abs(photoFlux - escaped*0.5) < 1e-6);
     assert.ok(escaped > 0 && escaped <= rated * 1.000001, type + " / " + variant);
     const shade = group.children.find(o => o.material?.userData.lampShade);
@@ -318,8 +353,15 @@ test("the full shadow budget, room map, PBR textures and finite emitters compile
       l.castShadow = true;
       l.shadow.filterNode = l.isPointLight ? plannerCubePCF(TSL) : plannerPlanePCF(TSL);
     }
+    const { bindShadowSlots } = await import("../js/view3d/shadow_slots.js");
+    const punctual = lights.slice(2);
+    bindShadowSlots(new Set(punctual), [], punctual, new WeakSet(), false);
     const halo = new THREE.PointLight(); halo.userData.sourceRadius = 15;
-    lights.push(halo);
+    const spare = new THREE.SpotLight(0xabc123, 25, 500, .6, .35);
+    spare.position.set(8, 100, 4);
+    spare.target.position.set(8, 0, 4);
+    lights.push(halo, spare);
+    scene.add(spare.target);
     scene.add(mesh, ...lights);
     const b = r.backend.createNodeBuilder(mesh, r);
     b.scene = scene;
@@ -337,6 +379,20 @@ test("the full shadow budget, room map, PBR textures and finite emitters compile
     assert.ok(shader.indexOf(header[0]) < lightLoopStart, "the header read precedes the loop over emitters");
     assert.match(shader, /plannerWallHeader\.z \+ plannerWallHeader\.w/, "an empty wall list bypasses ray traversal");
     assert.match(shader, forceWebGL ? /samplerCubeShadow/ : /texture_depth_cube/, "cube-shadow branch");
+    const node = b.lightsNode, warmKey = node.getCacheKey(true);
+    const slot = punctual[0].plannerCaster;
+    const lightNode = b.updateNodes.find(n => n.light === slot && n.cone);
+    assert.ok(lightNode, "the compiled cube binding has a live cone uniform");
+    const next = [spare, ...punctual.slice(1)].map(l => ({ l, kind: "lamp", score: 1 }));
+    bindShadowSlots(new Set(punctual), next, [...punctual, spare], new WeakSet(), true);
+    scene.updateMatrixWorld();
+    node.setLights(lights);
+    assert.equal(node.getCacheKey(true), warmKey, "same compiled bindings after exchanging a point for a spot");
+    assert.equal(spare.plannerCaster, slot);
+    lightNode.update({ renderer: r, camera: b.camera });
+    assert.deepEqual(lightNode.axis.value.toArray(), [0, -1, 0]);
+    assert.equal(lightNode.cone.value.x, Math.cos(spare.angle));
+    assert.equal(lightNode.cone.value.y, Math.cos(spare.angle * (1 - spare.penumbra)));
   }
 });
 
@@ -425,9 +481,7 @@ test("a drag invalidates shadow maps seeing the swept bounds or a changed source
 });
 
 test("moving the seed-3 floor lamp leaves the two stationary table-lamp maps cached", () => {
-  const built = executeCommand(apartmentGenerateCommand, {
-    size: "large", replace: true, replaceInfrastructure: true, infrastructure: true, seed: 3,
-  }, { domain: "planner", state: S, itemCatalog: FURN }, { history: false });
+  const built = loadCapturedApartment();
   assert.ok(built.ok);
   const scene = v.set_scene(new THREE.Scene());
   v.set_camera(new THREE.PerspectiveCamera());
@@ -447,6 +501,9 @@ test("moving the seed-3 floor lamp leaves the two stationary table-lamp maps cac
     return light;
   });
   v.set_windowLights(windows);
+  // Make the two table lamps the primary sources in their rooms so this
+  // still exercises exclusion of real, stationary spot shadow frusta.
+  for (const it of S.items) if (it.type === "ceilingLight") it.lightOn = false;
   const groups = S.items.filter(it => fixtureLamp(FURN[it.type])).map(buildItem);
   fitPracticalLights();
   const group = groups.find(g => g.userData.item.type === "floorLamp"), item = group.userData.item;
@@ -455,11 +512,14 @@ test("moving the seed-3 floor lamp leaves the two stationary table-lamp maps cac
   assert.equal(spots.length, 2);
   scene.updateMatrixWorld();
   for (const l of spots) {
-    l.shadow.camera.coordinateSystem = THREE.WebGPUCoordinateSystem;
-    l.shadow.updateMatrices(l);
-    l.shadow.map = new THREE.RenderTarget(512, 512);
-    v.drawnShadows.add(l.shadow);
+    const sh = l.plannerCaster.shadow;
+    if (l.plannerCaster.isSpotLight) {
+      sh.camera.coordinateSystem = THREE.WebGPUCoordinateSystem;
+      sh.updateMatrices(l);
+    }
+    sh.map = new THREE.RenderTarget(512, 512);
   }
+  v.syncShadowUpdates(true, null, false);
   const from = roomContaining(item.x, item.z);
   const target = rooms.filter(r => r !== from).sort((a,b) => b.area-a.area)[0];
   const center = target.pts.reduce((p,q) => ({x:p.x+q.x/target.pts.length, z:p.z+q.z/target.pts.length}), {x:0,z:0});
@@ -472,7 +532,7 @@ test("moving the seed-3 floor lamp leaves the two stationary table-lamp maps cac
     v.syncShadowUpdates(false, box, false);
     for (const light of spots) {
       if (!light.distance || box.distanceToPoint(light.getWorldPosition(new THREE.Vector3())) < light.distance) withinRange++;
-      if (light.shadow.autoUpdate) scheduled++;
+      if (light.plannerCaster.shadow.autoUpdate) scheduled++;
     }
   }
   assert.equal(withinRange, 60);
@@ -628,9 +688,7 @@ test("a whole-scene refresh during a drag paces cached maps and draws a fresh ma
 });
 
 test("a lamp crossing every room keeps warm shadow casters until release", () => {
-  const made = executeCommand(apartmentGenerateCommand, {
-    size: "large", replace: true, replaceInfrastructure: true, infrastructure: true, seed: 3,
-  }, { domain: "planner", state: S, itemCatalog: FURN }, { history: false });
+  const made = loadCapturedApartment();
   assert.ok(made.ok);
   const scene = v.set_scene(new THREE.Scene());
   const root = v.set_itemsRoot(new THREE.Group());
@@ -703,4 +761,216 @@ test("a lamp crossing every room keeps warm shadow casters until release", () =>
   S.action = null;
   settlePracticalLights();
   assert.deepEqual(sample(), warm);
+});
+
+test("demo flat covers all six rooms and keeps the same maps by day, at dusk, at night and after small moves", async t => {
+  const { defaultApartment } = await import("../js/demo_house.js");
+  const { solarState, daylightCalibration, backdropLook } = await import("../js/view3d/backdrop.js");
+  const { setPlannerLightingQuality } = await import("../js/view3d/renderer_setup.js");
+  assert.ok(defaultApartment().ok);
+  const rooms = detectRooms();
+  assert.equal(rooms.length, 6);
+  const scene = v.set_scene(new THREE.Scene());
+  scene.add(v.set_itemsRoot(new THREE.Group()), v.set_structureRoot(new THREE.Group()));
+  const sun = v.set_sun(new THREE.DirectionalLight());
+  sun.castShadow = true;
+  scene.add(sun);
+  v.set_renderer({ shadowMap: { enabled: true } });
+  v.set_roomBounce({ rooms: () => rooms });
+  const groups = S.items.filter(it => fixtureLamp(FURN[it.type])).map(buildItem);
+  const lamps = groups.flatMap(g => g.fixture.lights);
+  const windows = S.openings.map(o => exteriorWindow(o, wallById(o.wall), rooms)).filter(Boolean).map(a => {
+    const l = new THREE.SpotLight(0xffffff, a.baseI, a.reach, a.angle, WINDOW_PENUMBRA);
+    l.position.set(a.x, a.y, a.z);
+    l.userData = { win: true, baseI: a.baseI, aperture: a };
+    scene.add(l);
+    return l;
+  });
+  v.set_windowLights(windows);
+  const all = [sun, ...lamps, ...windows];
+  function owners() {
+    fitPracticalLights();
+    const casting = all.filter(l => l.castShadow);
+    assert.ok(casting.length <= v.MAX_SHADOW_MAPS);
+    return casting.map(l => l.id);
+  }
+  const initial = owners();
+  assert.equal(initial.length, 8);
+  const at = l => {
+    const p = l.getWorldPosition(new THREE.Vector3());
+    return roomContaining(p.x, p.z);
+  };
+  const casting = lamps.filter(l => l.castShadow);
+  assert.deepEqual(new Set(casting.map(at)), new Set(rooms));
+  const inRoom = type => {
+    const it = S.items.find(i => i.type === type);
+    return casting.filter(l => at(l) === roomContaining(it.x, it.z)).map(l => l.parent.userData.item.type);
+  };
+  assert.deepEqual(inRoom("sofa").sort(), ["ceilingLight", "pendant"]);
+  assert.ok(inRoom("fridge").includes("pendant"));
+  assert.ok(inRoom("bed").includes("ceilingLight"));
+  assert.ok(inRoom("bunk").includes("ceilingLight"));
+  assert.ok(lamps.filter(l => !l.castShadow).every(l => l.userData.maskRoom > 0));
+  t.diagnostic(casting.map(l => l.parent.userData.item.type).join(", "));
+  t.after(() => setPlannerLightingQuality(false));
+  for (const high of [false, true]) {
+    setPlannerLightingQuality(high);
+    for (const hour of [12, 17, 18, 22]) {
+      S.hour = hour;
+      const solar = solarState(hour, 0), look = backdropLook("studio", true, solar.sky > 0);
+      const p = daylightCalibration(solar, new THREE.Color(look.zenith), new THREE.Color(look.horizon), look);
+      sun.intensity = p.direct;
+      for (const w of windows) w.intensity = w.userData.baseI * Math.max(...p.windowRGB);
+      assert.deepEqual(owners(), initial);
+    }
+  }
+  for (const g of groups) {
+    const it = g.userData.item;
+    placeItem(g, { ...it, x: it.x + 1, z: it.z - 1 });
+  }
+  assert.deepEqual(owners(), initial);
+  // A transmissive material with five independent maps leaves seven slots.
+  const glass = new THREE.MeshPhysicalMaterial({ transmission: 1 });
+  for (const key of ["map","normalMap","roughnessMap","aoMap","metalnessMap"]) glass[key] = new THREE.Texture();
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(), glass));
+  assert.equal(owners().length, 7);
+  assert.equal(new Set(lamps.filter(l => l.castShadow).map(at)).size, 6);
+  const beforeOff = owners();
+  for (const g of groups) placeItem(g, { ...g.userData.item, lightOn: false });
+  assert.deepEqual(owners(), beforeOff);
+  // The hand-over also waits for a real idle moment, so poll the real clock.
+  const until = performance.now() + 5000;
+  while (!settlePracticalLights(performance.now() + 1000) && performance.now() < until) await new Promise(r => setTimeout(r, 20));
+  assert.ok(windows.some(w => w.castShadow));
+  assert.ok(lamps.every(l => !l.castShadow || l.intensity === 0), "spare bindings park on dark lamps");
+  assert.equal(all.filter(l => l.castShadow).length, 7);
+});
+
+test("demo switches and automation reuse the same shader bindings and settle once after gestures", async t => {
+  const { defaultApartment } = await import("../js/demo_house.js");
+  const { itemMeshSignature } = await import("../js/view3d/item_signature.js");
+  const { applyItemOps } = await import("../js/view3d/items_layers.js");
+  const { runAutomationAction, smartKind } = await import("../js/smarthome.js");
+  const { setPlannerLightingQuality } = await import("../js/view3d/renderer_setup.js");
+  t.after(() => { setPlannerLightingQuality(false); v.itemCache.clear(); });
+  for (const high of [false, true]) {
+    assert.ok(defaultApartment().ok);
+    setPlannerLightingQuality(high);
+    const scene = v.set_scene(new THREE.Scene());
+    scene.add(v.set_itemsRoot(new THREE.Group()), v.set_structureRoot(new THREE.Group()));
+    const sun = v.set_sun(new THREE.DirectionalLight());
+    scene.add(sun);
+    sun.castShadow = true;
+    v.set_camera(new THREE.PerspectiveCamera());
+    v.set_windowLights([]);
+    v.set_roomBounce(null);
+    v.set_renderer({ shadowMap: { enabled: true } });
+    const items = S.items.filter(it => fixtureLamp(FURN[it.type]));
+    v.itemCache.clear();
+    S.items3D.clear();
+    S.dirty3D = false;
+    const groups = items.map(it => {
+      const g = buildItem(it);
+      const definition = S.parametric?.definitions?.[it.definitionId];
+      v.itemCache.set(it.id, { g, sig: itemMeshSignature(it, FURN[it.type], definition, v.catalogRev, false) });
+      return g;
+    });
+    const lamps = groups.flatMap(g => g.fixture.lights);
+    const node = createLightLoop(THREE, TSL).lighting.getNode(scene);
+    const key = () => {
+      scene.updateMatrixWorld();
+      const list = [];
+      scene.traverseVisible(l => { if (l.isLight) list.push(l); });
+      node.setLights(list);
+      assert.ok(list.filter(l => l.castShadow).length <= v.MAX_SHADOW_MAPS);
+      return node.getCacheKey(true);
+    };
+    const owners = () => lamps.filter(l => l.castShadow).map(l => l.id);
+    fitPracticalLights();
+    const original = owners(), warm = key();
+    v.set_shadowDirtyBox(null);
+    v.syncShadowUpdates(true, null, false);
+    const pendant = items.find(it => it.type === "pendant");
+    for (const edit of [{ lightOn: false }, { lightOn: true }, { lightI: .01 }, { lightColor: 0xff2244 }]) {
+      Object.assign(pendant, edit);
+      S.items3D.set(pendant.id, "build");
+      applyItemOps();
+      v.syncShadowUpdates(false, v.shadowDirtyBox, false);
+      assert.equal(v.shadowDirtyBox, null);
+      assert.ok(lamps.every(l => !l.castShadow || !l.plannerCaster.shadow.autoUpdate));
+      assert.deepEqual(owners(), original);
+      assert.equal(key(), warm);
+    }
+    for (const it of items) {
+      const on = ["floorLamp", "tableLamp"].includes(it.type);
+      if (smartKind(it) === "light") {
+        runAutomationAction({ type: "device", itemId: it.id, patch: { on } }, S.items);
+        assert.equal(S.items3D.get(it.id), "build");
+      } else {
+        it.lightOn = on;
+        S.items3D.set(it.id, "build");
+      }
+    }
+    applyItemOps();
+    assert.equal(S.dirty3D, false);
+    S.hour = 22;
+    fitPracticalLights();
+    assert.deepEqual(owners(), original);
+    assert.equal(key(), warm);
+    const later = performance.now() + 1000;
+    assert.ok(!settlePracticalLights(later - 990));
+    assert.ok(!settlePracticalLights(later, true), "orbit");
+    window.dispatchEvent(Object.assign(new Event("pointerdown"), { pointerId: 5 }));
+    assert.ok(!settlePracticalLights(later), "drag");
+    assert.deepEqual(owners(), original);
+    window.dispatchEvent(Object.assign(new Event("blur")));
+    t.mock.method(performance, "now", () => later);
+    assert.equal(settlePracticalLights(later), true);
+    assert.ok(!settlePracticalLights(later + 500));
+    t.mock.restoreAll();
+    assert.notDeepEqual(owners(), original);
+    assert.equal(key(), warm);
+    const on = lamps.filter(l => l.intensity && l.castShadow);
+    const room = l => roomContaining(l.parent.position.x, l.parent.position.z);
+    assert.equal(new Set(on.map(room)).size, 3);
+    assert.ok(on.some(l => l.isSpotLight && l.plannerCaster.isPointLight));
+    for (const l of on) {
+      const slot = l.plannerCaster;
+      assert.equal(slot.intensity, l.intensity);
+      assert.ok(slot.matrixWorld.equals(l.matrixWorld));
+      assert.equal(slot.shadow.plannerPCFSamples, high ? 24 : 5);
+      assert.equal(slot.shadow.mapSize.x, high ? (slot.isPointLight ? 1024 : 2048) : 512);
+    }
+    S.hour = 12;
+    fitPracticalLights();
+    assert.equal(key(), warm);
+    assert.deepEqual(lamps.filter(l => l.intensity && l.castShadow), on);
+  }
+});
+
+test("contact shading schedules r185 GTAO and samples within a chair leg on both backends", async () => {
+  const { tuneContactAO, withContactAO } = await import("../js/view3d/renderer_setup.js");
+  for (const forceWebGL of [false, true]) {
+    const camera = new THREE.PerspectiveCamera(45, 1, 10, 50000);
+    const ao = tuneContactAO(ADDONS.ao(TSL.texture(new THREE.DepthTexture(512, 512)), null, camera));
+    const directions = ao.samples.value < 30 ? 3 : 5;
+    const steps = Math.ceil(ao.samples.value / directions);
+    assert.ok(ao.radius.value / steps ** ao.distanceExponent.value < 2);
+    assert.ok(ao.thickness.value >= 35 && ao.thickness.value <= ao.radius.value);
+    const material = new THREE.NodeMaterial();
+    material.fragmentNode = withContactAO(TSL.texture(new THREE.Texture()), ao);
+    const r = new THREE.WebGPURenderer({ canvas: { width: 1, height: 1, style: {} }, forceWebGL });
+    r.backend.renderer = r;
+    r.hasFeature = () => false;
+    r.hasCompatibility = () => false;
+    function build(mat) {
+      const builder = r.backend.createNodeBuilder(new THREE.Mesh(new THREE.PlaneGeometry(), mat), r);
+      builder.scene = new THREE.Scene();
+      builder.camera = camera;
+      builder.build();
+      return builder;
+    }
+    assert.ok(build(material).updateBeforeNodes.includes(ao), "the composite requests an AO update");
+    assert.match(build(ao._material).fragmentShader, /for\s*\(/, "GTAO generates the horizon search");
+  }
 });

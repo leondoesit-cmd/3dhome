@@ -2,36 +2,41 @@
    lenses, overall dimensions, measure overlay, cursors and info cards, split
    out of js/plan2d.js. It shares the editor's state through live imports from
    ../plan2d.js. */
-import { fmtLen, unitLabel } from "../display_units.js";
+import { tracingPicture } from "../blueprint_trace.js";
+import { canvasUnits, fmtLen, fmtSizeText, unitLabel } from "../display_units.js";
 import { ceilingHeight } from "../elevation.js";
 import { flabel, isLamp } from "../furniture.js";
-import { jointInfo, pendingCuts, wallById, wallClearLength, wallCuts, wallDimSide, wallGeom, wallPointAt, wallTangentAt } from "../geometry.js";
+import { draftArmAngles, jointInfo, pendingCuts, wallById, wallCuts, wallDimSide, wallGeom, wallLocFace, wallOffset, wallPointAt, wallTangentAt } from "../geometry.js";
+import { activeWarnings } from "../constraint_engine.js";
 import { t } from "../i18n.js";
 import { hitMarker, markerInfo, markerItem, markerLabel, markers } from "../markers.js";
 import { itemCorners, measure4, withMeasureObstacles } from "../measure.js";
 import { groupMembers, liveClearances, liveGroupClearances, verticalReach } from "../measure_cache.js";
 import { groupLead } from "../group_frame.js";
 import { beginPaint, pillLabel2D } from "../keep_paint.js";
+import { rotateGrip } from "../rotate_grip.js";
 import { reachName } from "../wall_plane_strings.js";
-import { labelSpots } from "../clearance.js";
+import { labelSpots, sideHits } from "../clearance.js";
 import { isOnWall } from "../item_orient.js";
 import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
 import { isPresentation, planTheme } from "../plan_style.js";
 import { cursors, pruneCursors } from "../plan_sync.js";
 import { niceScaleCm, planRotRad, rotatePx, sx, sz, wx, wz } from "../plan_view.js";
-import { alignedLabel, label } from "../plan2d/constraints.js";
-import { OVERALL_DIM_PX, chainCoveredWall } from "../plan2d/dim_chains.js";
+import { alignedLabel, labelSize, label } from "../plan2d/constraints.js";
+import { OVERALL_DIM_PX, chainCoveredWall, noteOutsideDim } from "../plan2d/dim_chains.js";
+import { doorsReach, offsetPast } from "./overall_offset.js";
 import { clipOutsideOpenings, traceWallCentre, wallPath } from "../plan2d/walls.js";
 import { fillWallBands, inkWall } from "../plan2d/wall_ink_draw.js";
 import { openingCorners, slabOpenings } from "../slab_openings.js";
 import { canvasToneIsDark } from "../plan_grid.js";
 import { voidDisplayName } from "../stair_strings.js";
-import { S, fin } from "../state.js";
+import { drawOrigin, S, fin } from "../state.js";
 import { getTouchPrecisionPrefs } from "../touch_precision_ui.js";
 import { drawTouchPrecisionLens } from "../touch_precision.js";
 import { inferDomainFromTool } from "../unit_settings.js";
 import { makeArcFromThreePoints, normalizeWallKind } from "../wall_curves.js";
 import { hatchSide, previewBandPoly, previewCentreline, previewLayerBands, previewMetrics, resolveWallDrawDefaults, touchDrawing } from "../wall_draw.js";
+import { roomDraftBounds } from "../commands/room_create.js";
 import { normalizeWall, wallLayerBands, wallPhase } from "../wall_types.js";
 import {
   ERASE_COL, MK_COL, afterRender, chromeOn, pc, plan, planViewReady,
@@ -55,11 +60,11 @@ export function segBearing(a, b) {
 }
 
 function planLen(cm, options) {
-  return fmtLen(cm, Object.assign({ domain: "plan" }, options || {}));
+  return canvasUnits(fmtLen(cm, Object.assign({ domain: "plan" }, options || {})));
 }
 
 function planSize(w, d) {
-  return planLen(w, { suffix: false }) + " × " + planLen(d);
+  return canvasUnits(planLen(w, { suffix: false }) + " × " + fmtLen(d, { domain: "plan" }));
 }
 
 /* The live readouts of whatever is being drawn speak the drawing tool's unit
@@ -68,11 +73,11 @@ function planSize(w, d) {
    8000 mm while the entry box took metres, so typing what the label showed
    built a room a thousand times too big. */
 function drawLen(cm, options) {
-  return fmtLen(cm, Object.assign({ domain: inferDomainFromTool(S.tool) }, options || {}));
+  return canvasUnits(fmtLen(cm, Object.assign({ domain: inferDomainFromTool(S.tool) }, options || {})));
 }
 
 function drawSize(w, d) {
-  return drawLen(w, { suffix: false }) + " × " + drawLen(d);
+  return fmtSizeText(w, d, inferDomainFromTool(S.tool));
 }
 
 function fillPoly(pts, fill, stroke) {
@@ -87,8 +92,34 @@ function fillPoly(pts, fill, stroke) {
   if (stroke) { pc.strokeStyle = stroke; pc.lineWidth = 0.7; pc.stroke(); }
 }
 
-function drawGhostWall(ax, az, bx, bz) {
-  var spec = resolveWallDrawDefaults();
+/* The wider move a wall-drag card offers (js/studio_shell/wall_card.js): each
+   wall where it would end up, as a pale band with a dashed middle. */
+export function drawWallEditPreview() {
+  const plan = S.wallEditProposal?.local && S.wallEditProposal.plan;
+  if (!plan?.ok) return;
+  const to = new Map(plan.nodes.map(n => [n.index, n.to]));
+  pc.save();
+  pc.lineCap = "butt";
+  for (const { id, moved } of plan.walls) {
+    const w = moved > 1e-9 && S.walls.find(o => o.id === id);
+    const a = w && (to.get(w.a) || S.nodes[w.a]), b = w && (to.get(w.b) || S.nodes[w.b]);
+    if (!a || !b) continue;
+    pc.beginPath();
+    pc.moveTo(sx(a.x), sz(a.z));
+    pc.lineTo(sx(b.x), sz(b.z));
+    pc.setLineDash([]);
+    pc.strokeStyle = "rgba(224,129,58,.28)";
+    pc.lineWidth = Math.max(4, w.thickness * S.SC);
+    pc.stroke();
+    pc.setLineDash([8, 5]);
+    pc.strokeStyle = "rgba(196,92,20,1)";
+    pc.lineWidth = 2;
+    pc.stroke();
+  }
+  pc.restore();
+}
+
+function drawGhostWall(ax, az, bx, bz, spec = resolveWallDrawDefaults()) {
   if (spec.kind === "roomDivider") {
     pc.save();
     pc.strokeStyle = "rgba(91,122,134,.8)";
@@ -174,7 +205,7 @@ function drawPreviewDims(from, preview) {
     pc.setLineDash([]);
     pc.restore();
     if (!touchDrawing())
-      label((mx + ox) / 2, (mz + oz) / 2, drawLen(par.abs), "#e0813a");
+      label((mx + ox) / 2, (mz + oz) / 2, drawLen(par.abs), "#a34a12");
   }
   if (metrics.close && metrics.close.dist > 8) {
     pc.save();
@@ -248,6 +279,13 @@ var ANGLE_ARC_MAX_PX = 42;
 function existingArmRef(ni, dir) {
   if (ni == null) return null;
   var best = null, bestD = Infinity, own = S.drawWalls || [];
+  if (ni === -1) {
+    draftArmAngles().forEach(function (arm) {
+      var d = Math.abs(Math.atan2(Math.sin(dir - arm), Math.cos(dir - arm)));
+      if (d < bestD) { bestD = d; best = arm; }
+    });
+    return best;
+  }
   S.walls.forEach(function (w) {
     if ((w.a !== ni && w.b !== ni) || w.a === w.b || own.indexOf(w.id) !== -1) return;
     var g = wallGeom(w);
@@ -387,7 +425,7 @@ function drawSnapMark() {
    set) and one qualifier at most.  Deliberately short — this rides with the
    draw point, so anything longer would cover the geometry it describes. */
 function touchDrawReadout() {
-  if (S.tool === "wall" && S.drawing && S.drawFrom != null && S.nodes[S.drawFrom] && S.previewPt) {
+  if (S.tool === "wall" && S.drawing && drawOrigin(S.drawFrom) && S.previewPt) {
     var m = previewMetrics(S.drawFrom, S.previewPt);
     if (!m) return null;
     var len = Math.max(0, m.length -
@@ -408,6 +446,10 @@ function touchDrawReadout() {
     return { main: drawLen(Math.hypot(S.previewPt.x - a0.x, S.previewPt.z - a0.z)), sub: "" };
   }
   if ((S.tool === "rect" || S.tool === "slabvoid") && S.rectDraft && S.previewPt) {
+    if (S.tool === "rect") {
+      const bounds = !S.previewPt.roomRefused && roomDraftBounds(S,S.rectDraft,S.previewPt,resolveWallDrawDefaults());
+      return bounds && !bounds.pending && !bounds.reason ? {main:drawSize(bounds.width,bounds.depth),sub:""} : null;
+    }
     return {
       main: drawSize(Math.abs(S.previewPt.x - S.rectDraft.x), Math.abs(S.previewPt.z - S.rectDraft.z)),
       sub: "",
@@ -470,11 +512,18 @@ function drawTouchReadout(ox, oy) {
   pc.restore();
 }
 
+function liveDraftPoint() {
+  if (S.tool !== "rect" || !S.rectDraft || !S.previewPt) return S.previewPt;
+  if (S.previewPt.roomRefused) return null;
+  return roomDraftBounds(S,S.rectDraft,S.previewPt,resolveWallDrawDefaults())?.corner;
+}
+
 export function touchLensDistanceMap(screenX, screenY, preferPreview) {
   var origin = preferPreview && S.previewPt && (S.tool !== "select" || S.placeType)
-    ? S.previewPt
+    ? liveDraftPoint()
     : { x: wx(screenX, screenY), z: wz(screenX, screenY) };
   var out = { up: null, down: null, left: null, right: null };
+  if (!origin) return out;
   var angle = planRotRad(), ca = Math.cos(angle), sa = Math.sin(angle);
   measure4(origin.x, origin.z, null, null, { target: "nearest" }).forEach(function (hit) {
     var screenX = hit.dir.dx * ca - hit.dir.dz * sa;
@@ -513,33 +562,32 @@ function drawTouchGuide() {
   drawTouchReadout(ox, oy);
 }
 
-function drawOverallDims(bb) {
+function drawOverallDims(bb, hiddenWalls) {
   pc.strokeStyle = "#9a8f78";
   pc.fillStyle = "#6b6356";
   pc.lineWidth = 1;
   pc.lineCap = "butt";
   // outside the dimension chain (js/plan2d/dim_chains.js), which sits
   // between it and the building
-  var off = OVERALL_DIM_PX,
-    ext = 5;
-  var yT = sz(bb.minz) - off,
+  var reach = doorsReach(bb, hiddenWalls), ext = 5;
+  var yT = sz(bb.minz) - offsetPast(reach.top, S.SC, OVERALL_DIM_PX),
     xA = sx(bb.minx),
     xB = sx(bb.maxx);
-  dimLine(xA, yT, xB, yT, 0, ext, planLen(bb.w, { suffix: false }));
+  noteOutsideDim(dimLine(xA, yT, xB, yT, 0, ext, planLen(bb.w, { suffix: false })));
   pc.beginPath();
-  pc.moveTo(xA, sz(bb.minz));
+  pc.moveTo(xA, sz(bb.witnesses?.minx?.z ?? bb.minz));
   pc.lineTo(xA, yT - ext);
-  pc.moveTo(xB, sz(bb.minz));
+  pc.moveTo(xB, sz(bb.witnesses?.maxx?.z ?? bb.minz));
   pc.lineTo(xB, yT - ext);
   pc.stroke();
-  var xL = sx(bb.minx) - off,
+  var xL = sx(bb.minx) - offsetPast(reach.left, S.SC, OVERALL_DIM_PX),
     zA = sz(bb.minz),
     zB = sz(bb.maxz);
-  dimLine(xL, zA, xL, zB, ext, 0, planLen(bb.d, { suffix: false }));
+  noteOutsideDim(dimLine(xL, zA, xL, zB, ext, 0, planLen(bb.d, { suffix: false })));
   pc.beginPath();
-  pc.moveTo(sx(bb.minx), zA);
+  pc.moveTo(sx(bb.witnesses?.minz?.x ?? bb.minx), zA);
   pc.lineTo(xL - ext, zA);
-  pc.moveTo(sx(bb.minx), zB);
+  pc.moveTo(sx(bb.witnesses?.maxz?.x ?? bb.minx), zB);
   pc.lineTo(xL - ext, zB);
   pc.stroke();
 }
@@ -548,7 +596,7 @@ function drawOverallDims(bb) {
 // floor (point origin) and snaps to an item's clearances when over/selecting one.
 function drawMeasureOverlay() {
   beginPaint("2d"); // the clickable distance pills of this paint (js/distance_pills.js)
-  if (S.action === "pan" || S.action === "pinch") return;
+  if (S.navigation || S.action === "pan" || S.action === "pinch") return;
   if (!(S.SC > 0) || !isFinite(S.SC)) return;
   var origins = [],
     seen = [];
@@ -562,10 +610,10 @@ function drawMeasureOverlay() {
   // far the nearest walls and objects are. Manual reference walls are also
   // made unmistakable here.
   var draftPt =
-    (S.tool === "wall" || S.tool === "arcwall" || S.tool === "rect" || S.tool === "slabvoid") && S.previewPt;
+    (S.tool === "wall" || S.tool === "arcwall" || S.tool === "rect" || S.tool === "slabvoid") && liveDraftPoint();
   if (draftPt) {
-    add(null, S.previewPt);
-    drawLiveMeasureCross(S.previewPt.x, S.previewPt.z);
+    add(null, draftPt);
+    drawLiveMeasureCross(draftPt.x, draftPt.z);
     if (S.measureTarget === "manual") {
       pc.save();
       pc.strokeStyle = "#d6336c";
@@ -647,8 +695,8 @@ function drawMeasureOverlay() {
 var MEASURE_MIN_GAP = 10, MEASURE_LABEL_MIN_PX = 26;
 function quietPointHits(ox, oz, hits) {
   var back = null;
-  if (S.tool === "wall" && S.drawing && S.drawFrom != null && S.nodes[S.drawFrom]) {
-    var a = S.nodes[S.drawFrom], L = Math.hypot(a.x - ox, a.z - oz);
+  if (S.tool === "wall" && S.drawing && drawOrigin(S.drawFrom)) {
+    var a = drawOrigin(S.drawFrom), L = Math.hypot(a.x - ox, a.z - oz);
     if (L > 1) back = { x: (a.x - ox) / L, z: (a.z - oz) / L };
   }
   var kept = [], hidden = [];
@@ -766,10 +814,17 @@ function drawMeasureFrom(ox, oz, ownCs, skip) {
    pane paints: leaders between the contact points (square to a wall), plus
    the closest-points lines to the near pieces. A piece on a wall measures along
    the wall instead (js/interaction/wall_plane_guides.js), so none here. */
+/* The new design: a selected piece at rest keeps one distance a side. Its other
+   neighbours and the ceiling come back under the cursor and while it moves. */
+function restsQuiet(it) {
+  return !S.action && S.hoverItem !== it && ["studio", "st-phone"].some(c => document.body.classList.contains(c));
+}
 function drawItemSides(it, group) {
-  if (!it || (!group && isOnWall(it))) return;
+  if (!it || (!group && isOnWall(it)) || document.body.classList.contains?.("st-fitting")) return; // the wall-to-wall card shows the one gap that counts
   // measured once per pose and scene, shared with the 3D pane (js/measure_cache.js); `group`: a set's (liveGroupClearances)
-  var live = group || liveClearances(it), hits = live.hits;
+  var live = group || liveClearances(it);
+  const selected = S.sel?.kind === "item" && S.sel.ref === it, resting = selected && restsQuiet(it);
+  const hits = resting ? sideHits(live.hits) : live.hits;
   pc.save();
   pc.lineWidth = 1.5;
   pc.setLineDash([4, 4]);
@@ -781,7 +836,6 @@ function drawItemSides(it, group) {
   pc.restore();
   // crossing lines (several near pieces): a label slides along its own line
   var at = labelSpots(hits, function (p) { return { x: sx(p.x), y: sz(p.z) }; });
-  const selected = S.sel?.kind === "item" && S.sel.ref === it;
   let center, top, bottom, avoid;
   if (selected) {
     center = rotatePx(sx(it.x), sz(it.z));
@@ -789,10 +843,14 @@ function drawItemSides(it, group) {
     top = Math.min(...corners.map(p => p.y)); bottom = Math.max(...corners.map(p => p.y));
     const width = Math.max(...corners.map(p => p.x)) - Math.min(...corners.map(p => p.x));
     avoid = { x: center.x, y: center.y, w: width, h: bottom - top };
+    if (!it.locked) { // the rotate handle stays in sight
+      const grip = rotateGrip(it, S.SC).handle, at = rotatePx(sx(grip.x), sz(grip.z));
+      avoid.handle = { x: at.x, y: at.y, w: 18, h: 18 };
+    }
   }
   hits.forEach(function (h, i) {
     // a door / window reached, or faced, is named (js/wall_plane_strings.js)
-    var what = h.kind === "opening" ? h.what : h.facing, txt = fmtLen(h.gap, { domain: "furniture" }) + (what ? " " + reachName(what) : "");
+    var what = h.kind === "opening" ? h.what : h.facing, txt = canvasUnits(fmtLen(h.gap, { domain: "furniture" })) + (what ? " " + reachName(what) : "");
     pillLabel2D(it, h, at[i].x, at[i].z, txt, h.kind === "wall" ? "#3f6b78" : h.kind === "opening" ? "#0d8060" : "#b45309", avoid);
   });
   // Put each vertical distance outside the piece, with its own pointer target.
@@ -801,10 +859,10 @@ function drawItemSides(it, group) {
   var up = v.filter(function (h) { return h.dir === "up" && h.kind !== "opening"; })[0], dn = v.filter(function (h) { return h.dir === "down"; })[0],
     sill = v.filter(function (h) { return h.kind === "opening"; })[0];
   // each says what it reached (ceiling, floor, the piece over it, a window sill)
-  var targets = [up, sill, dn].filter(Boolean), below = top < 48 * targets.length && S.CH - bottom > top;
+  var targets = [resting ? null : up, sill, dn].filter(Boolean), below = top < 48 * targets.length && S.CH - bottom > top;
   targets.forEach(function (h, i) {
     const y = below ? bottom + 26 + 46 * i : top - 26 - 46 * i;
-    const txt = (h.dir === "down" ? "↓ " : "↑ ") + fmtLen(h.gap, { domain: "furniture" }) + " " + verticalReach(h);
+    const txt = (h.dir === "down" ? "↓ " : "↑ ") + canvasUnits(fmtLen(h.gap, { domain: "furniture" })) + " " + verticalReach(h);
     pillLabel2D(it, h, wx(center.x, y), wz(center.x, y), txt.trim(), "#3f6b78", avoid);
   });
 }
@@ -865,6 +923,9 @@ function drawMarkers() {
 function drawFreeAnnotations() {
   for (const a of S.annotations || []) {
     if (!Number.isFinite(a.x) || !Number.isFinite(a.z)) continue;
+    // sizes read from a photo: the photo shows them itself, and without it
+    // they follow the dimensions switch like every other size
+    if (a.source === "image-recognition" && a.kind === "dimension" && (tracingPicture() || !S.showDims)) continue;
     const x = sx(a.x), y = sz(a.z), x2 = sx(a.x2), y2 = sz(a.z2);
     pc.save();
     pc.strokeStyle = "#234961"; pc.fillStyle = "#234961"; pc.lineWidth = 1.5;
@@ -893,7 +954,7 @@ function drawFreeAnnotations() {
           pc.beginPath(); pc.moveTo(px - nx * 7, py - ny * 7); pc.lineTo(px + nx * 7, py + ny * 7); pc.stroke();
         }
         const distance = Math.hypot(a.x2 - a.x, a.z2 - a.z);
-        pc.fillText(a.unit === 'cm' ? Math.round(distance * 10) / 10 + ' cm' : fmtLen(distance, { domain: "plan" }), (x + x2) / 2 + nx * 8, (y + y2) / 2 + ny * 8);
+        pc.fillText(canvasUnits(a.unit === 'cm' ? Math.round(distance * 10) / 10 + ' cm' : fmtLen(distance, { domain: "plan" })), (x + x2) / 2 + nx * 8, (y + y2) / 2 + ny * 8);
       } else {
         for (const [px, py] of [[x, y], [x2, y2]]) { pc.beginPath(); pc.arc(px, py, 10, 0, Math.PI * 2); pc.stroke(); pc.fillText(a.text || "A", px - 4, py + 4); }
       }
@@ -1033,13 +1094,12 @@ function nodeCard(ni) {
         "  " + Math.round(arm.ang) + "°",
     });
   });
+  const warnings = activeWarnings().filter(w => w.node === ni && w.kind === "angle");
   info.gaps.forEach(function (g) {
-    var deg = Math.round(g.deg * 10) / 10,
-      square = Math.abs(deg - 90) < 0.5 || Math.abs(deg - 270) < 0.5,
-      straight = Math.abs(deg - 180) < 0.5;
+    var deg = Math.round(g.deg * 10) / 10;
     lines.push({
       txt: g.a.id + " ↔ " + g.b.id + "  " + deg + "°",
-      warn: !square && !straight,
+      warn: warnings.some(w => w.walls.includes(g.a.id) && w.walls.includes(g.b.id)),
     });
   });
   infoCard(info.x, info.z, lines, "#2c5560");
@@ -1098,7 +1158,7 @@ function dimLine(x0, y0, x1, y1, ax, ay, txt) {
   // the context's), so the shared label placement sees it
   var mx = (x0 + x1) / 2,
     my = (y0 + y1) / 2;
-  alignedLabel((mx - S.OX) / S.SC, (my - S.OY) / S.SC, txt, "#5f574b",
+  return alignedLabel((mx - S.OX) / S.SC, (my - S.OY) / S.SC, txt, "#5f574b",
     Math.atan2(y1 - y0, x1 - x0), true);
 }
 // You-are-here indicator for walk (fpv/tpv) mode: dot + view cone at the
@@ -1149,17 +1209,23 @@ function drawScale() {
     y0 = S.CH - bottomReservedPx(x0 - 6, x0 + w + 6) - 21,
     seg = 4,
     sw = w / seg;
+  // card and ink follow the theme tokens (the canvas cannot take var())
+  var cs = getComputedStyle(plan),
+    cardBg = cs.getPropertyValue("--bg-panel").trim() || (canvasToneIsDark(plan) ? "#1e2026" : "#fff"),
+    ink = cs.getPropertyValue("--text-main").trim() || (canvasToneIsDark(plan) ? "#f1f5f9" : "#33312c");
   pc.save();
-  pc.fillStyle = "rgba(255,255,255,.7)";
+  pc.globalAlpha = 0.85;
+  pc.fillStyle = cardBg;
   pc.fillRect(x0 - 6, y0 - 13, w + 12, 26);
+  pc.globalAlpha = 1;
   for (var s = 0; s < seg; s++) {
-    pc.fillStyle = s % 2 ? "#fff" : "#33312c";
+    pc.fillStyle = s % 2 ? cardBg : ink;
     pc.fillRect(x0 + s * sw, y0 - 4, sw, 5);
   }
-  pc.strokeStyle = "#33312c";
+  pc.strokeStyle = ink;
   pc.lineWidth = 1;
   pc.strokeRect(x0, y0 - 4, w, 5);
-  pc.fillStyle = "#33312c";
+  pc.fillStyle = ink;
   pc.font = "10px Arial";
   pc.textAlign = "left";
   pc.textBaseline = "middle";
@@ -1208,7 +1274,7 @@ function markCol(isSel, isErase, idle) {
 /* `pass`: the plan fills every wall ("fill") before it inks any ("ink", with
    that wall's result from planWallInk), so no fill covers a neighbour's line;
    with no pass (the HUD redrawing a selected wall) both, in that order. */
-function drawWall(w, pass, ink, polygon) {
+function drawWall(w, pass, ink, polygon, coresOf, context) {
   if (!w || !S.nodes[w.a] || !S.nodes[w.b]) return;
   normalizeWall(w, S);
   var gm = wallGeom(w),
@@ -1225,7 +1291,7 @@ function drawWall(w, pass, ink, polygon) {
     demolish = phase === "demolition" && phaseWallDemolish(phase, effectivePhaseView(S.phaseView, S.walls));
   if (pass === "fill") {
     if (kind !== "roomDivider" && !(isPresentation() && !demolish) && !(th * S.SC < 3))
-      fillWallBands(w, wallLayerBands(w, S), demolish, col, polygon);
+      fillWallBands(w, wallLayerBands(w, S), demolish, col, polygon, coresOf?.(w));
     return;
   }
   if (kind === "roomDivider") {
@@ -1301,10 +1367,14 @@ function drawWall(w, pass, ink, polygon) {
   // ...and a wall the outside chains already state, or a wall of a room whose
   // label prints its clear size, stays unlabelled inside the plan unless it is
   // selected (js/plan2d/dim_chains.js)
+  // ...and neither does a stub shorter than it is thick: its number would only hide the corner
   if (S.showDims && S.SC > 0.32 && (isSel || (!isPresentation() && !chainCoveredWall(w)))) {
-    var side = wallDimSide(w),
-      c = wallCuts(w),
-      face = side ? w.thickness / 2 : 0, // centreline dims sit on the wall
+    const c = wallCuts(w, context), clear = Math.max(0, gm.L - c.a - c.b);
+    if (!isSel && clear < th) return;
+    var side = wallDimSide(w, context),
+      face = wallLocFace(w) ? -wallOffset(w) * side : side ? w.thickness / 2 : 0,
+      // a centreline size is still written beside the wall, never across it
+      edge = side ? face : w.thickness / 2,
       p0 = wallPointAt(w, c.a), p1 = wallPointAt(w, gm.L - c.b),
       t0 = wallTangentAt(w, c.a), t1 = wallTangentAt(w, gm.L - c.b),
       n0 = { x: -t0.z * (side || 1), z: t0.x * (side || 1) },
@@ -1319,15 +1389,15 @@ function drawWall(w, pass, ink, polygon) {
     var tick = (WALL_DIM_PX + 4) / S.SC, lineOff = WALL_DIM_PX / S.SC;
     [[p0,n0], [p1,n1]].forEach(function (entry) {
       var p = entry[0], n = entry[1];
-      pc.moveTo(sx(p.x + n.x * (face + 1 / S.SC)), sz(p.z + n.z * (face + 1 / S.SC)));
-      pc.lineTo(sx(p.x + n.x * (face + tick)), sz(p.z + n.z * (face + tick)));
+      pc.moveTo(sx(p.x + n.x * (edge + 1 / S.SC)), sz(p.z + n.z * (edge + 1 / S.SC)));
+      pc.lineTo(sx(p.x + n.x * (edge + tick)), sz(p.z + n.z * (edge + tick)));
     });
     var dimSteps = gm.kind === "arc" ? Math.max(12, Math.ceil(gm.L / 25)) : 1;
     for (var di = 0; di <= dimSteps; di++) {
       var ds = c.a + (gm.L - c.a - c.b) * di / dimSteps,
         dp = wallPointAt(w, ds), dt = wallTangentAt(w, ds), dn = { x: -dt.z * (side || 1), z: dt.x * (side || 1) };
-      if (di) pc.lineTo(sx(dp.x + dn.x * (face + lineOff)), sz(dp.z + dn.z * (face + lineOff)));
-      else pc.moveTo(sx(dp.x + dn.x * (face + lineOff)), sz(dp.z + dn.z * (face + lineOff)));
+      if (di) pc.lineTo(sx(dp.x + dn.x * (edge + lineOff)), sz(dp.z + dn.z * (edge + lineOff)));
+      else pc.moveTo(sx(dp.x + dn.x * (edge + lineOff)), sz(dp.z + dn.z * (edge + lineOff)));
     }
     pc.stroke();
     pc.restore();
@@ -1352,12 +1422,15 @@ function drawWall(w, pass, ink, polygon) {
       pc.stroke();
       pc.restore();
     }
-    var off = face + WALL_DIM_PX / S.SC, midS = (c.a + gm.L - c.b) / 2,
+    // a number wider than its wall stands further out, clear of the corners it would lie on
+    var lenText = planLen(clear, { suffix: false }),
+      clearPx = clear * S.SC < labelSize(lenText).w ? 24 : WALL_DIM_PX,
+      off = edge + clearPx / S.SC, midS = (c.a + gm.L - c.b) / 2,
       midP = wallPointAt(w, midS), midT = wallTangentAt(w, midS), midN = { x: -midT.z * (side || 1), z: midT.x * (side || 1) };
     alignedLabel(
       midP.x + midN.x * off,
       midP.z + midN.z * off,
-      planLen(wallClearLength(w), { suffix: false }),
+      lenText,
       isSel ? "#2c5560" : "#5f574b",
       Math.atan2(midT.z, midT.x),
       isSel,

@@ -196,6 +196,12 @@ var CM_DRAFTING_ZONE = /^(?:Asia\/(?:Jerusalem|Tel_Aviv)|Europe\/(?:Paris|Brusse
 var CM_DRAFTING_PLACE = /\b(?:israel|france|belgium|luxembourg|italy|spain|portugal|germany|austria|switzerland|poland|czechia|czech republic|slovakia|hungary|romania|greece|cyprus|turkey|t[uü]rkiye|brazil|argentina|uruguay|paraguay|mexico|chile|colombia|peru|ecuador|venezuela|bolivia)\b|ישראל/i;
 var LANGUAGE_REGION = { he: "IL", iw: "IL", fr: "FR", it: "IT", es: "ES", pt: "PT", de: "DE", pl: "PL", cs: "CZ", sk: "SK", hu: "HU", ro: "RO", el: "GR", tr: "TR" };
 
+export function isIsraeliSite(site) {
+  if (/\bisrael\b|ישראל/i.test(site?.label || "")) return true;
+  const lat = Number(site?.lat), lon = Number(site?.lon);
+  return lat >= 29.4 && lat <= 33.4 && lon >= 34.2 && lon <= 35.95;
+}
+
 /**
  * Which length unit metric drawings are dimensioned in here: "cm" or "mm".
  * Site label/coordinates first, then the time zone, then the locale; an
@@ -204,10 +210,7 @@ var LANGUAGE_REGION = { he: "IL", iw: "IL", fr: "FR", it: "IT", es: "ES", pt: "P
 export function detectDraftingConvention() {
   if (S.site && S.site.enabled) {
     if (S.site.label && CM_DRAFTING_PLACE.test(String(S.site.label))) return "cm";
-    var lat = Number(S.site.lat), lon = Number(S.site.lon);
-    // Israel's land area: the one site box worth hard-coding for this app.
-    if (S.site.lat != null && S.site.lon != null && Number.isFinite(lat) && Number.isFinite(lon) &&
-        lat >= 29.4 && lat <= 33.4 && lon >= 34.2 && lon <= 35.95) return "cm";
+    if (isIsraeliSite(S.site)) return "cm";
   }
   var tz = detectTimezoneUnitSystem();
   if (tz && tz.detail && tz.detail !== "UTC" && tz.detail !== "Etc/UTC") {
@@ -395,10 +398,28 @@ export function resetAllUnitSettings() {
 /**
  * Returns the effective unit and digits for a given domain under the active preset & overrides.
  */
+/* The defaults the site, time zone and browser language imply. Every length
+   the plan prints asks for them (dozens per paint) and working them out runs
+   several regexes and builds ten objects, so the last answer is kept with
+   everything it read. The table is shared: getDomainConfig only reads it. */
+var smartCache = null;
+export var smartDefaultStats = { computes: 0 };
+function detectedDefaults(settings) {
+  var site = S.site && S.site.enabled ? S.site : null;
+  var nav = typeof navigator !== "undefined" ? navigator : null;
+  var lang = (nav && (nav.language || (nav.languages && nav.languages[0]))) || "";
+  var key = [settings.locationMode, !!site, site && site.lat, site && site.lon, site && site.label, lang,
+    sessionTimeZone, typeof Intl];
+  if (smartCache && key.every(function (v, i) { return Object.is(v, smartCache.key[i]); })) return smartCache.table;
+  smartDefaultStats.computes++;
+  var detected = detectLocationUnitSystem(settings);
+  var table = getSmartDefaults(detected.system, detected.system === "metric" ? detectDraftingConvention() : null);
+  smartCache = { key: key, table: table };
+  return table;
+}
 export function getDomainConfig(domain) {
   var settings = loadUnitSettings();
-  var detected = detectLocationUnitSystem(settings);
-  var smart = getSmartDefaults(detected.system, detected.system === "metric" ? detectDraftingConvention() : null);
+  var smart = detectedDefaults(settings);
   var dom = domain || "plan";
 
   var preset = settings.preset || "auto";

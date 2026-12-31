@@ -7,14 +7,14 @@ import vm from 'node:vm';
 const modelerFunctionSources = modelerFunctionTexts(['refreshAll', 'refreshSelection', 'buildAssembly']);
 
 function refreshFixture() {
-  const work = { solves: 0, builds: 0, selections: 0, supportSyncs: 0, historySyncs: 0 }, E = { mode: '3d', docType: 'assembly', assembly: { components: [] } };
+  const work = { solves: 0, builds: 0, selections: 0, supportSyncs: 0, historySyncs: 0, travelOverlays: 0 }, E = { mode: '3d', docType: 'assembly', assembly: { components: [] } };
   const context = { E, root: null, assemblySolveFresh: false, assemblyPreviewSolved: false, coreRunFresh: false, histPanel: null,
     applyAssemblyMates() { work.solves++; }, syncFaceSupportedSketchFrames() { work.supportSyncs++; },
     isCanonicalAuthoring: () => false, syncPreviewFromHistory() { work.historySyncs++; },
-    refreshViewportSelection() { work.selections++; }, addExplodeLeaders() {}, addInterferenceVisuals() {},
+    refreshViewportSelection() { work.selections++; }, addExplodeLeaders() {}, addInterferenceVisuals() {}, addTravelVisuals() { work.travelOverlays++; },
     updatePreview() { work.builds++; context.buildAssembly({ add() {} }); } };
   for (const name of ['syncAssemblyContextBar', 'refreshParts', 'refreshModelHistoryPane', 'fillInspector', 'drawSketch', 'syncStatus', 'syncHint',
-    'syncFacePrompt', 'syncExtrudeButton', 'syncActiveFeatureSelectionFeedback', 'syncMassPropertiesEvaluation',
+    'syncFacePrompt', 'syncExtrudeButton', 'syncActiveFeatureSelectionFeedback', 'syncMassPropertiesEvaluation', 'syncEvaluateTool',
     'syncAuthoringWorkflow', 'syncContextActions', 'updateTourProgress', 'syncModelerMobile']) context[name] = () => {};
   vm.createContext(context);
   vm.runInContext(modelerFunctionSources.join('\n'), context);
@@ -23,7 +23,7 @@ function refreshFixture() {
 
 test('full assembly refresh solves once and standalone construction still solves fresh poses', () => {
   const { context, work } = refreshFixture();
-  context.refreshAll(); assert.equal(work.solves, 1); assert.equal(work.builds, 1);
+  context.refreshAll(); assert.equal(work.solves, 1); assert.equal(work.builds, 1); assert.equal(work.travelOverlays, 1);
   context.assemblySolveFresh = true; context.refreshAll();
   assert.equal(work.solves, 1, 'an explicit solve is consumed by the next full refresh');
   assert.equal(context.assemblySolveFresh, false);

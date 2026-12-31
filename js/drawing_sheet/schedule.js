@@ -56,3 +56,45 @@ export function openingScheduleSVG(openings, std, labels, maxRows) {
   });
   return { svg: `<g class="opening-schedule">${out.join("")}</g>`, w: SCHEDULE_WIDTH_MM, h: y };
 }
+
+const ROOM_COLS_MM = [8, 30, 18, 14, 12, 30];
+export const ROOM_SCHEDULE_WIDTH_MM = ROOM_COLS_MM.reduce((a, b) => a + b, 0);
+
+/* The room schedule. `rows` are cells already formatted, in the order of
+   `labels.cols` (number, name, area, perimeter, ceiling, finishes). */
+export function roomScheduleSVG(rows, labels, maxRows = 30) {
+  if (!rows.length) return null;
+  const out = [`<text x="0" y="${ROW_MM * 0.75}" font-family="${TABLE_FACE}" font-size="3" font-weight="700" fill="${TABLE_INK}">${tesc(labels.title)}</text>`];
+  let y = ROW_MM + 1;
+  const line = () => out.push(`<line x1="0" y1="${y}" x2="${ROOM_SCHEDULE_WIDTH_MM}" y2="${y}" stroke="${TABLE_INK}" stroke-width="0.18"/>`);
+  const cells = (values, bold) => {
+    let x = 0;
+    values.forEach((value, c) => {
+      // a long name or finish is cut to its column (about 1.3 mm a character);
+      // figures are never cut
+      const fits = c === 1 || c === 5 ? Math.floor((ROOM_COLS_MM[c] - 2) / 1.3) : Infinity, text = String(value);
+      out.push(`<text x="${x + 1}" y="${y + ROW_MM * 0.7}" font-family="${TABLE_FACE}" font-size="2.2"${bold ? ' font-weight="700"' : ""} fill="${TABLE_INK}">${tesc(text.length > fits ? text.slice(0, fits - 1) + "…" : text)}</text>`);
+      x += ROOM_COLS_MM[c];
+    });
+    y += ROW_MM;
+    line();
+  };
+  line();
+  cells(labels.cols, true);
+  rows.slice(0, maxRows).forEach((row) => cells(row));
+  if (rows.length > maxRows) cells(["+" + (rows.length - maxRows), "", "", "", "", ""]);
+  return { svg: `<g class="room-schedule">${out.join("")}</g>`, w: ROOM_SCHEDULE_WIDTH_MM, h: y };
+}
+
+/* Tables set one under another in the sheet's margin column; null for none. */
+export function stackTables(tables, gap = 6) {
+  const list = tables.filter(Boolean);
+  if (list.length < 2) return list[0] || null;
+  let y = 0;
+  const svg = list.map((table) => {
+    const at = y;
+    y += table.h + gap;
+    return `<g transform="translate(0 ${at})">${table.svg}</g>`;
+  }).join("");
+  return { svg, w: Math.max(...list.map((table) => table.w)), h: y - gap };
+}

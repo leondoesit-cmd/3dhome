@@ -1,15 +1,18 @@
-import { newDocumentKey } from "./redesign.js";
+import { roomPickText } from "./room_pick.js";
+import { freshWorkspace, prepareReplacement } from "./ui/project_import.js";
 import { showcaseHouse, defaultApartment } from "./demo_house.js";
 import { initPlannerWorkflow } from "./planner_workflow.js";
 import { normalizePlanningGuide } from "./planning_guide.js";
+import { setStartWallLocation } from "./wall_draw.js";
 import { initPlanningGuide, openPlanningGuide } from "./ui_planning_guide.js";
 // Planner main-page chrome: modern layout by default, classic layout from the
 // same More menu as games / modeler / textures. Also owns the start screen,
 // floor tabs, left-sidebar panes, tool hints, and library drag-to-place.
-import { S, DEFAULT_HOUR } from "./state.js";
+import { canEditPlan, S, DEFAULT_HOUR, cancelDraftGestures } from "./state.js";
+import { planDocumentChanged } from "./plan_sync.js";
 import { t, tTouch, onLangChange } from "./i18n.js";
 import {
-  applyData,
+  applyData, BLANK_SITE,
   fillProps,
   flash,
   refreshTree,
@@ -18,8 +21,13 @@ import {
   syncPlanStyleUI,
   syncCutawayUI,
 } from "./ui.js";
-import { emptyScene, FURN } from "./furniture.js";
-import { rebuildProject } from "./core/project.js";
+import { FURN } from "./furniture.js";
+import { importSpatialProject } from "./core/spatial_project.js";
+import { loadSmart } from "./smarthome.js";
+import { clearBlueprintReference } from "./blueprint_trace.js";
+import { detectRooms } from "./geometry.js";
+import { select } from "./ui_props.js";
+import { rebuildProject, importParametricProject } from "./core/project.js";
 import { setTool } from "./interaction.js";
 import { resetLayers, saveLayers, workSetForNewFloor, enterFloorWorkSet } from "./layers.js";
 import { render2D, fitView, wx, wz, dropPoint, onAfterRender } from "./plan2d.js";
@@ -29,7 +37,7 @@ import { withoutRoomPrompts } from "./ui_tree.js";
 import { pushHistory, onAfterRestore } from "./history.js";
 import {
   configureFloorIO,
-  ensureFloors,
+  ensureFloors, captureFloor,
   addFloor,
   switchFloor,
   switchFloorAndWait,
@@ -46,17 +54,18 @@ import {
   toggleReferenceFloor,
 } from "./floors.js";
 import { floorText, floorDisplayName } from "./floor_strings.js";
-import { fmtLen } from "./display_units.js";
+import { fmtLenText } from "./display_units.js";
 import { viewModeSelect, fillViewModeSelect, labelViewButtons, syncViewModeGroup, syncPageTitle } from "./view_modes.js";
 import { slabOpenings, stairVoidFields } from "./slab_openings.js";
 import { markDirty } from "./persist.js";
 import { toggleWholeHouse, wholeHouseOn } from "./floor_stack.js";
 import { syncFloorStack } from "./view3d/floor_stack.js";
 import { initCoach, coachEvaluate } from "./coach.js";
+import { startScreenClosed, startScreenOpened, wireStartScreen } from "./start_screen.js";
+import { initEmptyPlan, syncEmptyPlan } from "./empty_plan.js";
 
 configureFloorIO({ sceneObject: sceneObject, applyData: applyData });
 
-var UI_KEY = "home3d_ui";
 var START_KEY = "home3d_start_done";
 var LEFT_KEY = "home3d_left_tab";
 var VIEW_KEY = "home3d_viewmode";
@@ -73,57 +82,22 @@ function savedPreference(key) {
   }
 }
 
-function currentUi() {
-  return document.documentElement.getAttribute("data-ui") === "legacy" ? "legacy" : "modern";
-}
-
 export function applyPlannerChrome() {
-  var legacy = currentUi() === "legacy";
-  document.body.classList.toggle("legacy-ui", legacy);
-  var btn = $("legacyUiBtn");
-  if (btn) {
-    btn.classList.toggle("active-legacy", legacy);
-    var label = btn.querySelector("span");
-    if (label) label.textContent = t(legacy ? "ui_modern" : "ui_classic");
-  }
-  document.querySelectorAll(".insp-more").forEach(function (d) {
-    if (legacy) d.setAttribute("open", "");
-    else d.removeAttribute("open");
-  });
+  document.querySelectorAll(".insp-more").forEach(function (d) { d.removeAttribute("open"); });
   var left = $("left-sidebar");
-  if (left && !legacy) {
-    var tab = left.getAttribute("data-left") || savedPreference(LEFT_KEY) || "library";
-    setLeftTab(tab, false);
-  } else if (left) {
-    left.removeAttribute("data-left");
-  }
+  if (left) setLeftTab(left.getAttribute("data-left") || savedPreference(LEFT_KEY) || "library", false);
   renderFloorTabs();
   syncViewPills();
   updateToolHint();
-}
-
-function persistUi(mode) {
-  try {
-    localStorage.setItem(UI_KEY, mode);
-  } catch (_) {}
-  document.documentElement.setAttribute("data-ui", mode);
-  applyPlannerChrome();
-  if (typeof window.__setViewMode === "function") {
-    if (mode === "legacy") window.__setViewMode("split");
-    else window.__setViewMode(savedPreference(VIEW_KEY) || "plan");
-  }
-}
-
-export function toggleLegacyUI() {
-  persistUi(currentUi() === "legacy" ? "modern" : "legacy");
-  flash(t(currentUi() === "legacy" ? "ui_classic" : "ui_modern"));
 }
 
 function setLeftTab(id, persist) {
   var left = $("left-sidebar");
   if (!left) return;
   if (id !== "library" && id !== "structure" && id !== "tree" && id !== "home" && id !== "project") id = "library";
+  if (document.body.classList.contains("studio")) left.removeAttribute("data-ps-left");
   left.setAttribute("data-left", id);
+  if (document.body.classList.contains("studio") && persist !== false) window.dispatchEvent(new CustomEvent("studio-left", { detail: id }));
   document.querySelectorAll("#leftTabs [data-left-tab]").forEach(function (b) {
     b.classList.toggle("active", b.getAttribute("data-left-tab") === id);
   });
@@ -153,10 +127,6 @@ function syncViewPills() {
 export function renderFloorTabs() {
   var host = $("floor-tabs");
   if (!host) return;
-  if (currentUi() === "legacy") {
-    host.hidden = true;
-    return;
-  }
   ensureFloors();
   var floors = S.workspace && S.workspace.floors ? S.workspace.floors : [];
   /* A whole row of a phone screen for one pill and a plus is a bad trade: on
@@ -176,7 +146,7 @@ export function renderFloorTabs() {
     var name = floorDisplayName(floor, i);
     var elev = Number(floor.elevation) || 0;
     b.textContent = name;
-    b.title = floorText("elevTip", { elev: (elev > 0 ? "+" : "") + fmtLen(elev) }) + " · " + t("floor_rename_tip");
+    b.title = floorText("elevTip", { elev: (elev > 0 ? "+" : "") + fmtLenText(elev) }) + " · " + t("floor_rename_tip");
     b.classList.toggle("active", floor.id === S.workspace.activeFloor);
     var hold = 0;
     var held = false;
@@ -184,7 +154,7 @@ export function renderFloorTabs() {
       if (e.pointerType === "mouse") return;
       held = false;
       clearTimeout(hold);
-      hold = setTimeout(function () { held = true; renameFloorInline(b, floor, name); }, 550);
+      if (canEditPlan()) hold = setTimeout(function () { held = true; renameFloorInline(b, floor, name); }, 550);
     });
     ["pointerup", "pointercancel", "pointerleave"].forEach(function (type) { b.addEventListener(type, function () { clearTimeout(hold); }); });
     b.addEventListener("contextmenu", function (e) { if (held) e.preventDefault(); });
@@ -207,6 +177,7 @@ export function renderFloorTabs() {
   var add = document.createElement("button");
   add.type = "button";
   add.className = "floor-add";
+  add.disabled = !canEditPlan();
   add.innerHTML = '<i class="ph ph-plus"></i>';
   add.title = t("floor_add");
   add.addEventListener("click", addFloorFromUI);
@@ -319,7 +290,7 @@ function syncFloorRefToggle() {
 /* A floor's name edits in place: the pill becomes a field, Enter keeps the new
    name (one undo step), Escape or an empty field keeps the old one. */
 function renameFloorInline(button, floor, shown) {
-  if (!button.isConnected) return;
+  if (!canEditPlan() || !button.isConnected) return;
   var input = document.createElement("input");
   input.type = "text";
   input.className = "floor-rename";
@@ -336,9 +307,10 @@ function renameFloorInline(button, floor, shown) {
     if (done) return;
     done = true;
     var next = input.value.trim().slice(0, 60);
-    if (keep && next && next !== shown) {
+    const current = floorById(floor.id);
+    if (canEditPlan() && current && keep && next && next !== shown) {
       pushHistory();
-      floor.name = next;
+      current.name = next;
     }
     renderFloorTabs();
     refreshTree();
@@ -362,6 +334,7 @@ function syncWorkSetUI() {
 // because the strip that used to be the only way in is hidden on a compact
 // layout until a second floor exists.
 export function addFloorFromUI() {
+  if (!canEditPlan()) return;
   ensureFloors();
   // on top of the highest storey, named "Floor 1", "Floor 2"…
   var elevation = nextFloorElevation(S.workspace, S);
@@ -375,7 +348,7 @@ export function addFloorFromUI() {
     setReferenceFloor(below.id, true);
     S.workspace.referenceFollows = true;
     var rise = elevation - (Number(below.elevation) || 0);
-    var cut = cutStairwellVoids(below.scene, rise, slabOpenings(), stairVoidFields);
+    var cut = cutStairwellVoids(below.scene, rise, slabOpenings(), stairVoidFields, { stairsFloorId: below.id });
     if (cut) flash(floorText("stairwellCut", { name: floorDisplayName(below, S.workspace.floors.indexOf(below)) }), "success");
   }
   // a new storey starts with its walls: no pin, Structure is the work set
@@ -395,8 +368,13 @@ function updateToolHint() {
   if (!el) return;
   var msg = "";
   if (S.placeType) msg = tTouch("hint_tool_place");
+  else if (roomPickText()) msg = roomPickText();
   else if (S.tool === "wall") msg = tTouch("hint_tool_wall");
-  else if (S.tool === "rect") msg = tTouch(S.rectDraft ? "hint_tool_rect_next" : "hint_tool_rect");
+  else if (S.tool === "rect") {
+    msg = tTouch(S.rectDraft ? "hint_tool_rect_next" : "hint_tool_rect");
+    // a mouse can also pull the whole rectangle out in one press
+    if (!S.rectDraft && !document.body.classList.contains("compact-nav")) msg = t("ux_hintRect");
+  }
   else if (S.tool === "walloffset") msg = tTouch("hint_tool_offset");
   else if (S.tool === "wallbreak") msg = tTouch("hint_tool_break");
   else if (S.tool === "wallbite") msg = tTouch("hint_tool_wallbite");
@@ -407,11 +385,11 @@ function updateToolHint() {
   else if (S.tool === "door" || S.tool === "window" || S.tool === "passage")
     msg = tTouch("hint_tool_opening");
   if (el.textContent !== msg) el.textContent = msg;
-  var hide = !msg || currentUi() === "legacy";
+  var hide = !msg;
   if (el.hidden !== hide) el.hidden = hide;
 }
 
-function refreshAfterScene() {
+function refreshAfterScene(freshBlank) {
   /* The start screen swaps the whole model out. Without re-deriving the
      parametric project, `S.parametric.runtime` keeps a record — including a
      COLLISION BOX — for every item of the plan that was just replaced, and
@@ -423,22 +401,27 @@ function refreshAfterScene() {
   loadMEP(S.mep || null);
   refreshMEPPanel();
   S.dirty3D = true;
-  fitView();
+  fitView(freshBlank);
   render2D();
   fillProps();
   withoutRoomPrompts(refreshTree);
   renderFloorTabs();
 }
 
-export function openStartScreen() {
+export async function openStartScreen() {
   var el = $("start-screen");
   if (!el) return;
   el.hidden = false;
+  startScreenOpened(el);
+  syncEmptyPlan();
 }
 
 function closeStartScreen(remember) {
   var el = $("start-screen");
-  if (el) el.hidden = true;
+  if (el && !el.hidden) {
+    el.hidden = true;
+    startScreenClosed();
+  }
   if (remember) {
     try {
       localStorage.setItem(START_KEY, "1");
@@ -446,53 +429,80 @@ function closeStartScreen(remember) {
   }
 }
 
-function applyStart(kind) {
+// Called only when the replacement has been chosen, including by drawing readers.
+export async function startFreshDocument(intention) {
+  if (!await prepareReplacement()) return false;
+  pushHistory(undefined, undefined, "project-import");
+  commitFreshDocument(intention);
+  return true;
+}
+
+function commitFreshDocument(intention) {
+  const previousIntention = S.workspace.guidance?.intention;
+  S.workspace = freshWorkspace(intention);
+  importSpatialProject(S, { id: S.workspace.id });
+  importParametricProject(S, {});
+  S.ignoredWarnings = {};
+  S.roof = null;
+  S.viewAxis = "top";
+  S.planRot = 0;
+  S.hour = DEFAULT_HOUR;
+  S.northAngle = 0;
+  S.placeType = S.roomStamp = null;
+  cancelDraftGestures();
+  S.site = { ...BLANK_SITE };
+  window.dispatchEvent(new CustomEvent("site:reload"));
+  S.wallDrawDefaults = {};
+  S.mep = null;
+  loadMEP(null);
+  loadSmart(null);
+  clearBlueprintReference();
+  setStartWallLocation(intention, previousIntention);
+  resetLayers();
+  S.workSet = "structure";
+  saveLayers();
+  window.dispatchEvent(new CustomEvent("layers:changed"));
+  ensureFloors();
+  select(null);
+  planDocumentChanged();
+}
+
+export function finishDrawingStart() {
+  setTool("select");
+  S.workspace.guidance = normalizePlanningGuide({ enabled: detectRooms().length > 0, intention: "explore" });
+  captureFloor();
+  refreshAfterScene();
+}
+
+async function applyStart(kind) {
+  if (!canEditPlan() && kind !== "skip") return;
   var intention = kind === "blank" ? "design" : ["recreate", "design", "explore"].includes(kind) ? kind : null;
   if (intention) kind = "blank";
-  // Reopening the start screen must not discard the current edit without an
-  // undo snapshot. Save before either scene helper replaces the model.
   var fresh = kind === "blank" || kind === "demo" || kind === "showcase";
-  if (fresh) pushHistory();
-  if (fresh) S.workspace = { ...S.workspace, documentKey: newDocumentKey(), baselines: Object.freeze([]), redesign: {} };
-  if (fresh) {
-    resetLayers();
-    /* A drawing start arms the rectangle tool below; starting on its layer
-       spares a "Now editing Structure · Stay on Furniture" toast about a
-       plan that has no furniture yet. */
-    if (intention && intention !== "explore") S.workSet = "structure";
-    saveLayers();
-    window.dispatchEvent(new CustomEvent("layers:changed"));
-  }
+  if (fresh && !await startFreshDocument(intention)) return false;
   if (kind === "blank") {
-    emptyScene();
-    S.roomMeta = {};
-    var guidedStart = !!intention && intention !== "explore";
-    S.workspace.guidance = normalizePlanningGuide({ enabled: guidedStart, intention: intention || "explore" });
-    S.hour = DEFAULT_HOUR;
-    S.northAngle = 0;
-    loadMEP(null);
     setTool(intention === "explore" ? "select" : "rect");
   } else if (kind === "demo") {
     defaultApartment();
-    S.workspace.guidance = normalizePlanningGuide(null);
-    loadMEP(null);
     setTool("select");
   } else if (kind === "showcase") {
-    loadMEP(null);
     showcaseHouse();
-    S.workspace.guidance = normalizePlanningGuide(null);
     setTool("select");
     syncPlanStyleUI();
     syncCutawayUI();
   } else if (kind === "generate") {
     closeStartScreen(true);
-    var btn = $("autoGenerateBtn") || document.querySelector("[data-act='autoGenerate']");
-    if (btn) btn.click();
+    import("./generator/dialog.js").then(({ openGenerateDialog }) => {
+      // The command owns history and runs this only after its checks pass.
+      openGenerateDialog({ prepareDocument: prepareReplacement, startDocument: () => commitFreshDocument(null) });
+    });
     return;
   } else if (kind === "import") {
-    closeStartScreen(true);
     var inp = $("importfile");
-    if (inp) inp.click();
+    if (inp) {
+      inp.addEventListener("change", () => closeStartScreen(true), { once: true });
+      inp.click();
+    }
     return;
   } else if (kind === "saved") {
     closeStartScreen(true);
@@ -501,15 +511,17 @@ function applyStart(kind) {
     return;
   }
   closeStartScreen(true);
-  refreshAfterScene();
+  if (!fresh) { syncEmptyPlan(); return; }
+  captureFloor();
+  refreshAfterScene(kind === "blank");
   if (intention && intention !== "explore") {
     if (typeof window.__setViewMode === "function") window.__setViewMode("plan");
-    openPlanningGuide();
+    // the studio layout suggests one step at a time instead (js/studio_shell/next_step.js)
+    if (!document.body.matches(".studio, .st-phone")) openPlanningGuide();
   }
 }
 
 function maybeShowStart() {
-  if (currentUi() === "legacy") return;
   try {
     if (localStorage.getItem(START_KEY)) return;
   } catch (_) {}
@@ -561,6 +573,17 @@ function bindLibraryDrag() {
     e.dataTransfer.dropEffect = "copy";
     if (view2 && (e.currentTarget === plan || e.currentTarget === view2)) showDropGhost(e);
   }
+  function placeDrop(type, x, z) {
+    if (!canEditPlan()) return;
+    setTool("select");
+    S.placeType = type;
+    window.dispatchEvent(new CustomEvent("planner-place"));
+    placeFurnAt(type, x, z);
+    if (S.placeType === type) {
+      S.placeType = null;
+      window.dispatchEvent(new CustomEvent("planner-place"));
+    }
+  }
   function dropOnPlan(e) {
     var type = e.dataTransfer && (e.dataTransfer.getData("text/furn-type") || e.dataTransfer.getData("text/plain"));
     if (!type || !FURN[type]) return;
@@ -569,7 +592,7 @@ function bindLibraryDrag() {
     var rect = plan.getBoundingClientRect();
     var x = wx(e.clientX - rect.left, e.clientY - rect.top);
     var z = wz(e.clientX - rect.left, e.clientY - rect.top);
-    placeFurnAt(type, x, z);
+    placeDrop(type, x, z);
     dragType = null;
     hideDropGhost();
   }
@@ -579,7 +602,7 @@ function bindLibraryDrag() {
     e.preventDefault();
     e.stopPropagation();
     var p = dropPoint();
-    placeFurnAt(type, p.x, p.z);
+    placeDrop(type, p.x, p.z);
     dragType = null;
     hideDropGhost();
   }
@@ -646,7 +669,7 @@ function bindLibraryDrag() {
     dragType = null;
     if (drop && overPlan(e.clientX, e.clientY)) {
       var rect = plan.getBoundingClientRect();
-      placeFurnAt(d.type, wx(e.clientX - rect.left, e.clientY - rect.top), wz(e.clientX - rect.left, e.clientY - rect.top));
+      placeDrop(d.type, wx(e.clientX - rect.left, e.clientY - rect.top), wz(e.clientX - rect.left, e.clientY - rect.top));
     }
   }
   window.addEventListener("pointerup", function (e) { endLift(e, true); });
@@ -665,7 +688,7 @@ function updateCostChip() {
   if (!chip || !tot) return;
   var text = tot.textContent || "";
   chip.textContent = text;
-  chip.hidden = !text || text === "₪0" || currentUi() === "legacy";
+  chip.hidden = !text || text === "₪0";
 }
 
 function initPlannerChrome() {
@@ -677,7 +700,6 @@ function initPlannerChrome() {
   onAfterRestore(renderFloorTabs);
   // the Layers row can flip the same overlay; keep the strip's button in step
   onAfterRender(syncFloorRefToggle);
-  document.body.classList.toggle("legacy-ui", currentUi() === "legacy");
 
   document.querySelectorAll("#leftTabs [data-left-tab]").forEach(function (b) {
     b.addEventListener("click", function () {
@@ -692,6 +714,7 @@ function initPlannerChrome() {
       if (!btn) return;
       applyStart(btn.getAttribute("data-start"));
     });
+    wireStartScreen(start, function () { closeStartScreen(true); syncEmptyPlan(); });
   }
 
   var costChip = $("costChip");
@@ -724,8 +747,7 @@ function initPlannerChrome() {
   labelViewButtons($("viewModePill"));
   onLangChange(function () {
     labelViewButtons($("viewModePill"));
-    var sel = $("viewModePill") && $("viewModePill").querySelector("select.view-mode-select");
-    if (sel) fillViewModeSelect(sel);
+    document.querySelectorAll("select.view-mode-select").forEach(fillViewModeSelect); // the phone header has its own
     // applyStatic reset the tab title to the static one; name the view again
     syncPageTitle();
   });
@@ -735,7 +757,7 @@ function initPlannerChrome() {
   }
   updateCostChip();
 
-  if (currentUi() !== "legacy" && typeof window.__setViewMode === "function") {
+  if (typeof window.__setViewMode === "function") {
     var saved = null;
     try {
       saved = localStorage.getItem(VIEW_KEY);
@@ -745,6 +767,7 @@ function initPlannerChrome() {
 
   maybeShowStart();
   initCoach();
+  initEmptyPlan();
   window.dispatchEvent(new CustomEvent("planner-boot-ready", { detail: "chrome" }));
 }
 
@@ -758,8 +781,8 @@ if (document.readyState === "loading") {
 
 // used by ui.js runAction without a circular init race: these are live bindings
 window.__plannerChrome = {
-  toggleLegacyUI: toggleLegacyUI,
   openStartScreen: openStartScreen,
+  applyStart,
   applyPlannerChrome: applyPlannerChrome,
   renderFloorTabs: renderFloorTabs,
   addFloorFromUI: addFloorFromUI,

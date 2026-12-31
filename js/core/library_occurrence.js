@@ -118,7 +118,8 @@ export function createReferenceResolver(lookup) {
   }
   function occurrence(component,ancestors,inspectOnly=false) {
     const {kind,key,field} = reference(component);
-    if (!key) return {};
+    // Mirror Components builds an opposite-hand document that was never in the library.
+    if (!key || (component.mirrorSource && !lookup(kind,key))) return {};
     const link = component.libraryLink;
     if (![1,2,3].includes(link?.version) || link.key !== key || link.kind !== kind) {
       return {issue:lookup(kind,key) ? "untracked" : "missing"};

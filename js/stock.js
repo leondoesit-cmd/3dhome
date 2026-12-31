@@ -21,6 +21,8 @@ const PB_KEY = "home3d_pricebook";
 
 /* ========================= suppliers ========================= */
 
+import { customSheet, customSheets } from "./cabinet/custom_boards.js";
+
 /* `lead` is working days from order to collection/delivery — a slab yard is
    never next-day, a hardware importer usually is, and that difference is what
    a quote has to tell the customer. */
@@ -37,6 +39,9 @@ export const SUPPLIERS = {
 };
 
 export function supLabel(id, en) {
+  if (id === "hardware") return en ? "Hardware - no supplier chosen" : "פרזול - לא נבחר ספק";
+  // a user's board saved without a supplier's name is still something to order
+  if (id === "own-board") return en ? "No supplier named" : "לא צוין ספק";
   var s = SUPPLIERS[id];
   if (!s) return id || "";
   return en ? s.en : s.he;
@@ -294,7 +299,7 @@ export function sheetById(id) {
       sheetIx[s.id] = s;
     });
   }
-  return sheetIx[id] || null;
+  return sheetIx[id] || customSheet(id);
 }
 export function bandById(id) {
   for (var i = 0; i < BANDING.length; i++) if (BANDING[i].id === id) return BANDING[i];
@@ -328,7 +333,7 @@ export function perM2(s) {
 
 // Every sheet that may be used for a material role, thinnest-first.
 export function sheetsFor(role) {
-  return SHEETS.filter(function (s) {
+  return SHEETS.concat(customSheets()).filter(function (s) {
     return s.use.indexOf(role) >= 0;
   }).sort(function (a, b) {
     return a.t - b.t || sheetPrice(a) - sheetPrice(b);

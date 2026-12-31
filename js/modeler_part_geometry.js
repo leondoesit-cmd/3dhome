@@ -22,6 +22,9 @@ import { framePoint } from "./core/frame.js";
 import { applyRigidMatrix, circularPatternPivot, invertRigidTransform, partPatternRotations, patternRotationTransform, rotatedPatternBounds } from "./core/pattern_geometry.js";
 import { cutFootprint as cutScopeFootprint, profileLoopIsSeparateHole } from "./core/cut_scope.js";
 import { createTopologyRegistry, resolveFinishTargetIds, topologyForFeature } from "./core/topology.js";
+import { resolveAttachmentPayload } from "./core/attachment_store.js";
+import { decodeBinaryPayload } from "./core/binary_payload.js";
+import { deserializeBrep, mirrorBrep } from "./cad_kernel.js";
 import { clearMeshProjectionCache } from "./core/mesh_projection.js";
 import { pointInPoly } from "./modeler_finish_preview.js";
 import { clearTopologyCache, hexNum, holeLoop, smoothTessellationNormals } from "./modeler_mesh_geometry.js";
@@ -122,6 +125,7 @@ export function partBounds(p) {
    shape on top of it" was. */
 export function partSupportsExactMesh(p) {
   if (!p) return false;
+  if (p.kind === "direct") return p.sourcePayload?.format === "brep";
   /* A kernel body carries its recipe, and exactBrepForPart() starts from
      buildKernelBrep(p.kernel) — so a swept pipe can be cut, filleted,
      chamfered, shelled and drafted like any other solid. Without the recipe
@@ -195,6 +199,7 @@ export function resetClonedPartIdentity(part) {
   var oldPartId = part.id, oldFeatureId = part.featureId || (oldPartId && "feature:part:" + oldPartId);
   part.id = uid();
   part.featureId = "feature:part:" + part.id;
+  delete part.bodyName;
   var remap = function (value) {
     return typeof value === "string" && oldFeatureId && value.indexOf(oldFeatureId) === 0
       ? part.featureId + value.slice(oldFeatureId.length)
@@ -269,6 +274,10 @@ export function movePart(p, dx, dy, dz, movingSketches=false) {
   // bounds move with it below, so the viewport redraws without a rebuild.
   else if (isKernelBody(p)) offsetKernelBody(p, dx, dy, dz);
   else if (p.kind === "direct" || p.kind === "mesh") {
+    if (partSupportsExactMesh(p)) {
+      const offset = p.importOffset ??= {x:0,y:0,z:0};
+      offset.x+=dx;offset.y+=dy;offset.z+=dz;
+    }
     if (p.bounds) {p.bounds.x0+=dx;p.bounds.x1+=dx;p.bounds.y0+=dy;p.bounds.y1+=dy;p.bounds.z0+=dz;p.bounds.z1+=dz;}
   }
   else if (p.frame) {
@@ -478,7 +487,11 @@ export async function exactBrepForPart(p) {
     disposeBrep(shape);
     return moved;
   };
-  if (isKernelBody(p)) {
+  if (p.kind === "direct") {
+    const payload=await resolveAttachmentPayload(p.sourcePayload);
+    solid=await deserializeBrep(decodeBinaryPayload(payload),"import.brep");
+
+  } else if (isKernelBody(p)) {
     /* The recipe is the starting shape. Everything below — profile holes, 3D
        cuts, fillet/chamfer/shell/draft — then applies to it unchanged, which is
        what makes "fillet the swept pipe" work at all. */
@@ -587,6 +600,16 @@ export async function exactBrepForPart(p) {
       var expectedAfter=topologyForFeature({id:opId,type:operation.type},opParams,[{topology:priorTopology}]);
       disposeBrep(solid); solid=next;
       extractBrepTopology(solid,{ownerFeatureId:opId,expectedTopology:expectedAfter});
+    }
+    // A layout copy reproduces the finished seed before applying its placement.
+    if(p.kind==="direct"){
+      for (const axis of p.mirrorImportAxes || []) {
+        const normal={x:0,y:0,z:0};normal[axis]=1;
+        const mirrored=await mirrorBrep(solid,{plane:{origin:{x:0,y:0,z:0},normal}});
+        disposeBrep(solid);solid=mirrored;
+      }
+      solid=await moveTo(solid,p.importOffset);
+      if(p.importOffset || p.mirrorImportAxes?.length)extractBrepTopology(solid,{ownerFeatureId});
     }
   } catch (error) {
     disposeBrep(solid);
@@ -788,7 +811,8 @@ export function mirrorProjectionPart(q,planeId) {
   if(isKernelBody(q))return null;
   var mirrorAxis=planeId==="plane:top"?"y":planeId==="plane:front"?"z":"x";
   // Compound and finish recipes need reflection of placements and references.
-  if((q.cuts3d || []).length || (q.merges3d || []).length || (q.patternRotations || []).length || q.patternRotation || (q.exactOperations || []).length || q.exactFillet)return null;
+  const finishedImport=q.kind==="direct" && partSupportsExactMesh(q);
+  if(!finishedImport && ((q.cuts3d || []).length || (q.merges3d || []).length || (q.patternRotations || []).length || q.patternRotation || (q.exactOperations || []).length || q.exactFillet))return null;
   if(q.frame){
     [q.frame.origin,q.frame.xAxis,q.frame.yAxis,q.frame.normal].forEach(function(v){v[mirrorAxis]=-v[mirrorAxis];});
     // Reflection reverses handedness. Negating normal AND local depth keeps
@@ -805,6 +829,7 @@ export function mirrorProjectionPart(q,planeId) {
     if(!q.meshData || !q.meshData.positions || q.meshData.positions.length<9)return null;
     if(!q.mirrorImportSeed)q.mirrorImportSeed={bounds:basePartBounds(q),topology:cloneData(q.meshData.topology || [])};
     q.mirrorImportAxes=(q.mirrorImportAxes || []).concat(mirrorAxis);
+    if(q.importOffset)q.importOffset[mirrorAxis]*=-1;
     reflectProjectionMesh(q,mirrorAxis);
     return q;
   }

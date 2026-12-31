@@ -1,3 +1,4 @@
+import { sceneLists } from "./floor_scene.js";
 /* Work-set layers: the policy half. Nothing in here draws, hit-tests or
    snaps — it only answers "may I?" so that plan2d, interaction, view3d and the
    snap engine all answer it the same way.
@@ -24,10 +25,10 @@
 
    Every hit-test and paint module imports this one. Keep its dependencies
    limited to shared state and pure view policy. */
-import { S, LAYER_IDS, defaultLayers } from "./state.js";
+import { canEditPlan, S, LAYER_IDS, defaultLayers } from "./state.js";
 import { ITEM_CATEGORIES, categoryState } from "./item_categories.js";
 import { effectivePhaseView, PHASE_VIEWS } from "./phase_view.js";
-import { refLocked, userLayers } from "./user_layers.js";
+import { refLocked, refLayerLocked, userLayers } from "./user_layers.js";
 
 /* The layer TABLE and its defaults live in state.js, next to the rest of S, so
    that S is well-formed for a module that reads `S.layers` without importing
@@ -59,6 +60,11 @@ const KIND_LAYER = {
   mepNode: "mep",
   mepRun: "mep",
   marker: "annotations",
+  annotation: "annotations",
+  features: "annotations",
+  roomConstraint: "annotations",
+  circuit: "mep",
+  branch: "mep",
   con: "annotations",
 };
 
@@ -70,6 +76,7 @@ export function resetLayers() {
   S.layers = defaultLayers();
   S.phaseView = "all";
   S.layerSolo = null;
+  S.serviceViewActive = false;
   S.workSet = "furniture";
   S.workSetPinned = false;
   return S.layers;
@@ -147,13 +154,44 @@ export function applyAutoLock() {
   });
 }
 
-/* Make `id` the work set. A hidden layer is shown on the way: editing a layer
-   you cannot see is never what was meant. A faded one stays faded — that is a
-   look the user chose, and faded layers still draw. */
+// Record only changes owned by the Services view. A second system selection
+// must keep the original values, including a hidden Services layer.
+export function revealServiceLayers() {
+  if (soloApplies()) {
+    for (const id of LAYER_IDS) layerState(id).vis = S.layerSolo.saved[id];
+  }
+  S.layerSolo = null;
+  S.serviceViewActive = true;
+  S.workSet = "mep";
+  S.workSetPinned = false;
+  for (const id of LAYER_IDS) {
+    const layer = layerState(id);
+    if (!layer || (id !== "mep" && layer.vis !== "show")) continue;
+    const vis = id === "mep" ? "show" : "ghost";
+    if (layer.vis !== vis) {
+      layer.beforeServices = layer.vis;
+      layer.vis = vis;
+    }
+  }
+  if (S.layers?.mep?.autoLock) S.layers.mep.locked = false;
+}
+
+function restoreServiceLayers() {
+  S.serviceViewActive = false;
+  for (const id of LAYER_IDS) {
+    const layer = layerState(id);
+    if (!layer || !layer.beforeServices) continue;
+    if (layer.vis === (id === "mep" ? "show" : "ghost")) layer.vis = layer.beforeServices;
+    delete layer.beforeServices;
+  }
+}
+
 export function setWorkLayer(id) {
+  const leavingServices = S.serviceViewActive && id !== "mep";
+  if (leavingServices) restoreServiceLayers();
   S.workSet = id;
   var L = layerState(id);
-  if (L && L.vis === "hide") L.vis = "show";
+  if (L && L.vis === "hide" && !leavingServices) L.vis = "show";
   applyAutoLock();
 }
 
@@ -178,10 +216,10 @@ export function layerTagKind(id, workSet, vis) {
 export function floorSceneEmpty(scene) {
   if (!scene || typeof scene !== "object") return true;
   var n = function (a) { return Array.isArray(a) ? a.length : 0; };
-  var mep = scene.mep && typeof scene.mep === "object" ? scene.mep : {};
+  var lists = sceneLists(scene), mep = lists.mep;
   return !(
-    n(scene.walls) || n(scene.items) || n(scene.openings) || n(scene.markers) ||
-    n(scene.annotations) || n(scene.slabOpenings) || n(mep.nodes) || n(mep.runs)
+    n(lists.walls) || n(lists.items) || n(lists.openings) || n(lists.markers) ||
+    n(lists.annotations) || n(lists.slabOpenings) || n(mep.nodes) || n(mep.runs)
   );
 }
 
@@ -263,6 +301,15 @@ function selfLocked(sel) {
   return refLocked(sel.ref);
 }
 
+export function manualLayerLocked(state, kind, ref) {
+  const layer = state.layers?.[layerOf(kind)];
+  return !!(layer?.locked && !layer.autoLock) || refLayerLocked(state,ref,kind === "item");
+}
+
+export function manuallyLocked(state, kind, ref) {
+  return !!ref?.locked || manualLayerLocked(state,kind,ref);
+}
+
 /* May the AI helper move this? The owner's call: the AI is exempt from the
    work-set rule — which layer is being edited, and the automatic lock that
    follows it (`autoLock`) — because every AI change is previewed, checked and
@@ -273,6 +320,7 @@ export function aiCanMove(sel) {
   if (!sel) return false;
   var id = layerOf(sel.kind);
   if (!id) return false;
+  if (sel.kind === "item" && !sel.refs) return !manuallyLocked(S,sel.kind,sel.ref);
   var L = layerState(id);
   if (L && L.locked && !L.autoLock) return false;
   return !selfLocked(sel);
@@ -284,7 +332,7 @@ export function aiCanMove(sel) {
    Selection and inspection are deliberately NOT gated here; a rank-1 hit still
    selects, it just never starts a gesture. */
 export function canDrag(sel) {
-  if (!sel) return false;
+  if (!sel || !canEditPlan()) return false;
   var id = layerOf(sel.kind);
   if (!id) return false;
   if (layerRank(id) !== 0) return false;
@@ -390,6 +438,8 @@ export function initLayers() {
         if (!src || typeof src !== "object") return;
         var L = S.layers[id];
         if (validVis(src.vis)) L.vis = src.vis;
+        if (id === "mep" ? L.vis === "show" && ["ghost", "hide"].includes(src.beforeServices)
+          : L.vis === "ghost" && src.beforeServices === "show") L.beforeServices = src.beforeServices;
         if (typeof src.locked === "boolean") L.locked = src.locked;
         if (typeof src.autoLock === "boolean") L.autoLock = src.autoLock;
         L.pickOverride = triState(src.pickOverride);
@@ -401,6 +451,8 @@ export function initLayers() {
     if (typeof p.workSetPinned === "boolean") S.workSetPinned = p.workSetPinned;
     S.layerSolo = loadSolo(p.layerSolo);
     if (!soloApplies()) S.layerSolo = null;
+    S.serviceViewActive = S.workSet === "mep" && p.serviceViewActive === true;
+    if (!S.serviceViewActive) restoreServiceLayers();
     if (PHASE_VIEWS.includes(p.phaseView)) S.phaseView = p.phaseView;
   } catch (err) {
     /* corrupt prefs are not worth a broken planner — defaults stand */
@@ -413,11 +465,13 @@ export function saveLayers() {
   try {
     if (typeof localStorage === "undefined") return;
     var out = { layers: {}, workSet: S.workSet, workSetPinned: !!S.workSetPinned, layerSolo: S.layerSolo };
+    out.serviceViewActive = !!S.serviceViewActive;
     out.phaseView = PHASE_VIEWS.includes(S.phaseView) ? S.phaseView : "all";
     LAYER_IDS.forEach(function (id) {
       var L = S.layers[id];
       out.layers[id] = {
         vis: L.vis,
+        beforeServices: L.beforeServices,
         locked: !!L.locked,
         autoLock: !!L.autoLock,
         pickOverride: triState(L.pickOverride),

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { planLabelRooms } from "../js/renovation.js";
 import * as areas from "../js/room_area.js";
 import { measureSides, measureVertical } from "../js/measure.js";
 import { S } from "../js/state.js";
@@ -13,12 +14,12 @@ test("one label pass serializes solid geometry at most once, without wall images
   const room = { key: "0,1,2,3", pts: nodes, area: 120000 };
   const state = { walls, nodes, showDims: true };
   const labels = [];
-  const bindings = { ...areas, S: state, roomName: () => "", roomHidden: () => false,
-    mepStampObstacles: () => null, roomInteriorSize: () => null, fmtAreaM2: n => n,
-    t: (key, vars) => [key, vars.area], label: (x, z, value) => labels.push(value) };
+  const bindings = { ...areas, planLabelRooms: rooms => planLabelRooms(rooms,state), S: state, roomName: () => "", roomHidden: () => false,
+    editStampObstacles: () => [], itemTagBoxes: () => [], furnitureBoxes: () => [], stampShift: () => ({ dx: 0, dy: 0 }), roomInteriorSize: () => null,
+    roomAreaLabel: (r, area) => area.area == null ? ["room_area_reference_short", r.area / 10000]
+      : ["room_area_usable_short", area.area], label: (x, z, value) => { labels.push(value); } };
   const src = readFileSync(new URL("../js/plan2d/room_labels.js", import.meta.url), "utf8");
-  const code = ["labelFocusPoints", "selectedRoomKeys", "roomLabelFocused", "focusedRoomLabels", "drawRoomLabels"]
-    .map(name => sourceFunctionText(src, name)).join("\n");
+  const code = sourceFunctionText(src, "drawRoomLabels");
   const draw = Function(...Object.keys(bindings), "let areaGeometryKey, cachedAreas;\n" + code + "\nreturn drawRoomLabels;")(...Object.values(bindings));
   const stringify = JSON.stringify;
   let signatures = 0, images = 0;
@@ -40,8 +41,8 @@ test("one label pass serializes solid geometry at most once, without wall images
     assert.equal(signatures, 1, "panning reuses the same world area");
     state.slabOpenings = [{ x: 200, z: 150, w: 10, d: 10 }];
     draw([room], "first structure");
-    assert.deepEqual(labels.at(-1), ["room_area_reference_short", 12]);
-    assert.equal(signatures, 1, "a void needs no solid index");
+    assert.deepEqual(labels.at(-1), ["room_area_usable_short", 11.3], "the hole is off the floor");
+    assert.equal(signatures, 2, "one more read of the solids, to cut the hole out");
   } finally { JSON.stringify = stringify; }
 });
 

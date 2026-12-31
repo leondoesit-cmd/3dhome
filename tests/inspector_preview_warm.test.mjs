@@ -12,7 +12,7 @@ function previewFixture(overrides = {}) {
   const scene = new THREE.Scene(), overlayScene = new THREE.Scene(), overlayRoot = new THREE.Group();
   const S = { sel: null, invisibleRoof: false };
   const window = new EventTarget(), host = new EventTarget();
-  const classes = new Set(), state = {classList: {add: key => classes.add(key), remove: key => classes.delete(key)}};
+  const classes = new Set(), state = {classList: {add: key => classes.add(key), remove: key => classes.delete(key), contains: key => classes.has(key)}};
   host.getBoundingClientRect = () => ({ width: 100, height: 100 });
   host.classList = { contains: () => false, remove() {} };
   host.prepend = () => {};
@@ -40,7 +40,7 @@ function previewFixture(overrides = {}) {
       let host, canvas, stateEl, resetBtn, roofBtn, syncPending, pointerId, resetPending;
       let visible, sceneRevision = 0, overlayDirty = true, selectionKey = "";
       let heldPaint, paintSince, shadersWarming, seenShadowRev, previewWidth, previewHeight, drawRetries=0;
-      let releaseOverlay, plannerLights = true;
+      let releaseOverlay, plannerLights = true, pieceFirst = false;
       const SUPPORTED = { item: true }, initialized = true, camera = new THREE.PerspectiveCamera();
       let mainVariants = new WeakMap();
       const overlayVariants = new WeakMap();
@@ -242,4 +242,31 @@ test("a rejected inspector compile replays a pending paint and retries the faili
   bad.material.needsUpdate = true;
   scene.add(bad);
   assert.equal(api.pendingVariants(scene, known).length, 2, "a new version can warm");
+});
+
+test("a cold preview shows the selected piece while its surroundings still compile", () => {
+  const warmed = [], drawn = [];
+  const preview = previewFixture({
+    renderer: { shadowMap: {}, setSize() {}, clearDepth() {}, setClearColor() {}, coordinateSystem: THREE.WebGPUCoordinateSystem },
+    warmPreview(scene, entries, known) {
+      warmed.push(scene === preview.overlayScene ? "piece" : "room");
+      if (scene === preview.overlayScene || preview.roomReady)
+        for (const [mesh, key] of entries) known.set(mesh, { key, failures: 0 });
+    },
+    renderGPU(renderer, scene) { drawn.push(scene === preview.overlayScene ? "piece" : "room"); return true; },
+    drawPieceAlone: scene => { drawn.push("alone"); return true; },
+  });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry());
+  mesh.frustumCulled = false;
+  preview.scene.add(mesh);
+  preview.select(mesh, 1); preview.sync();
+  preview.paint();
+  assert.deepEqual(warmed, ["piece"], "the few shaders of the piece come first");
+  assert.equal(preview.classes.has("ready"), false);
+  preview.paint();
+  assert.deepEqual([warmed, drawn], [["piece", "room"], ["alone"]]);
+  assert.equal(preview.classes.has("ready"), true, "the loading note goes as soon as the piece shows");
+  preview.roomReady = true;
+  preview.paint(); preview.paint();
+  assert.deepEqual(drawn, ["alone", "room", "piece"], "then the whole view, once");
 });

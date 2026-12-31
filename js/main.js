@@ -1,18 +1,22 @@
+import "./core/uuid_fallback.js"; // first: the modules below make ids as they load
+import { readsRtl } from "./text_dir.js";
 import { initSurvey } from "./ui_survey.js";
-import { select } from "./ui.js";
+import { select, sceneRequestGuard } from "./ui.js";
+import { visitRequestGuard } from "./visit.js";
 import { initPlanner3D, syncPlannerViewport } from "./planner_3d.js";
 import { registerPlannerActions } from "./ui/action_registry.js";
 // Entry point: wires the modules together and boots the app.
-import { S, throttle } from "./state.js";
+import { S, throttle, installPlannerHistory } from "./state.js";
+import { pointerEdit } from "./wall_protection.js";
 import { onBeforeSolve, onAfterSolve } from "./wall_constraints.js";
 import { resolvePlanParams } from "./plan_params.js";
 import { solveRoomCons } from "./room_cons.js";
 
 import { roomHidden } from "./geometry.js";
-import { pushHistory } from "./history.js";
-import { FURN, flabel, clabel } from "./furniture.js";
+import { pushHistory, resetSharedDocumentHistory } from "./history.js";
+import { FURN, flabel, flabels, clabel } from "./furniture.js";
 import { defaultApartment } from "./demo_house.js";
-import { init3D, has3D, frameView, frameDollhouse, setSize } from "./view3d.js";
+import { init3D, has3D, isWalk, frameView, frameDollhouse, hasPlacedView, setSize } from "./view3d.js";
 import { fitView, render2D, sizeCanvas, initPlanGizmo } from "./plan2d.js";
 import { paintPlanForLayout } from "./plan_pane_paint.js";
 import { initNorthIndicator } from "./plan2d/north_indicator.js";
@@ -27,8 +31,11 @@ import {
   openModal,
 } from "./ui.js";
 import { initPersistence } from "./persist.js";
+import { savedHome } from "./core/project_store.js";
+import { importProject } from "./ui/project_import.js";
+import { openStored } from "./ui/open_stored.js";
 import {
-  initInteraction,
+  initInteraction, setTool,
   selectAtScreen,
   deleteSel,
   dupSel,
@@ -38,12 +45,17 @@ import { t } from "./i18n.js";
 import { applyStatic, onLangChange } from "./i18n.js";
 import { onWallByType } from "./item_orient.js";
 import { wallPlaneText } from "./wall_plane_strings.js";
+import { loadMeshLibrary } from "./mesh_models.js";
+import { toolText } from "./model_tools_strings.js";
 import { initModeler, ensureModelLibrary } from "./modeler_launch.js";
 import { refreshCatalogSelect } from "./model_catalog.js";
 import { initCabinetUI } from "./cabinet_launch.js";
 import { layoutCab, doorSweeps } from "./cabinet.js";
+import { NET, isHome } from "./net.js";
 import { bindCabinetHelpers } from "./swing_clearance.js";
-import { initPlanSync } from "./plan_sync.js";
+import { initPlanSync, planSyncState } from "./plan_sync.js";
+import { initSyncBadge } from "./studio_shell/sync_badge.js";
+import { refreshAfterRemoteChange } from "./ui/remote_refresh.js";
 import { initSite } from "./ui_site.js";
 import { initMEP } from "./ui_mep.js";
 import { initSmartHome } from "./ui_smarthome.js";
@@ -55,7 +67,9 @@ import { initDimKnob } from "./ui_dim_knob.js";
 import { windowChromePosture } from "./chrome_posture.js";
 import { rebuildProject } from "./core/project.js";
 import { initToolSearch } from "./tool_search.js";
-import { initProRibbon } from "./pro_ribbon.js";
+import { initProRibbon, keyLabel, runProBinding } from "./pro_ribbon.js";
+import { showLeftTab } from "./pro_left.js";
+import { initStudioShell } from "./studio_shell.js";
 import { initLayers } from "./layers.js";
 import { initLayersUI } from "./ui_layers.js";
 import { initPlanToolsDock } from "./plan_tools_dock.js";
@@ -85,11 +99,14 @@ primeGpuTier();
 import { addFurnItem } from "./ui.js";
 import { CATALOG } from "./furniture.js";
 import { SEARCH_ALIASES } from "./furniture_meta.js";
+import { furnitureNames } from "./furniture_meta.js";
+import { searchLibrary } from "./library_search.js";
 import { modelThumb, thumbAsync, hasThumb, clearThumbCache, loadThumbCache } from "./thumbs.js";
 import { escapeHTML } from "./safe.js";
 import { primeGpuTier } from "./material_tier.js";
 import { installTraceConsole } from "./core/trace_console.js";
 import { applyStoredStatusPalette } from "./color_vision.js";
+import { emptySpotItems, fillMenu, menuKeys, rotateItem } from "./plan_context_menu.js";
 
 /* Wire the plan-level constraint layers into every solve, here rather than
    inside wall_constraints.js: both of those modules read wallCons(), so
@@ -178,38 +195,26 @@ async function hydrateThumbs(ui) {
   } else pending.forEach(enqueue);
 }
 
+const LIBRARY = { catalog: CATALOG, furn: FURN, label: flabel, labels: flabels, shelf: clabel, aliases: SEARCH_ALIASES };
+function placeFoundPart(type) {
+  setTool("select");
+  addFurnItem(type);
+}
+
 function renderFurnUI() {
   const ui = document.getElementById("furnUI");
   if (!ui) return;
 
-  var isTouch = (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) || (navigator.maxTouchPoints || 0) > 0;
+  var isTouch = window.matchMedia ? !window.matchMedia("(any-pointer: fine)").matches : (navigator.maxTouchPoints || 0) > 0;
 
   let html = "";
 
   if (searchQ) {
-    // flat, deduped result grid across every category. A piece matches when
-    // every word of the query is in its label (active language or the Hebrew
-    // base), its type id, the shelves it sits on ("bedroom", "kitchen") or its
-    // everyday names (SEARCH_ALIASES: "dining", "couch", "basin").
-    const words = searchQ.split(/\s+/).filter(Boolean);
-    const hay = new Map();
-    CATALOG.forEach(cat =>
-      (cat.sub || []).forEach(sub =>
-        (sub.items || []).forEach(type => {
-          if (!FURN[type]) return;
-          const shelf = [clabel(cat), cat.label, clabel(sub), sub.label].join(" ").toLowerCase();
-          if (hay.has(type)) { hay.set(type, hay.get(type) + " " + shelf); return; }
-          hay.set(type, [flabel(type), FURN[type].label, type.replace(/([a-z])([A-Z])/g, "$1 $2"),
-            SEARCH_ALIASES[type]].filter(Boolean).join(" ").toLowerCase() + " " + shelf);
-        })
-      )
-    );
-    const matches = [];
-    hay.forEach((text, type) => {
-      if (words.every(w => text.includes(w))) matches.push(type);
-    });
+    // flat, deduped result grid across every category (js/library_search.js)
+    const fromFind = furnSearch.dataset.studioQuery === searchQ;
+    const matches = searchLibrary(searchQ, LIBRARY, fromFind);
     html += `<div class="furn-grid">`;
-    matches.slice(0, 60).forEach(type => {
+    matches.slice(0, fromFind ? matches.length : 60).forEach(type => {
       const label = escapeHTML(flabel(type));
       html += `<div class="furn-item" data-type="${escapeHTML(type)}" draggable="${isTouch ? 'false' : 'true'}" role="button" tabindex="0" aria-label="${label}" title="${label}">
         ${thumbTag(type)}
@@ -221,12 +226,13 @@ function renderFurnUI() {
       html = `<div class="t lib-empty">${t("lib_noresults")}</div>`;
     ui.innerHTML = html;
     hydrateThumbs(ui);
+    const add = fromFind ? placeFoundPart : addFurnItem;
     ui.querySelectorAll(".furn-item").forEach(item => {
-      item.addEventListener("click", () => addFurnItem(item.dataset.type));
+      item.addEventListener("click", () => add(item.dataset.type));
       item.addEventListener("keydown", e => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
-        addFurnItem(item.dataset.type);
+        add(item.dataset.type);
       });
     });
     return;
@@ -245,6 +251,9 @@ function renderFurnUI() {
   if (S.placeType && FURN[S.placeType]) {
     html += `<div class="furn-place-banner">${escapeHTML(t("furn_place_armed", { name: flabel(S.placeType) }))}</div>`;
   }
+
+  if (navPath[0] === "custom")
+    html += `<button type="button" class="mm-import" data-mesh-import><i class="ph ph-cube-transparent" aria-hidden="true"></i> ${escapeHTML(toolText("mi_library"))}</button>`;
 
   html += `<div class="furn-grid${navPath.length < 2 ? " furn-grid-nav" : ""}">`;
 
@@ -291,6 +300,7 @@ function renderFurnUI() {
   ui.innerHTML = html;
   hydrateThumbs(ui);
 
+  ui.querySelector("[data-mesh-import]")?.addEventListener("click", async () => (await import("./ui_import_model.js")).openMeshLibrary());
   ui.querySelectorAll("[data-crumb]").forEach(btn => {
     btn.addEventListener("click", () => {
       const n = parseInt(btn.getAttribute("data-crumb"), 10);
@@ -340,6 +350,7 @@ const furnSearch = document.getElementById("furnSearch");
 if (furnSearch) {
   furnSearch.addEventListener("input", () => {
     searchQ = furnSearch.value.trim().toLowerCase();
+    if (searchQ !== furnSearch.dataset.studioQuery) delete furnSearch.dataset.studioQuery;
     renderFurnUI();
   });
 }
@@ -347,8 +358,8 @@ if (furnSearch) {
 // re-render everything that has language-dependent text baked in
 onLangChange(function () {
   fillFurnSel();
-  fillProps();
-  refreshTree();
+  fillProps({ displayOnly: true });
+  refreshTree({ displayOnly: true });
   syncEnvUI();
   cadHudLang();
   render2D();
@@ -361,19 +372,30 @@ rebuildProject(S, FURN);
    view requests, and the post-boot idle task prepares the hidden shared scene.
    Friends/players already tolerate a scene that has not been created yet. */
 initInteraction();
+installPlannerHistory(() => {
+  pushHistory();
+  // The render hook broadcasts structural edits after the synchronous commit.
+  queueMicrotask(render2D);
+});
 initUI();
 // every planner action, with its button label, in the capability registry (A2)
 try { registerPlannerActions(document); } catch (error) { console.warn("planner action registry", error); }
 initToolSearch();
 initProRibbon();
+initStudioShell({
+  keyLabel, run: runProBinding, leftTab: showLeftTab,
+  parts: { search: text => searchLibrary(text, LIBRARY, true), label: flabel, labels: flabels, names: furnitureNames, add: placeFoundPart },
+});
 initModeler();
 /* Pulls js/modeler.js in only when saved custom models are waiting to register
    into FURN — see ensureModelLibrary(). A session with no custom furniture
    never fetches the 830 KB editor. */
 ensureModelLibrary();
+loadMeshLibrary().then(n => { if (n) refreshCatalogSelect(); }, () => {}); // imported 3D models
 initCabinetUI();
 bindCabinetHelpers({ layoutCab, doorSweeps });
-initPlanSync();
+initPlanSync({ refresh: refreshAfterRemoteChange });
+initSyncBadge(planSyncState);
 initSite();
 initMEP();
 initSmartHome();
@@ -399,10 +421,20 @@ initDimKnob(); // touch: numeric fields are scrubbed on a rotary dial, not typed
 // last: autosave/recovery needs a fully built UI to render its recovery prompt,
 // and the error net should not swallow a genuine boot failure above it
 initPersistence({
+  sceneRequestGuard, visitRequestGuard,
+  importProject,
   serialize: serialize,
   applyData: applyData,
+  busy: () => !!pointerEdit(S),
+  settled: () => pointerEdit(S)?.settled,
   flash: flash,
   openModal: openModal,
+  savedHome,
+  // Undo must not lead from the saved home back to the sample one
+  openLast: (raw, wanted) => openStored(raw, { wanted, installed: resetSharedDocumentHistory }),
+  mayOpenSaved: () => document.getElementById("start-screen")?.hidden !== false && isHome() && !Object.keys(NET.peers).length,
+  // the plan that was shown, even if another tab has saved since
+  openSaved: raw => openStored(raw),
 });
 
 /* Runtime UI customisation (uikit/), behind mf_uikit and off by default. It
@@ -412,7 +444,8 @@ initPersistence({
    down with it — the layout is a convenience, the planner underneath it is
    not. */
 var chromeCustomizationReady = Promise.resolve();
-if (localStorage.getItem("mf_uikit") === "1") {
+function stored(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+if (stored("mf_uikit") === "1") {
   chromeCustomizationReady = import("./uikit_host/index.js")
     .then(function (m) { m.initUIKit(); })
     .catch(function (e) { console.warn("uikit did not start", e); });
@@ -494,6 +527,10 @@ if (view3d) {
   };
   el.addEventListener("pointerdown", mark);
   el.addEventListener("wheel", mark, { passive: true });
+  // an armed tool explains itself in the same place
+  if (v === "2d") ["planner-tool", "planner-place"].forEach(function (name) {
+    window.addEventListener(name, function () { if (S.placeType || (S.tool && S.tool !== "select")) mark(); });
+  });
 });
 var centerCanvas = document.getElementById("center-canvas");
 var splitOrientationBtn = document.getElementById("splitOrientationBtn");
@@ -552,7 +589,7 @@ function setSplit(topPct, persist) {
 }
 function persistSplit() {
   try {
-    localStorage.setItem(SPLIT_KEY, String(Math.round(curSplit)));
+    try { localStorage.setItem(SPLIT_KEY, String(Math.round(curSplit))); } catch (_) {}
   } catch (_) {}
 }
 
@@ -582,7 +619,7 @@ function setSplitDirection(side, persist) {
 }
 
 // Restore the user's saved split ratio (persists across interactions/reloads).
-var savedSplit = parseFloat(localStorage.getItem(SPLIT_KEY));
+var savedSplit = parseFloat(stored(SPLIT_KEY));
 if (!isNaN(savedSplit)) setSplit(savedSplit, false);
 var savedSplitDir = null;
 try { savedSplitDir = localStorage.getItem(SPLIT_DIR_KEY); } catch (_) {}
@@ -698,6 +735,10 @@ function setViewMode(mode) {
   else if (mode === "3d" && !is3) setMaximized("view-3d");
   else if (mode === "split" && (is2 || is3)) setMaximized(is2 ? "view-2d" : "view-3d");
   else syncMobileNav();
+  /* The view is built in the background from whatever was there at start. Until
+     somebody has moved its camera, showing it frames the plan as it is now. */
+  if ((mode === "3d" || mode === "split") && has3D() && !isWalk() && !blueprintOverviewActive && !hasPlacedView() &&
+      !document.body.classList.contains("used-3d")) frameView();
   syncSplitOrientationButton();
   try {
     // Remember the cover-screen choice independently of desktop preferences.
@@ -705,7 +746,8 @@ function setViewMode(mode) {
   } catch (_) {}
 }
 window.__setViewMode = setViewMode;
-document.getElementById("v3dReturnToPlan")?.addEventListener("click", function () { setViewMode("plan"); });
+for (const id of ["v3dReturnToPlan", "v3dEmptyToPlan"])
+  document.getElementById(id)?.addEventListener("click", function () { setViewMode("plan"); });
 window.addEventListener('blueprint:converted', function () {
   blueprintOverviewActive = true;
   blueprintOverviewPending = true;
@@ -751,7 +793,7 @@ function applyPhoneView(preserveExisting = false) {
     setViewMode(saved && saved !== "split" ? saved : "plan");
   } else {
     // Keep Planner as the default when unfolding or returning to desktop.
-    setViewMode(localStorage.getItem("home3d_viewmode") || "plan");
+    setViewMode(stored("home3d_viewmode") || "plan");
   }
 }
 // React to folding/unfolding (the viewport width jumps across 768px). Watch
@@ -787,10 +829,15 @@ if (mobileToolRail) {
 // ---- contextual (right-click) menu on the 2D plan ----
 var ctxMenu = document.getElementById("ctx-menu");
 var planCanvas = document.getElementById("plan");
+let ctxOpener = null;
 function hideCtxMenu() {
   if (ctxMenu) ctxMenu.classList.remove("on", "as-sheet");
+  const opener = ctxOpener;
+  ctxOpener = null;
+  if (opener?.isConnected) opener.focus();
 }
 window.__hideCtxMenu = hideCtxMenu;
+window.__showCtxMenu = showCtxMenu;
 installTraceConsole(window);
 applyStoredStatusPalette();
 function ctxItems() {
@@ -803,15 +850,17 @@ function ctxItems() {
     items.push({ key: "ctx_wallType", icon: "ph ph-ruler", run: focusInspector });
     items.push({ key: "ctx_delete", icon: "ph ph-trash", danger: true, run: deleteSel });
   } else if (kind === "item" || kind === "items") {
-    items.push({ key: "ctx_duplicate", icon: "ph ph-copy", run: dupSel });
+    items.push(rotateItem(), { key: "ctx_duplicate", icon: "ph ph-copy", run: dupSel });
     if (kind === "item") {
       var it = sel.ref;
       items.push({
         key: it.locked ? "ctx_unlock" : "ctx_lock",
         icon: it.locked ? "ph ph-lock-key-open" : "ph ph-lock-key",
         run: function () {
+          pushHistory();
           it.locked = !it.locked;
           fillProps();
+          refreshTree();
           render2D();
         },
       });
@@ -861,7 +910,7 @@ function ctxItems() {
       },
     });
     items.push({ key: "ctx_delete", icon: "ph ph-trash", danger: true, run: deleteSel });
-  }
+  } else if (!kind) return emptySpotItems();
   return items;
 }
 function focusInspector() {
@@ -871,28 +920,21 @@ function focusInspector() {
     window.dispatchEvent(new Event("planner-open-props"));
     return;
   }
+  if (document.body.classList.contains("studio")) window.dispatchEvent(new Event("studio-details"));
   var insp = document.getElementById("right-inspector");
   if (insp) insp.scrollIntoView({ block: "nearest" });
 }
-function showCtxMenu(clientX, clientY) {
+function showCtxMenu(clientX, clientY, opener = null, extra = []) {
   if (!ctxMenu) return;
-  var items = ctxItems();
+  var items = extra.concat(ctxItems());
+  ctxOpener = opener;
+  if (opener) ctxMenu.dir = opener.closest("[dir]")?.dir || "ltr";
+  else ctxMenu.removeAttribute("dir");
   if (!items.length) {
     hideCtxMenu();
     return;
   }
-  ctxMenu.innerHTML = "";
-  items.forEach(function (a) {
-    var b = document.createElement("button");
-    if (a.danger) b.className = "danger";
-    b.innerHTML = '<i class="' + a.icon + '"></i><span></span>';
-    b.querySelector("span").textContent = a.label || t(a.key);
-    b.addEventListener("click", function () {
-      hideCtxMenu();
-      a.run();
-    });
-    ctxMenu.appendChild(b);
-  });
+  fillMenu(ctxMenu, items, hideCtxMenu);
   ctxMenu.classList.add("on");
   /* On a phone a menu anchored at the touch point opens UNDER the hand that
      summoned it. Dock it to the bottom edge instead (CSS turns it into a full
@@ -907,11 +949,14 @@ function showCtxMenu(clientX, clientY) {
   // Position within the viewport (flip if it would overflow).
   var mw = ctxMenu.offsetWidth,
     mh = ctxMenu.offsetHeight;
+  if (opener ? ctxMenu.dir === "rtl" : readsRtl() && clientX - mw >= 8) clientX -= mw;
   var x = Math.min(clientX, window.innerWidth - mw - 8);
   var y = Math.min(clientY, window.innerHeight - mh - 8);
   ctxMenu.style.left = Math.max(8, x) + "px";
   ctxMenu.style.top = Math.max(8, y) + "px";
+  if (opener) ctxMenu.querySelector("button:not(:disabled)")?.focus();
 }
+if (ctxMenu) menuKeys(ctxMenu);
 if (planCanvas) {
   planCanvas.addEventListener("contextmenu", function (e) {
     e.preventDefault();

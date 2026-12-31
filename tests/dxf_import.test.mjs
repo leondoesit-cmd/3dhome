@@ -668,3 +668,12 @@ test("DXF session preserves decoding and parse error codes and nothing-drawn det
     assert.throws(() => session.open(new TextEncoder().encode(text)), { code });
   }
 });
+
+test("replacement checks the manual locks of every existing record",()=>{
+  const workspace = {userLayers:[{id:"blue",locked:true}]};
+  for (const kind of ["walls","items","openings","annotations","surveyFeatures"]) {
+    const state = {workspace,walls:[{id:1}],[kind]:[{id:2,ulayer:"blue"}]};
+    assert.equal(dxfImportMode(state,{walls:1}).reason,"protected",kind);
+    assert.ok(dxfImportMode(state,{walls:1,replace:false}).ok);
+  }
+});

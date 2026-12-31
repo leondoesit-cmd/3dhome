@@ -1,3 +1,4 @@
+import { sceneLists, replaceFloorItems } from "./floor_scene.js";
 /* Import DXF (Site & scan › Capture, Output › File): pick a .dxf, choose the
    layers walls, doors and windows are read from, and land the result on the
    active floor — as editable walls with their openings, plus the whole
@@ -5,16 +6,19 @@
 
    The work is js/dxf_import.js (pure); this file is the dialog and the one
    undoable change to the plan, made the way the blueprint import makes it. */
-import { S, WALL_H } from "./state.js";
+import { allocatePlanId, canEditPlan, S, WALL_H } from "./state.js";
+import { setWorkLayer, saveLayers } from "./layers.js";
 import { t } from "./i18n.js";
 import { pushHistory } from "./history.js";
 import { render2D, fitView } from "./plan2d.js";
 import { flash } from "./ui.js";
 import { refreshTree, updateCost, withoutRoomPrompts } from "./ui_tree.js";
 import { fillProps } from "./ui_props.js";
-import { detectRooms } from "./geometry.js";
+import { roomCyclesOf } from "./geometry.js";
+import { floorById } from "./floors.js";
 import { ensureWallTypes } from "./wall_types.js";
 import { rebuildProject } from "./core/project.js";
+import { installSpatialProject } from "./core/spatial_project.js";
 import { setBlueprintReference } from "./blueprint_trace.js";
 import { generatedChangePermission } from "./redesign.js";
 import {
@@ -114,7 +118,8 @@ function el(tag, cls, text) {
 
 /** Read one DXF file and show what it holds (the file picker is in
     js/pro_actions.js, so it opens inside the click that asked for it). */
-export async function importDxfFile(file) {
+export async function importDxfFile(file, { fresh } = {}) {
+  if (!canEditPlan()) { flash(t("fl_viewer_ro"), "error"); return; }
   if (!generatedChangePermission(S, "document.import_blueprint").ok) { flash(t("redesign_protected"), "error"); return; }
   closeImport?.();
   const client = drawingClient(), dismiss = flash(t("dxf_reading"));
@@ -133,7 +138,7 @@ export async function importDxfFile(file) {
     const drawing = await client.request("open", { file });
     if (closed) return;
     dismiss();
-    dialog = openDialog(drawing, client, close, () => !closed && closeImport === close);
+    dialog = openDialog(drawing, client, close, () => !closed && closeImport === close, fresh);
   } catch (err) {
     if (closed) return;
     close();
@@ -170,7 +175,7 @@ function drawPreview(canvas, drawing, use) {
   }
 }
 
-function openDialog(drawing, client, close, isCurrent) {
+function openDialog(drawing, client, close, isCurrent, fresh) {
   document.getElementById("dxfImport")?.remove();
   const dialog = el("dialog", "pro-dialog dxf-dialog");
   dialog.id = "dxfImport";
@@ -257,7 +262,7 @@ function openDialog(drawing, client, close, isCurrent) {
   keep.append(keepBox, el("span", null, t("dxf_underlay")));
   form.append(keep);
   const mode = dxfImportMode(S, { replace: true, walls: 1 });
-  const occupied = mode.occupied;
+  const occupied = !fresh && mode.occupied;
   let replace = null;
   if (occupied) {
     const modes = el("div", "dxf-modes");
@@ -297,14 +302,15 @@ function openDialog(drawing, client, close, isCurrent) {
     status.textContent = "";
     note.textContent = t("dxf_working");
     submit.disabled = true;
-    const firstId = S.idc;
+    const firstId = 1;
     try {
       const result = await client.request("plan", { options: {
         layers: new Set(use), cmPerUnit: DXF_UNITS[unit.value], underlay: keepBox.checked,
         firstId, height: WALL_H,
       } });
       if (!isCurrent() || !dialog.open) return;
-      const message = applyDxf(result, { name: drawing.name, replace: !replace || replace.checked, firstId });
+      const message = await applyDxf(result, { name: drawing.name, replace: !replace || replace.checked, firstId, fresh });
+      if (!message) { submit.disabled = false; return; }
       close();
       flash(message, "success");
     } catch (err) {
@@ -327,10 +333,31 @@ function openDialog(drawing, client, close, isCurrent) {
 
 /* The one change to the plan: walls, openings and room names, then the
    underlay. Returns the message to show. */
-export function applyDxf(result, { name, replace, firstId }) {
+export function applyDxf(result, { name, replace, firstId, floorId = S.workspace.activeFloor, fresh, keepSheet }) {
+  if (!canEditPlan()) {
+    throw Object.assign(new Error(t("fl_viewer_ro")), { code: "DXF_REFUSED" });
+  }
   const { graph, texts, underlay } = result;
-  const mode = dxfImportMode(S, { replace, walls: graph.walls.length });
-  const permission = generatedChangePermission(S, "document.import_blueprint");
+  const floor = floorId === S.workspace.activeFloor ? null : floorById(floorId);
+  if (!floor && floorId !== S.workspace.activeFloor) {
+    throw Object.assign(new Error(t("pdfplan_target_lost")), { code: "DXF_REFUSED" });
+  }
+  const scene = floor ? JSON.parse(JSON.stringify(floor.scene || {})) : null;
+  // Inactive floors are stored snapshots. Edit a copy, so history and the
+  // reference-floor cache keep the old snapshot and the user's selection stays live.
+  const state = scene ? prepareDxfScene(scene) : S;
+  const target = floor ? {
+    ...state, workspace: { ...S.workspace, activeFloor: floorId },
+    layers: S.layers, structLocked: state.structLocked || S.structLocked,
+  } : S;
+  const mode = dxfImportMode(fresh ? {} : target, { replace, walls: graph.walls.length });
+  const permission = generatedChangePermission(target, "document.import_blueprint");
+  if (fresh && (S.workspace.documentKey !== fresh.documentKey || floor)) {
+    throw Object.assign(new Error(t("pdfplan_target_lost")), { code: "DXF_REFUSED" });
+  }
+  if (fresh && !graph.walls.length && !underlay.ref) {
+    throw Object.assign(new Error(t("dxf_err_nothing")), { code: "DXF_REFUSED" });
+  }
   if (!mode.ok || !permission.ok) {
     const err = new Error(!permission.ok ? t("redesign_protected") : messageFor("dxf_err_" + mode.reason));
     err.code = "DXF_REFUSED";
@@ -338,56 +365,100 @@ export function applyDxf(result, { name, replace, firstId }) {
   }
   replace = mode.replace;
 
-  // Multiplayer may have allocated ids while recognition was in flight.
-  const delta = S.idc - firstId;
-  if (delta) {
-    for (const wall of graph.walls) wall.id += delta;
-    for (const opening of graph.openings) { opening.id += delta; opening.wall += delta; }
-    graph.nextId += delta;
-  }
+  const install = () => installDxf({graph, texts, underlay, state, scene, floor, replace, fresh, keepSheet, name});
+  if (fresh) return fresh.begin().then(applied => applied && install());
   pushHistory();
-  if (replace) {
-    S.nodes = graph.nodes;
-    S.walls = graph.walls;
-    S.openings = graph.openings;
-    S.items = [];
-    S.markers = [];
-    S.annotations = [];
-    S.slabOpenings = [];
-    S.roomMeta = {};
-  } else {
-    const base = S.nodes.length;
-    S.nodes = S.nodes.concat(graph.nodes);
-    S.walls = S.walls.concat(graph.walls.map((w) => ({ ...w, a: w.a + base, b: w.b + base })));
-    S.openings = S.openings.concat(graph.openings);
+  return install();
+}
+
+function prepareDxfScene(scene) {
+  const {items,rooms} = sceneLists(scene);
+  if (!scene.spatial) return Object.assign(scene,{items,roomMeta:rooms});
+  const spatial = scene.spatial;
+  spatial.instances = items;
+  spatial.rooms = rooms;
+  delete spatial.items;
+  delete spatial.roomMeta;
+  const state = {spatial,mep:scene.mep};
+  installSpatialProject(state);
+  return state;
+}
+
+function installDxf({graph, texts, underlay, state, scene, floor, replace, fresh, keepSheet, name}) {
+  // Multiplayer may have allocated ids while recognition was in flight.
+  const wallIds = new Map();
+  const targetScene = scene || S;
+  for (const wall of graph.walls) {
+    const id = allocatePlanId(targetScene, S);
+    wallIds.set(wall.id, id);
+    wall.id = id;
   }
-  S.idc = Math.max(S.idc, graph.nextId);
-  ensureWallTypes(S);
-  if (replace) rebuildProject(S);
+  for (const opening of graph.openings) {
+    opening.id = allocatePlanId(targetScene, S);
+    opening.wall = wallIds.get(opening.wall);
+  }
+  if (replace) {
+    state.nodes = graph.nodes;
+    state.walls = graph.walls;
+    state.openings = graph.openings;
+    state.items = [];
+    state.markers = [];
+    state.annotations = [];
+    state.slabOpenings = [];
+    state.roomMeta = {};
+  } else {
+    const nodes = state.nodes || [];
+    const base = nodes.length;
+    state.nodes = nodes.concat(graph.nodes);
+    state.walls = (state.walls || []).concat(graph.walls.map((w) => ({ ...w, a: w.a + base, b: w.b + base })));
+    state.openings = (state.openings || []).concat(graph.openings);
+  }
+  ensureWallTypes(state);
+  if (replace && !scene) rebuildProject(S);
 
   // rooms take the names written inside them
   if (graph.walls.length) {
-    for (const room of detectRooms()) {
-      if (S.roomMeta[room.key]?.name) continue;
+    state.roomMeta ||= {};
+    for (const room of roomCyclesOf(state.walls, state.nodes)) {
+      const meta = state.roomMeta[room.key];
+      if (meta?.name || meta?.noRoom) continue;
       const label = roomNameFromTexts(room.pts, texts);
-      if (label) S.roomMeta[room.key] = { ...(S.roomMeta[room.key] || {}), name: label };
+      if (label) state.roomMeta[room.key] = { ...meta, name: label, cx: room.cx, cz: room.cz };
     }
   }
 
   const { dropped, ref } = underlay;
-  if (ref) setBlueprintReference(ref);
-
-  S.sel = null;
-  S.workSet = "structure";
-  if (S.layers?.structure) S.layers.structure.vis = "show";
-  window.dispatchEvent(new CustomEvent("layers:changed"));
+  if (floor) {
+    if (ref && !(keepSheet && scene.blueprintTrace)) scene.blueprintTrace = ref;
+    let stored = scene;
+    if (!scene.spatial && "instances" in scene) {
+      const items = state.items;
+      delete scene.items;
+      stored = replaceFloorItems(scene, items);
+    }
+    if (!scene.spatial && "rooms" in scene) {
+      stored.rooms = state.roomMeta;
+      delete stored.roomMeta;
+    }
+    floor.scene = stored;
+  }
+  else {
+    if (ref && !(keepSheet && !fresh && S.blueprintTrace)) setBlueprintReference(ref);
+    S.sel = null;
+    setWorkLayer("structure");
+    saveLayers();
+    window.dispatchEvent(new CustomEvent("layers:changed"));
+  }
+  fresh?.finish();
   S.dirty3D = true;
   render2D();
-  fitView();
-  // the imported plan's rooms are not discoveries to ask about one by one
-  withoutRoomPrompts(refreshTree);
-  fillProps();
-  updateCost();
+  if (!floor) {
+    fitView();
+    // the imported plan's rooms are not discoveries to ask about one by one
+    withoutRoomPrompts(refreshTree);
+    fillProps();
+    updateCost();
+  }
 
   const doors = graph.openings.filter((o) => o.type === "door").length;
   const windows = graph.openings.filter((o) => o.type === "window").length;

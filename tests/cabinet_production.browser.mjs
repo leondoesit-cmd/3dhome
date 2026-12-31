@@ -54,7 +54,7 @@ test('production UI binds allowances, reviewed exports and market context to liv
    try{for(const id of ['CSV','Labels','Traveler','Drawings','Job'])document.getElementById('nzProductionExport'+id).click();return {names,contents:await Promise.all(blobs.map(b=>b.text()))};}
    finally{URL.createObjectURL=original;HTMLAnchorElement.prototype.click=click;}
   });
-  assert.deepEqual(exports.names,['cabinet-parts-review.csv','cabinet-part-labels.html','cabinet-assembly-travelers.html','cabinet-part-drawings.html','cabinet-production-job.json']);
+  assert.deepEqual(exports.names,['cabinet-parts-review-production-browser.csv','cabinet-part-labels-production-browser.html','cabinet-assembly-travelers-production-browser.html','cabinet-part-drawings-production-browser.html','cabinet-production-job-production-browser.json']);
   const job=JSON.parse(exports.contents[4].replace(/^\uFEFF/,''));assert.equal(job.status,'released');assert.equal(job.machineReady,false);assert.equal(job.productionRelease,false);assert.equal(job.releaseScope,'review-documents-only');assert.ok(job.manifest.parts.length>0);
   assert.ok(exports.contents[0].includes(allowances.after.id));for(const html of exports.contents.slice(1,4)){assert.match(html,/html/i);assert.ok(html.includes('browser-shop-job'));}assert.match(exports.contents[3],/<svg/);
   assert.match(exports.contents[3],/REVIEWED CUT-STOCK VIEW/);assert.match(exports.contents[3],/Setup drawing B/);
@@ -86,7 +86,7 @@ test('cabinet width inspector reads and commits display inches as centimetre geo
  try{
   const result=await page.eval(async()=>{
    const {S}=await import('/js/state.js'),{makeSpec}=await import('/js/cabinet.js'),{openCabinet}=await import('/js/ui_cabinet.js'),{loadUnitSettings,saveUnitSettings}=await import('/js/unit_settings.js');
-   const settings=loadUnitSettings();saveUnitSettings({...settings,overrides:{...settings.overrides,furniture:{unit:'in',digits:3}}});
+   const settings=loadUnitSettings();saveUnitSettings({...settings,overrides:{...settings.overrides,furniture:{unit:'mm',digits:1},cabinet:{unit:'in',digits:3}}});
    const item={id:'production-inch',type:'cabsys',x:0,y:0,w:60.96,h:90,d:60,rot:0,cab:makeSpec('k_base_drawers',60.96,90,60)};S.items=[item];openCabinet(item);
    const input=document.getElementById('cbW'),before=input.value;input.value='25 1/2 in';input.dispatchEvent(new Event('change',{bubbles:true}));
    const dialog=document.getElementById('cbSizeDlg');if(dialog&&!dialog.hidden){const choice=document.querySelector('#cbSizeDlgChoices button');if(choice)choice.click();}

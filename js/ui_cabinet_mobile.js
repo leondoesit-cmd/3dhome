@@ -377,7 +377,10 @@ function buildMoreSheet() {
   [
     ["#cbRevert", "ph-arrow-counter-clockwise", "revert", true],
     ['.cb-icons button[data-act="nest"]', "ph-scissors", "cutPlan", false],
+    ['.cb-icons button[data-act="shop"]', "ph-toolbox", "workshopTools", false],
     ['.cb-icons button[data-act="png"]', "ph-image", "pngExport", false],
+    ['.cb-icons button[data-act="client"]', "ph-presentation-chart", "clientPage", false],
+    ['.cb-icons button[data-act="install"]', "ph-blueprint", "installation", false],
     ["#cbCsv", "ph-file-csv", "csv", false],
   ].forEach(function (row) {
     var src = q(row[0]);

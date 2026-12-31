@@ -40,7 +40,7 @@ export function drawingOnlyContentSummary(definition) {
   const notes=(Array.isArray(definition.drawing?.notes) ? definition.drawing.notes : []).filter(note => String(note?.text || '').trim()).length;
   const annotations=(Array.isArray(definition.drawing?.primitives) ? definition.drawing.primitives : []).filter(primitive => {
     try { validateDrawingPrimitive(primitive); return true; } catch { return false; }
-  }).length+savedImages(definition).length;
+  }).length+savedImages(definition).length+(Array.isArray(definition.drawing?.annotations) ? definition.drawing.annotations.length : 0);
   return notes || annotations || hasNativePresetSheet(definition) || hasReferencedView(definition) ? {annotations,notes} : null;
 }
 // A new editor document gets an implicit, empty working sketch. That is not
@@ -50,8 +50,9 @@ export function hasSaveableModelContent(definition) {
   if (!definition || typeof definition !== "object") return false;
   if(hasDocumentPresetDefaults(definition))return true;
   if (Array.isArray(definition.parts) && definition.parts.length) return true;
+  if (Array.isArray(definition.referenceMeshes) && definition.referenceMeshes.length) return true;
   if(hasNativePresetSheet(definition) || hasReferencedView(definition))return true;
-  if(savedImages(definition).length)return true;
+  if(savedImages(definition).length || definition.drawing?.annotations?.length)return true;
   if (Array.isArray(definition.drawing?.notes) && definition.drawing.notes.some(note => String(note?.text || '').trim())) return true;
   if (Array.isArray(definition.drawing?.primitives) && definition.drawing.primitives.some(primitive => {
     try { validateDrawingPrimitive(primitive); return true; } catch { return false; }

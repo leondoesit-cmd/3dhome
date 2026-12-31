@@ -31,6 +31,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/png" href="/assets/icon-192.png" />
     <link rel="apple-touch-icon" href="/assets/icon-192.png" />
     <title>ModelForge · Parametric CAD</title>
     <style>
@@ -113,6 +114,8 @@
           he = l === "he";
           if (he) {
             document.documentElement.lang = "he";
+            document.documentElement.setAttribute?.("data-text-dir", "rtl"); // js/text_dir.js
+            document.documentElement.setAttribute?.("data-mirror", localStorage.getItem("mf.mirror") === "0" ? "0" : "1");
           }
           document.documentElement.dir = "ltr";
           /* An explicit choice always wins. With nothing stored we follow the
@@ -120,7 +123,8 @@
              from a dark Chrome the old default flash-banged the user and made
              every screenshot disagree with the rest of their system. */
           var theme = localStorage.getItem("home3d_theme");
-          if (["light", "classic", "soft", "mid", "dark", "chrome"].indexOf(theme) < 0) {
+          if (theme === "classic") theme = "light"; // a theme until 2026-12
+          if (["light", "soft", "mid", "dark", "chrome"].indexOf(theme) < 0) {
             var prefersDark = false;
             try {
               prefersDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -128,6 +132,8 @@
             theme = prefersDark ? "dark" : "light";
           }
           document.documentElement.setAttribute("data-theme", theme);
+          // the design's look (js/studio_shell/look_menu.js)
+          document.documentElement.setAttribute("data-look", localStorage.getItem("mf.look") || "friendly");
           var iconTheme = localStorage.getItem("home3d_icon_theme") || "lucide";
           var oldIconThemes = {
             soft: "lucide", air: "lucide", classic: "lucide",
@@ -140,12 +146,11 @@
           // Icon artwork is awaited during module evaluation. Fetch the chosen
           // theme now so that wait overlaps discovery of the boot graph.
           preload("js/icon_themes/" + iconTheme + ".js");
-          var ui = localStorage.getItem("home3d_ui");
-          document.documentElement.setAttribute("data-ui", ui === "legacy" ? "legacy" : "modern");
         } catch (e) {}
         var locale = "js/i18n/" + (he ? "he" : "en");
         preload(locale + ".js");
         preload(locale + "_import.js");
+        preload(locale + "_ui2.js");
 
         function preload(href) {
           var link = document.createElement("link");
@@ -355,9 +360,27 @@
     <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/pro_compact.css" />
     <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/pro_menus.css" />
     <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/drawing_view.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/modeler.css" />
     <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/coach.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_model_tools.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/cad_evaluate.css" />
     <!-- one design system for planner controls; loaded last on purpose -->
     <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/ui_system.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_cabinet_shop.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_quant.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_finishes.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_room_finishes.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_generate.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_photo.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_cadflow.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/feature_catalog.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/studio_tokens.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/studio_shell.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/studio_start.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/studio_model.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/studio_gallery.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/studio_phone.css" />
+    <link rel="stylesheet" media="print" data-boot-style fetchpriority="high" href="css/rtl.css" />
   </head>
   <body>
     <div id="boot-screen">
@@ -373,7 +396,7 @@
     <div id="app">
       <header id="topbar">
         <div class="tb-start">
-          <button id="toggle-left" class="mobile-toggle" style="display: none" aria-label="Toggle Sidebar" data-i18n-aria="toggle_sidebar" title="Toggle Sidebar">
+          <button id="toggle-left" class="mobile-toggle" style="display: none" aria-label="Toggle Sidebar" data-i18n-aria="toggle_sidebar" data-i18n-title="toggle_sidebar" title="Toggle Sidebar">
             <i class="ph ph-list"></i>
           </button>
           <div class="brand">
@@ -511,7 +534,7 @@
                 title="הורדת התוכנית כקובץ JSON"
               >
                 <i class="ph ph-download-simple"></i>
-                <span data-i18n="exportjson">ייצוא</span> JSON
+                <span data-i18n="ux_expJson">קובץ תוכנית לפתיחה חוזרת (JSON)</span>
                 <kbd class="menu-kbd">Ctrl+E</kbd>
               </button>
               <button
@@ -520,7 +543,7 @@
                 data-i18n-title="png2d_t"
                 title="הורדת התוכנית הדו-ממדית כתמונה"
               >
-                <i class="ph ph-image"></i> <span data-i18n="png2d">PNG</span> 2D
+                <i class="ph ph-image"></i> <span data-i18n="ux_expPng2d">תמונה של התוכנית (PNG)</span>
               </button>
               <button
                 data-act="png3d"
@@ -529,7 +552,7 @@
                 title="צילום מסך של תצוגת ה-3D"
               >
                 <i class="ph ph-camera-rotate"></i>
-                PNG <span data-i18n="png3d">3D</span>
+                <span data-i18n="ux_expPng3d">תמונה של תצוגת התלת־ממד (PNG)</span>
               </button>
               <button
                 data-act="exportgltf"
@@ -538,13 +561,12 @@
                 title="ייצוא מודל 3D כקובץ GLB"
               >
                 <i class="ph ph-cube"></i>
-                <span data-i18n="exportgltf">GLB</span>
+                <span data-i18n="ux_expGlb">מודל תלת־ממד (GLB)</span>
               </button>
             </div>
           </div>
-          <button data-act="clearCache" id="clearCacheBtn" class="dev-clear-cache" data-i18n-title="clear_cache_t" title="פיתוח: מחיקת העותקים השמורים של האפליקציה וטעינה מחדש">
+          <button data-act="clearCache" id="clearCacheBtn" class="dev-clear-cache" data-i18n-title="ux_clearCache" data-i18n-aria="ux_clearCache">
             <i class="ph ph-broom"></i>
-            <span data-i18n="clear_cache">ניקוי מטמון</span>
           </button>
           <div class="separator"></div>
           <button data-act="workspace" id="workspaceBtn" data-i18n-title="workspace_t" title="Project workspace">
@@ -604,7 +626,7 @@
             </div>
           </div>
           <!-- the views as one group (js/view_modes.js); a dropdown where it does not fit -->
-          <div class="tb-pill modern-chrome" id="viewModePill" role="group">
+          <div class="tb-pill" id="viewModePill" role="group">
             <button data-act="viewPlan" id="viewPlanBtn" data-view-mode="plan" data-i18n-title="view_plan" title="תוכנית">
               <i class="ph ph-blueprint"></i>
               <span data-i18n="view_plan">תוכנית</span>
@@ -686,6 +708,7 @@
             <button
               data-act="physics"
               id="physicsBtn"
+              data-i18n-title="phys_toggle_t"
               title="Toggle Physics Engine (Press 'G' to hit objects)"
               style="display: none"
             >
@@ -694,6 +717,7 @@
             <button
               data-act="hitmode"
               id="hitModeBtn"
+              data-i18n-title="phys_hit_t"
               title="Hit mode: punch (wide push) / hammer (small, deep breaks)"
               style="display: none"
             >
@@ -702,6 +726,7 @@
             <button
               data-act="clearDebris"
               id="clearDebrisBtn"
+              data-i18n-title="phys_clear_t"
               title="Clear shattered physics debris"
               style="display: none"
             >
@@ -709,6 +734,7 @@
             </button>
             <label
               id="strengthWrap"
+              data-i18n-title="phys_strength_t"
               title="Material strength — left: fragile, right: sturdy"
               style="display: none; align-items: center; gap: 6px; padding: 0 8px"
             >
@@ -806,11 +832,6 @@
                 <i class="ph ph-robot"></i>
                 <span data-i18n="agent_title">AI helper</span>
               </button>
-              <div class="menu-divider"></div>
-              <button data-act="toggleLegacy" id="legacyUiBtn" role="menuitem">
-                <i class="ph ph-layout"></i>
-                <span data-i18n="ui_classic">פריסה קלאסית</span>
-              </button>
             </div>
           </div>
           <button id="friendsBtn" class="legacy-chrome" data-i18n-title="fr_title" title="חברים" style="position: relative">
@@ -830,11 +851,11 @@
             <i class="ph ph-film-strip"></i>
           </button>
           <button id="btn_settings" data-i18n-title="settings_title" title="הגדרות"><i class="ph ph-gear"></i></button>
-          <button id="themeToggle" data-i18n-title="theme_toggle" title="Toggle Theme" aria-label="Toggle theme" data-i18n-aria="theme_toggle"><i class="ph ph-sun"></i></button>
+          <button id="themeToggle" data-i18n-title="theme_toggle" title="Design and colours" aria-label="Design and colours" aria-haspopup="dialog" data-i18n-aria="theme_toggle"><i class="ph ph-sun"></i></button>
           <button data-act="lang" id="langBtn" data-i18n-title="lang_toggle" title="Toggle Language">
             <i class="ph ph-globe"></i> <span data-i18n="lang_btn">EN</span>
           </button>
-          <button id="toggle-right" class="mobile-toggle" style="display: none" aria-label="Toggle Inspector" data-i18n-aria="toggle_inspector" title="Toggle Inspector">
+          <button id="toggle-right" class="mobile-toggle" style="display: none" aria-label="Toggle Inspector" data-i18n-aria="toggle_inspector" data-i18n-title="toggle_inspector" title="Toggle Inspector">
             <i class="ph ph-sliders-horizontal"></i>
           </button>
           
@@ -842,14 +863,14 @@
             type="file"
             id="importfile"
             accept=".json,application/json"
-            aria-label="Import JSON"
+            aria-label="Import JSON" data-i18n-aria="imp_json_aria"
             style="display: none"
           />
           <input
             type="file"
             id="texInput"
             accept="image/*"
-            aria-label="Import Texture Image"
+            aria-label="Import Texture Image" data-i18n-aria="imp_tex_aria"
             style="display: none"
           />
         </div>
@@ -857,7 +878,7 @@
 
       <div id="workspace">
         <aside id="left-sidebar" data-left="library">
-          <div class="left-tabs modern-chrome" id="leftTabs" role="tablist">
+          <div class="left-tabs" id="leftTabs" role="tablist">
             <button type="button" data-left-tab="project" data-i18n-aria="guide_title"><i class="ph ph-clipboard-text" aria-hidden="true"></i><span data-i18n="guide_tab">פרויקט</span></button>
             <button type="button" data-left-tab="library" class="active" data-i18n-aria="left_tab_library"><i class="ph ph-books" aria-hidden="true"></i><span data-i18n="left_tab_library">ספרייה</span></button>
             <button type="button" data-left-tab="home" data-i18n-aria="left_tab_home"><i class="ph ph-house" aria-hidden="true"></i><span data-i18n="left_tab_home">בית</span></button>
@@ -873,6 +894,8 @@
                 type="search"
                 id="furnSearch"
                 data-i18n-ph="lib_search_ph"
+                data-i18n-aria="lib_search_ph"
+                aria-label="חיפוש בספרייה"
                 placeholder="חיפוש בספרייה…"
                 autocomplete="off"
               />
@@ -922,6 +945,10 @@
                 אין אזהרות — כל החיבורים סגורים ובזווית ישרה
               </div>
               <div id="warnList"></div>
+              <div id="warnAngles" class="warn-foot" hidden>
+                <button id="warnAnglesMeant" class="warn-link" type="button"><i class="ph ph-check"></i><span></span></button>
+                <button id="warnAnglesMeasure" class="warn-link" type="button"><i class="ph ph-angle"></i><span data-i18n="cw_measureAngles">Measure them</span></button>
+              </div>
               <!-- Every dimension in the drawing, not just the ones that are
                    out. Until this existed a constraint could only be reached
                    through whichever wall happened to mention it, so one placed
@@ -979,7 +1006,7 @@
                 <output id="drawing3dHoverInkOut" for="drawing3dHoverInk">90%</output>
               </label>
             </div>
-            <div id="floor-tabs" class="modern-chrome" hidden></div>
+            <div id="floor-tabs" hidden></div>
             <!-- dollhouse cutaway: walls cut at a height, camera from above -->
             <button type="button" class="view-edit-btn view-dollhouse-btn" id="dollhouseBtn"
               data-act="dollhouse" data-i18n-title="cutaway_t" data-i18n-aria="cutaway_t"
@@ -994,7 +1021,7 @@
               data-act="edit3d"
               data-i18n-title="edit3d_t"
               title="עריכה בתלת מימד"
-              aria-label="Edit in 3D"
+              aria-label="Edit in 3D" data-i18n-aria="edit3d_aria"
             >
               <i class="ph ph-cursor-click"></i>
             </button>
@@ -1003,7 +1030,7 @@
               data-max-view="view-3d"
               data-i18n-title="maximizeView"
               title="Maximize view"
-              aria-label="Maximize 3D view"
+              aria-label="Maximize 3D view" data-i18n-aria="maximize3d"
             >
               <i class="ph ph-arrows-out"></i>
             </button>
@@ -1014,6 +1041,11 @@
             <div id="nothree">
               <span id="v3dUnavailableMessage" role="status" data-i18n="nothree">לא ניתן לטעון את מנוע ה-3D. העורך הדו-ממדי עדיין פעיל.</span>
               <button id="v3dReturnToPlan" class="btn-sm" type="button" data-i18n="view_plan">תוכנית</button>
+            </div>
+            <div id="v3dPicture" dir="auto" hidden>
+              <span id="v3dPictureText" role="status" data-i18n="view3d_late">מצייר את התצוגה…</span>
+              <button id="v3dRetry" class="btn-sm" type="button" data-i18n="view3d_retry">נסה שוב</button>
+              <button id="v3dEmptyToPlan" class="btn-sm" type="button" data-i18n="view3d_toPlan">חזרה לתוכנית</button>
             </div>
             <div id="v3dPrep" dir="auto">
               <div class="v3d-prep-heading">
@@ -1048,7 +1080,7 @@
               </div>
             </div>
             <div id="plan-tools">
-            <div id="plan-toolbar" role="toolbar" aria-label="Drawing tools">
+            <div id="plan-toolbar" role="toolbar" aria-label="Drawing tools" data-i18n-aria="plan_toolbar_aria">
               <button class="tool active" data-tool="select" data-i18n-title="tool_select" title="בחירה">
                 <i class="ph ph-cursor"></i><span class="tool-name" data-i18n="m_t_select">בחירה</span><kbd>1</kbd>
               </button>
@@ -1196,6 +1228,7 @@
               data-i18n-title="plan_style_toggle"
               title="Presentation / technical plan"
               aria-label="Presentation / technical plan"
+              data-i18n-aria="plan_style_toggle"
               aria-pressed="false"
             >
               <i class="ph ph-paint-brush-household"></i>
@@ -1206,6 +1239,7 @@
               data-i18n-title="maximizeView"
               title="Maximize view"
               aria-label="Maximize 2D view"
+              data-i18n-aria="maximize2d"
             >
               <i class="ph ph-arrows-out"></i>
             </button>
@@ -1219,7 +1253,7 @@
           <div class="panel-section">
             <h3>
               <span data-i18n="inspector">מאפיינים</span>
-              <span id="costChip" class="cost-chip modern-chrome" hidden></span>
+              <span id="costChip" class="cost-chip" hidden></span>
             </h3>
             <!-- A selection-sized 3D window stays at the top of the inspector.
                  It renders the live planner scene from its own orbit camera:
@@ -1261,7 +1295,7 @@
                 <span class="t" data-i18n="emptyProps"
                   >בחר פריט, קיר או חדר כדי לערוך · כלי הציור צפים על התוכנית.</span
                 >
-                <div class="empty-next modern-chrome">
+                <div class="empty-next">
                   <span class="t" data-i18n="empty_next">הצעד הבא</span>
                   <button type="button" data-act="hintRect"><i class="ph ph-rectangle"></i><span data-i18n="empty_next_draw">ציירו חדר</span></button>
                   <button type="button" data-act="hintDoor"><i class="ph ph-door"></i><span data-i18n="empty_next_door">הוסיפו דלת</span></button>
@@ -1416,7 +1450,7 @@
                   </div>
                   <!-- the assembly, drawn: hover a layer to read it, click a
                        face to hang the wall's thickness datum on it -->
-                  <div class="w-diagram" id="w_section" role="img" aria-label="wall cross-section"></div>
+                  <div class="w-diagram" id="w_section" role="img" aria-label="wall cross-section" data-i18n-aria="w_section_aria"></div>
                   <div class="w-sec-readout" id="w_secRead"></div>
                 </div>
                 <div class="con-block" id="w_build_block">
@@ -1456,7 +1490,7 @@
               <section class="wi-pane" data-wpane="openings" role="tabpanel">
                 <div class="con-block" id="w_open_block">
                   <div class="con-head"><i class="ph ph-door-open"></i><span class="t" data-i18n="wallOpenings">פתחים בקיר</span></div>
-                  <div class="w-diagram w-diagram-elev" id="w_elev" role="img" aria-label="wall elevation"></div>
+                  <div class="w-diagram w-diagram-elev" id="w_elev" role="img" aria-label="wall elevation" data-i18n-aria="w_elev_aria"></div>
                   <div class="con-add con-add-wrap w-open-add">
                     <button data-act="addWallDoor"><i class="ph ph-door"></i><span data-i18n="door">דלת</span><span class="wi-count" id="w_cntDoor" hidden></span></button>
                     <button data-act="addWallWindow"><i class="ph ph-square"></i><span data-i18n="window">חלון</span><span class="wi-count" id="w_cntWin" hidden></span></button>
@@ -1536,9 +1570,9 @@
                   <div class="seg-row seg-row-stack" id="w_sideRow">
                     <span class="t" data-i18n="wallSide">מודדים לאורך</span>
                     <div class="seg" id="w_side">
-                      <button data-side="-1" id="w_sideNeg" aria-label="Side 1"></button>
+                      <button data-side="-1" id="w_sideNeg" aria-label="Side 1" data-i18n-aria="w_side1_aria"></button>
                       <button data-side="0" data-i18n="wallSideMid">ציר</button>
-                      <button data-side="1" id="w_sidePos" aria-label="Side 2"></button>
+                      <button data-side="1" id="w_sidePos" aria-label="Side 2" data-i18n-aria="w_side2_aria"></button>
                       <button data-side="" data-i18n="wallEndAuto">אוטומטי</button>
                     </div>
                   </div>
@@ -1578,7 +1612,7 @@
                     </button>
                     <button data-act="conOffset" id="w_conOffset">
                       <i class="ph ph-arrows-out-line-vertical"></i
-                      ><span data-i18n="wc_addOffset">היסט מקביל</span>
+                      ><span data-i18n="wc_addOffset">מרחק בין קירות</span>
                     </button>
                     <button data-act="conParallel"><i class="ph ph-equals"></i><span data-i18n="wc_addParallel">Parallel</span></button>
                     <button data-act="conPerpendicular"><i class="ph ph-angle"></i><span data-i18n="wc_addPerpendicular">Perpendicular</span></button>
@@ -1630,7 +1664,7 @@
                   <button data-act="wmPerpendicular"><i class="ph ph-angle"></i><span data-i18n="wc_addPerpendicular">Perpendicular</span></button>
                   <button data-act="wmCollinear"><i class="ph ph-line-segment"></i><span data-i18n="wc_addCollinear">Collinear</span></button>
                   <button data-act="wmEqualLength"><i class="ph ph-arrows-out-line-horizontal"></i><span data-i18n="wc_addEqualLength">Equal length</span></button>
-                  <button data-act="wmOffset"><i class="ph ph-arrows-out-line-vertical"></i><span data-i18n="wc_addOffset">Parallel offset</span></button>
+                  <button data-act="wmOffset"><i class="ph ph-arrows-out-line-vertical"></i><span data-i18n="wc_addOffset">Distance between walls</span></button>
                   <button data-act="wmEqualSpacing" id="wm_equal_spacing"><i class="ph ph-distribute"></i><span data-i18n="wm_equal_spacing">Equal spacing</span></button>
                   <button data-act="wmWallAngle" id="wm_wall_angle"><i class="ph ph-angle"></i><span data-i18n="wm_wall_angle">Angle between walls</span></button>
                   <button data-act="wmEqualLenSet" id="wm_equal_len_set"><i class="ph ph-ruler"></i><span data-i18n="wm_equal_len_set">Equal length (all)</span></button>
@@ -1683,14 +1717,15 @@
                 ><span data-i18n="variant">גרסה</span>
                 <select id="i_variant"></select>
               </label>
+              <button data-act="openFinishes" id="i_finishes" class="w-full"><i class="ph ph-swatches"></i><span>Finish and texture</span></button>
               <div class="btn-row">
-                <button data-act="openTextureGallery" class="w-full">
-                  <i class="ph ph-paint-brush-broad"></i>
-                  <span data-i18n="tex_gallery">גלריית טקסטורות</span>
-                </button>
                 <button data-act="prodSize" data-i18n-title="ps_btn_t">
                   <i class="ph ph-magnifying-glass"></i>
                   <span data-i18n="ps_btn">דגם אמיתי</span>
+                </button>
+                <button data-act="similarProducts" data-i18n-title="sim_btn_t">
+                  <i class="ph ph-storefront"></i>
+                  <span data-i18n="sim_btn">מוצרים אמיתיים</span>
                 </button>
               </div>
               <div id="i_spec_row" class="ps-spec-row" style="display: none"></div>
@@ -1701,10 +1736,11 @@
                    nothing kept it flush when the wall later moved. This does. -->
               <div id="i_hold_row" class="ps-spec-row" style="display: none"></div>
               <div id="smartItemControls" class="sh-item" style="display: none"></div>
+              <div id="itemPartControls" class="item-adjustments" hidden></div>
               <label class="slider-row"
-                ><span data-i18n="rot">סיבוב</span>
-                <input id="i_rot_range" type="range" min="0" max="359" />
-                <input id="i_rot" type="number" inputmode="numeric" class="slider-num" />
+                ><span id="i_rot_label" data-i18n="rot">סיבוב</span>
+                <input id="i_rot_range" type="range" min="0" max="359" aria-labelledby="i_rot_label" />
+                <input id="i_rot" type="number" aria-labelledby="i_rot_label" inputmode="numeric" class="slider-num" />
               </label>
               <div class="btn-row">
                 <button data-act="rotL">
@@ -1766,12 +1802,12 @@
               <div class="con-block" id="items_align_tools">
                 <div class="con-head"><span class="t" data-i18n="al_title">Align &amp; distribute</span></div>
                 <div class="con-add con-add-wrap">
-                  <button data-act="alLeft" title="Align left edges"><i class="ph ph-align-left"></i><span data-i18n="al_left">Left</span></button>
-                  <button data-act="alCenterX" title="Align centres horizontally"><i class="ph ph-align-center-vertical"></i><span data-i18n="al_cx">Centre X</span></button>
-                  <button data-act="alRight" title="Align right edges"><i class="ph ph-align-right"></i><span data-i18n="al_right">Right</span></button>
-                  <button data-act="alTop" title="Align top edges"><i class="ph ph-align-top"></i><span data-i18n="al_top">Top</span></button>
-                  <button data-act="alCenterZ" title="Align centres vertically"><i class="ph ph-align-center-horizontal"></i><span data-i18n="al_cz">Centre Z</span></button>
-                  <button data-act="alBottom" title="Align bottom edges"><i class="ph ph-align-bottom"></i><span data-i18n="al_bottom">Bottom</span></button>
+                  <button data-act="alLeft" data-i18n-title="al_t_left" title="Align left edges"><i class="ph ph-align-left"></i><span data-i18n="al_left">Left</span></button>
+                  <button data-act="alCenterX" data-i18n-title="al_t_cx" title="Align centres horizontally"><i class="ph ph-align-center-vertical"></i><span data-i18n="al_cx">Centre X</span></button>
+                  <button data-act="alRight" data-i18n-title="al_t_right" title="Align right edges"><i class="ph ph-align-right"></i><span data-i18n="al_right">Right</span></button>
+                  <button data-act="alTop" data-i18n-title="al_t_top" title="Align top edges"><i class="ph ph-align-top"></i><span data-i18n="al_top">Top</span></button>
+                  <button data-act="alCenterZ" data-i18n-title="al_t_cz" title="Align centres vertically"><i class="ph ph-align-center-horizontal"></i><span data-i18n="al_cz">Centre Z</span></button>
+                  <button data-act="alBottom" data-i18n-title="al_t_bottom" title="Align bottom edges"><i class="ph ph-align-bottom"></i><span data-i18n="al_bottom">Bottom</span></button>
                   <button data-act="alDistX" id="al_dist_x"><i class="ph ph-distribute"></i><span data-i18n="al_dist_x">Distribute X</span></button>
                   <button data-act="alDistZ" id="al_dist_z"><i class="ph ph-distribute"></i><span data-i18n="al_dist_z">Distribute Z</span></button>
                   <button data-act="alSameRot"><i class="ph ph-arrows-clockwise"></i><span data-i18n="al_same_rot">Same rotation</span></button>
@@ -1817,25 +1853,24 @@
                   value="1"
                 /><span id="l_intval" class="t slider-val">100%</span></label
               >
-              <label
+              <label id="l_col_l"
                 ><span data-i18n="l_col">צבע</span
                 ><input id="l_col" type="color" value="#ffe6b4"
               /></label>
-              <div id="lightSpotProps" style="display:none; flex-direction:column; gap: 5px; width: 100%;">
+              <div id="bulbControls" class="item-adjustments"></div>
+              <div id="lightSpotProps" class="item-adjustments" hidden>
                 <label><span data-i18n="l_type">סוג הפיזור</span>
                   <select id="l_type">
                     <option value="omni" data-i18n="lt_omni">רחב (Omni)</option>
                     <option value="spot" data-i18n="lt_spot">ספוט</option>
                   </select>
                 </label>
-                <div style="display:flex; gap: 5px;">
-                  <label id="l_cone_l" style="display:none" title="זווית פיזור"><span data-i18n="l_cone">פיזור</span>
-                    <input id="l_cone" type="range" min="10" max="90" step="5" value="45" style="width: 50px" />
-                  </label>
-                  <label id="l_pitch_l" style="display:none" title="זווית הטיה (מעלה/מטה)"><span data-i18n="l_pitch">הטיה</span>
-                    <input id="l_pitch" type="range" min="-90" max="90" step="5" value="0" style="width: 50px" />
-                  </label>
-                </div>
+                <label id="l_cone_l" hidden><span data-i18n="l_cone">זווית אלומה</span>
+                  <input id="l_cone" type="number" min="5" max="179" step="1" value="90" /> °
+                </label>
+                <label id="l_pitch_l" hidden><span data-i18n="l_pitch">הטיה</span>
+                  <input id="l_pitch" type="number" min="-90" max="90" step="1" value="0" /> °
+                </label>
               </div>
             </div>
 
@@ -1885,7 +1920,7 @@
                 <label id="o_col_l" style="display:none"><span data-i18n="color">צבע</span>
                   <input type="color" id="o_col" value="#ffffff" />
                 </label>
-                <div id="o_slide_warn" class="warn-text w-full" style="display:none" data-i18n="no_space_warn">אין מספיק מקום פנוי על הקיר לפתיחת דלת הזזה</div>
+                <div id="o_slide_warn" class="warn-text w-full" style="display:none" role="status"></div>
               </div>
               <div class="dim-row dim-row-3">
                 <label
@@ -1900,6 +1935,10 @@
                   ><span data-i18n="sill">סף</span
                   ><input id="o_sill" type="number" inputmode="numeric"
                 /></label>
+              </div>
+              <div class="dim-row" id="o_gaps">
+                <label><span></span><input id="o_gap1" type="text" inputmode="decimal" autocomplete="off" /></label>
+                <label><span></span><input id="o_gap2" type="text" inputmode="decimal" autocomplete="off" /></label>
               </div>
               <span class="t" id="o_unit" data-i18n="cm">ס"מ</span>
               <!-- Where the opening SITS, stated rather than dragged. Until
@@ -1981,17 +2020,17 @@
               /></label>
               <div class="dim-row" id="r_size_row" style="display:none">
                 <label
-                  ><span data-i18n="guide_resize_width">רוחב</span>
+                  ><span id="r_w_label" data-i18n="guide_resize_width">רוחב</span>
                   <div class="dim-input-stepper">
                     <button type="button" class="dim-step-btn" id="r_w_down" title="-10 cm">−</button>
-                    <input id="r_w" type="text" inputmode="decimal" autocomplete="off" />
+                    <input id="r_w" aria-labelledby="r_w_label" type="text" inputmode="decimal" autocomplete="off" />
                     <button type="button" class="dim-step-btn" id="r_w_up" title="+10 cm">+</button>
                   </div></label>
                 <label
-                  ><span data-i18n="guide_resize_depth">עומק</span>
+                  ><span id="r_d_label" data-i18n="guide_resize_depth">עומק</span>
                   <div class="dim-input-stepper">
                     <button type="button" class="dim-step-btn" id="r_d_down" title="-10 cm">−</button>
-                    <input id="r_d" type="text" inputmode="decimal" autocomplete="off" />
+                    <input id="r_d" aria-labelledby="r_d_label" type="text" inputmode="decimal" autocomplete="off" />
                     <button type="button" class="dim-step-btn" id="r_d_up" title="+10 cm">+</button>
                   </div></label>
               </div>
@@ -2161,8 +2200,8 @@
                 <span id="mk_c_s"><i class="ph ph-arrow-down"></i><b id="mk_d_s">—</b></span>
                 <span id="mk_c_w"><i class="ph ph-arrow-left"></i><b id="mk_d_w">—</b></span>
                 <span id="mk_c_e"><i class="ph ph-arrow-right"></i><b id="mk_d_e">—</b></span>
-                <span title="Height above floor"><i class="ph ph-arrows-out-line-vertical"></i><b id="mk_d_up">—</b></span>
-                <span title="To ceiling"><i class="ph ph-arrow-line-up"></i><b id="mk_d_ceil">—</b></span>
+                <span data-i18n-title="mk_h_floor" title="Height above floor"><i class="ph ph-arrows-out-line-vertical"></i><b id="mk_d_up">—</b></span>
+                <span data-i18n-title="mk_h_ceil" title="To ceiling"><i class="ph ph-arrow-line-up"></i><b id="mk_d_ceil">—</b></span>
               </div>
               <span class="t mk-warn" id="mk_tight" style="display: none"></span>
               <!-- where the point actually sits: room, wall, nearest neighbour,
@@ -2209,10 +2248,10 @@
                  until this existed it could only be reached through whichever
                  wall happened to mention it. -->
             <div class="grp props" id="conProps">
-              <span id="selname_con">Dimension</span>
+              <span id="selname_con" data-i18n="con_dimension">Dimension</span>
               <span class="t" id="con_state"></span>
               <div class="dim-row" id="con_value_row">
-                <label><span id="con_value_lbl">Value</span><input id="con_value" type="number" inputmode="decimal" step="0.1" /></label>
+                <label><span id="con_value_lbl" data-i18n="con_value">Value</span><input id="con_value" type="number" inputmode="decimal" step="0.1" /></label>
               </div>
               <label class="chk"><input type="checkbox" id="con_report" /><span data-i18n="wc_report">Reference only (measures, does not drive)</span></label>
               <label class="chk"><input type="checkbox" id="con_off" /><span data-i18n="wc_suppress">Suppressed</span></label>
@@ -2407,6 +2446,10 @@
               ><input type="checkbox" id="cb_softlight" checked />
               <span data-i18n="softlight_l">אור רך</span></label
             >
+            <label>
+              <input type="checkbox" id="cb_daylight_overview" />
+              <span data-i18n="daylight_overview_l">מבט־על באור יום בלבד (10:00)</span>
+            </label>
           </div>
 
           <!-- Friends & multiplayer — content built by js/ui_friends.js -->
@@ -2518,7 +2561,7 @@
            the selection-scoped Properties, and everything else under More.
            The contextual row that changes with tool/selection is #m-ctx,
            built by js/mobile_shell.js and parked directly above this bar. -->
-      <nav id="mobile-nav" aria-label="Mobile navigation">
+      <nav id="mobile-nav" aria-label="Mobile navigation" data-i18n-aria="mobile_nav_aria">
         <button data-mnav="view" aria-haspopup="dialog">
           <i class="ph ph-blueprint"></i>
           <span data-i18n="mnav_view">תצוגה</span>
@@ -2543,51 +2586,59 @@
     </div>
 
     <div id="start-screen" class="start-screen" hidden>
-      <div class="start-card" role="dialog" aria-labelledby="startTitle">
-        <h2 id="startTitle" data-i18n="start_title">איך להתחיל?</h2>
-        <p data-i18n="start_intro">ציירו תוכנית, רהטו, ובדקו בתלת-ממד.</p>
+      <div class="start-card" role="dialog" aria-modal="true" aria-labelledby="startTitle" aria-describedby="startIntro">
+        <button type="button" class="start-x" data-start="skip" data-i18n-title="ux_close" data-i18n-aria="ux_close"><i class="ph ph-x" aria-hidden="true"></i></button>
+        <h2 id="startTitle" data-i18n="ux_startTitle">מתחילים תוכנית בית</h2>
+        <p id="startIntro" data-i18n="ux_startIntro">ציירו או צרו את החדרים, רהטו אותם, ואז סיירו בהם בתלת־ממד.</p>
         <div class="start-actions">
-          <button type="button" data-start="recreate">
-            <i class="ph ph-house-line"></i><strong data-i18n="guide_recreate">לשחזר את הבית שלי</strong>
-            <span data-i18n="guide_recreate_d">ייבוא תוכנית או ציור לפי מידות</span>
-          </button>
           <button type="button" data-start="blank">
-            <i class="ph ph-square"></i>
-            <strong data-i18n="guide_design">תוכנית ריקה</strong>
-            <span data-i18n="guide_design_d">התחילו מקירות</span>
+            <svg class="start-art" viewBox="0 0 120 64" aria-hidden="true" focusable="false">
+              <path class="sa-dim" d="M26 8H94M26 5V11M94 5V11"/>
+              <path class="sa-wall" d="M26 18H94V56H26Z"/>
+              <circle class="sa-dot" cx="26" cy="18" r="3.5"/><circle class="sa-dot" cx="94" cy="56" r="3.5"/>
+            </svg>
+            <strong data-i18n="ux_design">לתכנן בית חדש</strong>
+            <span data-i18n="ux_designD">גררו את החדר הראשון על תוכנית ריקה</span>
           </button>
-          <button type="button" data-start="explore">
-            <i class="ph ph-pencil-simple"></i><strong data-i18n="guide_explore">פשוט להתנסות</strong>
-            <span data-i18n="guide_explore_d">דף ריק, ללא שאלות חובה</span>
-          </button>
-        </div>
-        <div class="start-actions start-secondary">
-          <button type="button" data-start="showcase">
-            <i class="ph ph-house-line"></i>
-            <strong data-i18n="start_showcase">בית לדוגמה</strong>
-            <span data-i18n="start_showcase_d">בית מרוהט בתצוגת הצגה ובית בובות</span>
-          </button>
-          <button type="button" data-start="demo">
-            <i class="ph ph-armchair"></i>
-            <strong data-i18n="start_demo">הדגמה מרוהטת</strong>
-            <span data-i18n="start_demo_d">חדר מוכן לעריכה</span>
+          <button type="button" data-start="recreate">
+            <svg class="start-art" viewBox="0 0 120 64" aria-hidden="true" focusable="false">
+              <path class="sa-sheet" d="M22 6H90L100 16V60H22Z"/>
+              <path class="sa-ref" d="M32 16H86V50H32ZM60 16V50M60 34H86"/>
+              <path class="sa-wall" d="M32 50V16H60V34"/>
+              <circle class="sa-dot" cx="60" cy="34" r="3.5"/>
+            </svg>
+            <strong data-i18n="ux_recreate">לשחזר את הבית שלי</strong>
+            <span data-i18n="ux_recreateD">עקבו אחרי תשריט קיים, או ציירו לפי מידות</span>
           </button>
           <button type="button" data-start="generate">
-            <i class="ph ph-magic-wand"></i>
-            <strong data-i18n="start_generate">יצירת דירה</strong>
-            <span data-i18n="start_generate_d">דירה שלמה לפי גודל</span>
-          </button>
-          <button type="button" data-start="import">
-            <i class="ph ph-upload-simple"></i>
-            <strong data-i18n="start_import">ייבוא JSON</strong>
-            <span data-i18n="start_import_d">טענו תוכנית שמורה</span>
-          </button>
-          <button type="button" data-start="saved">
-            <i class="ph ph-folder-open"></i>
-            <strong data-i18n="start_saved">פתחו שמירה מקומית</strong>
+            <svg class="start-art" viewBox="0 0 120 64" aria-hidden="true" focusable="false">
+              <path class="sa-fill" d="M20 8H54V34H20ZM70 34H100V56H70Z"/>
+              <path class="sa-wall" d="M20 8H100V56H20ZM54 8V26M20 34H46M54 34H100M70 34V42"/>
+              <path class="sa-item" d="M26 14H42V26H26ZM80 14H94V20H80ZM28 44H48V50H28ZM80 44H92V50H80Z"/>
+            </svg>
+            <strong data-i18n="ux_generate">ליצור דירה אוטומטית</strong>
+            <span data-i18n="ux_generateD">בחרו גודל וקבלו דירה מרוהטת</span>
           </button>
         </div>
-        <button type="button" class="start-skip" data-start="skip" data-i18n="start_skip">המשיכו עם מה שעל המסך</button>
+        <h3 data-i18n="ux_lookAround">או פתחו בית מוכן</h3>
+        <div class="start-actions start-secondary">
+          <button type="button" data-start="showcase">
+            <i class="ph ph-house-line" aria-hidden="true"></i>
+            <strong data-i18n="ux_showcase">בית לדוגמה</strong>
+            <span data-i18n="ux_showcaseD">בתצוגת בית בובות</span>
+          </button>
+          <button type="button" data-start="demo">
+            <i class="ph ph-armchair" aria-hidden="true"></i>
+            <strong data-i18n="ux_demo">דירת שני חדרי שינה</strong>
+            <span data-i18n="ux_demoD">מרוהטת ומוכנה לעריכה</span>
+          </button>
+        </div>
+        <div class="start-links">
+          <button type="button" data-start="saved" hidden><i class="ph ph-clock-counter-clockwise" aria-hidden="true"></i><span data-i18n="ux_openSaved">פתיחת השמירה האחרונה</span></button>
+          <button type="button" data-start="import"><i class="ph ph-folder-open" aria-hidden="true"></i><span data-i18n="ux_openFile">פתיחת קובץ תוכנית</span></button>
+          <button type="button" data-start="explore"><i class="ph ph-square" aria-hidden="true"></i><span data-i18n="ux_explore">דף ריק</span></button>
+          <button type="button" class="start-skip" data-start="skip"><span data-i18n="ux_keepPlan">להמשיך עם התוכנית הנוכחית</span></button>
+        </div>
       </div>
     </div>
 

@@ -1,3 +1,4 @@
+import { pointerEdit } from "./wall_protection.js";
 import { activeEditor } from "./pro_shell.js";
 import { openingDrawDefaults } from "./opening_draw_defaults.js";
 import { sx, sz, wx, wz, rotatePx, toBasePx, planRotRad, inputScale, inputBounds, inputIs3D, plannerInputView, setPlannerInputView, registerPlannerController } from "./planner_input.js";
@@ -53,7 +54,7 @@ import {
   addMarker, hitMarker, markerItem, moveMarker, releaseIfMoved,
 } from "./markers.js";
 import { hitSlabOpening } from "./slab_openings.js";
-import { broadcastPlanOp, itemMovePlanOps, sendPlanCursor } from "./plan_sync.js";
+import { sendPlanCursor } from "./plan_sync.js";
 import { syncStairVoids } from "./ui.js";
 import {
   snapshotNodes, enforceLocks, captureLock, canWeld, hitWarning, captureClear,
@@ -120,9 +121,9 @@ import {
 } from "./interaction/pointer_up.js";
 import { wirePlanMove } from "./interaction/plan_move.js";
 import {
-  autoPanFrom, dragSolve, landNodeOnWall, stopAutoPan,
+  autoPanFrom, landNodeOnWall, stopAutoPan,
 } from "./interaction/auto_pan.js";
-import { pointerDown } from "./interaction/pointer_down.js";
+import { guardedPointerDown } from "./interaction/pointer_down.js";
 import {
   armTwoTap, beginEraseStroke, beginPinch, beginPlanPrecisionTrial,
   modelerKeyboardOwnsInput, placeOpeningAt, planPrecisionPoint, setSpacePan,
@@ -153,7 +154,10 @@ export { armDragProxy };
 function pickCon(x,y){return inputIs3D()?plannerInputView()?.constraint||null:flatPickCon(x,y);}
 function isElevation() { return !inputIs3D() && flatIsElevation(); }
 
+import { checkpointCommandHistory } from "./history.js";
+
 const PLANNER_COMMAND_HISTORY = Object.freeze({
+  checkpoint: checkpointCommandHistory,
   current: currentHistoryId,
   begin: beginHistoryTransaction,
   commit: commitHistoryTransaction,
@@ -374,15 +378,9 @@ var CEILING_TYPES = {
      - a dragged piece carries whatever is standing on it (carryChildren, via
        moveItemTo and the multi-selection branch), and those children are not in
        S.sel. armDragProxy() adds the whole stack below the selection instead.
-     - the two corner gestures run enforceLocks() and dragSolve() on every move,
-       and both are allowed to move corners this drag never grabbed — a
-       dimension elsewhere in the drawing relaxing, a locked neighbour letting
-       go of a joint — as well as to change the node array outright
-       (splitIntersectionWalls, weldNodes). None of that is predictable from the
-       selection, so auditDragProxy() checks it after the fact against the
-       snapshot those paths already take, and drops the proxy the moment
-       something outside it has moved. Dropping it forces one full model paint,
-       which is exactly the repair. */
+     - snapping can change topology during a corner drag. auditDragProxy()
+       checks the old node positions and drops the proxy when the frame
+       changed geometry outside it. */
 var proxyNodes = null;
 var itemProxyArmed = false;
 /* Lift the drag onto the HUD. For pieces, wait until the first movement
@@ -430,9 +428,10 @@ const interactionLocals = {
   nudgeT: undefined, modelerKeyboardOwnsInput: undefined, pointers: undefined,
   touchHostPlacement: undefined, eraseSeen: undefined, erasePushed: undefined,
   planPrecisionPoint: undefined, placeOpeningAt: undefined, tryTwoTap: undefined,
-  cancelLongPress: undefined, gestureSession: undefined, pointerDown: undefined,
+  cancelLongPress: undefined, gestureSession: undefined, cancelAction: undefined, pointerDown: undefined,
+  get wallGesture() { return pointerEdit(S); },
   autoPanFrom: undefined, stopAutoPan: undefined, landNodeOnWall: undefined, planMove: undefined,
-  strokeErase: undefined, updatePinch: undefined, trackLongPress: undefined, dragSolve: undefined,
+  strokeErase: undefined, updatePinch: undefined, trackLongPress: undefined,
   AP_BAND: undefined, AP_MAX: undefined, AP_RAMP: undefined, apRAF: undefined, apPtr: undefined,
   apT0: undefined, apLast: undefined, spacePan: undefined, beginPlanPrecisionTrial: undefined,
   beginEraseStroke: undefined, preTouchSel: undefined, armTwoTap: undefined, beginPinch: undefined,
@@ -450,12 +449,11 @@ export function initInteraction() {
   interactionLocals.strokeErase = strokeErase;
   interactionLocals.updatePinch = updatePinch;
   interactionLocals.trackLongPress = trackLongPress;
-  interactionLocals.dragSolve = dragSolve;
   interactionLocals.planPrecisionPoint = planPrecisionPoint;
   interactionLocals.placeOpeningAt = placeOpeningAt;
   interactionLocals.tryTwoTap = tryTwoTap;
   interactionLocals.cancelLongPress = cancelLongPress;
-  interactionLocals.pointerDown = pointerDown;
+  interactionLocals.pointerDown = guardedPointerDown;
   interactionLocals.autoPanFrom = autoPanFrom;
   interactionLocals.stopAutoPan = stopAutoPan;
   interactionLocals.landNodeOnWall = landNodeOnWall;
@@ -523,6 +521,7 @@ export function initInteraction() {
       id: id,
       timer: setTimeout(function () {
         lp = null;
+        interactionLocals.wallGesture?.cancel();
         cancelPending();
         // the press became a context menu, so whatever drag it had started is
         // abandoned here and never reaches endAction

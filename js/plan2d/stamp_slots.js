@@ -29,11 +29,32 @@ export var STAMP_OFFSETS = (function () {
   return out;
 })();
 
+function rotatedFootprintHits(o, x, y, hw, hh) {
+  // The screen AABB was already tested. Check the footprint's two axes as well.
+  for (const [ux, uy, half] of o.axes) {
+    const projected = Math.abs((x - o.x) * ux + (y - o.y) * uy);
+    if (projected >= half + hw * Math.abs(ux) + hh * Math.abs(uy)) return false;
+  }
+  return true;
+}
+export function stampFootprintBox(corners) {
+  const [a, b, c, d] = corners;
+  const u = [b.x - a.x, b.y - a.y], v = [d.x - a.x, d.y - a.y];
+  const width = Math.hypot(...u), depth = Math.hypot(...v);
+  if (!(width > 0 && depth > 0)) return null;
+  return {
+    x: (a.x + c.x) / 2, y: (a.y + c.y) / 2,
+    w: Math.abs(u[0]) + Math.abs(v[0]), h: Math.abs(u[1]) + Math.abs(v[1]),
+    axes: [[u[0] / width, u[1] / width, width / 2], [v[0] / depth, v[1] / depth, depth / 2]],
+  };
+}
 function hits(b, dx, dy, obstacles) {
   var x = b.x + dx, y = b.y + dy;
   for (var i = 0; i < obstacles.length; i++) {
     var o = obstacles[i];
-    if (Math.abs(x - o.x) < (b.w + o.w) / 2 + 2 && Math.abs(y - o.y) < (b.h + o.h) / 2 + 2) return true;
+    const hw = b.w / 2 + 2, hh = b.h / 2 + 2;
+    if (Math.abs(x - o.x) < hw + o.w / 2 && Math.abs(y - o.y) < hh + o.h / 2 &&
+      (!o.axes || rotatedFootprintHits(o, x, y, hw, hh))) return true;
   }
   return false;
 }
@@ -46,9 +67,98 @@ export function insidePoly(x, y, poly) {
   }
   return inside;
 }
+export function symbolRadius(zoom, normal, small, selected) {
+  if (selected || zoom >= .5) return normal;
+  const t = Math.max(0, (zoom - .2) / .3);
+  return small + (normal - small) * t * t * (3 - 2 * t);
+}
+
+// Sample interior spans, scoring their midpoints against every boundary edge.
+// A wide span alone can sit right against the inside of a concave corner.
+export function stampAnchor(center, poly, holes = []) {
+  if (poly.length < 3 || (!holes.length && insidePoly(center.x, center.y, poly))) return center;
+  const ys = poly.map(p => p.y), low = Math.min(...ys), high = Math.max(...ys);
+  let best = center, score = -1;
+  for (let row = 0; row < 21; row++) {
+    const y = low + (high - low) * (row + .5) / 21;
+    const xs = [];
+    for (const loop of [poly, ...holes]) for (let i = 0, a = loop.at(-1); i < loop.length; a = loop[i++]) {
+      const b = loop[i];
+      if ((a.y > y) !== (b.y > y)) xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+    }
+    xs.sort((a, b) => a - b);
+    for (let j = 1; j < xs.length; j += 2) {
+      const x = (xs[j - 1] + xs[j]) / 2;
+      let d = Infinity;
+      for (const loop of [poly, ...holes]) for (let i = 0, a = loop.at(-1); i < loop.length; a = loop[i++]) {
+        const dx = loop[i].x - a.x, dy = loop[i].y - a.y;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+        d = Math.min(d, (x - a.x - t * dx) ** 2 + (y - a.y - t * dy) ** 2);
+      }
+      if (d > score) { best = { x, y }; score = d; }
+    }
+  }
+  return best;
+}
+
+export function dragStamp(boxes, obstacles, dx, dy, named) {
+  if (hits(boxes[0], dx, dy, obstacles)) return 0;
+  if (boxes.length > 1 && hits(boxes[1], dx, dy, obstacles)) return named ? 1 : 0;
+  return boxes.length;
+}
+
 function boxInside(b, dx, dy, poly) {
   var x0 = b.x + dx - b.w / 2, x1 = b.x + dx + b.w / 2, y0 = b.y + dy - b.h / 2, y1 = b.y + dy + b.h / 2;
   return insidePoly(x0, y0, poly) && insidePoly(x1, y0, poly) && insidePoly(x0, y1, poly) && insidePoly(x1, y1, poly);
+}
+
+// How far each offset list moves a stamp at most, per axis.
+var offsetReach = new WeakMap([[STAMP_OFFSETS, { x: 96, y: 96 }]]);
+function reachOf(offsets) {
+  var r = offsetReach.get(offsets);
+  if (r) return r;
+  r = { x: 0, y: 0 };
+  for (var i = 0; i < offsets.length; i++) {
+    r.x = Math.max(r.x, Math.abs(offsets[i][0]));
+    r.y = Math.max(r.y, Math.abs(offsets[i][1]));
+  }
+  offsetReach.set(offsets, r);
+  return r;
+}
+/* The obstacles some slot of `offsets` could touch. The search tests hundreds
+   of slots, and most of a plan's badges and pills stand in other rooms. */
+export function reachableObstacles(boxes, obstacles, offsets) {
+  if (!obstacles || !obstacles.length) return obstacles;
+  var reach = reachOf(offsets || STAMP_OFFSETS);
+  return obstacles.filter(function (o) {
+    return boxes.some(function (b) {
+      return Math.abs(b.x - o.x) <= reach.x + b.w / 2 + o.w / 2 + 3 && Math.abs(b.y - o.y) <= reach.y + b.h / 2 + o.h / 2 + 3;
+    });
+  });
+}
+
+/* stampSlot, remembered per `key` in `memo` (a Map): a hover or an animation
+   frame repaints the labels with every stamp and nearby obstacle where it was.
+   The numbers the search reads are compared, not object identities, and only
+   the reachable obstacles count, so a change in another room is no miss.
+   Callers must not change the pair they get. */
+export function rememberedStampSlot(memo, key, boxes, obstacles, poly, offsets) {
+  offsets = offsets || STAMP_OFFSETS;
+  var near = reachableObstacles(boxes, obstacles, offsets) || [], read = [boxes.length, near.length], i;
+  for (i = 0; i < boxes.length; i++) read.push(boxes[i].x, boxes[i].y, boxes[i].w, boxes[i].h);
+  for (i = 0; i < poly.length; i++) read.push(poly[i].x, poly[i].y);
+  for (i = 0; i < near.length; i++) {
+    var o = near[i];
+    read.push(o.x, o.y, o.w, o.h, o.axes ? 1 : 0);
+    if (o.axes) for (const axis of o.axes) read.push(axis[0], axis[1], axis[2]);
+  }
+  var saved = memo.get(key);
+  if (saved && saved.offsets === offsets && saved.read.length === read.length &&
+    saved.read.every(function (v, j) { return Object.is(v, read[j]); })) return saved.slot;
+  var slot = stampSlot(boxes, near, poly, offsets);
+  if (memo.size > 400) memo.clear(); // rooms come and go with wall edits
+  memo.set(key, { offsets: offsets, read: read, slot: slot });
+  return slot;
 }
 
 /* Where a stamp (its pills, `boxes`) goes: [dx, dy] screen pixels to move it
@@ -56,6 +166,7 @@ function boxInside(b, dx, dy, poly) {
    room's screen polygon `poly` is taken (keep the spot, draw it faint). */
 export function stampSlot(boxes, obstacles, poly, offsets) {
   offsets = offsets || STAMP_OFFSETS;
+  obstacles = reachableObstacles(boxes, obstacles, offsets);
   var clear = function (dx, dy) {
     for (var i = 0; i < boxes.length; i++) if (hits(boxes[i], dx, dy, obstacles)) return false;
     return true;

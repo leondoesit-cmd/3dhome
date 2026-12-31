@@ -14,6 +14,8 @@ import { regenerateFeatures, releaseRegeneration } from "../js/cad_feature_tree.
 import { validateBrepForExport } from "../js/cad_kernel.js";
 import { rebuildParametricDocument } from "../js/core/parametric_rebuild.js";
 import { ensureParametricDocument } from "../js/core/parametric_document.js";
+import { sampleBodies } from "../js/core/sample_bodies.js";
+import { partBounds } from "../js/modeler_part_geometry.js";
 import { decodePNG } from "../tools/png.mjs";
 import { CAD_SAMPLE_FIXTURES } from "../tools/cad_samples_build.mjs";
 
@@ -45,6 +47,21 @@ for (const sample of CAD_SAMPLES) {
     assert.equal(run.bodies.length, 1);
   });
 }
+
+/* An empty document.parts drew nothing: the history rebuilt, the view stayed
+   empty and Rebuild asked for a part. */
+test("each sample opens with the one body its features act on", () => {
+  const records = (body) => [...(body.merges3d || []), ...(body.cuts3d || []), ...(body.exactOperations || [])].map((item) => item.featureId || item.id);
+  for (const sample of CAD_SAMPLES) {
+    const document = cadSampleDocument(readJson(cadSampleDocumentUrl(sample)), sample, { lang: "en", key: "k" });
+    const before = JSON.stringify(document), bodies = sampleBodies(document);
+    assert.equal(JSON.stringify(document), before, sample.id + ": the document is not changed");
+    assert.equal(bodies.length, 1, sample.id);
+    assert.equal(bodies[0].featureId, document.features[0].id);
+    assert.deepEqual([...new Set(records(bodies[0]))], document.features.slice(1).map((feature) => feature.id), sample.id);
+    if (bodies[0].kind === "ext") assert.ok(Object.values(partBounds(bodies[0])).every(Number.isFinite), sample.id);
+  }
+});
 
 test("each sample ships its tutorial fixture's design intent and a thumbnail", () => {
   assert.ok(CAD_SAMPLES.length >= 3);

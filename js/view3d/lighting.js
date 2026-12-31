@@ -1,28 +1,32 @@
+import { inRoom } from "../geometry/room_boundary.js";
 /* The 3D view's bounce lights, practical lights, shadow prewarm and shadow
    sets, split out of js/view3d.js. It shares the editor's state through live
    imports from ../view3d.js. */
-import { sceneShadowBudget } from "../light_loop.js";
-import { wallPathRecords } from "../light_loop.js";
+import { LOOP_MAX, sceneShadowBudget, wallPathRecords } from "../light_loop.js";
+import { bindShadowSlots, shadowBeam } from "./shadow_slots.js";
 import { roomSurfaceFinishes } from "../room_bounce.js";
-import { admittedSunFlux } from "./backdrop.js";
+import { admittedSunFlux, windowReferenceY } from "./backdrop.js";
 import { fixtureLamp, lampChromaticity } from "../primitives.js";
+import { bulbColor, bulbCount, bulbKelvin, bulbSettings } from "../item_adjustments.js";
 import { plannerLampIntensity } from "../gpu.js";
 import { FURN } from "../furniture.js";
-import { detectRooms, pointInPoly, roomHidden } from "../geometry.js";
+import { detectRooms, roomHidden } from "../geometry.js";
 import { addPhysicsBody, clearPhysics } from "../physics_facade.js";
 import { resolvePhysicsRole } from "../physics/math.js";
-import { SKY_ONLY, UNMASKED, lightMaskRoom, pointFlux, roomNumberAt, selectShadowCasters, roomIrradiance, spotFlux } from "../room_bounce.js";
+import { SKY_ONLY, UNMASKED, floorFlux, lightMaskRoom, pointFlux, roomNumberAt, selectShadowCasters, roomIrradiance, spotFlux } from "../room_bounce.js";
 import { S, WALL_H, clamp } from "../state.js";
-import { itemTransformHeld } from "../picture_idle.js";
-import { plannerCubePCF } from "./renderer_setup.js";
+import { itemTransformHeld, pictureIdleStep } from "../picture_idle.js";
+import { finePlannerShadows, plannerCubePCF, plannerPlanePCF } from "./renderer_setup.js";
+import { invalidateSurfaceBounce } from "./surface_bounce.js";
 import { THREE, TSL } from "../three_lazy.js";
 import { applyEnv } from "../view3d/gizmo_env.js";
 import { hangWindowCloth } from "../view3d/see_through.js";
 import { stackedLightStoreys } from "../view3d/floor_stack.js";
+import { daylightOverviewActive } from "./site_cutaway.js";
 import {
-  MAX_SHADOW_MAPS, PRACTICAL_SHADOW, PREWARM_IDLE_MS,
+  MAX_SHADOW_MAPS, PREWARM_IDLE_MS,
   SHADOW_ONLY_LAYER, SETTLE_FRAMES, bounceRooms, camera, drawnShadows, dyn,
-  gameRendererLock, hemi, itemsRoot, mepRoot, needsRender,
+  gameRendererLock, hemi, itemsRoot, lightLoop, mepRoot, needsRender,
   plannerShadowsEnabled, prewarmPass, prewarmRun, renderer, roomBounce, scene,
   set_bounceRooms, set_needsRender, set_prewarmDue, set_prewarmRun,
   set_settle, set_starsWarm, settle, stars, starsWarm, structureRoot, sun, syncSelectionOutline,
@@ -86,9 +90,9 @@ function fitLightMasks() {
   });
   set_needsRender(true);
 }
-function lightFlux(l) {
-  if (l.userData.hemisphereSign) return Math.PI * l.intensity;
-  return l.isSpotLight ? spotFlux(l.intensity, l.angle, l.penumbra) : pointFlux(l.intensity);
+function lightFlux(l, intensity = l.intensity) {
+  if (l.userData.hemisphereSign) return Math.PI * intensity;
+  return l.isSpotLight ? spotFlux(intensity, l.angle, l.penumbra) : pointFlux(intensity);
 }
 // The indirect field uses the piece's base room and height for reflected
 // area and floor contact. Each emitting aperture can be in a different
@@ -105,6 +109,7 @@ export function itemBouncePlacement(g) {
   return values.join("|");
 }
 function fitBounceLights() {
+  invalidateSurfaceBounce();
   if (!roomBounce) return;
   var sources = [];
   function add(x, z, l) {
@@ -163,7 +168,7 @@ function refitStoreyLights() {
 }
 function roomContaining(x, z) {
   var rooms = detectRooms();
-  for (var i = 0; i < rooms.length; i++) if (pointInPoly(x, z, rooms[i].pts)) return rooms[i];
+  for (var i = 0; i < rooms.length; i++) if (inRoom(rooms[i], x, z)) return rooms[i];
   return null;
 }
 function roomReach(room, x, z, y) {
@@ -184,15 +189,15 @@ function distToRooms(x, z) {
   });
   return best;
 }
-var cubeFilter;
 let shadowTarget, shadowRotation, shadowAim;
 // A missed stationary depth camera sees none of the moved object's old or
 // new geometry. Compare against the pose used by three's last shadow draw:
 // a moved fixture, or one turning in place, needs its own map redrawn.
 export function missesCachedSpotShadow(light, position, box) {
-  const sh = light.shadow;
+  const depth = (light.plannerCaster || light).shadow;
+  const sh = shadowBeam(light);
   if (!light.isSpotLight || !(light.userData.win || light.userData.pooledLight) ||
-      !drawnShadows.has(sh) || !sh.map || sh.getFrustum().intersectsBox(box)) return false;
+      !drawnShadows.has(depth) || !depth.map || !sh || sh.getFrustum().intersectsBox(box)) return false;
   const cam = sh.camera;
   if (cam.parent || !cam.position.equals(position) || cam.far !== light.distance ||
       cam.fov !== THREE.MathUtils.RAD2DEG * 2 * light.angle * sh.focus ||
@@ -207,13 +212,22 @@ export function missesCachedSpotShadow(light, position, box) {
   return cam.quaternion.equals(shadowAim.setFromRotationMatrix(shadowRotation));
 }
 function castSetup(o, kind, moving) {
-  var sh = o.shadow;
+  const caster = o.plannerCaster || o;
+  var sh = caster.shadow;
   sh.camera.layers.enable(SHADOW_ONLY_LAYER);
-  if (o.isSpotLight && sun) sh.filterNode = sun.shadow.filterNode;
-  if (o.isPointLight) sh.filterNode = cubeFilter || (cubeFilter = plannerCubePCF(TSL));
-  if (!sh.map) sh.mapSize.set(512, 512);
+  // Each filter graph samples this emitter's depth texture. Sharing the
+  // sun's graph made a pendant sample a different map on the room floor.
+  sh.plannerPCFSamples = finePlannerShadows ? 24 : 5;
+  sh.filterNode ??= caster.isPointLight ? plannerCubePCF(TSL) : plannerPlanePCF(TSL);
+  // Wide window cones project many centimetres into a single 512px texel.
+  // Cube maps use six faces, each covering only a 90-degree field of view.
+  const size = finePlannerShadows ? (caster.isPointLight ? 1024 : 2048) : 512;
+  if (sh.mapSize.x !== size) {
+    sh.mapSize.set(size, size);
+    drawnShadows.delete(sh);
+  }
   if (kind === "window") {
-    sh.radius = 4; // the sky through a window is a big source
+    sh.radius = daylightOverviewActive() ? 2 : 4;
     sh.bias = -0.00002;
     sh.normalBias = 0.4;
   } else {
@@ -223,7 +237,7 @@ function castSetup(o, kind, moving) {
     sh.normalBias = 0.35;
     // Angular size projected onto a shadow face at a typical nearby
     // blocker (one metre). The aperture penumbra itself is analytic.
-    const slope = o.isSpotLight ? Math.tan(Math.min(o.angle, 1.54)) : 1;
+    const slope = caster.isSpotLight ? Math.tan(Math.min(o.angle, 1.54)) : 1;
     sh.radius = Math.max(1, Math.min(16, (o.userData.sourceRadius || 1) * sh.mapSize.x / (200 * slope)));
   }
   var far = Math.max(60, o.distance);
@@ -241,10 +255,12 @@ function castSetup(o, kind, moving) {
 // budget. Keep the part of the map allocation that its position can change.
 const fixtureRanks = new WeakMap();
 let practicalFitPending = false;
-function fitPracticalLights(movedGroups) {
+let powerDue = 0;
+function fitPracticalLights(movedGroups, settled = false) {
   if (!itemsRoot) return;
   var allowed = plannerShadowsEnabled && !gameRendererLock && !!renderer && renderer.shadowMap.enabled;
   var want = [];
+  const daylightOnly = daylightOverviewActive();
   let ranksChanged = false;
   function fitGroup(g) {
     var it = g.userData && g.userData.item;
@@ -258,14 +274,21 @@ function fitPracticalLights(movedGroups) {
       var room = roomContaining(p.x, p.z), gap = room ? 0 : distToRooms(p.x, p.z);
       o.distance = 4 * Math.max(lamp.dist || 500, room ? roomReach(room, p.x, p.z, p.y) : 0);
       let rank = null;
-      if (!o.userData.diffuseShade && !room && gap < o.distance) {
-        // the room outlines run down the wall centre lines
-        if (!movedGroups) want.push({ l: o, kind: "lamp", rank: 0, size: 0 });
-        rank = Infinity;
-      } else if (!o.userData.diffuseShade && room && g.visible) {
-        if (!movedGroups) want.push({ l: o, kind: "lamp", size: room.area || 0, room: room.key,
-          priority: (PRACTICAL_SHADOW[it.type] || 0) + (o.userData.primaryBeam ? 3 : 0) });
-        rank = room.area || 0;
+      const rated = o.userData.ratedI ?? o.userData.baseI;
+      const eligible = !daylightOnly && !o.userData.diffuseShade && g.visible && o.visible && rated > 0;
+      if (eligible && !room && gap < o.distance) {
+        const score = lightFlux(o, rated);
+        if (!movedGroups) want.push({ l: o, kind: "lamp", rank: 0, score, live: lightFlux(o) });
+        rank = "outside|" + rated;
+      } else if (eligible && room) {
+        // Targets share their fixture's local coordinates and rotate about Y.
+        const down = o.isSpotLight ? (o.position.y - o.target.position.y) / (o.position.distanceTo(o.target.position) || 1) : 1;
+        const score = floorFlux({
+          intensity: rated, area: room.area, height: p.y,
+          hemisphere: o.userData.hemisphereSign, angle: o.angle, penumbra: o.penumbra, down,
+        });
+        if (!movedGroups) want.push({ l: o, kind: "lamp", room: room.key, score, live: score * o.userData.baseI / rated });
+        rank = room.key + "|" + score;
       }
       if (fixtureRanks.get(o) !== rank) ranksChanged = true;
       fixtureRanks.set(o, rank);
@@ -295,29 +318,52 @@ function fitPracticalLights(movedGroups) {
   windowLights.forEach(function (l) {
     if (!l.isSpotLight) return;
     var room = roomContaining(l.position.x, l.position.z);
-    want.push({ l: l, kind: "window", size: l.userData.aperture?.fullBaseI ?? l.userData.baseI, room: room && room.key });
+    // Roughly half the flux of a wall aperture heads toward the floor.
+    // baseI includes transmission but is independent of the sky and hour.
+    const score = 0.5 * spotFlux(l.userData.baseI * windowReferenceY, l.angle, l.penumbra);
+    want.push({ l, kind: "window", score, room: room && room.key });
   });
-  var budget = allowed ? sceneShadowBudget([scene, itemsRoot, structureRoot], MAX_SHADOW_MAPS) : 0;
+  const punctual = new Set();
+  var budget = allowed ? sceneShadowBudget([scene, itemsRoot, structureRoot], MAX_SHADOW_MAPS, punctual) : 0;
   var slots = Math.max(0, budget - (sun && sun.castShadow ? 1 : 0));
-  var casting = selectShadowCasters(want, slots);
+  const anchors = selectShadowCasters(want, slots);
   var lights = windowLights.slice();
   itemsRoot.traverse(function (o) { if ((o.isPointLight || o.isSpotLight) && o.userData.baseI != null) lights.push(o); });
-  lights.forEach(function (o) {
-    var cast = casting.has(o);
-    if (cast) {
-      castSetup(o, o.userData.win ? "window" : "lamp");
-      if (!o.castShadow) drawnShadows.delete(o.shadow);
+  // Count stacked storeys and cove lights too. If the uniform loop is
+  // disabled or overflows, unshadowed identities also enter the shader key.
+  const dynamic = lightLoop?.lighting.loopOn !== false && punctual.size <= LOOP_MAX;
+  if (dynamic && anchors.size && ![...anchors].some(l => l.isPointLight)) {
+    // A room lit entirely by spots may switch over to a point lamp later.
+    // One cube can serve either shape, even when there is only one slot.
+    const [point] = selectShadowCasters(want.filter(c => c.l.isPointLight), 1);
+    if (point) {
+      anchors.delete([...anchors].at(-1));
+      anchors.add(point);
     }
-    if (o.castShadow !== cast) o.castShadow = cast;
+  }
+  // Repeated full fits (including applyEnv) must leave both an outstanding
+  // edit and a completed handoff alone. Rebind on a structural change only.
+  const changed = lights.some(l => l.plannerAnchor !== anchors.has(l)) ||
+    lights.filter(l => l.plannerCaster).length !== anchors.size;
+  if (changed || settled) {
+    powerDue = 0;
+    bindShadowSlots(anchors, want.map(c => ({ ...c, score: c.live ?? c.score })), lights, drawnShadows, dynamic);
+  }
+  lights.forEach(function (o) {
+    if (o.castShadow) castSetup(o, o.userData.win ? "window" : "lamp");
   });
   fitLightMasks(); // whatever does not cast now stops at its room's walls
   set_needsRender(true);
   set_settle(SETTLE_FRAMES);
 }
 
-export function settlePracticalLights() {
+export function settlePracticalLights(time = performance.now(), navigating = false) {
   // Pointer-up or cancellation can happen after the last move was painted.
   if (practicalFitPending && !itemTransformHeld()) fitPracticalLights();
+  if (!powerDue || time < powerDue || navigating || prewarmRun || gameRendererLock ||
+      pictureIdleStep(false, powerDue).waitMs) return;
+  fitPracticalLights(undefined, true);
+  return true;
 }
 
 function schedulePrewarm() {
@@ -371,6 +417,14 @@ function plannerPrewarmKey(pass, depth) {
 }
 
 function trackPrewarmState() {
+  if (stars?.visible && !gameRendererLock) {
+    stars.plannerPass = usePost ? prewarmPass : null;
+    if (stars.plannerDayOpacity != null) {
+      stars.material.opacity = stars.plannerDayOpacity;
+      stars.plannerDayOpacity = null;
+      stars.visible = false;
+    }
+  }
   if (!renderer.backend.isWebGPUBackend || gameRendererLock) return;
   const pass = usePost ? prewarmPass : null;
   const key = plannerPrewarmKey(pass, plannerPassDepth(pass));
@@ -380,6 +434,14 @@ function trackPrewarmState() {
 }
 
 function syncOutlineForFrame() {
+  // Nightfall may precede the idle compile. Include the transparent star
+  // mesh once at zero opacity in the first frame of each pass, including
+  // the WebGL2 path that has no idle compile. Restore it after submission.
+  if (stars?.isMesh && !stars.visible && !gameRendererLock && stars.plannerPass !== (usePost ? prewarmPass : null)) {
+    stars.plannerDayOpacity = stars.material.opacity;
+    stars.material.opacity = 0;
+    stars.visible = true;
+  }
   const outline = syncSelectionOutline();
   if (!outline?.visible || !renderer.backend.isWebGPUBackend) return;
   const pass = usePost ? prewarmPass : null;
@@ -564,20 +626,28 @@ export {
   tagItemPhysicsRole, trackPrewarmState,
 };
 
-// Identity, visibility and shadow ownership survive a dimmer, switch, CCT
-// or hour edit. The geometry-dependent coefficients are computed at build.
+// Edits keep the same light objects and visibility. Only a change in which
+// beams light the floor can require handing a shadow to another lamp.
 export function driveFixture(group, item, lamp, color = item.lightColor ?? lamp.color) {
   const rig = group.fixture;
   if (!rig) return;
-  const flux = item.lightOn === false ? 0 : pointFlux(plannerLampIntensity(item, lamp));
-  group.userData.lampOff = item.lightOn === false;
+  group.userData.lampOff = item.lightOn === false || daylightOverviewActive();
+  // An entered rating replaces that bulb's share of the catalogue's.
+  const rated = { ...item, lightI: 1 };
+  const ratedFlux = index => pointFlux(plannerLampIntensity(rated, lamp, bulbSettings(item, index).lumens * bulbCount(item.type)));
+  const level = group.userData.lampOff ? 0 : Math.max(0, item.lightI ?? 1);
+  const tint = (target, index) => lampChromaticity(target, bulbColor(item, index, color, lamp.color), bulbKelvin(item, index));
   for (const light of rig.lights) {
-    lampChromaticity(light.color, color);
-    light.intensity = light.userData.baseI = flux * light.userData.intensityPerFlux;
+    tint(light.color, light.userData.bulbIndex);
+    const ud = light.userData;
+    ud.ratedI = ratedFlux(ud.bulbIndex) * ud.intensityPerFlux;
+    const next = ud.ratedI * level;
+    if (light.plannerAnchor != null && ud.baseI !== next) powerDue = performance.now() + 350;
+    light.intensity = ud.baseI = next;
   }
   for (const s of rig.surfaces) {
-    lampChromaticity(s.material.emissive, color);
-    s.material.emissiveIntensity = s.material.userData.lampLuminance = flux * s.fraction / (Math.PI * s.area);
+    tint(s.material.emissive, s.bulbIndex);
+    s.material.emissiveIntensity = s.material.userData.lampLuminance = ratedFlux(s.bulbIndex) * level * s.fraction / (Math.PI * s.area);
   }
 }
 
@@ -586,19 +656,22 @@ export function installFixture(group, optics, takeLight) {
   for (const part of optics.parts) {
     // A hemispherical lens needs a cube shadow: a perspective camera
     // covering 180 degrees has zero useful resolution around its axis.
-    const hemisphere = part.sign && !part.pitch && part.penumbra === 1 && part.angle === Math.PI / 2 ? part.sign : 0;
+    const hemisphere = part.sign && !part.direction && !part.pitch && part.penumbra === 1 && part.angle === Math.PI / 2 ? part.sign : 0;
     const spot = !!part.sign && !hemisphere;
     const l = takeLight(spot ? "SpotLight" : "PointLight", 0xffffff, 0, 0, 2, Math.min(part.angle || 0, Math.PI / 2 - 0.005), part.penumbra);
     l.position.copy(part.position);
     if (spot) {
       l.target.position.copy(l.position);
-      l.target.position.y += part.sign * 100 * Math.cos(part.pitch);
-      l.target.position.z += 100 * Math.sin(part.pitch);
+      if (part.direction) l.target.position.addScaledVector(part.direction, 100);
+      else {
+        l.target.position.y += part.sign * 100 * Math.cos(part.pitch);
+        l.target.position.z += 100 * Math.sin(part.pitch);
+      }
       group.add(l.target);
     }
     l.userData.hemisphereSign = hemisphere;
+    l.userData.bulbIndex = part.bulbIndex ?? 0;
     l.userData.intensityPerFlux = part.fraction / (hemisphere ? Math.PI : spot ? spotFlux(1, l.angle, l.penumbra) : pointFlux(1));
-    l.userData.primaryBeam = !lights.length;
     l.userData.sourceRadius = part.radius;
     l.userData.diffuseShade = !!part.diffuseShade;
     l.userData.baseI = 0;

@@ -1,7 +1,9 @@
 // Furniture labels, prices, and library catalog tree.
 import { getLang } from "./i18n.js";
 import { cabPrice } from "./cabinet.js";
+import { productPrice } from "./catalog/placing.js";
 import { FURN } from "./furniture_models.js";
+import { ACCENTS } from "./furniture_accents.js";
 
 var FURN_EN = {
   base: "Base cabinet",
@@ -119,13 +121,33 @@ var FURN_EN = {
   car: "Car",
   tree: "Tree",
   hedge: "Hedge",
-  patioSet: "Patio set"
+  patioSet: "Patio set",
+  desktop_pc: "Desktop computer",
+  laptop: "Laptop",
+  monitor: "Monitor",
+  man: "Man",
+  woman: "Woman",
+  boy: "Boy",
+  girl: "Girl",
+  oldman: "Older man",
+  oldwoman: "Older woman"
 };
+for (const [type, entry] of Object.entries(ACCENTS)) FURN_EN[type] = entry.en;
 
 export function flabel(type) {
   var f = FURN[type];
   if (!f) return type;
   return getLang() === "en" && FURN_EN[type] ? FURN_EN[type] : f.label;
+}
+
+/* both names, whatever the language of the app: a request may use either */
+export function furnitureNames(type) {
+  const names = [FURN_EN[type], FURN[type]?.label].filter(Boolean);
+  return names.length ? names : [type];
+}
+
+export function flabels(type) {
+  return furnitureNames(type).join(" ");
 }
 
 var CATALOG_EN = {
@@ -191,7 +213,10 @@ export const PRICE = {
   tvWall: 3200, acDucted: 6500, acOutdoor: 4800, acCassette: 5200,
   acDiffuser: 260, acReturn: 320
 };
+for (const [type, entry] of Object.entries(ACCENTS)) PRICE[type] = entry.price;
 export function itemPrice(it) {
+  const bought = productPrice(it); // a catalogue product costs what its shop asks
+  if (bought !== null) return bought;
   // A modular cabinet is priced from what it is actually made of — board area
   // by material plus the ironmongery — not from a flat catalogue figure.
   if (it && it.cab) return cabPrice(it);
@@ -213,17 +238,19 @@ export const SEARCH_ALIASES = {
   bed: "double queen king single", bunk: "kids",
   sink: "basin", pedestalSink: "basin", vanity: "basin bathroom", toilet: "wc loo",
   bathtub: "bath", fridge: "refrigerator", base: "counter worktop cabinet",
+  displayCabinet: "vitrine china glass", daybed: "sofa bed guest", beanBag: "pouf", oliveTree: "plant pot", floorVase: "pampas plant",
+  standingDesk: "height adjustable office", roomDivider: "screen partition", wallHooks: "coat rack hanger entrance", parasol: "umbrella garden", sunLounger: "garden pool chaise",
   upper: "wall cabinet", tall: "tall cabinet", cooktop: "hob stove", oven: "stove",
 };
 
 export const CATALOG = [
   { id: "furniture", label: "ריהוט", icon: "ph-couch", sub: [
-    { id: "living", label: "סלון", icon: "ph-couch", items: ["sofa", "armchair", "recliner", "pouf", "bench", "stool", "barstool", "table", "roundTable", "coffee", "sideTable", "console", "tvunit", "sideboard"] },
+    { id: "living", label: "סלון", icon: "ph-couch", items: ["sofa", "armchair", "recliner", "pouf", "bench", "stool", "barstool", "table", "roundTable", "coffee", "sideTable", "console", "tvunit", "sideboard", "displayCabinet", "nestingTables", "barCart", "rockingChair", "beanBag", "daybed", "roomDivider"] },
     { id: "bedroom", label: "חדר שינה", icon: "ph-bed", items: ["cabsys", "bed", "bunk", "crib", "wardrobe", "dresser", "nightstand", "dressTable"] },
-    { id: "office", label: "משרד", icon: "ph-office-chair", items: ["desk", "officeChair", "chair", "bookshelf", "filingCab", "whiteboard"] },
-    { id: "decor", label: "עיצוב משלים", icon: "ph-image-square", items: ["rug", "plant", "mirror", "wallMirror", "floorMirror", "art", "clock", "curtain", "wallShelf", "piano", "aquarium", "fireplace", "shoeCab", "coatRack"] },
+    { id: "office", label: "משרד", icon: "ph-office-chair", items: ["desk", "standingDesk", "officeChair", "chair", "bookshelf", "filingCab", "whiteboard"] },
+    { id: "decor", label: "עיצוב משלים", icon: "ph-image-square", items: ["rug", "plant", "mirror", "wallMirror", "floorMirror", "art", "clock", "curtain", "wallShelf", "piano", "aquarium", "fireplace", "shoeCab", "coatRack", "wallHooks", "umbrellaStand", "ladderShelf", "wineRack", "floorVase", "oliveTree"] },
     { id: "misc", label: "שונות", icon: "ph-stairs", items: ["stairs", "laundryBasket"] },
-    { id: "outdoor", label: "חוץ וגינה", icon: "ph-tree", items: ["car", "tree", "hedge", "patioSet"] }
+    { id: "outdoor", label: "חוץ וגינה", icon: "ph-tree", items: ["car", "tree", "hedge", "patioSet", "sunLounger", "parasol"] }
   ]},
   { id: "appliances", label: "מכשירי חשמל", icon: "ph-plug-charging", sub: [
     { id: "kitchen_apps", label: "מטבח", icon: "ph-oven", items: ["fridge", "oven", "cooktop", "microwave", "dishwasher", "hood", "wineFridge", "coffeeMachine", "toaster", "kettle"] },

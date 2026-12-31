@@ -119,7 +119,7 @@ export function convertGeoJsonToWalls(geojson, options = {}) {
     defaultThickness: 15,
     height: 300,
     nodeTolerance: .001,
-    firstId: options.firstId,
+    firstId: options.firstId, allocate: options.allocate,
   });
 
   // Adjacent polygons describe the same party wall from opposite directions.

@@ -1,3 +1,4 @@
+import { measureBands } from './blueprint_bands.js';
 import { blueprintDoorSwing } from './blueprint_door_swing.js';
 /* Offline raster recognition. Long, thick, neutral strokes are architectural
  * walls; small text and furniture details are discarded. No model or network
@@ -14,6 +15,29 @@ function runs(values, minimum, gap = 0) {
     }
   }
   return out;
+}
+
+function dashedAxis(mask,width,s){
+  if(s.b-s.a<s.thickness*5)return false;
+  const ink=p=>mask[s.vertical?p*width+Math.round(s.c):Math.round(s.c)*width+p];
+  const dots=[];
+  for(let p=s.a;p<=s.b;p++)if(ink(p))dots.push(p);
+  if(dots.length>(s.b-s.a)*.7)return false;
+  const runs=[];
+  for(const p of dots){
+    if(!runs.length||p-runs.at(-1).end>2)runs.push({start:p,end:p});
+    else runs.at(-1).end=p;
+  }
+  const long=runs.filter(r=>r.end-r.start>=s.thickness*3);
+  if(long.length<2||runs.filter(r=>r.end-r.start<=2).length<2)return false;
+  // Distinguish a repeating dash/dot pattern from breaks in the fill of
+  // a double outline. Both long strokes must have isolated short marks.
+  const lengths=long.map(r=>r.end-r.start);
+  if(Math.max(...lengths)>Math.min(...lengths)*1.35)return false;
+  const centers=long.map(r=>(r.start+r.end)/2);
+  const periods=centers.slice(1).map((c,i)=>c-centers[i]);
+  if(Math.max(...periods)>Math.min(...periods)*1.25)return false;
+  return long.every(r=>runs.some(q=>q.end-q.start<=2&&q.start>r.end&&q.start-r.end<periods[0]));
 }
 
 function strokes(mask, width, height, vertical, minLength, minThickness) {
@@ -142,6 +166,16 @@ export function recognizeRaster({ width, height, data }, { widthCm = 1000, requi
 
     }
   }
+  const filled=sheetWallMaterials({width,height,data},segments).some(Boolean);
+  // A dash-dot axis is several isolated dashes, not a wall with a row
+  // of openings. Check the original pixels before joining the fragments.
+  segments=segments.filter(s=>!dashedAxis(mask,width,s));
+  if(filled){
+    const bandMask=mask.map((v,i)=>v||Math.min(data[i*4],data[i*4+1],data[i*4+2])<145?1:0);
+    const short=[false,true].flatMap(v=>strokes(bandMask,width,height,v,Math.max(15,minThickness*4),minThickness));
+    const bands=measureBands(bandMask,width,height,[...segments,...short],minThickness);
+    if(bands.length>=4)segments=bands;
+  }
   segments.push(...[false, true].flatMap(v => strokes(glass, width, height, v, minLength, 2).map(s => ({ ...s, glazing: true }))));
   // Merge collinear wall pieces across door/window gaps. Store those intervals
   // as openings instead of extruding a solid wall through them.
@@ -260,7 +294,10 @@ export function recognizeRaster({ width, height, data }, { widthCm = 1000, requi
     groups.push(group);
   }
   segments = groups.sort((a, b) => b.reduce((n, s) => n + s.b - s.a, 0) - a.reduce((n, s) => n + s.b - s.a, 0))[0] || [];
-  segments = segments.filter(s => s.b - s.a >= 24 && (s.b - s.a > minLength * 2 || segments.filter(q => touches(s, q)).length >= 2));
+  segments = segments.filter(s => {
+    const joints=segments.filter(q=>touches(s,q)).length;
+    return s.b-s.a>=24&&(s.b-s.a>minLength*2||joints>=2||filled&&joints>=1&&s.b-s.a>minLength);
+  });
   if (segments.length < 4) throw new Error('No connected walls found. Use a clear, straight-on floor plan or Trace floor plan.');
   const xs = segments.flatMap(s => s.vertical ? [s.c] : [s.a, s.b]), ys = segments.flatMap(s => s.vertical ? [s.a, s.b] : [s.c]);
   const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys);
@@ -272,7 +309,7 @@ export function recognizeRaster({ width, height, data }, { widthCm = 1000, requi
     // Each pair gets its own layer so the CAD adapter pairs the two faces of
     // THIS wall rather than two nearby architectural centre lines.
     for (const offset of [-thickness / scale / 2, thickness / scale / 2])
-      lines.push({ a: point(s, s.a, offset), b: point(s, s.b, offset), layer: 'raster-' + i });
+      lines.push({ a: point(s, s.a, offset), b: point(s, s.b, offset), layer: 'raster-' + i, recognized: true });
     const spans = s.spans.sort((a, b) => a.a - b.a);
     const gaps = [];
     let last = s.a;
@@ -298,10 +335,10 @@ export function recognizeRaster({ width, height, data }, { widthCm = 1000, requi
   const wallTypeByLayer = {};
   wallMaterials.forEach((m, i) => { if (m) wallTypeByLayer['raster-' + i] = m; });
   if (wallMaterials.some(Boolean)) warnings.push(WALL_MATERIAL_WARNING);
-  return { cad: { lines, doors, windows }, layout: { w: widthCm, d: (y1 - y0) * scale, rooms, doors: [], windows: [] }, floorplan: { rooms, walls: [], warnings }, warnings, repaired: false, imageSize: { width, height }, bounds: { x0, y0, x1, y1 }, segments, wallMaterials, wallTypeByLayer };
+  return { filled, cad: { lines, doors, windows }, layout: { w: widthCm, d: (y1 - y0) * scale, rooms, doors: [], windows: [] }, floorplan: { rooms, walls: [], warnings }, warnings, repaired: false, imageSize: { width, height }, bounds: { x0, y0, x1, y1 }, segments, wallMaterials, wallTypeByLayer };
 }
 
-export const WALL_MATERIAL_WARNING = 'Wall materials follow the sheet colours (blue = reinforced concrete, load-bearing; red = block infill); verify against the structural drawings.';
+export const WALL_MATERIAL_WARNING = 'Wall materials follow the sheet colours (blue = reinforced concrete; red = block); verify against the structural drawings.';
 
 // Fill colour of one wall run: 'concrete' when blue fill dominates, 'block'
 // when red does, null for black/gray or mixed (e.g. a block wall with

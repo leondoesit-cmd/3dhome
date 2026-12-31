@@ -1,12 +1,14 @@
 /* The plan view's wall paths and presentation walls, openings, wall probes and
    angle guides, nodes and warnings, split out of js/plan2d.js. It shares the
    editor's state through live imports from ../plan2d.js. */
+import { symbolRadius } from "./stamp_slots.js";
+import { tracingPicture } from "../blueprint_trace.js";
 import { activeWarnings } from "../constraint_engine.js";
 import { isElevation } from "../elevation.js";
-import { detectRooms, hiddenSets, jointContext, roomFloor, roomHidden, roomsTopologyKey, wallBandOutline, wallById, wallGeom, wallOutline, wallPointAt, wallTangentAt } from "../geometry.js";
+import { detectRooms, hiddenSets, jointBearing, jointContext, roomFloor, roomHidden, roomsTopologyKey, wallBandOutline, wallById, wallGeom, wallOutline, wallPointAt, wallTangentAt } from "../geometry.js";
 import { t } from "../i18n.js";
 import { itemCorners } from "../measure.js";
-import { effectivePhaseView, phaseWallDemolish, phaseWallShown } from "../phase_view.js";
+import { effectivePhaseView, phaseWallDemolish, phaseWalls, phaseWallShown } from "../phase_view.js";
 import { floorImageFor, floorImageSource } from "../plan_material_fill.js";
 import { patternFill } from "../plan_patterns.js";
 import { isPresentation, planStyle, planTheme } from "../plan_style.js";
@@ -18,10 +20,12 @@ import { warnLabel } from "../plan2d/items.js";
 import { eraseHover } from "../plan2d/overlays.js";
 import { floorMeanColor, floorPaintCanvas, groundPaintCanvas } from "../primitives.js";
 import { FILL2D, S, TILE, clamp, fin } from "../state.js";
+import { slideSpace } from "../slide_space.js";
 import { openingHasSwingConflict } from "../swing_clearance.js";
 import { normalizeWallKind, arcPaintSteps } from "../wall_curves.js";
 import { normalizeWall, wallPhase } from "../wall_types.js";
 import { wallInkAll } from "../wall_ink.js";
+import { ownedCores } from "../wall_cores.js";
 import {
   LAWN_MARGIN, PAVE_CM, WARN_COL, angleGuideAnimOn, angleGuideLastFrame,
   chromeOn, pc, plan, proxied, roomLayer, set_angleGuideAnimOn,
@@ -46,6 +50,14 @@ function wallPath(w, context) {
     if (i) path.lineTo(sx(p.x), sz(p.z)); else path.moveTo(sx(p.x), sz(p.z));
   });
   path.closePath();
+  ownedCores(w, undefined, context).forEach(function (core) {
+    var patch = new Path2D();
+    core.points.forEach(function (p, i) {
+      if (i) patch.lineTo(sx(p.x), sz(p.z)); else patch.moveTo(sx(p.x), sz(p.z));
+    });
+    patch.closePath();
+    path.addPath(patch);
+  });
   return path;
 }
 function openingRectPts(o) {
@@ -91,7 +103,7 @@ function drawPresentationWalls(walls) {
     return normalizeWallKind(w) !== "roomDivider" && phaseWallShown(phase, view) && !phaseWallDemolish(phase, view);
   });
   if (!list.length) return;
-  var th = planTheme(), dpr = canvasDpr(), mass = new Path2D(), context = jointContext();
+  var th = planTheme(), dpr = canvasDpr(), mass = new Path2D(), context = jointContext(undefined, phaseWalls());
   list.forEach(function (w) {
     normalizeWall(w, S);
     mass.addPath(wallPath(w, context));
@@ -142,7 +154,7 @@ function wallBandPolygon(w, from, to, context) {
   }
   if (g.kind !== "arc") {
     var band = wallBandOutline(w, from, to, undefined, false, context);
-    if (band) return [band.a0, band.b0, band.b1, band.a1];
+    if (band) return band.points || [band.a0, band.b0, band.b1, band.a1];
   }
   var steps = g.kind === "arc" ? arcPaintSteps(g.L) : 1,
     a = [], b = [];
@@ -167,13 +179,14 @@ function paintRooms(ctx, rooms, dpr) {
   if (pres) paintPresentationSite(ctx, rooms, view);
   rooms.forEach(function (r) {
     ctx.beginPath();
-    r.pts.forEach(function (p, i) {
-      var X = sx(p.x),
-        Y = sz(p.z);
-      if (i) ctx.lineTo(X, Y);
-      else ctx.moveTo(X, Y);
-    });
-    ctx.closePath();
+    // The outer walk and its holes have opposite winding.
+    for (const loop of [r.pts, ...(r.holes || [])]) {
+      loop.forEach(function (p, i) {
+        if (i) ctx.lineTo(sx(p.x), sz(p.z));
+        else ctx.moveTo(sx(p.x), sz(p.z));
+      });
+      ctx.closePath();
+    }
     if (roomHidden(r.key)) {
       ctx.fillStyle = "rgba(150,146,138,.10)";
       ctx.fill();
@@ -206,6 +219,7 @@ function paintRooms(ctx, rooms, dpr) {
 function paintPresentationSite(ctx, rooms, view) {
   if (!rooms.length) return;
   if (S.site && S.site.enabled && S.site.show2D) return;
+  if (S.blueprintTrace?.imported || tracingPicture()) return;
   var x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   rooms.forEach(function (r) {
     r.pts.forEach(function (p) {
@@ -257,7 +271,11 @@ function drawCachedRooms() {
       pc.save();
       pc.setTransform(pixelW / S.CW, 0, 0, pixelH / S.CH, 0, 0);
     }
+    // over a traced picture the floors are only a tint, so it can be compared
+    pc.save();
+    if (tracingPicture()) pc.globalAlpha *= 0.4;
     pc.drawImage(roomLayer.canvas, 0, 0, S.CW, S.CH);
+    pc.restore();
     if (S.planRot) pc.restore();
   }
   var key =
@@ -282,7 +300,7 @@ function drawCachedRooms() {
       })
       .join(";") +
     "|" + planStyle() + "|" + (S.planRot || 0) + "|" + (pixelW / (S.CW || 1)) +
-    (S.site && S.site.enabled && S.site.show2D ? "|site" : "");
+    (S.site && S.site.enabled && S.site.show2D ? "|site" : "") + (S.blueprintTrace?.imported || tracingPicture() ? "|trace" : "");
   if (
     roomLayer.key === key &&
     roomLayer.canvas &&
@@ -409,9 +427,10 @@ function drawWallAngleGuide() {
     color = gd.snapped ? "224,129,58" : "63,107,120",
     radius = 25;
 
-  function shortArc(p, q1, q2, angleValue) {
-    var s = Math.atan2(q1.z - p.z, q1.x - p.x),
-      e = Math.atan2(q2.z - p.z, q2.x - p.x),
+  function shortArc(ni, other, angleValue) {
+    var p = S.nodes[ni],
+      s = jointBearing(w, ni),
+      e = jointBearing(other, ni),
       d = e - s;
     while (d > Math.PI) d -= Math.PI * 2;
     while (d < -Math.PI) d += Math.PI * 2;
@@ -446,8 +465,8 @@ function drawWallAngleGuide() {
   pc.fillStyle = "rgba(" + color + "," + pulse + ")";
   pc.lineWidth = gd.snapped ? 2.4 : 1.5;
   pc.setLineDash(gd.snapped ? [] : [5, 4]);
-  shortArc(a, b, pa, gd.angleA);
-  shortArc(b, a, pb, gd.angleB);
+  shortArc(w.a, gd.pair.a.wall, gd.angleA);
+  shortArc(w.b, gd.pair.b.wall, gd.angleB);
   pc.setLineDash([]);
 
   var mx = (a.x + b.x) / 2,
@@ -509,6 +528,9 @@ function drawWallAngleGuide() {
 function drawWallProbe() {
   var wp = S.wallProbe;
   if (!wp || !wp.wall || S.walls.indexOf(wp.wall) === -1) return;
+  // an opening being placed prints its own gaps (place_ghost.js), not the cursor's
+  if (S.tool === "door" || S.tool === "window" || S.tool === "passage") return;
+  if (S.rectDraft) return; // the room being drawn shows its own sizes
   var w = wp.wall,
     gm = wallGeom(w);
   var X = sx(wp.x),
@@ -535,16 +557,29 @@ function drawWallProbe() {
   label(
     (pA.x + wp.x) / 2 - gm.uz * off,
     (pA.z + wp.z) / 2 + gm.ux * off,
-    Math.round(wp.fromA) + "",
+    t("op_pointerGap") + " " + Math.round(wp.fromA),
     "#b35f19",
   );
   label(
     (wp.x + pB.x) / 2 - gm.uz * off,
     (wp.z + pB.z) / 2 + gm.ux * off,
-    Math.round(wp.toB) + "",
+    t("op_pointerGap") + " " + Math.round(wp.toB),
     "#b35f19",
   );
 }
+function drawFramePanels(hw, selected) {
+  pc.fillStyle = "#fff";
+  pc.fillRect(-hw, -4, hw * 2, 8);
+  pc.strokeStyle = selected ? "#3f6b78" : "#5b7a86";
+  pc.lineWidth = 1.5;
+  pc.strokeRect(-hw, -4, hw * 2, 8);
+  pc.lineWidth = 2;
+  pc.beginPath();
+  pc.moveTo(-hw, -1.5); pc.lineTo(hw * 0.08, -1.5);
+  pc.moveTo(-hw * 0.08, 1.5); pc.lineTo(hw, 1.5);
+  pc.stroke();
+}
+
 function drawOpening(o) {
   var w = wallById(o.wall);
   if (!w) return;
@@ -571,20 +606,13 @@ function drawOpening(o) {
     pc.fillRect(-hw, -ht, hw * 2, ht * 2);
   }
   if (o.type === "door") {
-    if (o.isSliding || o.isPocket) {
+    var space = slideSpace(o, s, gm.L);
+    if (space.inFrame) drawFramePanels(hw, isSel);
+    else if (o.isSliding || o.isPocket) {
       var isPocket = !!o.isPocket;
       var py = isPocket ? 0 : 2; // pocket inside wall (0), sliding outside (2)
       
-      var spaceLeft = s - o.width / 2;
-      var spaceRight = gm.L - (s + o.width / 2);
-      var canLeft = spaceLeft >= o.width - 10;
-      var canRight = spaceRight >= o.width - 10;
-      var slideDir = 1;
-      if (o.slideDir === "-1") slideDir = -1;
-      else if (o.slideDir === "1") slideDir = 1;
-      else slideDir = canRight ? 1 : (canLeft ? -1 : 1);
-      
-      var spaceError = (slideDir === 1 && !canRight) || (slideDir === -1 && !canLeft);
+      var slideDir = space.dir, spaceLeft = space.left, spaceRight = space.right, spaceError = space.blocked;
 
       pc.fillStyle = "#fff";
       pc.fillRect(-hw, isPocket ? -2 : 0, hw * 2, 4);
@@ -713,6 +741,14 @@ function drawSegPreview(w, seg) {
   pc.setLineDash([]);
   pc.restore();
 }
+/* Corner dots a finger can see: a third larger on a touch screen. */
+var coarseNodeScale = null;
+function nodeDotScale() {
+  if (coarseNodeScale == null) {
+    coarseNodeScale = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches ? 1.35 : 1;
+  }
+  return coarseNodeScale;
+}
 /* `chromeOnly` is the HUD pass asking for the highlighted corners alone: the
    selected dots and the grips on the selected wall, drawn over the plain dots
    the model pass already laid down. A corner the drag proxy has lifted counts
@@ -737,7 +773,7 @@ function drawNodes(hid, chromeOnly) {
     if (chromeOnly && !isSel && !proxied("node", +k)) continue;
     if (!chromeOnly && proxied("node", +k)) continue;
     pc.beginPath();
-    pc.arc(sx(n.x), sz(n.z), isSel ? 6 : 4.2, 0, 7);
+    pc.arc(sx(n.x), sz(n.z), symbolRadius(S.SC, (isSel ? 6 : 4.2) * nodeDotScale(), 2.5, isSel), 0, 7);
     pc.fillStyle = isSel ? "#3f6b78" : "#fff";
     pc.fill();
     pc.lineWidth = 1.6;
@@ -773,7 +809,8 @@ function drawWarnGlow() {
   var pulse = 0.5 + 0.5 * Math.sin(warnPhase * 2.2); // 0..1
   pc.save();
   list.forEach(function (wr) {
-    var hot = S.warnHover === wr.key || S.warnSel === wr.key;
+    var hot = S.warnSel === wr.key || (!S.importCheckEnd && S.warnHover === wr.key);
+    pc.globalAlpha = S.importCheckEnd && !hot ? 0.18 : 1;
     var c = WARN_COL[wr.kind] || WARN_COL.angle,
       rgb = c[0] + "," + c[1] + "," + c[2];
     var X = sx(wr.x),
@@ -821,7 +858,7 @@ function drawWarnGlow() {
   // the hovered/picked warning names itself, above every halo
   var hotW = null;
   list.forEach(function (wr) {
-    if (S.warnHover === wr.key || S.warnSel === wr.key) hotW = wr;
+    if (S.warnSel === wr.key || (!S.importCheckEnd && S.warnHover === wr.key)) hotW = wr;
   });
   if (hotW)
     label(

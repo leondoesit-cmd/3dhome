@@ -25,7 +25,8 @@
    dependency.
    ========================================================================== */
 import { THREE, TSL } from "./three_lazy.js";
-import { materialFromRef, materialForLegacy, materialById, materialUrl, isOrganic } from "./material_library.js";
+import { materialFromRef, materialForLegacy, materialById, materialUrl, bakedId, isOrganic } from "./material_library.js";
+import { finishTint } from "./material_finishes.js";
 import { materialTier, materialLibraryEnabled } from "./material_tier.js";
 import { PRESET_TEXTURES, getTexturePresetDataUrl } from "./textures.js";
 import { announceTextureReady, noteTextureMiss } from "./texture_dependencies.js";
@@ -76,7 +77,7 @@ var deferring = 0;
    a stand-in made now would be thrown away, so callers may skip an
    expensive one (primitives.js's procedural detail, ~60 ms per family). */
 export function pbrDeferFallback(entry) {
-  return deferring > 0 && !!entry && !failedIds.has(entry.id) && inFlight.size > 0 && materialLibraryEnabled();
+  return deferring > 0 && !!entry && !failedIds.has(bakedId(entry.id)) && inFlight.size > 0 && materialLibraryEnabled();
 }
 
 /** Settles once every texture load in flight right now has finished (or
@@ -148,16 +149,17 @@ function loadTexture(url, srgb, id, tier) {
 export function pbrTextures(entry) {
   // no DOM (Node tests, workers): nothing can load an image — callers keep
   // their procedural texture, the same guard primitives.js pbrTex() has
-  if (!entry || failedIds.has(entry.id) || !THREE.TextureLoader || typeof document === "undefined") return null;
+  var id = entry && bakedId(entry.id); // a derived finish shares its base's bitmaps
+  if (!entry || failedIds.has(id) || !THREE.TextureLoader || typeof document === "undefined") return null;
   if (!materialLibraryEnabled()) return null;
   var tier = materialTier();
-  var map = loadTexture(materialUrl(entry.id, "color", tier), true, entry.id, tier);
-  var normalMap = loadTexture(materialUrl(entry.id, "normal", tier), false, entry.id, tier);
-  var ormMap = loadTexture(materialUrl(entry.id, "orm", tier), false, entry.id, tier);
+  var map = loadTexture(materialUrl(id, "color", tier), true, id, tier);
+  var normalMap = loadTexture(materialUrl(id, "normal", tier), false, id, tier);
+  var ormMap = loadTexture(materialUrl(id, "orm", tier), false, id, tier);
   // Same wait-for-bitmap rule as applyTextureToMaterial: a texture handed to
   // a material before its image exists kills the render pass on upload.
   if (!map.image || !normalMap.image || !ormMap.image) {
-    noteTextureMiss(materialUrl(entry.id, "color", tier));
+    noteTextureMiss(materialUrl(id, "color", tier));
     return null;
   }
   return { map: map, normalMap: normalMap, ormMap: ormMap };
@@ -176,9 +178,21 @@ export function legacyFloorKey(entry) {
   return entry && entry.legacy && entry.legacy.startsWith("floor:") ? entry.legacy.slice(6) : null;
 }
 
+/* What a derived finish does to the maps it borrows: a linear colour factor,
+   how much of the base's own hue stays, and a roughness factor that moves the
+   baked average to the finish's. Identity for a baked entry. */
+export function finishAdjust(entry, tint) {
+  var base = entry.base && materialById(entry.base), hex = tint != null ? tint : entry.color;
+  if (!base) return { color: null, keep: 1, rough: 1 };
+  return {
+    color: finishTint(hex, entry.base, entry.keep, entry.metal), keep: entry.keep,
+    rough: (entry.rough[0] + entry.rough[1]) / (base.rough[0] + base.rough[1]),
+  };
+}
+
 /** True when the entry's bitmaps failed to load (404, offline): use the fallback. */
 export function pbrFailed(entry) {
-  return !!entry && failedIds.has(entry.id);
+  return !!entry && failedIds.has(bakedId(entry.id));
 }
 
 /* ---- one GPU texture per image and repeat ----
@@ -301,6 +315,7 @@ var repeated = sharedRepeat;
  * @param {number} rv  texture repeats along v
  * @param {object} [o]
  * @param {number} [o.tint]         hex colour multiplied into the map (tintable details, item texColor)
+ * @param {boolean} [o.matchTint]    scale the tint so the map's average IS that colour
  * @param {number} [o.normalScale]  default 1 (0.7 for small furniture detail)
  */
 export function applyPbrMaps(mat, entry, ru, rv, o) {
@@ -317,9 +332,13 @@ export function applyPbrMaps(mat, entry, ru, rv, o) {
   mat.aoMap = orm;
   mat.aoMapIntensity = 1;
   // the maps carry the values; the scalars become plain multipliers
-  mat.roughness = 1;
+  var fx = finishAdjust(entry, o.tint);
+  mat.roughness = fx.rough;
   mat.metalness = entry.metal > 0 ? 1 : 0;
-  if (!entry.tint) mat.color.setHex(0xffffff);
+  if (fx.color || (o.matchTint && o.tint != null)) {
+    var c = fx.color ? finishTint(o.tint != null ? o.tint : entry.color, entry.base, 1, entry.metal) : finishTint(o.tint, entry.id, 0, entry.metal);
+    mat.color.setRGB(c[0], c[1], c[2]);
+  } else if (!entry.tint) mat.color.setHex(0xffffff);
   else mat.color.setHex(o.tint != null ? o.tint : 0xffffff);
   if ((entry.kind === "clearcoat" || entry.kind === "polished") && "clearcoat" in mat) {
     mat.clearcoat = 0.45;
@@ -364,6 +383,37 @@ function antiTileSampler(uvNode, variation) {
   };
 }
 
+/* Laid boards and tiles, without a second image: which strip of the baked
+   picture is one board (or tile) is known for the sets below, so each one laid
+   gets its own cut of the timber and a slight tone of its own. A 2 m floor
+   picture otherwise repeats knot for knot across a 5 m room.
+     cells  boards / tiles per picture along [u, v]; 0 = not a cell axis
+     slide  1: a board slides along v by a random amount (its own cut)
+     tone   +- lightness of one cell */
+const LAID = {
+  floor_wood: { cells: [10, 0], slide: 1, tone: 0.07 },
+  floor_tiles: { cells: [4, 4], slide: 0, tone: 0.05 },
+};
+const NOT_LAID = { cells: [0, 0], slide: 0, tone: 0 };
+export function laidPattern(entry) {
+  return LAID[bakedId(entry.id)] || NOT_LAID;
+}
+/* One program for every patterned surface: the pattern is uniforms. */
+function laidSampler(uvNode, laid) {
+  var T = TSL;
+  var cell = T.floor(uvNode.mul(T.uniform(new THREE.Vector2(laid.cells[0], laid.cells[1]))).add(0.0001));
+  var hash = T.fract(T.sin(T.dot(cell, T.vec2(12.9898, 78.233))).mul(43758.5453));
+  var at = uvNode.add(T.vec2(0, hash.mul(T.uniform(laid.slide))));
+  // gradients of the unshifted uv: a jump between boards must not pick the coarsest mip
+  var gx = T.dFdx(uvNode), gy = T.dFdy(uvNode);
+  var broad = T.sin(uvNode.x.mul(1.9).add(T.sin(uvNode.y.mul(1.3)))).mul(T.sin(uvNode.y.mul(2.3).add(uvNode.x)));
+  var lone = T.fract(hash.mul(57.31)).sub(0.5).mul(2).mul(T.uniform(laid.tone));
+  return {
+    sample: function (tex) { return T.texture(tex, at).grad(gx, gy); },
+    tone: lone.add(broad.mul(0.025)).add(1),
+  };
+}
+
 /**
  * Node material for a large planner surface, or null until textures are ready.
  * @param {object} entry   catalogue entry
@@ -372,6 +422,7 @@ function antiTileSampler(uvNode, variation) {
  * @param {number}   [o.tint]     hex tint (multiplies the colour map)
  * @param {number}   [o.side]     THREE side constant
  * @param {number}   [o.envMapIntensity]
+ * @param {number}   [o.roughness] fixed paint sheen in place of the library map
  * @param {boolean}  [o.antiTile] force on/off; default: on for organic materials
  */
 export function pbrSurfaceMaterial(entry, o) {
@@ -386,7 +437,7 @@ export function pbrSurfaceMaterial(entry, o) {
      — and re-compiled whenever the house bounds moved. As uniforms, all the
      surfaces of one kind share a single program. */
   var uvNode = T.uv().mul(T.uniform(new THREE.Vector2(rep[0], rep[1])));
-  var anti = o.antiTile != null ? o.antiTile : isOrganic(entry.id);
+  var anti = o.antiTile != null ? o.antiTile : isOrganic(bakedId(entry.id));
   var color, normal, orm;
   if (anti) {
     var s = antiTileSampler(uvNode, 8)(t.map, { normal: t.normalMap, orm: t.ormMap });
@@ -394,28 +445,41 @@ export function pbrSurfaceMaterial(entry, o) {
     normal = s.normal;
     orm = s.orm;
   } else {
-    color = T.texture(t.map, uvNode);
-    normal = T.texture(t.normalMap, uvNode);
-    orm = T.texture(t.ormMap, uvNode);
+    var laid = laidSampler(uvNode, laidPattern(entry));
+    color = T.vec4(laid.sample(t.map).rgb.mul(laid.tone), 1);
+    normal = laid.sample(t.normalMap);
+    orm = laid.sample(t.ormMap);
   }
   var physical = (entry.kind === "clearcoat" || entry.kind === "polished") && THREE.MeshPhysicalNodeMaterial;
   var mat = physical ? new THREE.MeshPhysicalNodeMaterial() : new THREE.MeshStandardNodeMaterial();
+  var fx = finishAdjust(entry, o.tint);
   var tint = T.uniform(new THREE.Color(o.tint != null ? o.tint : 0xffffff));
-  mat.colorNode = color.rgb.mul(tint);
+  if (fx.color) tint.value.setRGB(fx.color[0], fx.color[1], fx.color[2]);
+  // keep and rough are uniforms for the same reason as tint
+  var keep = T.uniform(fx.keep), rough = T.uniform(fx.rough);
+  mat.colorNode = T.mix(T.vec3(T.dot(color.rgb, T.vec3(0.2126, 0.7152, 0.0722))), color.rgb, keep).mul(tint);
   mat.colorNode.plannerFragmentPreserving = true;
   // The node shader owns these inputs; .map and .color would describe a
   // plain white material to the room's CPU-side diffuse interreflection.
   mat.plannerFragmentMaps = [t.map, t.normalMap, t.ormMap];
-  mat.bounceMap = t.map;
-  mat.bounceTint = tint.value;
+  // a recoloured finish averages to its own colour, whatever its base looks like
+  mat.bounceMap = fx.color ? null : t.map;
+  mat.bounceTint = fx.color ? new THREE.Color(o.tint != null ? o.tint : entry.color) : tint.value;
+  // the path tracer multiplies the picture as it is: a factor that lands on the same average
+  var full = fx.color && finishTint(o.tint != null ? o.tint : entry.color, entry.base, 1, entry.metal);
+  var photoTint = full ? new THREE.Color().setRGB(full[0], full[1], full[2]) : tint.value;
   photoSurfaces.set(mat.colorNode, {
-    map: t.map, tint: tint.value, repeat: [rep[0], rep[1]],
-    rough: entry.rough ? (entry.rough[0] + entry.rough[1]) / 2 : mat.roughness,
+    map: t.map, normalMap: t.normalMap,
+    ormMap: Math.abs(fx.rough - 1) > 0.3 ? null : t.ormMap, // its gloss is not the map's
+    tint: photoTint, repeat: [rep[0], rep[1]],
+    rough: o.roughness ?? (entry.rough ? (entry.rough[0] + entry.rough[1]) / 2 : mat.roughness),
+    fixedRoughness: o.roughness,
     metal: entry.metal > 0 ? entry.metal : 0,
   });
   mat.bounceMetalMap = entry.metal > 0 ? t.ormMap : null;
   mat.normalNode = T.normalMap(normal.rgb);
-  mat.roughnessNode = orm.g;
+  if (o.roughness != null) mat.roughness = o.roughness;
+  else mat.roughnessNode = orm.g.mul(rough).clamp(0.04, 1);
   mat.metalnessNode = entry.metal > 0 ? orm.b : T.float(0);
   mat.aoNode = orm.r;
   if (physical) {

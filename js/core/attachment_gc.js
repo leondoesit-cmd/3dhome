@@ -1,3 +1,6 @@
+import { otherEditorTabOpen } from "./editor_tabs.js";
+import { readLocalProject } from "../persist.js";
+import { openDatabase, openLegacy, openNamed, storeRequest } from "./project_databases.js";
 import { isAttachmentReference, deleteAttachment, listAttachmentIds } from "./attachment_store.js";
 
 function collect(value,reachable) {
@@ -11,20 +14,25 @@ function collect(value,reachable) {
   else Object.values(value).forEach((item)=>collect(item,reachable));
 }
 
-function readStore(databaseName,storeName) {
-  return new Promise((resolve,reject)=>{
-    const request=indexedDB.open(databaseName);
-    request.onsuccess=()=>{
-      const database=request.result;
-      if (!database.objectStoreNames.contains(storeName)) { database.close(); resolve([]); return; }
-      const transaction=database.transaction(storeName,"readonly"), query=transaction.objectStore(storeName).getAll();
-      query.onsuccess=()=>resolve(query.result || []);
-      query.onerror=()=>reject(query.error || new Error("Reachability scan failed"));
-      transaction.oncomplete=()=>database.close();
-      transaction.onerror=()=>{ database.close(); reject(transaction.error || new Error("Reachability scan failed")); };
-    };
-    request.onerror=()=>reject(request.error || new Error("Reachability database failed"));
-  });
+async function readStores(open, ...names) {
+  const db = await open();
+  try {
+    const results = [];
+    for (const name of names) {
+      if (db.objectStoreNames.contains(name)) {
+        results.push(await storeRequest(db, name, "readonly", store => store.getAll()));
+      }
+    }
+    return results.flat();
+  } finally {
+    db.close();
+  }
+}
+
+/* What the editor calls. Another editor tab may need geometry only its own undo
+   steps still name; an orphan costs some disk until the next time. */
+export async function collectUnusedAttachments(liveRoots=[],{otherTab=otherEditorTabOpen}={}) {
+  return await otherTab() ? null : garbageCollectAttachments(liveRoots);
 }
 
 /** Delete only attachments unreachable from every known persistent root. */
@@ -32,19 +40,21 @@ export async function garbageCollectAttachments(liveRoots=[]) {
   const reachable=new Map();
   liveRoots.forEach((root)=>collect(root,reachable));
   if (typeof localStorage!=="undefined") {
+    collect(readLocalProject(),reachable);
     for (const key of ["home3d_models","home3d_assemblies"]) collect(localStorage.getItem(key),reachable);
     for (let i=0;i<localStorage.length;i++) {
       const key=localStorage.key(i);
-      if (key==="home3d_auto" || key?.startsWith("home3d_auto:")) collect(localStorage.getItem(key),reachable);
+      if (/^home3d_(auto|modeler_draft)(:|$)/.test(key || "")) collect(localStorage.getItem(key),reachable);
     }
   }
   if (typeof indexedDB!=="undefined") {
     // A failed scan aborts the collection. Retaining an orphan is preferable
     // to deleting exact geometry still referenced by a recovery/version root.
     const roots=await Promise.all([
-      readStore("home3d_model_library","models"),
-      readStore("home3d_projects","projects"),
-      readStore("home3d_recovery","snapshots"),
+      readStores(() => openDatabase("home3d_model_library"), "models", "assemblies", "drafts"),
+      readStores(openLegacy, "projects"),
+      readStores(openNamed, "projects", "local"),
+      readStores(() => openDatabase("home3d_recovery"), "snapshots"),
     ]);
     roots.flat().forEach((root)=>collect(root,reachable));
   }

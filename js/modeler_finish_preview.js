@@ -17,6 +17,51 @@
  * implementation, not two.
  */
 
+import { lengthFromDocument, lengthToDocument } from "./core/document_length_units.js";
+import { edgeLiesOnFace } from "./core/topology.js";
+
+// A pick can belong to a later feature than the part's original seed.
+export function finishTarget(choices, picks, selected, treePart) {
+  if (choices.length === 1) return choices[0].part;
+  const matches = choices.filter(({part, head}) => picks.some(pick =>
+    pick.ownerFeatureId === head || pick.ownerFeatureId === part.featureId ||
+    part.meshData?.topology?.some(entry => entry.persistentId === pick.persistentId)));
+  if (matches.length === 1) return matches[0].part;
+  if (matches.length > 1) return null;
+  return choices.find(choice => choice.part === selected)?.part || treePart || null;
+}
+
+// Use the wall next to the pick, including the short edges running across it.
+// A distant detail elsewhere on the same solid should not limit this radius.
+export function initialFinishAmount(bounds, topology, picks, unit, previous, fallback) {
+  const faces = topology.filter(entry => entry.kind === "face");
+  const edges = topology.filter(entry => entry.kind === "edge");
+  const selected = picks.filter(pick => pick.kind === "edge");
+  const nearby = faces.filter(face => picks.some(pick => pick.persistentId === face.persistentId) ||
+    selected.some(edge => edgeLiesOnFace(edge, face)));
+  const spans = [];
+  for (const face of nearby) {
+    const {bounds, radius, axisRange} = face.descriptor;
+    if (bounds) for (const axis of ["x","y","z"]) spans.push(bounds.max[axis] - bounds.min[axis]);
+    if (axisRange) spans.push(Math.abs(axisRange[1] - axisRange[0]));
+    spans.push(radius);
+  }
+  for (const edge of edges) {
+    if (selected.some(pick => pick.persistentId === edge.persistentId) ||
+        nearby.some(face => edgeLiesOnFace(edge, face))) {
+      spans.push(edge.descriptor.measure, edge.descriptor.radius);
+    }
+  }
+  if (bounds) spans.push(bounds.x1-bounds.x0, bounds.y1-bounds.y0, bounds.z1-bounds.z0);
+  const span = Math.min(...spans.filter(value => Number.isFinite(value) && value > 1e-6));
+  if (previous > 0 && previous < span / 2) return previous;
+  if (!Number.isFinite(span)) return fallback;
+  const limit = lengthToDocument(span * .4, unit);
+  const scale = 10 ** Math.floor(Math.log10(limit));
+  const step = [5,2,1].find(value => value * scale <= limit * (1 + 1e-12));
+  return Math.max(1e-6, lengthFromDocument(step * scale, unit));
+}
+
 function num(value, fallback) {
   var n = Number(value);
   return Number.isFinite(n) ? n : fallback;

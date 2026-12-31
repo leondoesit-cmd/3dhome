@@ -1,60 +1,42 @@
+import { captureLock, captureClear } from "./constraint_engine.js";
+import { roomResizeCommand } from "./commands/room_resize.js";
+import { roomDisplayName } from "./generator/room_names.js";
+import { roomMeasurements } from "./room_summary.js";
+import { wallLocationOffset } from "./wall_types.js";
 import {shapeBoundarySignature} from "./room_shapes.js";
+import { matchRoomBoundaries } from "./room_identity.js";
 // Pure topology / geometry helpers over the wall graph (no DOM, no THREE).
-import { S, WALL_H, WALL_T, fin, clamp, uid } from "./state.js";
+import { WALL_H, WALL_T, fin, clamp } from "./state.js";
+import { S, uid, withWallDocument } from "./wall_context.js";
 import { hideUserLayerItems } from "./user_layers.js";
 import { phaseHiddenWalls } from "./phase_view.js";
+import { arcWallDimensionPoints, dimensionWallBounds } from "./dim_chain.js";
 import {
-  wallCurveGeom,
+  wallCurveGeom, mayCurve, arcIncludesAngle,
   pointAtWall,
   tangentAtWall,
   projectToWall,
+  openingAtStation,
+  splitWallCurve,
   curvedWallOutline,
   normalizeWallKind,
-  HALF_WALL_HEIGHT,
+  halfWallTop,
 } from "./wall_curves.js";
-import { faceClearShift, faceShiftAt } from "./wall_junctions.js";
+import { topologySignature } from "./topology_signature.js";
+import { bevelEnd, branchEnd, faceClearShift, faceShiftAt } from "./wall_junctions.js";
+import {
+  savedRoomKeys, roomCyclesOf,
+} from "./geometry/room_cycles.js";
+import { pointInPoly, inRoom, boundaryWallIds } from "./geometry/room_boundary.js";
+export { pointInPoly };
+export { roomCyclesOf };
 export { faceShiftAt, jointContext, jointOpenings };
 
 var roomCycleCache = { sig: "", rooms: [] };
 var contentBoundsCache = { sig: "", value: null };
 
-function topologySignature() {
-  var n = S.nodes,
-    w = S.walls,
-    parts = [n.length, "|", w.length],
-    i,
-    node,
-    wall;
-  for (i = 0; i < n.length; i++) {
-    node = n[i];
-    // Typed dimensions can differ by less than a hundredth of a centimetre.
-    // Cache the actual coordinates so a successful edit cannot show stale faces.
-    parts.push(";", node.x, ",", node.z);
-  }
-  for (i = 0; i < w.length; i++) {
-    wall = w[i];
-    parts.push(
-      ";",
-      wall.id,
-      ",",
-      wall.a,
-      ",",
-      wall.b,
-      ",",
-      wall.height,
-      ",",
-      wall.kind || "normal",
-      ",",
-      wallOffset(wall),
-    );
-    if (wall.geometry || wall.curve)
-      parts.push(",", JSON.stringify(wall.geometry || wall.curve));
-  }
-  return parts.join("");
-}
-
 function boundsSignature() {
-  var out = topologySignature() + "|" + S.items.length + "|" + (S.slabOpenings || []).length;
+  var out = topologySignature(S.nodes, S.walls, wallOffset) + "|" + S.items.length + "|" + (S.slabOpenings || []).length;
   S.items.forEach(function (it) {
     out += ";" + it.id + "," + it.x + "," + it.z + "," + it.w + "," + it.d + "," + it.rot;
   });
@@ -76,15 +58,7 @@ export function wallById(id) {
    a host there leaves the opening owned by only one half and creates an
    asymmetric cut in 3D. */
 export function openingAtWallPosition(w, s, pad) {
-  if (!w || !fin(s)) return null;
-  var extra = fin(pad) ? Math.max(0, pad) : 0;
-  for (var i = 0; i < S.openings.length; i++) {
-    var o = S.openings[i];
-    if (!o || String(o.wall) !== String(w.id) || !fin(o.s) || !fin(o.width)) continue;
-    var half = Math.max(0, o.width) / 2;
-    if (s > o.s - half - extra && s < o.s + half + extra) return o;
-  }
-  return null;
+  return openingAtStation(S.openings, w, s, pad);
 }
 /* ---- location line -------------------------------------------------------
 
@@ -100,19 +74,19 @@ export function openingAtWallPosition(w, s, pad) {
    centreline that forces the faces to step by (t1-t2)/2 on each side; on the
    face it puts the whole step on the far side, which is what a plan reads.
 
-   The offset is DERIVED (thickness and dimSide already say everything), so it
-   cannot drift out of sync with them and there is nothing extra to migrate.
+   The offset is derived from the thickness and dimSide, or from the layer
+   stack when coreFace marks an explicitly chosen core face.
 
    THE INVARIANT: S.nodes is the location line — topology, dragging, welding,
    corner snapping. wallGeom() is the wall's OWN centreline — drawing,
    measuring, mitres, openings, items, 3D. Never read one and write the other;
    go through setWallEnd()/wallNodeFromAxis() instead. */
-export function wallLocFace(w) {
+export function wallLocFace(w, nodes = S.nodes) {
   return !!w && w.loc === "face" && (w.dimSide === 1 || w.dimSide === -1) &&
-    !isCurvedWall(w);
+    !(mayCurve(w) && isCurvedWall(w, nodes));
 }
-function isCurvedWall(w) {
-  var c = wallCurveGeom(w, S.nodes);
+function isCurvedWall(w, nodes = S.nodes) {
+  var c = wallCurveGeom(w, nodes);
   // A wall whose ends are not in the live node array (a wall handed in from
   // another state, as the framing tests do) cannot be resolved here, so any arc
   // INTENT counts: erring toward "curved" only ever means "no offset".
@@ -122,7 +96,7 @@ function isCurvedWall(w) {
    the +1 normal (-uz, ux) of the a->b direction. */
 export function wallOffset(w) {
   if (!wallLocFace(w)) return 0;
-  return -w.dimSide * (w.thickness || 0) / 2;
+  return wallLocationOffset(w, S);
 }
 /* ...and the same thing as a world vector, which is what every joint needs. */
 export function wallOffsetVec(w) {
@@ -181,7 +155,7 @@ export function setWallEnd(w, end, pt) {
   if (!w || !pt) return;
   var i = end === "a" ? w.a : w.b;
   if (i == null) return;
-  S.nodes[i] = wallNodeFromAxis(w, pt);
+  Object.assign(S.nodes[i], wallNodeFromAxis(w, pt));
 }
 /* wall_curves.js takes its nodes as an argument and only ever reads the wall's
    own two ends, so the offset is handed to it as a two-key stand-in rather than
@@ -192,9 +166,9 @@ export function setWallEnd(w, end, pt) {
    Takes the node array explicitly, so the modules written as pure functions over
    a passed-in state (wall_framing.js and friends) can place real timber on the
    wall's own line without reaching for the global. */
-export function wallAxisNodes(w, nodes) {
+export function wallAxisNodes(w, nodes, state = S) {
   nodes = nodes || S.nodes;
-  var off = wallOffset(w);
+  var off = wallLocFace(w, nodes) ? wallLocationOffset(w, state) : 0;
   if (!off) return nodes;
   var a = nodes[w.a],
     b = nodes[w.b];
@@ -223,11 +197,37 @@ export function wallProject(w, x, z) {
   return projectToWall(w, x, z, axisNodes(w));
 }
 
+export function intersectionStation(w, point) {
+  return wallProject(w, point.x, point.z).s;
+}
+
+// Re-home the openings and fit them to the actual lengths of the two pieces.
+// The preview supplies copies and its own node array.
+export function splitWallOpenings(openings, first, second, s, nodes = S.nodes) {
+  for (const o of openings) {
+    if (o.wall !== first.id) continue;
+    const host = o.s > s ? second : first;
+    if (host === second) {
+      o.wall = second.id;
+      o.s -= s;
+    }
+    const length = wallCurveGeom(host, nodes)?.L ?? 0;
+    const width = Math.max(0, Number(o.width) || 0);
+    if (width > length) o.width = length;
+    const half = Math.min(width, length) / 2;
+    o.s = clamp(Number(o.s) || 0, half, length - half);
+  }
+}
+
 /* Nearest point on an existing wall segment. Wall placement uses this as a
    commit-time safety net: at a low zoom level the visible wall face can sit
    outside the normal pointer snap radius even though the endpoint is plainly
    intended to join it. `excludeNodes` prevents a new segment from folding
    back onto a wall already leaving its active origin. */
+export function isDraftHost(id) {
+  return S.drawLanding?.wallId === id || S.drawLanding?.walls?.some(w=>w.id === id);
+}
+
 export function nearestWallLanding(x, z, maxDist, excludeNodes) {
   if (!fin(x) || !fin(z) || !fin(maxDist) || maxDist < 0) return null;
   var skip = {};
@@ -235,6 +235,7 @@ export function nearestWallLanding(x, z, maxDist, excludeNodes) {
   var best = null;
   S.walls.forEach(function (w) {
     if (!w || skip[w.a] || skip[w.b]) return;
+    if (skip[-1] && isDraftHost(w.id)) return;
     // wallProject, not projectToWall(..., S.nodes): a new wall must land on the
     // wall the user can see, which on a face location line is not the node line
     var g = wallGeom(w), hit = wallProject(w, x, z);
@@ -275,7 +276,7 @@ export function wallJoinRole(w, nodeId, context) {
         dot = arms[i].ux * arms[j].ux + arms[i].uz * arms[j].uz;
       if (Math.abs(cross) >= 0.08 || dot >= -0.996) continue;
       hasThroughPair = true;
-      if (arms[i].wall === w || arms[j].wall === w) return "continuation";
+      if (arms[i].wall === w || arms[j].wall === w || w.id != null && (arms[i].wall.id === w.id || arms[j].wall.id === w.id)) return "continuation";
     }
   }
   return hasThroughPair ? "branch" : null;
@@ -299,27 +300,27 @@ export function wallJoinRole(w, nodeId, context) {
 export function wallSideNormal(g) {
   return { x: -g.uz, z: g.ux };
 }
-export function wallDimSide(w) {
+export function wallDimSide(w, context) {
   if (!w) return 0;
   if (S.interiorDims === false) return 0; // legacy: centreline dimensions
   if (w.dimSide === 1 || w.dimSide === -1 || w.dimSide === 0) return w.dimSide;
-  return autoDimSide(w);
+  return autoDimSide(w, context);
 }
 /* Reads the NODE line on purpose: the offset that a "face" location line adds
    is derived from the very answer this function produces, so asking wallGeom()
    here would be circular. Nothing below depends on the difference — directions,
    arm bearings and the room test are all offset-invariant to within half a
    thickness, and the room test has a 0.5 cm deadband of its own. */
-function autoDimSide(w) {
+function autoDimSide(w, context) {
   var g = wallNodeGeom(w),
     n = wallSideNormal(g),
     mx = (g.a.x + g.b.x) / 2,
     mz = (g.a.z + g.b.z) / 2;
   // a wall that encloses a room is measured on the face turned INTO that room
-  var rooms = detectRooms(),
+  var rooms = context?.arms ? (context.rooms ||= detectRooms()) : detectRooms(),
     wid = String(w.id);
   for (var i = 0; i < rooms.length; i++) {
-    if (String(rooms[i].key).split(",").indexOf(wid) === -1) continue;
+    if (!boundingWalls(rooms[i]).has(wid)) continue;
     var d = (rooms[i].cx - mx) * n.x + (rooms[i].cz - mz) * n.z;
     if (Math.abs(d) > 0.5) return d > 0 ? 1 : -1;
   }
@@ -337,7 +338,7 @@ function autoDimSide(w) {
   var acc = 0;
   [w.a, w.b].forEach(function (nid) {
     var mine = w.a === nid ? { x: g.ux, z: g.uz } : { x: -g.ux, z: -g.uz };
-    S.walls.forEach(function (ow) {
+    (context?.arms?.get(nid) || S.walls).forEach(function (ow) {
       if (ow === w) return;
       var o = ow.a === nid ? ow.b : ow.b === nid ? ow.a : null;
       if (o == null) return;
@@ -360,6 +361,13 @@ function autoDimSide(w) {
   return acc < -AUTO_SIDE_TIE ? -1 : 1;
 }
 const AUTO_SIDE_TIE = 0.02; // ~1° of arm disagreement counts as balanced
+// a room object keeps its key for life; splitting it per wall per label did not
+const roomWallSets = new WeakMap();
+function boundingWalls(room) {
+  let set = roomWallSets.get(room);
+  if (!set) roomWallSets.set(room, set = new Set(String(room.key).split(",")));
+  return set;
+}
 
 /* Is `w` built out of anything where it meets `nodeId`?
 
@@ -383,10 +391,7 @@ export function wallSolidTop(w) {
   if (!w) return 0;
   var kind = normalizeWallKind(w);
   if (kind === "roomDivider") return 0;
-  if (kind === "half") {
-    var hh = firstFinite(w.halfHeight, w.capHeight, w.height);
-    return hh != null ? hh : HALF_WALL_HEIGHT;
-  }
+  if (kind === "half") return halfWallTop(w);
   if (kind === "railing") {
     var curb = firstFinite(w.curbHeight, w.baseHeight);
     return curb != null && curb > 0.5 ? curb : 0;
@@ -415,7 +420,7 @@ function jointContext(nodeIds, walls = S.walls) {
     add(wall.a, wall);
     if (wall.b !== wall.a) add(wall.b, wall);
   });
-  return { arms: arms, openings: null };
+  return { arms: arms, openings: null, walls, complete: !nodeIds };
 }
 function jointOpenings(context, id) {
   if (!context.openings) {
@@ -555,9 +560,22 @@ function translatedEndAngles(w, pair, base, dx, dz) {
     bx = base.b.x + dx,
     bz = base.b.z + dz,
     wx = bx - ax,
-    wz = bz - az,
-    aa = jointAngle(wx, wz, pa.x - ax, pa.z - az),
+    wz = bz - az;
+  let aa, ab;
+  if (mayCurve(w) || mayCurve(pair.a.wall) || mayCurve(pair.b.wall)) {
+    const nodes = Object.create(S.nodes);
+    nodes[w.a] = {x:ax,z:az};
+    nodes[w.b] = {x:bx,z:bz};
+    const angle = (ni, other) => {
+      const delta = jointBearing(w,ni,nodes) - jointBearing(other,ni,nodes);
+      return Math.abs(Math.atan2(Math.sin(delta),Math.cos(delta)));
+    };
+    aa = angle(w.a,pair.a.wall);
+    ab = angle(w.b,pair.b.wall);
+  } else {
+    aa = jointAngle(wx, wz, pa.x - ax, pa.z - az);
     ab = jointAngle(-wx, -wz, pb.x - bx, pb.z - bz);
+  }
   if (aa == null || ab == null) return null;
   return { a: aa, b: ab, diff: aa - ab };
 }
@@ -624,7 +642,7 @@ export function tJoinStep(w, end, atHeight, context) {
   if (!w || (end !== "a" && end !== "b")) return null;
   var nodeId = w[end];
   context ||= jointContext([nodeId]);
-  if (wallJoinRole(w, nodeId, context) !== "branch") return null;
+  if (wallJoinRole(w, nodeId, context) !== "branch" || branchEnd(w,nodeId,atHeight,context)) return null;
   var g = wallGeom(w),
     h = (w.thickness || 0) / 2,
     lim = cutLimit(g),
@@ -635,7 +653,6 @@ export function tJoinStep(w, end, atHeight, context) {
     sidePlus = end === "a" ? 1 : -1,
     tp = clampShift(faceShiftAt(nodeId, leavingUx, leavingUz, sidePlus, w, h, atHeight, context), lim),
     tm = clampShift(faceShiftAt(nodeId, leavingUx, leavingUz, -sidePlus, w, h, atHeight, context), lim);
-  if (Math.abs(tp - tm) < 0.5) return null;
   var nx = -g.uz,
     nz = g.ux;
   function along(shift) {
@@ -648,6 +665,17 @@ export function tJoinStep(w, end, atHeight, context) {
     var p = along(shift);
     return { x: p.x + nx * wallSide * h, z: p.z + nz * wallSide * h };
   }
+  // A step is a difference in depth from the run. A slanted branch reaches one
+  // flat face at two different lengths, and that is an ordinary oblique cut.
+  var run = (context.arms.get(nodeId) || []).find(function (ow) {
+    return ow !== w && ow.id !== w.id && wallJoinRole(ow, nodeId, context) === "continuation";
+  });
+  if (!run) return null;
+  var q = S.nodes[run.a === nodeId ? run.b : run.a], len = Math.hypot(q.x - node.x, q.z - node.z);
+  function depth(p) {
+    return Math.abs((p.x - node.x) * (q.z - node.z) - (p.z - node.z) * (q.x - node.x)) / len;
+  }
+  if (Math.abs(depth(corner(tp, 1)) - depth(corner(tm, -1))) < 0.5) return null;
   return {
     tp: tp,
     tm: tm,
@@ -667,28 +695,32 @@ function wallBaseCorners(w, atHeight, context) {
     lim = cutLimit(g);
   if (!g || g.kind === "arc") return null;
   context ||= jointContext([w.a, w.b]);
+  const a = bevelEnd(w, w.a, atHeight, context) || branchEnd(w,w.a,atHeight,context);
+  const b = bevelEnd(w, w.b, atHeight, context) || branchEnd(w,w.b,atHeight,context);
   function corner(s) {
     var nx = -g.uz * s,
       nz = g.ux * s,
-      ta = clampShift(faceShiftAt(w.a, g.ux, g.uz, s, w, h, atHeight, context), lim),
-      tb = clampShift(faceShiftAt(w.b, -g.ux, -g.uz, -s, w, h, atHeight, context), lim);
+      ta = !a?.[s] && clampShift(faceShiftAt(w.a, g.ux, g.uz, s, w, h, atHeight, context,true), lim),
+      tb = !b?.[-s] && clampShift(faceShiftAt(w.b, -g.ux, -g.uz, -s, w, h, atHeight, context,true), lim);
     return [
-      { x: g.a.x + g.ux * ta + nx * h, z: g.a.z + g.uz * ta + nz * h },
-      { x: g.b.x - g.ux * tb + nx * h, z: g.b.z - g.uz * tb + nz * h },
+      a?.[s] || { x: g.a.x + g.ux * ta + nx * h, z: g.a.z + g.uz * ta + nz * h },
+      b?.[-s] || { x: g.b.x - g.ux * tb + nx * h, z: g.b.z - g.uz * tb + nz * h },
     ];
   }
   var p = corner(1),
     m = corner(-1);
-  return [p[0], p[1], m[1], m[0]];
+  return { points:[p[0], p[1], m[1], m[0]], a:a?.bends, b:b?.bends, run:a?.run || b?.run };
 }
 export function wallOutline(w, atHeight, context) {
   var g = wallGeom(w);
   if (g && g.kind === "arc") return curvedWallOutline(w, w.thickness || 0, S.nodes);
   context ||= jointContext([w.a, w.b]);
-  var out = wallBaseCorners(w, atHeight, context);
-  if (!out) return null;
-  var stepB = tJoinStep(w, "b", atHeight, context),
-    stepA = tJoinStep(w, "a", atHeight, context);
+  var base = wallBaseCorners(w, atHeight, context);
+  if (!base) return null;
+  var out = base.points, stepB = !base.b && tJoinStep(w, "b", atHeight, context),
+    stepA = !base.a && tJoinStep(w, "a", atHeight, context);
+  if (base.b) out.splice(2,0,...base.b);
+  if (base.a) out.push(...base.a);
   if (stepB) out.splice(2, 0, stepB.plusJoint, stepB.minusJoint);
   if (stepA) out.push(stepA.minusJoint, stepA.plusJoint);
   return out;
@@ -704,10 +736,50 @@ export function wallOutline(w, atHeight, context) {
 // `measure`: every corner as the face meeting point (the mitre), for dimensions
 export function wallBandOutline(w, offset0, offset1, atHeight, measure, context) {
   if (!w) return null;
-  if (measure) context = { ...(context || jointContext([w.a, w.b])), measure: true };
-  var base = wallBaseCorners(w, atHeight, context),
+  context ||= jointContext([w.a,w.b]);
+  if (measure) context = { ...context, measure: true, historic: true };
+  var ends = wallBaseCorners(w, atHeight, context), base = ends?.points,
     h = (w.thickness || 0) / 2;
   if (!base) return null;
+  // A band that straddles a change of direction must keep that vertex.
+  // Interpolate only within a single segment of the end, in face offsets.
+  // A shifted seam also needs an exact footprint for clipping at jambs.
+  if (ends.a || ends.b || ends.run) {
+    const g = wallGeom(w);
+    function section(minus,plus,bends,end) {
+      // The opposite end can have two different stations at offset zero.
+      // Approach zero on the side belonging to this layer, keeping both
+      // joints only for a layer that spans the step.
+      const step = !bends && tJoinStep(w,end,atHeight,context);
+      if (step) {
+        const at = (d,positive) => {
+          const p = positive ? step.plusJoint : step.minusJoint;
+          const q = positive ? step.plusCorner : step.minusCorner;
+          const t = Math.abs(d)/h;
+          return {x:p.x+t*(q.x-p.x),z:p.z+t*(q.z-p.z)};
+        };
+        const middle = offset0 < 0 && offset1 > 0 ? [step.minusJoint,step.plusJoint] : [];
+        return [at(offset0,offset0>=0),...middle,at(offset1,offset1>0 || offset0>=0)];
+      }
+      bends ||= [];
+      const line = [minus,...bends,plus];
+      const offsets = [-h,...bends.map(p=>{
+        const y=(p.z-g.a.z)*g.ux-(p.x-g.a.x)*g.uz;
+        return Math.abs(y)<1e-8 ? 0 : y;
+      }),h];
+      function point(d,fromAbove) {
+        let i=1;
+        while (i<line.length-1 && (offsets[i]<d || fromAbove && offsets[i]===d)) i++;
+        const t=(d-offsets[i-1])/(offsets[i]-offsets[i-1]), p=line[i-1], q=line[i];
+        return {x:p.x+(q.x-p.x)*t,z:p.z+(q.z-p.z)*t};
+      }
+      return [point(offset0,true),...bends.filter((_,i)=>offsets[i+1]>offset0 && offsets[i+1]<offset1),
+        point(offset1,offset0===offset1)];
+    }
+    const a=section(base[3],base[0],ends.a,"a"), b=section(base[2],base[1],ends.b?.slice().reverse(),"b");
+    return {a0:a[0],a1:a.at(-1),b0:b[0],b1:b.at(-1),points:[a[0],...b,...a.slice(1).reverse()],
+      branchA:!!ends.a,branchB:!!ends.b};
+  }
   function at(minus, plus, offset) {
     var t = h > 1e-6 ? (offset + h) / (2 * h) : 0.5;
     return {
@@ -724,30 +796,32 @@ export function wallBandOutline(w, offset0, offset1, atHeight, measure, context)
 }
 /* A very shallow joint mitres to a spike; past the wall's own length the point
    is meaningless anyway, so the face is cut square there instead. */
-function clampShift(t, lim) {
+export function clampShift(t, lim) {
   return t > lim ? lim : t < -lim ? -lim : t;
 }
-function cutLimit(g) {
+export function cutLimit(g) {
   return Math.max(0, (fin(g.L) ? g.L : 0) - 0.2);
 }
 /* The two end shifts of the wall's own measured face. The b end is entered
    from the opposite direction, and the same physical face is then on the
    opposite side of THAT direction — hence the two sign flips.
 
-   Clamped by the SAME limit the outline uses, so the stated length always
-   describes the wall that is actually drawn. Without it the two disagreed
+   Clamp the reference lines by the ordinary mitre limit, independently
+   of the physical bevel. Without the limit the two disagreed
    exactly where it hurts most: a joint a hair off straight divides half a
    thickness by sin(angle), and a 145 cm wall was handed a 145 cm end cut —
    drawn square, measured as if it had vanished. preserveClear() then believed
    the wall was a metre and a half short and physically stretched it. */
-export function wallCuts(w) {
+export function wallCuts(w, context) {
+  // Array.map also passes an index as its second argument.
+  if (!context?.arms) context = jointContext([w.a, w.b]);
   var g = wallGeom(w),
-    s = wallDimSide(w),
-    h = (w.thickness || 0) / 2,
+    s = wallDimSide(w, context),
+    h = wallLocFace(w) ? -wallOffset(w) * s : (w.thickness || 0) / 2,
     lim = cutLimit(g),
     ta = g.kind === "arc" ? wallTangentAt(w, 0) : { x: g.ux, z: g.uz },
-    tb = g.kind === "arc" ? wallTangentAt(w, g.L) : { x: g.ux, z: g.uz },
-    context = jointContext([w.a, w.b]);
+    tb = g.kind === "arc" ? wallTangentAt(w, g.L) : { x: g.ux, z: g.uz };
+  // The reference lines meet even when a short physical face disappears.
   return {
     a: clampShift(faceClearShift(w.a, ta.x, ta.z, s, w, h, undefined, context), lim),
     b: clampShift(faceClearShift(w.b, -tb.x, -tb.z, -s, w, h, undefined, context), lim),
@@ -755,9 +829,9 @@ export function wallCuts(w) {
 }
 /* The wall's length as measured along its reference face — the number the plan
    labels, the inspector edits and the wall tool draws with. */
-export function wallClearLength(w) {
+export function wallClearLength(w, context) {
   var gm = wallGeom(w),
-    c = wallCuts(w);
+    c = wallCuts(w, context);
   return Math.max(0, gm.L - c.a - c.b);
 }
 /* An opening's position along the wall, restated on the wall's REFERENCE FACE.
@@ -776,27 +850,78 @@ export function openNodeDist(w, faceS) {
   return faceS + wallCuts(w).a;
 }
 
-/* The same measurement for a wall that does not exist yet: the segment the
-   wall tool is rubber-banding, from `fromNode` to `pt`. Its reference face is
-   not chosen yet, so the concave side of the corner it grows out of is used —
-   the same side autoDimSide() will pick the moment the wall is real. */
-export function pendingCuts(fromNode, pt) {
-  var a = S.nodes[fromNode];
+/* The pending segment uses its chosen face or the concave side for Auto. */
+export function pendingCuts(fromNode, pt, startOnly = false) {
+  var a = fromNode === -1 ? S.drawLanding : S.nodes[fromNode];
   if (!a || !pt) return 0;
   var dx = pt.x - a.x,
     dz = pt.z - a.z,
     L = Math.hypot(dx, dz);
   if (L < 1) return 0;
   var ux = dx / L,
-    uz = dz / L,
-    side = pendingSide(fromNode, ux, uz);
-  var cut = faceClearShift(fromNode, ux, uz, side, null);
-  var hit = nodeAtPoint(pt);
+    uz = dz / L;
+  const start = fromNode === -1 ? landingCut(a, ux, uz) : pendingStart(fromNode, ux, uz);
+  let cut = start.cut;
+  var hit = startOnly ? null : nodeAtPoint(pt);
   if (hit != null && hit !== fromNode)
-    cut += faceClearShift(hit, -ux, -uz, -side, null);
+    cut += faceClearShift(hit, -ux, -uz, -start.side, null);
   return cut;
 }
-function pendingSide(nodeId, ux, uz) {
+export function draftArmAngles() {
+  const {preview, node} = landingPreview(S.drawLanding);
+  const origin = preview.nodes[node];
+  return preview.walls.filter(w=>w.a===node || w.b===node).map(w => {
+    const far = preview.nodes[w.a === node ? w.b : w.a];
+    return Math.atan2(far.z - origin.z, far.x - origin.x);
+  });
+}
+
+function pendingStart(node, ux, uz) {
+  const side = S.wallDrawDefaults?.loc === "face" ? S.wallDrawDefaults.dimSide : pendingSide(node, ux, uz);
+  return {side, cut:faceClearShift(node, ux, uz, side, null)};
+}
+
+// Measure the same two arms that a split would put at the joint. In
+// particular, the measuring lines of an arc follow the two node chords.
+function landingPreview(landing) {
+  let node = S.nodes.length;
+  const walls = [];
+  const nodes = S.nodes.concat(landing);
+  const openings = S.openings.map(o => ({...o}));
+  const endpoints = new Set();
+  for (const ref of landing.walls || [landing.host]) {
+    const wall = ref && wallById(ref.id);
+    if (!wall) continue;
+    const s = ref.s;
+    const g = wallGeom(wall);
+    const end = ref.end;
+    if (end != null) {
+      if (!walls.length && !endpoints.size) node = end;
+      if (Math.hypot(nodes[end].x-landing.x,nodes[end].z-landing.z) <= 1e-9) endpoints.add(end);
+      continue;
+    }
+    const next = -walls.length - 1;
+    const first = {...wall, b:node}, second = {...wall, id:next, a:node};
+    splitWallCurve(g, s, first, second);
+    walls.push(first, second);
+    splitWallOpenings(openings, first, second, s, nodes);
+  }
+  for (const wall of S.walls) {
+    if (endpoints.has(wall.a) || endpoints.has(wall.b)) {
+      walls.push({...wall, a:endpoints.has(wall.a) ? node : wall.a,
+        b:endpoints.has(wall.b) ? node : wall.b});
+    }
+  }
+  return {node, preview:{...S, nodes, walls, openings}};
+}
+
+function landingCut(landing, ux, uz) {
+  if (S.wallDrawDefaults?.dimSide === 0) return {side:0,cut:0};
+  const {preview, node} = landingPreview(landing);
+  return withWallDocument(preview, () => pendingStart(node, ux, uz));
+}
+
+export function pendingSide(nodeId, ux, uz) {
   var nx = -uz,
     nz = ux,
     acc = 0;
@@ -825,8 +950,10 @@ function nodeAtPoint(pt) {
 }
 export function nodeDegree(i) {
   var n = 0;
-  for (var k = 0; k < S.walls.length; k++)
-    if (S.walls[k].a === i || S.walls[k].b === i) n++;
+  for (var k = 0; k < S.walls.length; k++) {
+    const {a,b} = S.walls[k];
+    if (a === i || b === i) n++;
+  }
   return n;
 }
 /* Everything a corner knows about itself, for the inspector and the plan's
@@ -840,6 +967,25 @@ export function nodeDegree(i) {
    the drafting snap refuses to aim at (see snapPoint) and the constraint
    engine flags after the fact. Arms come back sorted by angle so consecutive
    pairs are the gaps you actually see on the plan. */
+// Outgoing plan-frame radians. Keep the original subtraction and atan2
+// for straight walls, including the sign of zero on the negative x axis.
+export function jointBearing(w, ni, nodes = S.nodes) {
+  const start = nodes[ni], far = nodes[w.a === ni ? w.b : w.a];
+  if (!start || !far) return null;
+  const curve = mayCurve(w) && wallCurveGeom(w, nodes);
+  if (curve?.kind !== "arc") return Math.atan2(far.z - start.z, far.x - start.x);
+  const sign = w.a === ni ? 1 : -1;
+  const tangent = tangentAtWall(w, sign === 1 ? 0 : curve.L, nodes);
+  return Math.atan2(sign * tangent.z, sign * tangent.x);
+}
+
+// Rotating a fixed-bulge arc rotates its chord and tangent by the same amount.
+export function jointChordTarget(w, ni, target) {
+  const curve = mayCurve(w) && wallCurveGeom(w, S.nodes);
+  if (curve?.kind !== "arc") return target;
+  return target + (w.a === ni ? 1 : -1) * curve.sweep / 2;
+}
+
 export function jointInfo(ni) {
   var n = S.nodes[ni];
   if (!n) return null;
@@ -853,7 +999,7 @@ export function jointInfo(ni) {
       wall: w,
       end: end,
       other: end === "a" ? w.b : w.a,
-      ang: (Math.atan2(o.z - n.z, o.x - n.x) * 180) / Math.PI,
+      ang: (jointBearing(w, ni) * 180) / Math.PI,
       len: wallClearLength(w),
     });
   });
@@ -868,6 +1014,11 @@ export function jointInfo(ni) {
       if (arms.length === 2 && i === 1) break; // a 2-arm corner has one gap
       var d = q.ang - p.ang;
       while (d < 0) d += 360;
+      if (arms.length === 2 && d > 180 &&
+          [p,q].some(arm => mayCurve(arm.wall) && wallCurveGeom(arm.wall,S.nodes)?.kind === "arc")) {
+        gaps.push({ a: q.wall, b: p.wall, deg: 360-d });
+        continue;
+      }
       gaps.push({ a: p.wall, b: q.wall, deg: d });
     }
   return { node: ni, x: n.x, z: n.z, arms: arms, gaps: gaps, open: arms.length < 2 };
@@ -893,7 +1044,7 @@ export function armAngles(ni, except) {
     var o = S.nodes[oi];
     if (!o) return;
     if (Math.hypot(o.x - n.x, o.z - n.z) < 1) return;
-    out.push(Math.atan2(o.z - n.z, o.x - n.x));
+    out.push(jointBearing(w, ni));
   });
   return out;
 }
@@ -908,35 +1059,12 @@ export function usedNodes() {
 }
 
 export function wallBounds() {
-  var u = usedNodes(), context = jointContext(),
-    minx = 1e9,
-    minz = 1e9,
-    maxx = -1e9,
-    maxz = -1e9,
-    any = false;
-  for (var k in u) {
-    var n = S.nodes[k];
-    minx = Math.min(minx, n.x);
-    maxx = Math.max(maxx, n.x);
-    minz = Math.min(minz, n.z);
-    maxz = Math.max(maxz, n.z);
-    any = true;
-  }
-  S.walls.forEach(function (w) {
-    wallOutline(w, undefined, context).forEach(function (n) {
-      minx = Math.min(minx, n.x); maxx = Math.max(maxx, n.x);
-      minz = Math.min(minz, n.z); maxz = Math.max(maxz, n.z); any = true;
-    });
-  });
-  if (!any) return null;
-  return {
-    minx: minx,
-    minz: minz,
-    maxx: maxx,
-    maxz: maxz,
-    w: maxx - minx,
-    d: maxz - minz,
-  };
+  const context = jointContext(), catalogue = { wallTypes: S.wallTypes, walls: [] };
+  return dimensionWallBounds(S.walls.map(w => {
+    const g = wallGeom(w);
+    if (g.kind === 'arc') return { arc: true, pts: arcWallDimensionPoints(g.curve, w, catalogue) };
+    return { pts: [S.nodes[w.a], S.nodes[w.b], ...(wallOutline(w, undefined, context) || [])] };
+  }));
 }
 export function contentBounds(context) {
   var signature = boundsSignature();
@@ -1018,138 +1146,12 @@ export function detectRoomCycles() {
     roomCycleCache = { sig: "empty", rooms: [] };
     return roomCycleCache.rooms;
   }
-  var signature = topologySignature();
-  if (roomCycleCache.sig === signature) return roomCycleCache.rooms;
-  var rooms = roomCyclesOf(S.walls);
-  roomCycleCache = { sig: signature, rooms: rooms };
-  return rooms;
-}
-
-export function roomCyclesOf(walls) {
-  var he = [];
-  walls.forEach(function (w) {
-    he.push({ f: w.a, t: w.b, w: w });
-    he.push({ f: w.b, t: w.a, w: w });
-  });
-  var idx = {};
-  he.forEach(function (e, i) {
-    idx[e.f + "_" + e.t] = i;
-  });
-  var out = {};
-  he.forEach(function (e, i) {
-    (out[e.f] = out[e.f] || []).push(i);
-  });
-  function ang(i) {
-    var e = he[i],
-      a = S.nodes[e.f],
-      b = S.nodes[e.t];
-    return Math.atan2(b.z - a.z, b.x - a.x);
-  }
-  for (var v in out)
-    out[v].sort(function (p, q) {
-      return ang(p) - ang(q);
-    });
-  function nxt(i) {
-    var e = he[i],
-      tw = idx[e.t + "_" + e.f];
-    if (tw == null) return -1;
-    var arr = out[e.t],
-      k = arr.indexOf(tw);
-    return arr[(k - 1 + arr.length) % arr.length];
-  }
-  var seen = new Array(he.length).fill(false),
-    rooms = [];
-  for (var s = 0; s < he.length; s++) {
-    if (seen[s]) continue;
-    var cyc = [],
-      i = s,
-      guard = 0;
-    while (i >= 0 && !seen[i] && guard++ < 9999) {
-      seen[i] = true;
-      cyc.push(i);
-      i = nxt(i);
-      if (i === s) break;
-    }
-    if (cyc.length < 3) continue;
-    var pts = [];
-    cyc.forEach(function (k) {
-      var edge = he[k], g = wallGeom(edge.w), steps = g.kind === "arc"
-        ? Math.max(4, Math.ceil(Math.abs(g.curve.sweep) / (Math.PI / 18)))
-        : 1;
-      /* Both ends of every edge, not just the one it starts at: consecutive
-         walls share a NODE, but a wall hung on its face has its own line half a
-         thickness off that node, so the two lines meet in a small step rather
-         than a point. Sampling only the start point cut every such corner off
-         the room. On the centreline the two samples are the same corner twice,
-         which the shoelace and the point-in-polygon test both ignore. */
-      for (var si = 0; si <= steps; si++) {
-        var t = si / steps,
-          ss = edge.f === edge.w.a ? g.L * t : g.L * (1 - t),
-          // the wall's OWN line, so a room bounded by face-located walls is the
-          // room those walls actually enclose (area, floor, cost all follow)
-          p = wallPointAt(edge.w, ss);
-        if (!p) continue;
-        // ...so the duplicate has to be dropped, or a plain rectangle would
-        // report eight corners and everything counting them (roomRect, the
-        // fillet tools) would stop recognising it
-        var last = pts[pts.length - 1];
-        if (last && Math.abs(last.x - p.x) < 0.01 && Math.abs(last.z - p.z) < 0.01)
-          continue;
-        pts.push({ x: p.x, z: p.z });
-      }
-    });
-    // the cycle closes on itself, so the last sample repeats the first
-    while (pts.length > 2) {
-      var f = pts[0], l = pts[pts.length - 1];
-      if (Math.abs(f.x - l.x) > 0.01 || Math.abs(f.z - l.z) > 0.01) break;
-      pts.pop();
-    }
-    var A2 = 0,
-      j;
-    for (j = 0; j < pts.length; j++) {
-      var p = pts[j],
-        q = pts[(j + 1) % pts.length];
-      A2 += p.x * q.z - q.x * p.z;
-    }
-    if (A2 > 50) {
-      var A = A2 / 2,
-        cx = 0,
-        cz = 0,
-        ch = 0,
-        wids = [],
-        nidx = cyc.map(function (k) {
-          return he[k].f;
-        });
-      cyc.forEach(function (k) {
-        ch = Math.max(ch, he[k].w.height);
-        wids.push(he[k].w.id);
-      });
-      for (j = 0; j < pts.length; j++) {
-        var p = pts[j],
-          q = pts[(j + 1) % pts.length],
-          cr = p.x * q.z - q.x * p.z;
-        cx += (p.x + q.x) * cr;
-        cz += (p.z + q.z) * cr;
-      }
-      cx /= 6 * A;
-      cz /= 6 * A;
-      var key = wids
-        .slice()
-        .sort(function (a, b) {
-          return a - b;
-        })
-        .join(",");
-      rooms.push({
-        pts: pts,
-        area: A,
-        cx: cx,
-        cz: cz,
-        ceilH: ch || WALL_H,
-        key: key,
-        nidx: nidx,
-      });
-    }
-  }
+  var signature = topologySignature(S.nodes, S.walls, wallOffset);
+  const saved = savedRoomKeys(S);
+  const boundaryKey = saved.length ? JSON.stringify(saved) : "";
+  if (roomCycleCache.sig === signature && roomCycleCache.boundaryKey === boundaryKey) return roomCycleCache.rooms;
+  var rooms = roomCyclesOf(S.walls, S.nodes, S, saved);
+  roomCycleCache = { sig: signature, boundaryKey, rooms: rooms };
   return rooms;
 }
 
@@ -1163,7 +1165,7 @@ export function roomDeclined(key) {
   var meta = S.roomMeta;
   return !!(meta && meta[key] && meta[key].noRoom);
 }
-var roomListCache = { sig: "", declined: "", rooms: [] };
+var roomListCache = { cycles: null, declined: "", rooms: [] };
 
 export function roomsTopologyKey() {
   if (!S.walls.length) return "empty";
@@ -1177,14 +1179,14 @@ export function detectRooms() {
   var declined = "";
   for (var k in meta)
     if (meta[k] && meta[k].noRoom) declined += k + ",";
-  if (roomListCache.sig === roomCycleCache.sig && roomListCache.declined === declined)
+  if (roomListCache.cycles === cycles && roomListCache.declined === declined)
     return roomListCache.rooms;
   var rooms = declined
     ? cycles.filter(function (r) {
         return !roomDeclined(r.key);
       })
     : cycles;
-  roomListCache = { sig: roomCycleCache.sig, declined: declined, rooms: rooms };
+  roomListCache = { cycles, declined, rooms };
   return rooms;
 }
 
@@ -1210,30 +1212,18 @@ export function reconcileRoomMeta(rooms) {
   // raw cycles, so a DECLINED enclosure keeps its `noRoom` mark across wall
   // edits instead of resurfacing as a fresh prompt every time
   rooms = rooms || detectRoomCycles();
-  var live = {};
-  rooms.forEach(function (r) {
-    live[r.key] = r;
-  });
-  var orphans = Object.keys(S.roomMeta).filter(function (k) {
-    return !live[k];
-  });
+  const live = new Set(rooms.map(room => room.key));
+  const orphans = Object.entries(S.roomMeta).filter(([key, meta]) => meta && !meta.roomReview && !live.has(key))
+    .map(([key, meta]) => ({ ...meta, key }));
   if (orphans.length) {
-    // only rooms that don't already carry metadata may adopt an orphan
-    var free = rooms.filter(function (r) {
-      return !S.roomMeta[r.key];
-    });
-    orphans.forEach(function (k) {
-      var m = S.roomMeta[k];
-      if (!m || !fin(m.cx) || !fin(m.cz)) return;
-      for (var i = 0; i < free.length; i++) {
-        if (free[i] && pointInPoly(m.cx, m.cz, free[i].pts)) {
-          S.roomMeta[free[i].key] = m;
-          delete S.roomMeta[k];
-          free[i] = null; // one adopter per orphan
-          break;
-        }
+    const matches = matchRoomBoundaries(orphans, rooms.filter(room => !S.roomMeta[room.key]));
+    for (const [key, previousKey] of matches) {
+      S.roomMeta[key] = S.roomMeta[previousKey];
+      delete S.roomMeta[previousKey];
+      for (const requirement of S.roomCons || []) {
+        if (requirement.room === previousKey) requirement.room = key;
       }
-    });
+    }
   }
   // refresh every live room's centroid so the NEXT structural edit can match
   rooms.forEach(function (r) {
@@ -1337,7 +1327,7 @@ export function roomFloor(key) {
   return (S.roomMeta[key] && S.roomMeta[key].floor) || S.floorTex;
 }
 export function roomName(key) {
-  return (S.roomMeta[key] && S.roomMeta[key].name) || "";
+  return roomDisplayName(S.roomMeta[key]);
 }
 export function roomHidden(key) {
   return !!(S.roomMeta[key] && S.roomMeta[key].hidden);
@@ -1358,26 +1348,29 @@ export function hiddenSets(rooms) {
   hideUserLayerItems(res.items);
   phaseHiddenWalls(S.walls, S.phaseView, res.walls);
   if (!anyRoomHidden()) return res;
-  rooms = rooms || detectRooms();
+  return hideRoomContents(S, rooms || detectRooms(), res);
+}
+
+export function hideRoomContents(scene, rooms, res = { items: {}, walls: {} }) {
   var hid = rooms.filter(function (r) {
-    return roomHidden(r.key);
+    return scene.roomMeta?.[r.key]?.hidden;
   });
   if (!hid.length) return res;
   var vis = {};
   rooms.forEach(function (r) {
-    if (roomHidden(r.key)) return;
-    r.key.split(",").forEach(function (id) {
+    if (scene.roomMeta?.[r.key]?.hidden) return;
+    boundaryWallIds(r).forEach(function (id) {
       vis[id] = 1;
     });
   });
   hid.forEach(function (r) {
-    r.key.split(",").forEach(function (id) {
+    boundaryWallIds(r).forEach(function (id) {
       if (!vis[id]) res.walls[id] = 1;
     });
   });
-  S.items.forEach(function (it) {
+  scene.items.forEach(function (it) {
     for (var i = 0; i < hid.length; i++)
-      if (pointInPoly(it.x, it.z, hid[i].pts)) {
+      if (inRoom(hid[i], it.x, it.z)) {
         res.items[it.id] = 1;
         return;
       }
@@ -1390,162 +1383,34 @@ export function roomByKey(key) {
   return null;
 }
 
-/* Clear (interior) W×D of a still-rectangular room, or null for an L or any
-   other leftover the face trace found. T-nodes on a straight side do not
-   disqualify it: those vertices still lie on the bounding rectangle, and the
-   shoelace area still matches the bbox. The inspector and the typed size use
-   this so they only offer a number when pulling a side would mean the same
-   thing. */
+// Compatibility for callers that use integer centimetres and an anchored side.
 export function roomClearSize(key) {
-  var room = roomByKey(key);
-  if (!room || !room.pts || room.pts.length < 4) return null;
-  var x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-  room.pts.forEach(function (p) {
-    x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
-    z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z);
-  });
-  var spanX = x1 - x0, spanZ = z1 - z0;
-  if (!(spanX > 20) || !(spanZ > 20)) return null;
-  var boxArea = spanX * spanZ;
-  if (Math.abs((room.area || 0) - boxArea) > Math.max(80, boxArea * 0.02)) return null;
-  var thick = 0, n = 0;
-  String(key).split(",").forEach(function (id) {
-    var w = wallById(Number(id));
-    if (!w) return;
-    var t = Number(w.thickness);
-    thick += fin(t) && t > 0 ? t : WALL_T;
-    n++;
-  });
-  var t = n ? thick / n : WALL_T;
-  return { w: spanX - t, d: spanZ - t, x0: x0, x1: x1, z0: z0, z1: z1, t: t };
+  const room = roomByKey(key);
+  const size = roomMeasurements(S, room)?.interior;
+  if (!size) return null;
+  const xs = room.pts.map(p => p.x), zs = room.pts.map(p => p.z);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+  return { w:size.width, d:size.depth, x0, x1, z0, z1, t:x1-x0-size.width };
 }
 
-/* Move the +x / +z sides of a rectangular room so its clear size becomes
-   `w` × `d`. The opposite corner stays put — the same convention as typing a
-   width into a box rather than grabbing a handle. Returns the nodes that
-   moved (pre-move coordinates) so a caller can weld them the way an edge
-   drag does. */
-export function applyRoomClearSize(key, w, d, options) {
-  var size = roomClearSize(key);
-  if (!size) return { ok: false, reason: "ROOM_NOT_RECT" };
-  var opts = options || {};
-  var minW = fin(opts.minW) ? opts.minW : 60;
-  var minD = fin(opts.minD) ? opts.minD : 60;
-  w = Math.max(minW, Math.round(Number(w)));
-  d = Math.max(minD, Math.round(Number(d)));
-  if (!fin(w) || !fin(d)) return { ok: false, reason: "INVALID_ROOM_BOUNDS" };
-  var dw = w - size.w, dd = d - size.d;
-  var room = roomByKey(key);
-  var mine = {};
-  (room.nidx || []).forEach(function (i) { mine[i] = 1; });
-  var wallObjects = [];
-  String(key).split(",").forEach(function (id) {
-    var wall = wallById(Number(id));
-    if (!wall) return;
-    mine[wall.a] = 1;
-    mine[wall.b] = 1;
-    wallObjects.push(wall);
-  });
-
-  // Determine which side expands. Default: move high (+x / +z) side.
-  // Smart anchor: if high side is shared with another room and low side is free,
-  // move the free low side instead so the neighbour is not deformed.
-  var allRooms = typeof opts.detectRooms === "function" ? opts.detectRooms() : detectRooms();
-  var otherWalls = new Set();
-  (allRooms || []).forEach(function (r) {
-    if (r.key !== key) String(r.key).split(",").forEach(function (id) { otherWalls.add(Number(id)); });
-  });
-
-  var x1Shared = false, x0Shared = false, z1Shared = false, z0Shared = false;
-  wallObjects.forEach(function (w) {
-    var a = S.nodes[w.a], b = S.nodes[w.b];
-    if (!a || !b) return;
-    var isShared = otherWalls.has(w.id);
-    if (Math.abs(a.x - size.x1) <= 2 && Math.abs(b.x - size.x1) <= 2 && isShared) x1Shared = true;
-    if (Math.abs(a.x - size.x0) <= 2 && Math.abs(b.x - size.x0) <= 2 && isShared) x0Shared = true;
-    if (Math.abs(a.z - size.z1) <= 2 && Math.abs(b.z - size.z1) <= 2 && isShared) z1Shared = true;
-    if (Math.abs(a.z - size.z0) <= 2 && Math.abs(b.z - size.z0) <= 2 && isShared) z0Shared = true;
-  });
-
-  var moveX = opts.anchorX === "high" || (opts.anchorX !== "low" && x1Shared && !x0Shared) ? "low" : "high";
-  var moveZ = opts.anchorZ === "high" || (opts.anchorZ !== "low" && z1Shared && !z0Shared) ? "low" : "high";
-
-  var targetX = moveX === "low" ? size.x0 : size.x1;
-  var targetZ = moveZ === "low" ? size.z0 : size.z1;
-  var deltaX = moveX === "low" ? -dw : dw;
-  var deltaZ = moveZ === "low" ? -dd : dd;
-
-  var plan = [];
-  Object.keys(mine).forEach(function (k) {
-    var i = Number(k), n = S.nodes[i];
-    if (!n) return;
-    var onX = Math.abs(n.x - targetX) <= 2 && deltaX !== 0;
-    var onZ = Math.abs(n.z - targetZ) <= 2 && deltaZ !== 0;
-    if (onX || onZ) plan.push({ i: i, x: n.x, z: n.z, onX: onX, onZ: onZ });
-  });
-
-  /* Refuse before moving anything a NEIGHBOUR is also standing on.
-   *
-     The anchor above prefers the free side when exactly one of the two is
-     shared, and that is as far as reasoning about SIDES can get. It does not
-     help a room shared on both — the middle of a row, which is ordinary rather
-     than exotic — and it misses the subtler case entirely: a room whose top
-     and bottom walls are all its own still shares the CORNERS where the party
-     walls either side were split. Deepening it drags those corners, and with
-     them the neighbours' wall stubs, so two rooms nobody touched come out
-     L-shaped.
-
-     Corners are what move, so corners are what to check: if any of them
-     carries a wall this room does not own, there is no answer to which
-     neighbour should give up the floor, and js/room_cons.js's rule applies —
-     report it and let the user decide, rather than pick one and be silently
-     wrong. Dragging the side by hand is still available, and goes through
-     detachRoomSeam. */
-  var ownWalls = {};
-  wallObjects.forEach(function (wall) { ownWalls[wall.id] = 1; });
-  var blocked = { x: false, z: false };
-  plan.forEach(function (m) {
-    var foreign = S.walls.some(function (wall) {
-      return !ownWalls[wall.id] && (wall.a === m.i || wall.b === m.i);
-    });
-    if (!foreign) return;
-    if (m.onX) blocked.x = true;
-    if (m.onZ) blocked.z = true;
-  });
-  if (blocked.x || blocked.z)
-    return {
-      ok: false, reason: "ROOM_SIDE_SHARED",
-      axis: blocked.x && blocked.z ? "both" : blocked.x ? "x" : "z",
-    };
-
-  var moved = [];
-  plan.forEach(function (m) {
-    var n = S.nodes[m.i];
-    moved.push({ i: m.i, x: n.x, z: n.z });
-    if (m.onX) n.x += deltaX;
-    if (m.onZ) n.z += deltaZ;
-  });
-  return { ok: true, key: key, w: w, d: d, moved: moved, moveX: moveX, moveZ: moveZ };
-}
-export function pointInPoly(x, z, pts) {
-  var inside = false,
-    i,
-    j;
-  for (i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    var xi = pts[i].x,
-      zi = pts[i].z,
-      xj = pts[j].x,
-      zj = pts[j].z;
-    if (zi > z != zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi || 1e-9) + xi)
-      inside = !inside;
-  }
-  return inside;
+export function applyRoomClearSize(key, w, d, options = {}) {
+  w = Math.max(fin(options.minW) ? options.minW : 60, Math.round(Number(w)));
+  d = Math.max(fin(options.minD) ? options.minD : 60, Math.round(Number(d)));
+  if (!fin(w) || !fin(d)) return { ok:false, reason:"INVALID_ROOM_BOUNDS" };
+  const side = axis => options["side" + axis] ?? ({ low:"high", high:"low" })[options["anchor" + axis]];
+  const env = { state:S, services:{ detectRooms:options.detectRooms || detectRooms, captureLock:wall=>{ captureLock(wall); captureClear(wall); } } };
+  const result = roomResizeCommand.prepare({ roomKey:key, width:w, depth:d, sideX:side("X"), sideZ:side("Z") }, env);
+  if (!result.ok) return result;
+  const { nodes, sideX, sideZ } = result.plan.params;
+  const moved = nodes.map(({ index:i }) => ({ i, x:S.nodes[i].x, z:S.nodes[i].z }));
+  roomResizeCommand.apply(result.plan, env);
+  return { ok:true, key, w, d, moved, moveX:sideX, moveZ:sideZ };
 }
 export function itemsInRoom(r) {
   var room = typeof r === "string" ? roomByKey(r) : r;
   if (!room || !Array.isArray(room.pts) || !room.pts.length) return [];
   return S.items.filter(function (it) {
-    return pointInPoly(it.x, it.z, room.pts);
+    return inRoom(room, it.x, it.z);
   });
 }
 

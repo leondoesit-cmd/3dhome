@@ -140,6 +140,7 @@ export function contextMenuItems(input) {
   var items = selectionMenuItems(input).concat(contextToolbarItems(input).map(function (item) {
     return Object.assign({ group: "action" }, item);
   }));
+  if (input.oneComponent) items.push({ id: "componentcopies", icon: "ph-copy", group: "action" });
   items.push({ id: "normalTo", icon: "ph-arrows-in-cardinal", group: "view" });
   items.push({ id: "fit", icon: "ph-crosshair-simple", group: "view" });
   if (input.hideable) items.push({ id: "hide", icon: "ph-eye-slash", group: "display" });
@@ -171,7 +172,8 @@ export function selectionBreadcrumb(pick) {
       label: pick.reference.semantic || pick.reference.kind || "Face",
     });
   }
-  if (pick.part) {
+  // A sub-assembly occurrence is selected as a whole: it is no body of a feature.
+  if (pick.part && pick.part.kind !== "assembly") {
     crumbs.push({
       kind: "feature",
       id: pick.part.featureId || pick.part.id,

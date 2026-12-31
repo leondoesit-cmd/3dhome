@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { S } from "../js/state.js";
-import { insidePoly, mepStampObstacles, stampSlot, STAMP_OFFSETS } from "../js/plan2d/stamp_slots.js";
+import { insidePoly, mepStampObstacles, stampFootprintBox, stampSlot, STAMP_OFFSETS } from "../js/plan2d/stamp_slots.js";
 
 const square = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
 // a stamp: name pill over the area pill, centred on (200, 200)
@@ -19,6 +19,15 @@ test("offsets are ordered nearest first and start at the stamp's own spot", () =
 test("an uncovered stamp stays where it is", () => {
   assert.deepEqual(stampSlot(stamp, [], square(0, 0, 400, 400)), [0, 0]);
   assert.deepEqual(stampSlot(stamp, [{ x: 360, y: 360, w: 24, h: 24 }], square(0, 0, 400, 400)), [0, 0]);
+});
+
+test("only the actual rotated footprint displaces an overlapping room stamp", () => {
+  const footprint = stampFootprintBox([{ x: 130, y: 140 }, { x: 250, y: 260 },
+    { x: 260, y: 250 }, { x: 140, y: 130 }]);
+  const room = square(0, 0, 400, 400);
+  assert.deepEqual(stampSlot([{ x: 150, y: 240, w: 20, h: 20 }], [footprint], room), [0, 0]);
+  const moved = stampSlot([{ x: 200, y: 200, w: 20, h: 20 }], [footprint], room);
+  assert.ok(moved && Math.hypot(...moved) > 0);
 });
 
 test("a badge on the stamp moves it to the nearest free slot inside the room", () => {

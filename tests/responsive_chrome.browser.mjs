@@ -18,7 +18,7 @@ const box = (sel) => {
   return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
 };
 
-test("phone: the start card scrolls between the top bar and the dock", opts, async () => {
+test("phone: the start page fills the screen, over the header and the tasks, and scrolls inside it", opts, async () => {
   for (const [width, height] of [[390, 844], [344, 882], [844, 390]]) {
     const page = await openPage({ width, height, mobile: true, touch: true });
     try {
@@ -26,10 +26,13 @@ test("phone: the start card scrolls between the top bar and the dock", opts, asy
         const box = new Function("return " + boxSrc)();
         const start = document.getElementById("start-screen");
         start.hidden = false;
-        return { screen: box("#start-screen"), top: box("#topbar"), dock: box(".ps-dock") };
+        const over = (x, y) => start.contains(document.elementFromPoint(x, y));
+        return { screen: box("#start-screen"), covers: over(innerWidth / 2, 20) && over(innerWidth / 2, innerHeight - 20),
+          scrolls: getComputedStyle(start).overflowY, wide: start.scrollWidth - start.clientWidth, w: innerWidth, h: innerHeight };
       }, box.toString());
-      assert.ok(out.screen.top >= out.top.bottom - 1, `${width}px: the card starts under the top bar`);
-      assert.ok(out.screen.bottom <= out.dock.top + 1, `${width}px: the card ends above the dock`);
+      assert.ok(out.screen.top <= 1 && out.screen.bottom >= out.h - 1, `${width}px: ${JSON.stringify(out)}`);
+      assert.equal(out.covers, true, `${width}px: nothing of the planner shows through`);
+      assert.equal(out.scrolls, "auto"); assert.ok(out.wide <= 1, `${width}px: no sideways scroll`);
     } finally {
       await page.close();
     }

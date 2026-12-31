@@ -1,8 +1,13 @@
+import { copiesTitle, featurePatternTitle, featurePatternHint, copyText } from "./modeler/assembly_copy_text.js";
+import { assemblyDrawingText } from "./modeler/assembly_drawing_text.js";
 // Command catalog and keyboard map for the model editor. Kept out of
 // modeler.js so the ribbon, search, and key handler share one vocabulary.
 
 import { documentDescription } from "./core/custom_properties.js";
 import {assemblyHasExplodedOffsets} from './cad_exploded_view.js';
+import { evalText, evaluateLabel } from "./modeler/evaluate_strings.js";
+import { drawingAnnotationCommands } from "./drawing_annotation_commands.js";
+import { cadflowCommands } from "./cadflow_commands.js";
 import { messagesText } from "./modeler/messages_log.js";
 import { pushPullFaceReady, pushPullLabel, pushPullText } from "./modeler/push_pull_text.js";
 
@@ -61,12 +66,14 @@ export function bomTableRows(rows, components) {
     return {
       item: index + 1, key: row.key, name: row.name, description: description,
       quantity: row.quantity, material: String(material),
+      ...(row.size ? {size:row.size, sizeUnit:row.sizeUnit} : {}),
     };
   });
 }
 
 export function bomCsv(rows, headers, withMaterial) {
-  var columns = withMaterial ? 4 : 3;
+  var withSize = rows?.some(row => row.size);
+  var columns = 3 + Number(withMaterial) + Number(!!withSize);
   var cell = function (value) {
     var text = value == null ? "" : String(value);
     // a part name starting = + - @ would run as a spreadsheet formula (csvCell in wall_schedule.js)
@@ -76,6 +83,7 @@ export function bomCsv(rows, headers, withMaterial) {
   var lines = headers && headers.length ? [headers.slice(0, columns).map(cell).join(",")] : [];
   (rows || []).forEach(function (row) {
     var cells = [row.item, row.quantity, row.name];
+    if (withSize) cells.push(row.size);
     if (withMaterial) cells.push(row.material);
     lines.push(cells.map(cell).join(","));
   });
@@ -88,6 +96,7 @@ export function buildCommandCatalog(ctx) {
   var closedSketchProfile = ctx.closedSketchProfile;
   var activeParts = ctx.activeParts;
   var partDoc = function () { return E.docType === "part"; };
+  var evaluateDoc = function () { return partDoc() || assemblyDoc(); };
   var assemblyDoc = function () { return E.docType === "assembly"; };
   var solids = function () { return !!(E.def && activeParts(E.def).length); };
   var closed = function () { return !!closedSketchProfile(); };
@@ -99,6 +108,10 @@ export function buildCommandCatalog(ctx) {
   var needAsm = function () { return t("cmdNeedAssembly"); };
   // Optional so the module still gates sanely when a caller omits the helper.
   var canonical = ctx.canonicalAuthoring || function () { return false; };
+  var sketchEditing = function () {
+    return partDoc() && (!canonical() || E.mode === "drawing" || E.authoring?.phase === "sketch");
+  };
+  var needOpenSketch = function () { return partDoc() ? t("needSketchForTool") : needPart(); };
   var sketchCount = function () { return ((E.def && E.def.sketches) || []).length; };
   var components = function () { return !!(E.assembly && E.assembly.components && E.assembly.components.length); };
   // A parametric-v1 document rewrites or refuses every direct primitive.
@@ -122,11 +135,11 @@ export function buildCommandCatalog(ctx) {
     { id:"sslot", icon:"ph-pill", label:t("tool_sslot"), group:t("cmdSketch"), shortcut:"J", terms:"slot oblong straight", available:function(){ return partDoc(); }, reason:needPart },
     { id:"spoly", icon:"ph-hexagon", label:t("tool_spoly"), group:t("cmdSketch"), shortcut:"N", terms:"polygon hexagon n-gon regular", available:function(){ return partDoc(); }, reason:needPart },
     { id:"sell", icon:"ph-circle", label:t("tool_sell"), group:t("cmdSketch"), shortcut:"Y", terms:"ellipse oval", available:function(){ return partDoc(); }, reason:needPart },
-    { id:"dim", icon:"ph-ruler", label:t("tool_dim"), group:t("cmdSketch"), shortcut:"D", terms:"measure smart dimension", available:function(){ return partDoc(); }, reason:needPart },
-    { id:"trim", icon:"ph-scissors", label:t("tool_trim"), group:t("cmdSketch"), shortcut:"T", terms:"remove segment", available:function(){ return partDoc(); }, reason:needPart },
-    { id:"extend", icon:"ph-arrows-out-line-horizontal", label:t("tool_extend"), group:t("cmdSketch"), shortcut:"E", available:function(){ return partDoc(); }, reason:needPart },
+    { id:"dim", icon:"ph-ruler", label:t("tool_dim"), group:t("cmdSketch"), shortcut:"D", terms:"measure smart dimension", available:sketchEditing, reason:needOpenSketch },
+    { id:"trim", icon:"ph-scissors", label:t("tool_trim"), group:t("cmdSketch"), shortcut:"T", terms:"remove segment", available:sketchEditing, reason:needOpenSketch },
+    { id:"extend", icon:"ph-arrows-out-line-horizontal", label:t("tool_extend"), group:t("cmdSketch"), shortcut:"E", available:sketchEditing, reason:needOpenSketch },
     { id:"sketchfillet", icon:"ph-corners-out", label:t("sketchFillet"), group:t("cmdSketch"), terms:"sketch fillet round corner tangent arc radius", available:function(){ return partDoc(); }, reason:needPart },
-    { id:"offset", icon:"ph-copy-simple", label:t("tool_offset"), group:t("cmdSketch"), available:function(){ return partDoc(); }, reason:needPart },
+    { id:"offset", icon:"ph-copy-simple", label:t("tool_offset"), group:t("cmdSketch"), available:sketchEditing, reason:needOpenSketch },
     { id:"constr", icon:"ph-line-segments", label:t("tool_constr"), group:t("cmdSketch"), terms:"construction geometry", available:function(){ return partDoc(); }, reason:needPart },
     { id:"mirror", icon:"ph-flip-horizontal", label:t("sketchMirror"), group:t("cmdSketch"), available:function(){ return partDoc(); }, reason:needPart },
     { id:"pattern", icon:"ph-dots-nine", label:t("sketchPattern"), group:t("cmdSketch"), terms:"linear array", available:function(){ return partDoc(); }, reason:needPart },
@@ -191,7 +204,7 @@ export function buildCommandCatalog(ctx) {
     { id:"fit", icon:"ph-crosshair-simple", label:t("zoomFit"), group:t("cmdEvaluate"), shortcut:"F" },
     /* cad_drawings.js has drawn assembly sheets with BOM balloons all along;
        only this gate kept them out of reach. */
-    { id:"drawing", icon:"ph-file-svg", label:t("drawingExport"), group:t("cmdEvaluate"),
+    { id:"drawing", icon:"ph-file-svg", label:assemblyDoc() ? assemblyDrawingText("drawing") : t("drawingExport"), group:t("cmdEvaluate"),
       available:function(){ return partDoc() || (assemblyDoc() && components()); },
       reason:function(){ return assemblyDoc() ? t("cmdNeedOneComponent") : needPart(); } },
     { id:"mass", icon:"ph-scales", label:t("massProps"), group:t("cmdEvaluate"),
@@ -204,6 +217,7 @@ export function buildCommandCatalog(ctx) {
       reason:function(){ return partDoc() ? t("cmdNeedSolid") : t("cmdNeedOneComponent"); } },
     { id:"section", icon:"ph-selection-background", label:t("sectionView"), group:t("cmdEvaluate"), terms:"clip clipping slice cross section interior", available:function(){ return partDoc() ? solids() : components(); }, reason:function(){ return partDoc() ? t("cmdNeedSolid") : t("cmdNeedOneComponent"); } },
     { id:"paint", icon:"ph-paint-brush", label:t("tool_paint"), group:t("cmdEvaluate"), terms:"paint color appearance face material finish brush", available:function(){ return partDoc(); }, reason:needPart },
+    ...drawingAnnotationCommands(ctx),
     { id:"note", icon:"ph-note-pencil", label:t("tool_note"), group:t("cmdEvaluate"), terms:"note annotation callout markup draw ink comment redline", available:function(){ return partDoc(); }, reason:needPart },
     { id:"standards", icon:"ph-seal-check", label:t("standardsAudit"), group:t("cmdEvaluate"), available:function(){ return partDoc() && solids(); }, reason:needSolid },
     { id:"stdscrew", icon:"ph-screwdriver", label:t("stdScrewCommand"), group:t("cmdFeatures"), available:function(){return partDoc();}, reason:needPart },
@@ -220,6 +234,7 @@ export function buildCommandCatalog(ctx) {
     { id:"layeranalysis", icon:"layeranalysis", label:"Layer analysis", group:t("cmdEvaluate"), terms:"print geometric layers contour cross section layer height", available:function(){ return partDoc()?solids():assemblyDoc()&&components(); }, reason:function(){return assemblyDoc()?t("cmdNeedOneComponent"):needSolid();} },
     { id:"assembly", icon:"ph-stack", label:t("docAssembly"), group:t("cmdAssembly") },
     { id:"components", icon:"ph-cube", label:t("components"), group:t("cmdAssembly") },
+    ...cadflowCommands(ctx),
     {id:'formsubassembly',icon:'formsubassembly',label:t('formSubassembly'),group:t('cmdAssembly'),terms:'form group selected components rigid subassembly sub assembly',available:function(){return assemblyDoc()&&(E.componentSel||[]).filter(component=>E.assembly?.components?.includes(component)).length>=2;},reason:function(){return assemblyDoc()?t('formSubassemblySelection'):needAsm();}},
     { id:"mates", icon:"ph-link", label:t("mate"), group:t("cmdAssembly") },
     { id:"screwmate", icon:"threadfeature", label:t("screwMate"), group:t("cmdAssembly"), terms:"screw thread pitch mate", available:function(){ return assemblyDoc() && E.assembly && E.assembly.components.length > 1; }, reason:function(){ return assemblyDoc() ? t("cmdNeedComponents") : needAsm(); } },
@@ -231,12 +246,24 @@ export function buildCommandCatalog(ctx) {
     { id:"partdoc", icon:"ph-cube-focus", label:t("docPart"), group:t("cmdAssembly") },
     { id:"explode", icon:"ph-arrows-out", label:t(assemblyHasExplodedOffsets(E.assembly)?"collapseExplodeView":"explodeAssembly"), terms:"explode exploded collapse assembled", group:t("cmdAssembly"), available:function(){ return assemblyDoc() && E.assembly && E.assembly.components.length > 1; }, reason:function(){ return assemblyDoc() ? t("cmdNeedComponents") : needAsm(); } },
     { id:"explodestep", icon:"ph-arrows-out-line-horizontal", label:t("explodeStep"), group:t("cmdAssembly"), terms:"explode step chain distance direction leader line", available:function(){ return assemblyDoc() && E.assembly && E.assembly.components.length > 1; }, reason:function(){ return assemblyDoc() ? t("cmdNeedComponents") : needAsm(); } },
-    {id:"componentpattern",icon:"ph-grid-four",label:"Component Pattern",group:t("cmdAssembly"),terms:"associative hole linear component pattern seed",available:function(){return assemblyDoc()&&(E.assembly?.components || []).filter(c=>!c.componentPattern&&!c.asm&&!c.suppressed).length>=2;},reason:function(){return assemblyDoc()?"Insert a seed component and a carrier with an active Linear Pattern first":needAsm();}},
-    {id:"editcomponentpattern",icon:"ph-grid-four",label:"Edit Component Pattern",group:t("cmdAssembly"),available:function(){return assemblyDoc()&&!!E.assembly?.componentPatterns?.length;},reason:function(){return assemblyDoc()?"Create a Component Pattern first":needAsm();}},
-    {id:"removecomponentpattern",icon:"ph-trash",label:"Remove Component Pattern",group:t("cmdAssembly"),available:function(){return assemblyDoc()&&!!E.assembly?.componentPatterns?.length;},reason:function(){return assemblyDoc()?"Create a Component Pattern first":needAsm();}},
+    {id:"componentcopies",icon:"ph-copy",label:copiesTitle(),group:t("cmdAssembly"),terms:"duplicate array Ctrl+D",available:function(){return assemblyDoc() && !!E.componentSel?.length;},reason:function(){return assemblyDoc()?copyText("Select a component first.","בחרו תחילה רכיב."):needAsm();}},
+    {id:"componentpattern",icon:"ph-grid-four",label:featurePatternTitle(),group:t("cmdAssembly"),terms:"associative hole linear component pattern seed",available:function(){return assemblyDoc()&&(E.assembly?.components || []).filter(c=>!c.componentPattern&&!c.asm&&!c.suppressed).length>=2;},reason:function(){return assemblyDoc()?featurePatternHint():needAsm();}},
+    {id:"editcomponentpattern",icon:"ph-grid-four",label:"Edit Component Pattern",group:t("cmdAssembly"),available:function(){return assemblyDoc()&&!!E.assembly?.componentPatterns?.length;},reason:function(){return assemblyDoc()?copyText("Create a Component Pattern first","צרו תחילה מערך רכיבים"):needAsm();}},
+    {id:"removecomponentpattern",icon:"ph-trash",label:"Remove Component Pattern",group:t("cmdAssembly"),available:function(){return assemblyDoc()&&!!E.assembly?.componentPatterns?.length;},reason:function(){return assemblyDoc()?copyText("Create a Component Pattern first","צרו תחילה מערך רכיבים"):needAsm();}},
     { id:"motion", icon:"ph-play-circle", label:t("motionStudy"), group:t("cmdAssembly"), available:function(){ return assemblyDoc() && E.assembly && E.assembly.components.length; }, reason:function(){ return assemblyDoc() ? t("cmdNeedOneComponent") : needAsm(); } },
+    { id:"matejog", icon:"ph-hand-grabbing", label:t("mateJog"), group:t("cmdAssembly"), available:assemblyDoc, reason:needAsm },
+    { id:"insertioncheck", icon:"ph-sign-in", label:t("insertionCheck"), group:t("cmdAssembly"), available:assemblyDoc, reason:needAsm },
+    { id:"tolerancestack", icon:"ph-plus-minus", label:t("toleranceStack"), group:t("cmdEvaluate"), available:function(){return partDoc() || assemblyDoc();} },
+    { id:"cutterreach", icon:"ph-factory", label:t("cutterReach"), group:t("cmdEvaluate"), available:partDoc, reason:needPart },
+    { id:"distance", icon:"ph-diamonds-four", label:evaluateLabel("distance"), group:t("cmdEvaluate"), terms:"minimum distance clearance gap between bodies faces closest", available:evaluateDoc, reason:function(){return evalText("wrongDocument");} },
+    { id:"sectionprops", icon:"ph-sigma", label:evaluateLabel("sectionprops"), group:t("cmdEvaluate"), terms:"section properties area moment of inertia modulus torsion centroid", available:evaluateDoc, reason:function(){return evalText("wrongDocument");} },
+    { id:"draftcheck", icon:"ph-drop-half", label:evaluateLabel("draftcheck"), group:t("cmdEvaluate"), terms:"draft analysis mould mold undercut release angle", available:evaluateDoc, reason:function(){return evalText("wrongDocument");} },
+    { id:"thickness", icon:"ph-thermometer", label:evaluateLabel("thickness"), group:t("cmdEvaluate"), terms:"wall thickness thin thick", available:evaluateDoc, reason:function(){return evalText("wrongDocument");} },
+    { id:"overhang", icon:"ph-tray-arrow-down", label:evaluateLabel("overhang"), group:t("cmdEvaluate"), terms:"print overhang support orientation 3d printing", available:evaluateDoc, reason:function(){return evalText("wrongDocument");} },
+    { id:"meshin", icon:"ph-cloud-arrow-down", label:evaluateLabel("meshin"), group:t("cmdEvaluate"), terms:"import mesh stl 3mf obj scan reference", available:evaluateDoc, reason:function(){return evalText("wrongDocument");} },
+    { id:"refmeshes", icon:"ph-graph", label:evaluateLabel("refmeshes"), group:t("cmdEvaluate"), terms:"reference meshes scan stl move scale visibility", available:evaluateDoc, reason:function(){return evalText("wrongDocument");} },
     { id:"interference", icon:"ph-intersect", label:t("interferenceCheck"), group:t("cmdAssembly"), available:function(){ return assemblyDoc() && E.assembly && E.assembly.components.length > 1; }, reason:function(){ return assemblyDoc() ? t("cmdNeedComponents") : needAsm(); } },
-    { id:"bom", icon:"ph-table", label:t("billOfMaterials"), group:t("cmdAssembly"), available:function(){ return assemblyDoc() && E.assembly && E.assembly.components.length; }, reason:function(){ return assemblyDoc() ? t("cmdNeedOneComponent") : needAsm(); } },
-    { id:"isolate", icon:"ph-eye", label:t("isolate"), group:t("cmdAssembly"), terms:"hide others isolate", available:function(){ return assemblyDoc() && E.assembly && (E.componentSel && E.componentSel.length || E.assembly.isolated); }, reason:function(){ return assemblyDoc() ? t("cmdNeedOneComponent") : needAsm(); } },
+    { id:"bom", icon:"ph-table", label:assemblyDrawingText("parts"), terms:"BOM bill of materials", group:t("cmdAssembly"), available:function(){ return assemblyDoc() && E.assembly && E.assembly.components.length; }, reason:function(){ return assemblyDoc() ? t("cmdNeedOneComponent") : needAsm(); } },
+    { id:"isolate", icon:"ph-eye", label:t("isolate"), group:t("cmdAssembly"), terms:"hide others isolate", available:function(){ return assemblyDoc() && E.assembly && (E.componentSel && E.componentSel.length || E.assembly.isolated); }, reason:function(){ return assemblyDoc() ? copyText("Select a component first","בחרו תחילה רכיב") : needAsm(); } },
   ];
 }

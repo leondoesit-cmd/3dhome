@@ -61,6 +61,9 @@ test.after(async () => {
 // Open the editor and dismiss the welcome layer if present
 async function openDesktopEditor(page) {
   await page.eval(() => {
+    // as a person does: the start screen is closed before the editor opens
+    const start = document.getElementById("start-screen");
+    if (start && !start.hidden) start.querySelector(".start-x")?.click();
     // If already open, close cleanly first
     const existing = document.getElementById("modeler");
     if (existing && existing.style.display !== "none") {
@@ -107,7 +110,8 @@ for (const [width, lang] of [[1440, "en"], [940, "he"]]) {
         const p = rect(selector);
         return p.width && p.height && p.left < r.right && p.right > r.left && p.top < r.bottom && p.bottom > r.top;
       });
-      const points = [r.left + 3, r.right - 3].flatMap(x => [r.top + 3, r.bottom - 3].map(y => ({x, y})));
+      // clear of the pill's round ends
+      const points = [r.left + 12, r.right - 12].flatMap(x => [r.top + 3, r.bottom - 3].map(y => ({x, y})));
       return { hits, checked: box.checked, point: points[3], height: r.height,
         inside: r.left >= mid.left && r.right <= mid.right && r.top >= mid.top && r.bottom <= mid.bottom,
         reachable: points.every(p => label.contains(document.elementFromPoint(p.x, p.y))) };
@@ -136,6 +140,12 @@ for (const [width, lang] of [[1440, "en"], [940, "he"]]) {
   });
 }
 
+// a page that emulates touch may never answer a mouse event
+async function tapRoomPoint(page, { x, y }) {
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
 test("room context toggles from the compact View sheet", opts, async () => {
   const page = await openPage({ width: 390, height: 844, touch: true, mobile: true });
   try {
@@ -162,7 +172,7 @@ test("room context toggles from the compact View sheet", opts, async () => {
     });
     assert.ok(point.w >= 44 && point.h >= 44, JSON.stringify(point));
     for (const checked of [true, false]) {
-      await clickRoomPoint(page, point);
+      await tapRoomPoint(page, point);
       assert.equal(await page.eval(() => document.querySelector("#mdContextBtn").checked), checked);
       assert.equal(await page.eval(() => document.querySelector('#md-sheet button[aria-label="In the room"]').getAttribute("aria-pressed")), String(checked));
     }
@@ -206,7 +216,7 @@ for (const lang of ["en", "he"]) {
         const mr = mid.getBoundingClientRect();
         const rr = right.getBoundingClientRect();
 
-        const isRTL = document.documentElement.dir === "rtl" || document.body.dir === "rtl";
+        const isRTL = document.documentElement.dataset.textDir === "rtl";
         const sideBySide = isRTL
           ? (rr.right <= mr.left + 2 && mr.right <= lr.left + 2) || (lr.right <= mr.left + 2 && mr.right <= rr.left + 2)
           : (lr.right <= mr.left + 2 && mr.right <= rr.left + 2);
@@ -236,28 +246,6 @@ for (const lang of ["en", "he"]) {
       assert.ok(layout.midW >= 350, `viewport too narrow: ${layout.midW}px`);
       assert.equal(layout.sideBySide, true, "panels are not laid out side-by-side");
       assert.equal(layout.fullHeightFits, true, "body overflows window height");
-    });
-
-    test(`desktop model editor @ ${w}x${h} (${lang}): current workflow step fits without overflow`, opts, async () => {
-      const page = await ctx({ width: w, height: h, lang });
-      const wf = await page.eval(() => {
-        const bar = document.getElementById("mdWorkflow");
-        const steps = [...bar.querySelectorAll("[data-workflow-step]")];
-        return {
-          count: steps.length,
-          overflows: bar.scrollWidth > bar.clientWidth + 1,
-          steps: steps.map((s) => ({
-            name: s.dataset.workflowStep,
-            w: Math.round(s.getBoundingClientRect().width),
-            active: s.classList.contains("active"),
-          })),
-        };
-      });
-
-      assert.equal(wf.count, 5, "expected 5 workflow steps");
-      assert.equal(wf.overflows, false, "workflow breadcrumbs overflow bar width");
-      assert.equal(wf.steps.filter((s) => s.w > 0).length, 1, "only the current step occupies the status row");
-      assert.ok(wf.steps.find((s) => s.active).w > 40, "the current step remains clickable");
     });
   }
 }
@@ -301,18 +289,11 @@ test("desktop model editor: accessible workflow and ribbon labels follow increme
     })));
     for (const label of labels) assert.equal(label.accessible, label.visible);
   }
-  const panels = await page.eval(() => {
-    const results = [];
-    for (const host of document.querySelectorAll(".pr-editor-ribbon")) {
-      for (const tab of host.querySelectorAll(".pr-tab")) {
-        tab.click();
-        const panel = host.querySelector('[role="tabpanel"]');
-        results.push({ name: panel.getAttribute("aria-label"), tab: tab.textContent.trim() });
-      }
-    }
-    return results;
-  });
-  assert.ok(panels.length > 0, "editor ribbon did not expose tab panels");
+  const panels = await page.eval(() => [...document.querySelectorAll("#modeler .st-rail [data-task]")].map((task) => {
+    task.click();
+    return { name: document.querySelector("#modeler .st-dock").getAttribute("aria-label"), tab: task.textContent.trim() };
+  }));
+  assert.ok(panels.length > 0, "the editor's rail did not open task panels");
   for (const panel of panels) assert.equal(panel.name, panel.tab);
 });
 
@@ -399,12 +380,12 @@ test("desktop model editor: blank part starts a Top sketch; Reference opens the 
   await page.eval(() => new Promise((r) => setTimeout(r, 200)));
 
   const treeStart = await page.eval(() => {
-    const btn = document.querySelector(".md-tree-create-sketch.md-tree-start");
+    const btn = document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]");
     const box = btn?.getBoundingClientRect();
     return { visible: !!box && box.width > 0 && box.height > 0 };
   });
-  assert.equal(treeStart.visible, true, "purple Start Sketch action is not visible in the Tree");
-  await page.eval(() => document.querySelector(".md-tree-create-sketch.md-tree-start")?.click());
+  assert.equal(treeStart.visible, true, "the start card offers the Top plane");
+  await page.eval(() => document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.click());
   await page.eval(() => new Promise((r) => setTimeout(r, 300)));
 
   const afterNew = await page.eval(() => {
@@ -490,11 +471,11 @@ test("desktop model editor: equal screen drag on a Top sketch commits equal UV w
     tick();
   }));
   await page.waitUntil(() => {
-    const btn = document.querySelector(".md-tree-create-sketch.md-tree-start");
+    const btn = document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]");
     const box = btn?.getBoundingClientRect();
     return !!box && box.width > 0 && box.height > 0;
-  }, { what: "the visible Tree Start Sketch action" });
-  await page.eval(() => document.querySelector(".md-tree-create-sketch.md-tree-start")?.click());
+  }, { what: "the start card" });
+  await page.eval(() => document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.click());
   await page.waitUntil(() => {
     const snap = typeof window.cadSketchSnapshot === "function" ? window.cadSketchSnapshot() : null;
     const tool = snap && snap.tool === "srect" || document.querySelector('[data-command="srect"].on');
@@ -550,9 +531,9 @@ test("desktop model editor: automatic sketch orientation is separate from the No
   });
   await page.waitUntil(() => {
     const view = window.cadPreviewView;
-    const start = document.querySelector(".md-tree-create-sketch.md-tree-start")?.getBoundingClientRect();
+    const start = document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.getBoundingClientRect();
     return !!view?.cam && !!start && start.width > 0 && start.height > 0;
-  }, { what: "a blank part, live 3D view, and visible Start Sketch action" });
+  }, { what: "a blank part, live 3D view, and the start card" });
 
   const preferenceChange = await page.eval(async () => {
     const view = window.cadPreviewView;
@@ -575,7 +556,7 @@ test("desktop model editor: automatic sketch orientation is separate from the No
   assert.deepEqual(preferenceChange.after, preferenceChange.before,
     "changing the future sketch-entry preference moved the current camera");
 
-  await page.eval(() => document.querySelector(".md-tree-create-sketch.md-tree-start")?.click());
+  await page.eval(() => document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.click());
   await page.waitUntil(() => window.cadSketchSnapshot?.().phase === "sketch", { what: "the Top sketch to open" });
   const opened = await page.eval(() => window.cadSketchSnapshot());
   assert.equal(opened.plane, "top");
@@ -623,16 +604,16 @@ test("desktop model editor: leaving an automatically oriented sketch restores th
     document.querySelector('[data-act="new"]')?.click();
   });
   await page.waitUntil(() => {
-    const start = document.querySelector(".md-tree-create-sketch.md-tree-start")?.getBoundingClientRect();
+    const start = document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.getBoundingClientRect();
     return !!window.cadPreviewView?.cam && !!start && start.width > 0 && start.height > 0;
-  }, { what: "the blank part and its Start Sketch action" });
+  }, { what: "the blank part and its start card" });
   const before = await page.eval(() => {
     const view = window.cadPreviewView;
     view.az = 1.07; view.el = .39; view.dist = 337;
     view.target.set(17, -9, 23); view.render(); view.place();
     return window.cadSketchSnapshot().viewPose;
   });
-  await page.eval(() => document.querySelector(".md-tree-create-sketch.md-tree-start")?.click());
+  await page.eval(() => document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.click());
   await page.waitUntil(() => window.cadSketchSnapshot?.().hasFixedFrame, { what: "automatic Normal To on sketch entry" });
   await page.eval(() => document.getElementById("mdFinishPlane")?.click());
   await page.waitUntil(() => !window.cadSketchSnapshot?.().hasFixedFrame, { what: "the sketch to release its camera frame" });
@@ -647,10 +628,10 @@ test("desktop model editor: oblique rectangle preview matches the geometry commi
     document.querySelector('[data-act="new"]')?.click();
   });
   await page.waitUntil(() => {
-    const start = document.querySelector(".md-tree-create-sketch.md-tree-start")?.getBoundingClientRect();
+    const start = document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.getBoundingClientRect();
     return !!window.cadPreviewView?.cam && !!start && start.width > 0 && start.height > 0;
-  }, { what: "the blank part and visible Start Sketch action" });
-  await page.eval(() => document.querySelector(".md-tree-create-sketch.md-tree-start")?.click());
+  }, { what: "the blank part and the start card" });
+  await page.eval(() => document.querySelector("#mdEmptyStart [data-origin-plane=\"top\"]")?.click());
   await page.waitUntil(() => window.cadSketchSnapshot?.().hasFixedFrame, { what: "the Top sketch to orient" });
   await page.eval(() => {
     const view = window.cadPreviewView, canvas = document.getElementById("mdPrev");
@@ -860,7 +841,7 @@ test("desktop model editor: rebuild diagnostics are grouped, compact, and expand
     .some((card) => card.querySelector(".nm")?.textContent === "Diagnostic model"), { what:"the diagnostic model card" });
   await page.eval(() => [...document.querySelectorAll("#mdLib .md-card")]
     .find((card) => card.querySelector(".nm")?.textContent === "Diagnostic model").click());
-  await page.waitUntil(() => !!document.querySelector("#mdDiagnostics .md-diagnostic-primary"), { what:"grouped rebuild diagnostics" });
+  await page.waitUntil(() => !!document.querySelector("#mdDiagnostics .md-diagnostic-primary"), { ms: 60000, what:"grouped rebuild diagnostics" });
 
   const compact = await page.eval(() => {
     const panel = document.getElementById("mdParts").getBoundingClientRect();
@@ -888,12 +869,12 @@ test("desktop model editor: rebuild diagnostics are grouped, compact, and expand
     open:document.querySelector("#mdDiagnostics .md-diagnostic-primary details").open,
     why:document.querySelector("#mdDiagnostics .md-diagnostic-primary .md-diagnostic-explanation").textContent,
     fix:document.querySelector("#mdDiagnostics .md-diagnostic-primary .md-diagnostic-fix").textContent,
-    nativeFailure:document.querySelector("#mdDiagnostics .md-diagnostic-primary .md-diagnostic-native-failure")?.textContent,
   }));
   assert.equal(expanded.open, true);
   assert.match(expanded.why, /selected face or edge/i);
   assert.match(expanded.fix, /reselect/i);
-  assert.match(expanded.nativeFailure, /regeneration-failed: .+/);
+  // the kernel reports the same missing edge in the same words: it is not said twice
+  assert.equal(await page.eval(() => document.querySelectorAll("#mdDiagnostics .md-core-diagnostic").length), 1);
 });
 
 /* Assembly mode inherited the part editor's chrome wholesale: a breadcrumb
@@ -1242,7 +1223,7 @@ test("desktop model editor: an assembly is drawn by the FeatureManager tree", op
   // This deliberately conflicting pair must not advertise a valid mobility
   // result merely because the iterative solver last placed one of its mates.
   const conflictStatus = await page.eval(() => document.getElementById("mdStatus").textContent);
-  assert.match(conflictStatus, /unresolved mate/, "the conflicting mate pair is disclosed");
+  assert.match(conflictStatus, /1 assembly issue/, "the conflicting mate pair is disclosed");
   assert.match(conflictStatus, /Mobility not checked/, "conflict is not reported as validated freedom");
   const withCoincidentLast = await placed();
   assert.notDeepEqual(withCoincidentLast, withConcentricLast, "solve order is what the drag changed, not just the list");
@@ -1270,8 +1251,9 @@ test("desktop model editor: an assembly is drawn by the FeatureManager tree", op
   const checkDetail = () => page.eval(() => [...document.querySelectorAll("[data-workflow-step]")]
     .find((button) => button.querySelector("b")?.textContent === "Check")?.querySelector("small")?.textContent);
   await page.eval(() => document.querySelector('[data-command="interference"]').click());
-  await page.eval(() => new Promise((r) => setTimeout(r, 500)));
-  assert.notEqual(await checkDetail(), "Not checked yet", "the completed check never reached the workflow");
+  await page.waitUntil(() => [...document.querySelectorAll("[data-workflow-step]")]
+    .find((button) => button.querySelector("b")?.textContent === "Check")?.querySelector("small")?.textContent !== "Not checked yet",
+  { ms: 60000, what: "the completed check to reach the workflow" });
   await page.eval(() => document.querySelector("[data-report-close]")?.click());
 
   await page.eval(() => {
@@ -1392,8 +1374,9 @@ test("desktop model editor: interactive tutorial opens the first-part track and 
     count: document.getElementById("mdTourCount")?.textContent.trim(),
   }));
   assert.match(step2.count, /2\s*(?:\/|of|מתוך)\s*8/);
-  const step2Ring = await page.eval(() => document.querySelector(".md-tour-target")?.getAttribute("data-pro-bind"));
-  assert.equal(step2Ring, "mcmd:srect", "step 2 rings Rectangle on the ribbon");
+  assert.equal(await page.eval(() => document.querySelector(".md-tour-target")?.dataset.task), "sketch", "step 2 rings the Sketch task first");
+  await page.eval(() => document.querySelector(".md-tour-target").click());
+  await page.waitUntil(() => document.querySelector(".md-tour-target")?.getAttribute("data-pro-bind") === "mcmd:srect", { what: "the ring to move on to Rectangle in the open task" });
   const step2Next = await page.eval(() => document.getElementById("mdTourNext").disabled);
   assert.equal(step2Next, true, "step 2 waits for the sketch before Next unlocks");
 

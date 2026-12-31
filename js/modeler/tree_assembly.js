@@ -1,6 +1,10 @@
+import { runCommand } from "./part_commands.js";
+import { copiesTitle, featurePatternTitle, featurePatternHint } from "./assembly_copy_text.js";
+import { besideOffset } from "../core/assembly_copies.js";
 /* The CAD editor's feature filter, assembly tree, in-context parts, live
    downstream edits and dependency highlights, split out of js/modeler.js. It
    shares the editor's state through live imports from ../modeler.js. */
+import { hebrewText } from "./hebrew_texts.js";
 import { hasSingleToolboxKernelRecipe } from "../cad_assembly_toolbox.js";
 import { explodedOccurrenceOffset } from "../cad_exploded_view.js";
 import { holeCallout } from "../cad_hole_wizard.js";
@@ -35,11 +39,14 @@ import { dimensionTargetFromSelection } from "../core/sketch_dimension_selection
 import { helixFromSketch } from "../core/sketch_helix.js";
 import { restoreToolboxProjections } from "../core/toolbox_projection_restore.js";
 import { boundsHitBox, boxSelectMode } from "../modeler_chrome.js";
-import { evaluateFeatureNumber } from "../modeler_feature_form.js";
+import { parseSketchDimensionEntry } from "../core/sketch_dimension_entry.js";
+import { adoptCopy, layoutSource, sourceAt } from "../core/layout_copies.js";
+import { fuseMirroredCopy } from "./mirror_merge.js";
 import { compatibleDirectionRelations, constraintAlreadyPresent, inferLineRelations, inferTangentCircle } from "../modeler_inference.js";
 import { cloneData, mirrorProjectionPart, resetClonedPartIdentity } from "../modeler_part_geometry.js";
 import { topologyReferenceFromEntry } from "../modeler_pick_geometry.js";
 import { t, tf } from "../modeler_strings.js";
+import { treeIssueText } from "../tree_issue_strings.js";
 import { renderTreeModel } from "../modeler_tree.js";
 import { leavingQuickForm, openQuickForm, toggleIsolate } from "../modeler/command_manager.js";
 import { componentLabel, planeMateReference, refreshParts, syncDiagnosticJump } from "../modeler/component_mates.js";
@@ -57,7 +64,7 @@ import { patternMergePreviewBadge } from "../modeler/finish_preview.js";
 import { applyAssemblyMates, invalidateInterference, solveAssembly } from "../modeler/library_assembly_state.js";
 import { setMode } from "../modeler/library_io.js";
 import { buildComponentGroup, markLiveDirtyPart, partBelongsToFeature, updatePreview } from "../modeler/library_panel.js";
-import { activeParts, componentDef, componentFreedom, countLabel, freedomLabel, mateIssueLabel, mateIssuesFor, newAssembly } from "../modeler/library_store.js";
+import { activeParts, assemblyBounds, componentWorldBounds, componentDef, componentFreedom, countLabel, freedomLabel, mateIssueLabel, mateIssuesFor, newAssembly } from "../modeler/library_store.js";
 import { clearPatternMerges, layPatternCopies, selectedPatternBody } from "../modeler/part_commands.js";
 import { exactDisplayBody, invalidatePartMeshAfterEdit, newDef, queueExactMesh, scheduleExactMesh, scheduleKernelBody } from "../modeler/prefs_snap.js";
 import { activateDrawingSketch, addedConstraintIds, clearDimensionRefusal, constraintCaption, dimensionEditorUnit, hideDimensionEditor, showDimensionRefusal, showSketchRefusal } from "../modeler/sketch_dimension_editor.js";
@@ -68,12 +75,14 @@ import { assemblyComponentById } from "../modeler/topology_pick.js";
 import { fitPreview } from "../modeler/view_modes.js";
 import { stampComponentRef } from "../modeler/viewport_input.js";
 import { addSmartDimension, currentMeasure } from "../sketch_dimensions.js";
-import { dimensionUnit, nameAvailable } from "../sketch_equations.js";
+import { collectSymbols, dimensionUnit, nameAvailable, renameSymbol } from "../sketch_equations.js";
 import { mirrorEntities } from "../sketch_pattern.js";
 import { ellipseData, ensureSketch, entityPoints, explainSketchConflict, pruneImpliedRelations, sketchById, sketchPoint, solveSketch } from "../sketch_solver.js";
 import { projectLoop } from "../sketch_trim.js";
 import { S, fin, uid } from "../state.js";
 import { THREE } from "../three_lazy.js";
+import { mirrorText } from "../assembly_mirror_strings.js";
+import { mirrorEditTarget, mirrorLinkBlocks, mirrorNeedsUpdate } from "./assembly_mirror_ui.js";
 import {
   E, FINISH_AMOUNT_KEY, FINISH_FEATURES, H, PLANE_NAME_KEYS,
   assemblyLibraryCache, modelLibraryCache, refreshAll, refreshSelection, root,
@@ -104,7 +113,7 @@ function showDimensionEditor(sketch, constraint, options) {
     sketch:sketch, constraint:constraint, created:!!options.created,
     historyAlreadyOpen:!!options.historyAlreadyOpen,
     discardOnCancel:!!options.discardOnCancel,
-    before:{ value:Number(constraint.value) || 0, driven:!!constraint.driven, name:constraint.name || "", tolerance:cloneData(constraint.tolerance || null) },
+    before:{ value:Number(constraint.value) || 0, expr:constraint.expr, exprUnit:constraint.exprUnit, driven:!!constraint.driven, name:constraint.name || "", tolerance:cloneData(constraint.tolerance || null) },
   };
   E.dimSel = constraint.id;
   var value = root.querySelector("#mdDimValue");
@@ -117,7 +126,7 @@ function showDimensionEditor(sketch, constraint, options) {
   else if (unit === "ft") dispVal /= 30.48;
   /* Twelve significant digits hide solver noise (22.29999999999997) without
      rounding a real value; accepting the shown text keeps the stored float. */
-  value.value = String(Number(dispVal.toPrecision(12)));
+  value.value = constraint.expr || String(Number(dispVal.toPrecision(12)));
   E.dimEditor.before.text = value.value;
   root.querySelector("#mdDimMode").value = constraint.driven ? "reference" : "driving";
   root.querySelector("#mdDimName").value = constraint.name || "";
@@ -135,22 +144,19 @@ function applyDimensionEditor() {
   if (!state) return false;
   /* Typed like a feature field: 4.375in, 111.13mm, 2*3.1 — a bare number is
      the editor unit. parseFloat read "111.13mm" as 111.13 cm. */
-  var raw = String(root.querySelector("#mdDimValue").value).trim(), value;
+  var raw = String(root.querySelector("#mdDimValue").value).trim(), value, expr = state.before.expr, exprUnit = state.before.exprUnit;
   var refusalBox = root.querySelector("#mdDimError");
   if (refusalBox && refusalBox.hidden === false) clearDimensionRefusal();
   if (raw === state.before.text) value = state.before.value;
   else {
     try {
-      value = evaluateFeatureNumber(raw, { key:"dimension", unit:dimensionUnit(state.constraint) });
-      if (dimensionUnit(state.constraint) !== "angle" && !/(\d+(?:\.\d*)?|\.\d+)\s*(mm|cm|in|ft|m)\b/i.test(raw)) {
-        var u = dimensionEditorUnit(state.constraint);
-        if (u === "mm") value /= 10;
-        else if (u === "in") value *= 2.54;
-        else if (u === "m") value *= 100;
-        else if (u === "ft") value *= 30.48;
-      }
+      var symbols = collectSymbols(E.def);
+      var entered = parseSketchDimensionEntry(raw, state.constraint, dimensionEditorUnit(state.constraint), (ref) => symbols.get(ref)?.node.value, ref => symbols.get(ref)?.kind === "dimension" ? dimensionUnit(symbols.get(ref).node) : symbols.get(ref)?.node.kind || "length");
+      value = entered.value;
+      expr = entered.expr ?? undefined;
+      exprUnit = entered.exprUnit;
     }
-    catch (error) { value = NaN; }
+    catch (error) { flash(error.message); value = NaN; }
   }
   /* Directed sketch angles may be negative (or zero for parallel lines).
      Length dimensions still require a positive value. */
@@ -166,25 +172,38 @@ function applyDimensionEditor() {
   try {
     if (!driven && root.querySelector("#mdDimTolerance").value === "deviation") tolerance = makeDimensionTolerance(root.querySelector("#mdDimTolUpper").value,root.querySelector("#mdDimTolLower").value,dimensionEditorUnit(constraint)==="°"?"deg":dimensionEditorUnit(constraint));
   } catch (error) { flash(error.message); return false; }
-  var changed = value !== state.before.value || driven !== state.before.driven || name !== state.before.name || JSON.stringify(tolerance)!==JSON.stringify(state.before.tolerance);
+  if (driven) expr = undefined;
+  var changed = value !== state.before.value || expr !== state.before.expr || driven !== state.before.driven || name !== state.before.name || JSON.stringify(tolerance)!==JSON.stringify(state.before.tolerance);
 
   if (changed && !state.historyAlreadyOpen) pushUndo(t("opDim"));
   constraint.driven = driven;
   if(tolerance)constraint.tolerance=tolerance;else delete constraint.tolerance;
   constraint.value = driven ? constraintMeasure(state.sketch, constraint) : value;
-  if (name) constraint.name = name; else delete constraint.name;
+  if (expr != null && exprUnit) constraint.exprUnit = exprUnit; else delete constraint.exprUnit;
+  if (expr == null) delete constraint.expr; else constraint.expr = expr;
+  var renamedUsers = [];
+  if (name !== (constraint.name || "")) renameSymbol(E.def, constraint, name, renamedUsers);
+  if (!name) delete constraint.name;
   activateDrawingSketch(state.sketch);
   if (!resolveSketch(true)) {
     // explained against the geometry the rollback just restored, with the new
     // value still in force and always named
     var why = explainSketchConflict(state.sketch, { keep: [constraint.id] });
+    var proposedDimension = cloneData(constraint);
+    // The rename is taken back below, in every expression that followed it, so
+    // the refused value is reviewed under the name those expressions use.
+    if (state.before.name) proposedDimension.name = state.before.name; else delete proposedDimension.name;
+    renamedUsers.forEach(function (entry) { entry[0].expr = entry[1]; });
     constraint.value = state.before.value;
+    if (state.before.exprUnit) constraint.exprUnit = state.before.exprUnit; else delete constraint.exprUnit;
+    if (state.before.expr == null) delete constraint.expr; else constraint.expr = state.before.expr;
     if(state.before.tolerance)constraint.tolerance=state.before.tolerance;else delete constraint.tolerance;
     constraint.driven = state.before.driven;
     if (state.before.name) constraint.name = state.before.name; else delete constraint.name;
     resolveSketch(false);
     if (changed && !state.historyAlreadyOpen) H.discard();
-    showDimensionRefusal(state, raw, why);
+    setTab("sketch");
+    showDimensionRefusal(state, raw, why, proposedDimension);
     return false;
   }
   if (typeof detachDrivenSketchDimension !== "undefined") detachDrivenSketchDimension(state.sketch,constraint);
@@ -298,7 +317,7 @@ function smartDimension(target, clientX, clientY) {
     if (constraint && !existing) sketch.constraints = sketch.constraints.filter(function (c) { return c !== constraint; });
     resolveSketch(false);
     H.discard();
-    showSketchRefusal(sketch, dimSubject, constraint ? [constraint.id] : [], dimWhy);
+    showSketchRefusal(sketch, dimSubject, constraint ? [constraint.id] : [], dimWhy, constraint ? [constraint] : []);
     refreshAll();
     return false;
   }
@@ -505,10 +524,10 @@ async function openComponentPatternForm(mode) {
     if(f.type!=="pattern" || f.suppressed)return;
     try{componentPatternPlan(assembly,{id:"preview",seedId:(components.find(function(seed){return seed!==c;}) || {}).id,carrierId:c.id,featureId:f.id});sources.push({carrier:c,feature:f});}catch(error){}
   });});
-  if(!sources.length){flash("Insert a carrier with an active feature-scope Linear Pattern of holes or extruded cuts first");return;}
+  if(!sources.length){flash(featurePatternHint());return;}
   var selected=E.componentSel && E.componentSel[0],seed=existing && existing.seedId || selected && !selected.componentPattern && selected.id || components[0].id;
   var sourceIndex=existing?sources.findIndex(function(item){return String(item.carrier.id)===String(existing.carrierId) && String(item.feature.id)===String(existing.featureId);}):0;
-  var answer=await sheetForm(mode==="create"?"Component Pattern":"Edit Component Pattern",[
+  var answer=await sheetForm(mode==="create"?featurePatternTitle():"Edit Component Pattern",[
     {key:"name",label:"Pattern name",value:existing && existing.name || "Hole-driven component pattern"},
     {key:"seed",label:"Mated seed component",type:"select",choices:components.map(function(c){return {value:String(c.id),label:c.name || String(c.id)};}),value:String(seed)},
     {key:"source",label:"Carrier / source Linear Pattern",type:"select",choices:sources.map(function(item,index){return {value:String(index),label:(item.carrier.name || item.carrier.id)+" / "+(item.feature.name || item.feature.id)};}),value:String(Math.max(0,sourceIndex))}
@@ -517,13 +536,13 @@ async function openComponentPatternForm(mode) {
   var source=sources[Number(answer.source)];if(!source)return;
   var pattern={id:existing?existing.id:uid(),name:answer.name,seedId:answer.seed,carrierId:source.carrier.id,featureId:source.feature.id};
   try{componentPatternPlan(assembly,pattern);}catch(error){flash(error.message);return;}
-  pushUndo(mode==="create"?"Component Pattern":"Edit Component Pattern");
+  pushUndo(mode==="create"?featurePatternTitle():"Edit Component Pattern");
   var issues=setComponentPattern(E.assembly,pattern);
   if(issues.length)flash(issues[0].message);
   E.componentSel=[];E.sel=null;invalidateInterference();refreshAll();fitPreview();
 }
 
-function insertAssemblyComponent(modelKey) {
+function insertAssemblyComponent(modelKey, imported) {
   if (!E.assembly) E.assembly = newAssembly();
   // Saved assemblies can contain numeric IDs newer than the scene allocator.
   // Reserve the whole tree before assigning a new occurrence ID; otherwise a
@@ -539,20 +558,21 @@ function insertAssemblyComponent(modelKey) {
     if (!record) return;
     if (containsAssembly(record, E.assembly.key)) { flash(t("subassemblyContainsThis")); return; }
     pushUndo(t("addComponent"));
-    component = subassemblyComponent(compactAssemblyTopologySnapshots(record), { id: uid(), grounded: i === 0, transform: { x: i * 25, y: 0, z: 0, rx: 0, ry: 0, rz: 0 } });
+    component = subassemblyComponent(compactAssemblyTopologySnapshots(record), { id: uid(), grounded: i === 0, transform: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 } });
     solveTopologyMates(component.asm);
     trackLibraryOccurrence(component,record);
   } else {
-    var def = modelLibraryCache.find(function (m) { return m.key === modelKey; });
+    var def = imported || modelLibraryCache.find(function (m) { return m.key === modelKey; });
     if (!def) return;
     pushUndo(t("addComponent"));
     component = {
       id: uid(), modelKey: def.key, name: def.name || def.key,
       def: cloneData(compactDocumentTopologySnapshots(def)), visible: true, grounded: i === 0,
-      transform: { x: i * 25, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+      transform: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
     };
-    trackLibraryOccurrence(component,def);
+    if (!imported) trackLibraryOccurrence(component,def);
   }
+  if (i) component.transform.x += besideOffset(assemblyBounds(), componentWorldBounds(component));
   E.assembly.components.push(component);
   invalidateInterference();
   E.componentSel = [component];
@@ -654,7 +674,8 @@ function assemblyTreeModel() {
     var label = componentLabelOf(component);
     if (labelCounts.get(label) > 1) {
       labelSeen.set(label, (labelSeen.get(label) || 0) + 1);
-      label += " " + labelSeen.get(label);
+      // "Shelf 80 2" would read as a size
+      label += /\d$/.test(label) ? " (" + labelSeen.get(label) + ")" : " " + labelSeen.get(label);
     }
     /* The component's own solids, so the tree answers "what is inside this"
        without leaving the assembly. They select the component — an assembly
@@ -674,11 +695,12 @@ function assemblyTreeModel() {
     return assemblyTreeNode({
       id: "comp:" + component.id, kind: "component", targetId: component.id, dependencyId:occurrenceDependencyId([component.id]), index: index,
       name: label,
-      detail: [component.grounded ? t("treeGrounded") : "",
-        component.inContext ? "→ In context"+(component.contextIssue?" · "+component.contextIssue:"") : "",
+      detail: [component.mirrorOf ? mirrorText("mirroredShort") : component.grounded ? t("treeGrounded") : "",
+        component.mirrorOf && mirrorNeedsUpdate(component) ? mirrorText("staleShort") : "",
+        component.inContext ? "→ "+treeIssueText("stInContext")+(component.contextIssue?" · "+component.contextIssue:"") : "",
         sub ? tf("subassemblyParts", { n: component.asm.components.length }) : "",
-        solidSummary.known ? countLabel(solids, "treeComponentPartOne", "treeComponentParts") : solidSummary.projections+" body projection"+(solidSummary.projections===1?"":"s")+" · solid count not yet measured",
-        solidSummary.disconnected ? "Disconnected solids" : "",
+        solidSummary.known ? countLabel(solids, "treeComponentPartOne", "treeComponentParts") : treeIssueText(solidSummary.projections===1 ? "stBodyUnmeasured" : "stBodiesUnmeasured").replace("{n}",solidSummary.projections),
+        solidSummary.disconnected ? treeIssueText("stDisconnected") : "",
         /* What its mates have left free. Only for components a mate actually
            moves: an ungrounded component nothing is mated to is not "six
            degrees free", it is simply not being solved for. */
@@ -769,11 +791,13 @@ function showAssemblyTreeMenu(node, event, api, handlers) {
   }
   if (node.kind === "component") {
     var component = assemblyComponentForNode(node);
+    if (component) items.push({label:copiesTitle(), icon:"ph-copy", run:function(){ E.componentSel=[component]; E.sel=component; runCommand("componentcopies"); }});
     if(component?.def && !isSubassembly(component))items.push({label:"Edit component",icon:"ph-cube-focus",run:function(){beginContextPart(component);}});
     if (component) items.push({
       label: (component.grounded ? "✓ " : "") + t("grounded"),
       icon: component.grounded ? "ph-lock-open" : "ph-anchor",
       run: function () {
+        if (mirrorLinkBlocks(component)) return;
         pushUndo(t("grounded"));
         component.grounded = !component.grounded;
         solveAssembly({ quiet: true });
@@ -953,17 +977,17 @@ function openNewContextPart() {
       choices.push({value:JSON.stringify([path,id]),label:prefix+" · "+label,path:path,component:component,entry:face.entry});
     }
   }
-  if(!choices.length){flash("Select a component with a planar face");return;}
+  if(!choices.length){flash(treeIssueText("ctxPartNoFace"));return;}
   var selected=(E.topologySelection || []).at(-1), initial=choices.find(function(choice){
     return choice.path[0]===selected?.componentId && choice.path.slice(1).concat(choice.entry.persistentId).join("/")===selected.persistentId;
   }) || choices[0];
-  openQuickForm({action:"newcontextpart",title:"New part in context",hint:"The new part's Right plane attaches to this face. Sketch and add features, then Finish component. Parent geometry is shown transparent.",fields:[
-    {key:"name",label:"Component name",type:"text",value:"New in-context part"},
-    {key:"support",label:"Parent planar face",type:"select",value:initial.value,choices:choices},
+  openQuickForm({action:"newcontextpart",title:treeIssueText("ctxPart"),hint:treeIssueText("ctxPartHint"),fields:[
+    {key:"name",label:treeIssueText("ctxPartName"),type:"text",value:treeIssueText("ctxPartDefault")},
+    {key:"support",label:treeIssueText("ctxPartFace"),type:"select",value:initial.value,choices:choices},
   ],onApply:function(values){
     var choice=choices.find(function(item){return item.value===values.support;});if(!choice)return false;
-    pushUndo("New part in context");
-    var def=newDef();def.name=String(values.name || "New in-context part");
+    pushUndo(treeIssueText("ctxPart"));
+    var def=newDef();def.name=String(values.name || treeIssueText("ctxPartDefault"));
     var component={id:uid(),name:def.name,def:def,visible:true,grounded:true,transform:{x:0,y:0,z:0,rx:0,ry:0,rz:0},inContext:{parentId:choice.path[0],occurrencePath:choice.path,reference:stampComponentRef(topologyReferenceFromEntry(choice.entry),choice.component,null)}};
     E.assembly.components.push(component);
     applyAssemblyMates(E.assembly);
@@ -1046,7 +1070,9 @@ function clearContextPartInteraction() {
 function beginContextPart(component,isNew,path) {
   if(!component?.def || isSubassembly(component) || E.contextEdit)return;
   if(E.quickFormInstance?.applying || E.quickFormInstance?.hasPendingEdits())return leavingQuickForm(()=>beginContextPart(component,isNew,path));
-  var edit=createNestedComponentEdit(E.assembly,path || [component.id]);
+  path=path || [component.id];
+  if(E.assembly.components.some(function(item){return item.mirrorOf;})){path=mirrorEditTarget(path);component=nestedComponentOccurrence(E.assembly,path)?.component;if(!component?.def)return;}
+  var edit=createNestedComponentEdit(E.assembly,path);
   if(edit.source!==component)return;
   E.contextEdit=edit;edit.previousDef=E.def;edit.isNew=!!isNew;
   E.def=edit.working;delete edit.working;
@@ -1123,7 +1149,7 @@ function refreshComponents() {
   var models = modelLibraryCache;
   var insert = el("div", "md-insert-component");
   var select = el("select");
-  select.setAttribute("aria-label","Component model");
+  select.setAttribute("aria-label",hebrewText("Component model"));
   models.forEach(function (m) {
     var o = document.createElement("option");
     o.value = m.key; o.textContent = m.name || m.key;
@@ -1148,8 +1174,10 @@ function refreshComponents() {
     if (select.value) insertAssemblyComponent(select.value);
   }, "btn-accent");
   add.disabled = !models.length && !subassemblies.length;
+  insert.hidden = add.disabled;
   insert.appendChild(select); insert.appendChild(add); host.appendChild(insert);
-  host.appendChild(btn("New part in context", openNewContextPart, "md-wide"));
+  // it is drawn on a face of a component, so it needs one
+  if (E.assembly?.components?.length) host.appendChild(btn(treeIssueText("ctxPart"), openNewContextPart, "md-wide"));
   /* An empty library used to leave Assembly as a dead end: an empty dropdown, a
      disabled Insert button, and no hint that the tutorial can seed components.
      Say so, and offer the one action that actually gets the user moving. */
@@ -1350,18 +1378,39 @@ function syncProjectionFromFeature(feature) {
   }
   if(feature.type==="pattern" && feature.params?.scope!=="feature"){
     // the input names the body's head, which on a merged body is not its featureId
-    var seed=(E.def.parts || []).find(function(item){return item.featureId===feature.inputs[0] || cutTargetFeatureId(item)===feature.inputs[0];});
+    var seed=layoutSource(E.def,feature,cutTargetFeatureId);
+    var previous=new Map((E.def.parts || []).filter(function(item){return item.derivedFeatureId===feature.id;}).map(function(item){return [item.patternIndex,item];}));
     E.def.parts=(E.def.parts || []).filter(function(item){return item.derivedFeatureId!==feature.id;});
     /* A rebuild starts from the un-merged run: the fusions the previous run
        left on their hosts describe placements that no longer exist. */
     clearPatternMerges(feature.id);
-    if(seed){markLiveDirtyPart(seed);var count=Math.max(2,Math.min(100,Math.round(Number(feature.params.count)||2))),circularStep=circularPatternStepDegrees(feature.params,count)*Math.PI/180,placements=patternPlacements(feature.params);layPatternCopies(seed,feature.params,feature,placements,circularStep,function(copy){markLiveDirtyPart(copy);E.def.parts.push(copy);});}
+    if(seed){markLiveDirtyPart(seed);var count=Math.max(2,Math.min(100,Math.round(Number(feature.params.count)||2))),circularStep=circularPatternStepDegrees(feature.params,count)*Math.PI/180,placements=patternPlacements(feature.params);layPatternCopies(seed,feature.params,feature,placements,circularStep,function(copy){markLiveDirtyPart(copy);E.def.parts.push(copy);},previous);}
   } else if(feature.type==="mirror" && feature.params?.scope==="feature"){
     var featureMirrorHost=selectedPatternBody(feature.params.seedFeatureId);if(featureMirrorHost){markLiveDirtyPart(featureMirrorHost);queueExactMesh(featureMirrorHost);}
   } else if(feature.type==="mirror"){
-    var mirrorSeed=(E.def.parts || []).find(function(item){return item.featureId===feature.inputs[0] || cutTargetFeatureId(item)===feature.inputs[0];}),planeReference=(feature.references.references || ["plane:right"])[0];
-    E.def.parts=(E.def.parts || []).filter(function(item){return item.derivedFeatureId!==feature.id;});
-    if(mirrorSeed){var mirrored=mirrorProjectionPart(resetClonedPartIdentity(cloneData(mirrorSeed)),typeof planeReference==="string"?planeReference:planeReference.id);if(mirrored){mirrored.derivedFeatureId=feature.id;mirrored.sourceFeatureId=mirrorSeed.featureId;markLiveDirtyPart(mirrored);E.def.parts.push(mirrored);}}
+    var mirrorSeed=layoutSource(E.def,feature,cutTargetFeatureId),planeReference=(feature.references.references || ["plane:right"])[0];
+    clearPatternMerges(feature.id);
+    var mirrorPlane=typeof planeReference==="string"?planeReference:planeReference.id,keepsOriginal=feature.params.keepOriginal!==false;
+    var replaced=!mirrorSeed && keepsOriginal && (E.def.parts || []).find(function(item){return item.derivedFeatureId===feature.id && item.sourceFeatureId;});
+    /* Keep original switched on again: the body it replaced is the mirrored one reflected back. */
+    if(replaced && (mirrorSeed=mirrorProjectionPart(resetClonedPartIdentity(cloneData(replaced)),mirrorPlane))){
+      mirrorSeed.featureId=replaced.sourceFeatureId;
+      delete mirrorSeed.derivedFeatureId;delete mirrorSeed.sourceFeatureId;
+      E.def.parts.splice(E.def.parts.indexOf(replaced),0,mirrorSeed);markLiveDirtyPart(mirrorSeed);
+    }
+    var mirrored=mirrorSeed && mirrorProjectionPart(resetClonedPartIdentity(sourceAt(E.def,feature,mirrorSeed)),mirrorPlane);
+    /* A mirror that replaced its original has nothing to lay out again from:
+       its part stays and the rebuild gives it the new shape. */
+    if(!mirrored)(E.def.parts || []).forEach(function(item){if(item.derivedFeatureId===feature.id){delete item.meshData;markLiveDirtyPart(item);}});
+    else{
+      var standing=(E.def.parts || []).find(function(item){return item.derivedFeatureId===feature.id;});
+      mirrored.derivedFeatureId=feature.id;mirrored.sourceFeatureId=mirrorSeed.featureId;
+      if(standing)mirrored=adoptCopy(standing,mirrored,mirrorSeed,E.def,feature);
+      E.def.parts=(E.def.parts || []).filter(function(item){return item.derivedFeatureId!==feature.id && (keepsOriginal || item!==mirrorSeed);});
+      if(E.sel && !E.def.parts.includes(E.sel))E.sel=mirrored;
+      markLiveDirtyPart(mirrored);E.def.parts.push(mirrored);
+      if(keepsOriginal && feature.params.merge!==false)E.patternFusion=fuseMirroredCopy(mirrorSeed,mirrored,feature);
+    }
   }
   (E.def.parts || []).forEach(function(item){
     (item.exactOperations || []).forEach(function(operation){if(operation.id!==feature.id)return;if(FINISH_AMOUNT_KEY[feature.type]!==undefined)operation.amount=Number(feature.params[FINISH_AMOUNT_KEY[feature.type]]);operation.params=cloneData(feature.params);markLiveDirtyPart(item);scheduleExactMesh(item);});

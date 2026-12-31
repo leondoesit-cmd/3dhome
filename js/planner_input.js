@@ -3,6 +3,11 @@
 // is resized or overwritten to execute a tool.
 import { S } from './state.js';
 import * as flat from './plan_view.js';
+import { snapOpeningStation } from './opening_snap.js';
+
+export function pointerOpeningStation(wall, s, width, defaults, state = S) {
+  return snapOpeningStation(wall, s, width, state, 8 / inputScale(), defaults);
+}
 
 let view = null;
 let controller = null;
@@ -39,6 +44,7 @@ export function dispatchPlannerInput(phase, input) {
     isTrusted:false, button:0, buttons:raw.buttons || 0,
     shiftKey:!!raw.shiftKey, altKey:!!raw.altKey, ctrlKey:!!raw.ctrlKey, metaKey:!!raw.metaKey,
     preventDefault() {}, stopPropagation() {} };
+  if (phase === 'move' && !S.action) controller.setPickSlop?.(event.coarse ? 'touch' : event.pointerType);
   controller[phase](event);
   if(phase==='up'||phase==='cancel')gestureScale=null;
   return true;

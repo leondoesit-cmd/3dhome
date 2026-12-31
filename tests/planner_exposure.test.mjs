@@ -6,7 +6,7 @@ import { FURN } from "../js/furniture_models.js";
 import { fixtureOptics, lampChromaticity, limitPaintReflectance } from "../js/primitives.js";
 import { plannerLampIntensity } from "../js/gpu.js";
 import { skyRadiance } from "../js/sky_model.js";
-import { roomInspectionFill, roomIrradiance, roomSurface, spotFlux } from "../js/room_bounce.js";
+import { roomIrradiance, roomSurface, spotFlux } from "../js/room_bounce.js";
 import { backdropLook, clearWindowSize, CLEAR_GLASS, configurePlannerOutput, daylightCalibration, solarState,
   WINDOW_ANGLE, WINDOW_PENUMBRA } from "../js/view3d/backdrop.js";
 
@@ -91,11 +91,9 @@ function scene(hour) {
   light.intensity = flux / spotFlux(1, light.angle, light.penumbra);
   const sources = [{ x: 225, z: 1, flux, color: light.color.toArray() }];
   if (hour !== 21) sources.push({ ...sources[0], x: 75 });
-  const corner = roomIrradiance([room], sources, [finish], 260)[0];
+  const bounce = roomIrradiance([room], sources, [finish], 260)[0];
   const exposure = p.exposure;
-  const fill = roomInspectionFill({ daylight: solar.day });
   const floor = exteriorFloor(look, zen, hor, solar, sun, p);
-  const bounce = corner.map(c => Math.max(c, fill));
   const wall = bounce.map((c, i) => c + light.color.toArray()[i] * light.intensity / 10000);
   return { exposure, wall, floor, room, finish, corner: bounce };
 }
@@ -141,6 +139,7 @@ test("21 h Studio/Soft preserves a white wall one metre sideways from the linen 
   const wall = display(rgb, 0.85, night.exposure);
   t.diagnostic(JSON.stringify({ exposure: night.exposure, wall }));
   assert.ok(Math.abs(night.exposure - 0.968) < 1e-8);
-  const baseline = [0.58862, 0.52606, 0.39227];
+  // The camera now adapts halfway to lamp light: the wall is warm white, not peach.
+  const baseline = [0.56114, 0.53017, 0.46039];
   wall.forEach((c, i) => assert.ok(Math.abs(c - baseline[i]) < 0.001));
 });

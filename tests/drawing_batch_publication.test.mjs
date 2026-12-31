@@ -10,7 +10,7 @@ import { createSheetDoc } from '../js/cad_sheet.js';
 import { tessellateParts } from '../js/core/part_tessellate.js';
 
 const names = ['refreshChangedPart', 'refreshChangedParts','refreshChangedPartPreviews','refreshSavedPartMeshes',
-  'publishExactBodies','regenerateExactModelNow','invalidateDrawing'];
+  'carriesFusedCopies','publishExactBodies','regenerateExactModelNow','invalidateDrawing'];
 const production = modelerFunctionTexts(names).join('\n');
 function rig() {
   const parts = Array.from({length:20}, (_, i) => ({id:'p'+i, kind:'box',x0:i*2,x1:i*2+1,y0:0,y1:1,z0:0,z1:1}));
@@ -26,7 +26,7 @@ function rig() {
   const noop = () => {};
   const run = {ok:true, finalShape:{}, results:new Map(saved.map(p=>[p.id,{verifiedSerializedExact:true, workerMeshData:p.meshData}]))};
   const context = {createExactPublicationDraft,E, activeParts:d=>d.parts, flash:noop,t:k=>k,syncCommandManager:noop,syncStatus:noop,
-    currentHistoryNode:()=>1,releaseExactRun:noop,isCanonicalAuthoring:()=>true,compileKernelFeatureTree:()=>({ok:true,document:{},features:[]}),
+    currentHistoryNode:()=>1,releaseExactRun:noop,releaseRegeneration:noop,isCanonicalAuthoring:()=>true,compileKernelFeatureTree:()=>({ok:true,document:{},features:[]}),
     modelParameterOverrides:()=>({}),rebuildParametricDocument:()=>({}),publishRebuildStatus:noop,
     regenerateFeatures:async()=>run,captureExactDiagnostics:noop,synchronizeExtrusionProjections:()=>[],captureExactTopology:noop,
     withKernelFailures:noop,exactBuildTimers:new Map(),clearTopologyCache:()=>counts.topology++,isKernelBody:()=>false,

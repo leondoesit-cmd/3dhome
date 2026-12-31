@@ -40,14 +40,12 @@ test("VideoStudio presets and ready-made reels gallery are exported", () => {
   assert.match(videoStudioCode, /export async function captureMultiViewAngles/);
   assert.match(videoStudioCode, /export async function captureCurrentSnapshot/);
   assert.match(videoStudioCode, /export function openVideoStudio/);
-  assert.match(videoStudioCode, /video-studio-reels-bar/);
-  assert.match(videoStudioCode, /getReadyMadeReels/);
+  assert.doesNotMatch(videoStudioCode, /getReadyMadeReels/, "the studio films the open home, not drawn sample screens");
   assert.match(videoStudioCode, /window\.__openVideoStudio = openVideoStudio/);
 });
 
-test("video_presets exports getTopicVideoFrames and getReadyMadeReels with bilingual support", () => {
+test("video_presets exports getTopicVideoFrames with bilingual support", () => {
   assert.match(videoPresetsCode, /export function getTopicVideoFrames/);
-  assert.match(videoPresetsCode, /export function getReadyMadeReels/);
   assert.match(videoPresetsCode, /drawTopBar/);
   assert.match(videoPresetsCode, /drawLeftSidebar/);
   assert.match(videoPresetsCode, /drawCADCanvas/);
@@ -116,14 +114,6 @@ test("Hebrew and English dictionaries contain all Video Studio and reel keys", (
     "planner_guide_view_video",
     "planner_guide_view_diagram",
     "planner_guide_open_studio",
-    "video_reel_orbit_title",
-    "video_reel_orbit_desc",
-    "video_reel_walls_title",
-    "video_reel_walls_desc",
-    "video_reel_types_title",
-    "video_reel_types_desc",
-    "video_reel_openings_title",
-    "video_reel_openings_desc",
     "planner_tour_video_track",
     "planner_tour_video_track_desc",
     "planner_tour_vid_intro_t",
@@ -139,9 +129,7 @@ test("Hebrew and English dictionaries contain all Video Studio and reel keys", (
     "video_studio_title",
     "video_studio_desc",
     "video_studio_capture_orbit",
-    "video_studio_capture_orbit_dense",
     "video_studio_capture_multiview",
-    "video_studio_capture_timelapse",
     "video_studio_capture_snapshot",
     "video_studio_upload_media",
     "video_studio_play",

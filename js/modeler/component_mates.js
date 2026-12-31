@@ -1,6 +1,9 @@
+import { editorCount } from "./editor_counts.js";
 /* The CAD editor's component properties, configured components, flexible
    springs and mate forms, split out of js/modeler.js. It shares the editor's
    state through live imports from ../modeler.js. */
+import { hebrewText } from "./hebrew_texts.js";
+import { diagnosticText } from "../modeler/diagnostic_message.js";
 import { beltMateSpec } from "../cad_belt_mate.js";
 import { releaseRegeneration } from "../cad_feature_tree.js";
 import { shapeToMeshData } from "../cad_kernel.js";
@@ -36,7 +39,7 @@ import { bindMateNumericCommit } from "../modeler_mate_numeric_commit.js";
 import { showModelerSheet } from "../modeler_mobile.js";
 import { cloneData, normalizeTransform } from "../modeler_part_geometry.js";
 import { topologyReferenceFromEntry } from "../modeler_pick_geometry.js";
-import { t } from "../modeler_strings.js";
+import { t, tf } from "../modeler_strings.js";
 import { openQuickForm, syncContextActions } from "../modeler/command_manager.js";
 import { currentHistoryNode, invalidateSketchProjection, pushUndo, syncDirty } from "../modeler/document_history.js";
 import { saveCurrentDocument, setDocumentType } from "../modeler/document_save.js";
@@ -61,6 +64,8 @@ import { startSketchOnDefaultPlane } from "../modeler/welcome_coach.js";
 import { ensureSketchDoc } from "../sketch_solver.js";
 import { fin, uid } from "../state.js";
 import { THREE } from "../three_lazy.js";
+import { mirrorInspectorNote, mirrorLinkBlocks } from "./assembly_mirror_ui.js";
+import { mirrorText } from "../assembly_mirror_strings.js";
 import {
   E, H, MATE_PALETTE, PLANE_NAME_KEYS, configuredComponentBuilds,
   mateReferenceRefreshes, mateTopologyMemo, refreshAll, refreshSelection,
@@ -72,9 +77,9 @@ function buildParametricHistoryTree(host) {
   var analysis = analyzeParametricHistory(E.def, { normalize: false });
   renderCoreDiagnostics(host);
   host.appendChild(el("div", "md-history-summary",
-    '<span><b>' + (E.def.history || []).length + '</b> steps</span>' +
+    '<span>' + editorCount((E.def.history || []).length, "mdSteps") + '</span>' +
     '<span class="' + (analysis.ok ? "ok" : "bad") + '">' +
-    (analysis.ok ? "Rebuild order valid" : analysis.issues.length + " dependency issues") + "</span>"));
+    (analysis.ok ? t("mdRebuildOk") : tf("mdDepIssues", { n: analysis.issues.length })) + "</span>"));
   renderCreateSketchAction(host);
   renderFeatureManagerTree(host);
   renderLegacyRestore(host);
@@ -121,7 +126,7 @@ function syncSizeReadout(sketchCount) {
   var b = defBounds(E.def);
   sizeEl.textContent = renderedParts(E.def).length
     ? ["x","y","z"].map(axis=>axis.toUpperCase()+" "+modelLengthText(Math.round((b[axis+"1"]-b[axis+"0"])*1e6)/1e6,7)).join(" · ") + " " + modelLengthUnit()
-    : sketchCount ? sketchCount + " sketch" : "";
+    : sketchCount ? editorCount(ensureSketchDoc(E.def).filter(s => s.entities.length).length, "sketches") : "";
 }
 
 function refreshParts() {
@@ -281,23 +286,8 @@ function editCoreIssue(issue) {
 }
 
 function diagnosticMessage(issue, count) {
-  var message = issue.message || issue.code || "Rebuild issue";
-  if (issue.code === "under-constrained-sketch" && Number.isFinite(Number(issue.dof))) {
-    var dof = Number(issue.dof);
-    var sketch = treeTargetSketch({ targetId: issue.sketchId });
-    message = ((sketch && sketch.name) || "Sketch") + " has " + dof + " " + (dof === 1 ? "degree" : "degrees") + " of freedom";
-  }
-  /* Persistent ids are useful to the resolver, not to a person scanning a
-     narrow tree. Keep the raw id in the card tooltip and make the visible
-     failure name the action that needs attention. */
-  if (issue.code === "missing-topology-reference" || issue.code === "ambiguous-topology-reference") {
-    var owner = String(message).split(/\s+has an?\s+/i)[0] || "Feature";
-    message = owner + (issue.code === "missing-topology-reference"
-      ? " lost a selected face or edge"
-      : " has more than one matching face or edge");
-  }
-  if (count > 1) message += " · ×" + count;
-  return message;
+  var sketch = issue.sketchId && treeTargetSketch({ targetId: issue.sketchId });
+  return diagnosticText(issue, sketch ? sketch.name : "") + (count > 1 ? " · ×" + count : "");
 }
 
 function renderCoreDiagnostics(host) {
@@ -468,7 +458,7 @@ function addSketchOffsetControl(host,sketchId) {
 function assemblyBomProperties(host,component) {
   [["Description","Description"],["Part number","PartNo"]].forEach(function(pair){
     var row=el("label","md-row md-row-wide"),input=el("input");
-    row.appendChild(el("span","t",pair[0]));input.type="text";input.setAttribute("aria-label","Component "+pair[0].toLowerCase());
+    row.appendChild(el("span","t",pair[0]));input.type="text";input.setAttribute("aria-label",hebrewText("Component "+pair[0].toLowerCase()));
     var source=component.def || component.asm;
     input.value=pair[1]==="Description" ? documentDescription(component) || documentDescription(source) : assemblyPartNumber(component,source);
     input.placeholder=pair[1]==="PartNo" ? "Source part number unless overridden" : "BOM description";
@@ -595,6 +585,7 @@ function assemblyTransformInspector() {
   assemblyBomProperties(host,component);
   if (component.modelKey || isSubassembly(component)) {
     if(!isSubassembly(component))host.appendChild(btn("Replace part from library",function(){
+      if(mirrorLinkBlocks(component))return;
       var models=loadLib().filter(function(model){return (model.parts||[]).length;});
       showPickList("Replace part","Choose the saved part for this occurrence",models.map(function(model){return {id:model.key,label:model.name||model.key};}),function(item){
         var latest=models.find(function(model){return model.key===item.id;});
@@ -605,9 +596,10 @@ function assemblyTransformInspector() {
     var linkStatus=el("div");linkStatus.id="mdLibraryLinkStatus";host.appendChild(linkStatus);
     fillLibraryLinkStatus(linkStatus,component);
     host.appendChild(btn('<i class="ph ph-arrow-clockwise"></i> ' + t("updateFromLibrary"), function () {
-      updateComponentFromLibrary(component);
+      if(!mirrorLinkBlocks(component))updateComponentFromLibrary(component);
     }, "md-wide"));
   }
+  if(component.mirrorOf)mirrorInspectorNote(host,component);
   host.appendChild(el("h5", "md-h5", t("transform")));
   var grid = el("div", "md-prop-grid"), committedPose=cloneData(normalizeTransform(component)),placementDraft=cloneData(committedPose),placementInputs={};
   [["X", "x"], ["Y", "y"], ["Z", "z"], ["RX°", "rx"], ["RY°", "ry"], ["RZ°", "rz"]].forEach(function (pair) {
@@ -752,17 +744,18 @@ function assemblyFlagsInspector() {
   var def = componentDef(component);
   if(component.def && !isSubassembly(component)){
     var springEligible=false;try{springSource(component.def);springEligible=true;}catch(_){ }
-    if(springEligible)host.appendChild(btn("Flexible spring…",function(){openFlexibleSpringForm(component);},"md-wide"));
+    if(springEligible)host.appendChild(btn("Flexible spring…",function(){if(!mirrorLinkBlocks(component))openFlexibleSpringForm(component);},"md-wide"));
     if(component.flexibleSpring){host.appendChild(el("div","md-note",component.flexibleSpringState?.exact===false?"Flexible spring · VISUAL PREVIEW · exact Save/export blocked":"Flexible spring · native endpoint"));host.appendChild(btn("Restore exact spring and remove binding",function(){restoreExactFlexibleSpring(component);},"md-wide"));}
   }
   if (def) {
     var shown=activeParts(def), bounds=shown.length?defBounds(def):null;
     if(!isSubassembly(component) && (def.configurations||[]).length>1){
       var configurationRow=el("label","md-row md-row-wide"),configurationSelect=el("select");
-      configurationRow.appendChild(el("span","t","Configuration"));configurationSelect.setAttribute("aria-label","Component configuration");
+      configurationRow.appendChild(el("span","t","Configuration"));configurationSelect.setAttribute("aria-label",hebrewText("Component configuration"));
       (def.configurations||[]).forEach(function(cfg){var option=el("option","",cfg.name);option.value=cfg.id;configurationSelect.appendChild(option);});
       configurationSelect.value=component.configurationId||def.activeConfiguration||def.configurations[0].id;
       configurationSelect.addEventListener("change",function(){
+        if(mirrorLinkBlocks(component)){configurationSelect.value=component.configurationId||def.activeConfiguration||def.configurations[0].id;return;}
         pushUndo("Component configuration");if(!component.def)component.def=cloneData(def);
         setComponentConfiguration(component,configurationSelect.value);invalidateInterference();refreshAll();refreshConfiguredComponent(component);
       });configurationRow.appendChild(configurationSelect);host.appendChild(configurationRow);
@@ -930,7 +923,7 @@ function openFormSubassembly() {
   var selected=(E.componentSel||[]).filter(function(component){return assembly?.components?.includes(component);});
   if(E.docType!=='assembly'||selected.length<2){flash(t('formSubassemblySelection'));return;}
   var selectedIds=selected.map(function(component){return component.id;});
-  openQuickForm({action:'formsubassembly',icon:'formsubassembly',title:t('formSubassembly'),hint:t('formSubassemblyHint')+' '+selected.map(function(component){return component.name||component.modelKey||String(component.id);}).join(', '),fields:[
+  openQuickForm({action:'formsubassembly',icon:'ph-folder-plus',title:t('formSubassembly'),hint:t('formSubassemblyHint')+' '+selected.map(function(component){return component.name||component.modelKey||String(component.id);}).join(', '),fields:[
     {key:'name',label:t('name'),type:'text',value:t('formSubassemblyDefaultName')},
   ],onApply:function(values){
     if(E.docType!=='assembly'||E.assembly!==assembly)return false;
@@ -939,6 +932,7 @@ function openFormSubassembly() {
     if(!result.ok){
       var code=result.issues?.[0]?.code;
       if (code==="unsupported-subassembly-context-reference") {flash(result.issues[0].message);return false;}
+      if(code==='unsupported-subassembly-mirror-link'){flash(mirrorText('groupTogether'),6000);return false;}
       flash(t(code==='subassembly-selection-not-rigid'?'formSubassemblyNeedRigid':code==='unsupported-subassembly-mechanical-reference'||code==='unsupported-subassembly-legacy-reference'?'formSubassemblyCrossingMate':'formSubassemblyFailed'));
       return false;
     }

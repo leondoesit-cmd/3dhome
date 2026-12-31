@@ -1,0 +1,126 @@
+/* Strings for the plan transform, design options, bulk edit and 3D model import
+   dialogs, English and Hebrew side by side (js/i18n/*.js are frozen in size). */
+import { getLang } from "./i18n.js";
+
+const S = {
+  // mirror and rotate the plan (js/ui_plan_transform.js)
+  pt_title: ["Mirror & rotate the plan", "שיקוף וסיבוב התוכנית"],
+  pt_intro: [
+    "Moves everything together: walls, openings, furniture, points, notes, dimensions and services. A mirror also changes the hand of doors, corner sofas, stairs and cabinets.",
+    "מזיז הכול יחד: קירות, פתחים, ריהוט, נקודות, הערות, מידות ותשתיות. שיקוף מחליף גם את צד הפתיחה של דלתות, ספות פינתיות, מדרגות וארונות.",
+  ],
+  pt_flipH: ["Mirror left ↔ right", "שיקוף ימין ↔ שמאל"],
+  pt_flipV: ["Mirror top ↕ bottom", "שיקוף למעלה ↕ למטה"],
+  pt_ccw: ["Rotate 90° left", "סיבוב 90° שמאלה"],
+  pt_cw: ["Rotate 90° right", "סיבוב 90° ימינה"],
+  pt_all: ["All storeys, so they stay stacked", "כל הקומות, כדי שיישארו זו מעל זו"],
+  pt_north: ["Turn the north arrow with the plan (the sun keeps lighting the same rooms)", "לסובב את חץ הצפון עם התוכנית (השמש תמשיך להאיר את אותם חדרים)"],
+  pt_trace: ["The traced image cannot be mirrored and stays where it is.", "תמונת העקיבה אינה ניתנת לשיקוף ונשארת במקומה."],
+  pt_done: ["Plan changed: {op}", "התוכנית השתנתה: {op}"],
+  pt_empty: ["There is no plan to move yet.", "עדיין אין תוכנית להזזה."],
+  pt_locked: ["Unlock the walls to mirror or rotate the plan.", "יש לפתוח את נעילת הקירות כדי לשקף או לסובב את התוכנית."],
+  undo: ["Undo", "ביטול"],
+  close: ["Close", "סגירה"],
+  cancel: ["Cancel", "ביטול"],
+
+  // design options (js/ui_design_options.js)
+  do_title: ["Design options", "חלופות תכנון"],
+  do_intro: [
+    "Alternatives of the whole plan inside this project. Work on one at a time; the others wait as you left them.",
+    "חלופות של התוכנית כולה בתוך הפרויקט הזה. עובדים על אחת בכל פעם, והאחרות נשמרות כפי שהושארו.",
+  ],
+  do_letter: ["Option {n}", "חלופה {n}"],
+  do_only: ["This plan", "התוכנית הזו"],
+  do_new: ["Duplicate current as option", "שכפול הנוכחית כחלופה"],
+  do_newName: ["Name of the new option", "שם החלופה החדשה"],
+  do_name: ["Option name", "שם החלופה"],
+  do_active: ["Editing", "בעריכה"],
+  do_main: ["Main", "ראשית"],
+  do_open: ["Work on this", "עבודה על חלופה זו"],
+  do_setMain: ["Set as main", "קביעה כראשית"],
+  do_delete: ["Delete", "מחיקה"],
+  do_confirmDelete: ["Delete option “{name}”? Undo brings it back.", "למחוק את החלופה ”{name}”? אפשר לשחזר בביטול."],
+  do_area: ["Usable area", "שטח שימושי"],
+  do_rooms: ["Rooms", "חדרים"],
+  do_items: ["Items", "פריטים"],
+  do_cost: ["Items and services cost", "עלות פריטים ותשתיות"],
+  do_floors: ["Storeys", "קומות"],
+  do_vsMain: ["compared with the main option", "בהשוואה לחלופה הראשית"],
+  do_same: ["same", "זהה"],
+  do_full: ["A project holds up to {n} options.", "פרויקט מכיל עד {n} חלופות."],
+  do_now: ["Working on {name}", "עובדים על {name}"],
+  do_failed: ["That option could not be opened. Nothing was changed.", "לא ניתן לפתוח את החלופה. לא בוצע שינוי."],
+
+  // 3D model import (js/ui_import_model.js)
+  mi_library: ["Import 3D model", "ייבוא מודל תלת־ממד"],
+  mi_title: ["My 3D models", "המודלים התלת־ממדיים שלי"],
+  mi_intro: [
+    "Bring in furniture as GLB, glTF, OBJ or STL. It is placed, sized, coloured and lit like any library piece, and travels inside the projects that use it.",
+    "ייבוא ריהוט מקובצי GLB, glTF, OBJ או STL. הפריט מוצב, משנה מידה וצבע ומואר כמו כל פריט בספרייה, ונשמר בתוך הפרויקטים שמשתמשים בו.",
+  ],
+  mi_choose: ["Choose a file", "בחירת קובץ"],
+  mi_drop: ["or drop it here. For OBJ or glTF, choose its .mtl, .bin and pictures together with it.", "או גרירה לכאן. עבור OBJ או glTF יש לבחור יחד גם את קובצי ה־mtl, ה־bin והתמונות."],
+  mi_none: ["No imported models yet.", "עדיין אין מודלים מיובאים."],
+  mi_reading: ["Reading the file…", "קורא את הקובץ…"],
+  mi_place: ["Place on plan", "הצבה בתוכנית"],
+  mi_remove: ["Remove from library", "הסרה מהספרייה"],
+  mi_confirmRemove: ["Remove “{name}” from your library? Plans that use it keep it.", "להסיר את ”{name}” מהספרייה? תוכניות שמשתמשות בו ישמרו אותו."],
+  mi_setup: ["Import 3D model", "ייבוא מודל תלת־ממד"],
+  mi_name: ["Name", "שם"],
+  mi_unit: ["File units", "יחידות הקובץ"],
+  mi_unit_m: ["Metres", "מטרים"], mi_unit_cm: ["Centimetres", "סנטימטרים"], mi_unit_mm: ["Millimetres", "מילימטרים"],
+  mi_unit_in: ["Inches", "אינצ׳ים"], mi_unit_ft: ["Feet", "רגליים"],
+  mi_up: ["Which way is up in the file", "הכיוון מעלה בקובץ"],
+  mi_turn: ["Turn the front 90°", "סיבוב החזית 90°"],
+  mi_w: ["Width", "רוחב"], mi_d: ["Depth", "עומק"], mi_h: ["Height", "גובה"],
+  mi_ratio: ["Keep proportions", "שמירה על פרופורציות"],
+  mi_price: ["Price (₪, optional)", "מחיר (₪, לא חובה)"],
+  mi_detail: ["Detail", "רמת פירוט"],
+  mi_detail_low: ["Light, up to 5,000 triangles", "קלה, עד 5,000 משולשים"],
+  mi_detail_mid: ["Normal, up to 20,000", "רגילה, עד 20,000"],
+  mi_detail_high: ["Fine, up to 60,000", "עדינה, עד 60,000"],
+  mi_counts: ["{from} triangles in the file, {to} kept", "{from} משולשים בקובץ, {to} נשמרו"],
+  mi_view3d: ["Model preview", "תצוגת המודל"],
+  mi_viewPlan: ["On the plan; the front is the thick edge", "בתוכנית; החזית היא הקו העבה"],
+  mi_add: ["Add to library", "הוספה לספרייה"],
+  mi_addPlace: ["Add and place", "הוספה והצבה"],
+  mi_added: ["{name} is in My Models", "{name} נוסף למודלים שלי"],
+  mi_notStored: ["This browser could not keep the model in its library. It stays in this project.", "הדפדפן לא הצליח לשמור את המודל בספרייה. הוא נשאר בפרויקט הזה."],
+  mi_badSize: ["Enter a size between 0.5 cm and 8 m.", "יש להזין מידה בין 0.5 ס״מ ל־8 מ׳."],
+  mi_n_texture: ["Some pictures were not found, so those parts have a plain colour.", "חלק מהתמונות לא נמצאו, ולכן לחלקים אלה צבע אחיד."],
+  mi_n_mtl: ["The .mtl file was not chosen, so all parts have one colour.", "קובץ ה־mtl לא נבחר, ולכן לכל החלקים צבע אחד."],
+  mi_n_lines: ["Lines and points in the file were left out.", "קווים ונקודות שבקובץ הושמטו."],
+  mi_e_draco: ["This GLB is compressed with Draco, which cannot be read here. Export it again without compression.", "קובץ ה־GLB דחוס ב־Draco ולא ניתן לקריאה כאן. יש לייצא אותו שוב ללא דחיסה."],
+  mi_e_meshopt: ["This file is compressed with meshopt, which cannot be read here. Export it again without compression.", "הקובץ דחוס ב־meshopt ולא ניתן לקריאה כאן. יש לייצא אותו שוב ללא דחיסה."],
+  mi_e_extension: ["This file needs {detail}, which is not supported.", "הקובץ דורש {detail}, שאינו נתמך."],
+  mi_e_missing: ["This file also needs {detail}. Choose both files together.", "הקובץ זקוק גם ל־{detail}. יש לבחור את שני הקבצים יחד."],
+  mi_e_version: ["Only glTF 2.0 files can be read.", "ניתן לקרוא רק קובצי glTF 2.0."],
+  mi_e_type: ["Choose a GLB, glTF, OBJ or STL file.", "יש לבחור קובץ GLB, glTF, OBJ או STL."],
+  mi_e_empty: ["There are no surfaces in this file.", "אין בקובץ משטחים."],
+  mi_e_broken: ["This file is damaged or incomplete.", "הקובץ פגום או חלקי."],
+  mi_e_size: ["This file is over {detail} MB.", "הקובץ גדול מ־{detail} מ״ב."],
+  mi_e_heavy: ["This model is still too large to store. Choose a lower detail.", "המודל עדיין גדול מדי לשמירה. יש לבחור רמת פירוט נמוכה יותר."],
+
+  // several pieces at once (js/ui_items_bulk.js)
+  bk_title: ["Change all selected", "שינוי כל הנבחרים"],
+  bk_how: ["Shift-click two or more pieces, then change them together in the inspector.", "לחצו עם Shift על שני רהיטים או יותר, ושנו אותם יחד בחלונית המאפיינים."],
+  bk_mixed: ["mixed", "מעורב"],
+  bk_elev: ["Height off floor", "גובה מהרצפה"],
+  bk_variant: ["Finish", "גימור"],
+  bk_color: ["Colour", "צבע"],
+  bk_colorReset: ["Original colour", "צבע מקורי"],
+  bk_lamps: ["Lamps ({n})", "מנורות ({n})"],
+  bk_on: ["Switched on", "דולקות"],
+  bk_level: ["Brightness (%)", "עוצמה (%)"],
+  bk_lightColor: ["Light colour", "צבע האור"],
+  bk_some: ["{n} of {all} pieces changed; the rest are locked or cannot take this value.", "{n} מתוך {all} פריטים השתנו. השאר נעולים או אינם יכולים לקבל ערך זה."],
+  bk_none: ["None of these pieces can take that value.", "אף אחד מהפריטים אינו יכול לקבל ערך זה."],
+};
+
+export function toolText(key, vars) {
+  const pair = S[key];
+  let text = pair ? pair[getLang() === "he" ? 1 : 0] : key;
+  if (vars) for (const k in vars) text = text.replaceAll("{" + k + "}", vars[k]);
+  return text;
+}
+export const TOOL_STRINGS = S;

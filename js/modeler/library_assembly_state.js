@@ -9,6 +9,7 @@ import { FURN, PRICE } from "../furniture.js";
 import { refreshCatalogSelect } from "../model_catalog.js";
 import { readModelerDraft } from "../modeler_draft.js";
 import { edgePoints, hexNum } from "../modeler_mesh_geometry.js";
+import { syncEvaluateTool } from "./evaluate_session.js";
 import { cloneData, partBounds } from "../modeler_part_geometry.js";
 import { t } from "../modeler_strings.js";
 import { fillLibraryLinkStatus } from "../modeler/component_mates.js";
@@ -107,7 +108,10 @@ function redrawTrackedUpdates() {
   var previous=assemblyPreviewSolved;
   try {
     set_assemblyPreviewSolved(true);
-    invalidateInterference();updatePreview();drawSketch();
+    // The assembly object and its history step stay the same, only the parts
+    // inside changed, so open Evaluate results are told by this count.
+    E.trackedRevision=(E.trackedRevision || 0)+1;
+    invalidateInterference();updatePreview();drawSketch();syncEvaluateTool();
   } finally {set_assemblyPreviewSolved(previous);}
   var status=root.querySelector("#mdLibraryLinkStatus");
   if(status && E.sel)fillLibraryLinkStatus(status,E.sel);
@@ -332,7 +336,7 @@ function addPickEdgeGlow(parent, entry, points, selected, hovered, span) {
     })
   );
   glow.renderOrder = selected || hovered ? 24 : 19;
-  glow.raycast = function () {};
+  glow.raycast = function () {}; glow.userData.cadOverlay = true; // a mark on the screen, never a shape on a drawing
   parent.add(glow);
 }
 
@@ -350,7 +354,7 @@ function addTemporaryAxes(parent,part) {
       var start=from.clone().lerp(to,i/24),end=from.clone().lerp(to,(i+.65)/24);
       var dash=new THREE.Mesh(new THREE.CylinderGeometry(radius,radius,start.distanceTo(end),6),new THREE.MeshBasicMaterial({color:0x63d8ff,transparent:true,depthTest:false,depthWrite:false}));
       dash.position.copy(start).add(end).multiplyScalar(.5);dash.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),end.clone().sub(start).normalize());
-      dash.renderOrder=30;dash.raycast=function(){};parent.add(dash);
+      dash.renderOrder=30;dash.raycast=function(){};dash.userData.cadOverlay=true;parent.add(dash);
     }
   });
 }

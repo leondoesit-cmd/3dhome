@@ -47,7 +47,7 @@ function room() {
   S.nodes = [{ x: 0, z: 0 }, { x: 600, z: 0 }, { x: 600, z: 400 }, { x: 0, z: 400 }];
   S.walls = [0, 1, 2, 3].map((i) => ({ id: "w" + i, a: i, b: (i + 1) % 4, thickness: 10, height: 270 }));
   S.openings = []; S.items = []; S.markers = []; S.mep = null; S.slabOpenings = []; S.roomMeta = {};
-  S.sel = null; S.action = null; S.SC = 1; S.OX = 0; S.OY = 0; S.CW = 800; S.CH = 600;
+  S.sel = null; S.navigation = S.action = null; S.SC = 1; S.OX = 0; S.OY = 0; S.CW = 800; S.CH = 600;
   S.tool = "select"; S.drawing = false; S.drawFrom = null; S.arcDraft = null; S.rectDraft = null;
 }
 
@@ -107,7 +107,7 @@ test("drafting moves repaint the HUD only and keep the spatial index", () => {
 
 test("a model change in the same frame still invalidates and paints the model", () => {
   room();
-  S.tool = "select"; S.action = "pan"; S.panStart = { ox: 0, oy: 0, px: 0, py: 0 };
+  S.tool = "select"; S.navigation = "pan"; S.panStart = { ox: 0, oy: 0, px: 0, py: 0 };
   flush();
   planIndex.stats();
   move(20, 10);
@@ -146,14 +146,14 @@ test("a middle / Space drag pans while a drafting tool is armed", () => {
     room();
     S.tool = tool;
     if (tool === "wall") { S.drawing = true; S.drawFrom = 0; }
-    S.action = "pan"; S.panStart = { ox: 5, oy: 7, px: 100, py: 100 }; // as pointerdown arms it (button 1 / spacePan)
+    S.navigation = "pan"; S.panStart = { ox: 5, oy: 7, px: 100, py: 100 }; // as pointerdown arms it (button 1 / spacePan)
     planIndex.invalidate(); planIndex.stats();
     move(130, 90);
     assert.deepEqual([S.OX, S.OY], [35, -3], tool + ": the view follows the drag");
     assert.equal(planIndex.isStale(), false, tool + ": a pan retains the index");
     flush();
   }
-  S.action = null;
+  S.navigation = S.action = null;
 });
 
 test("dragging an item rebuilds its index on demand and retains the wall index", () => {
@@ -189,12 +189,13 @@ test("schedulePaint: a HUD-only visual paint skips the model pass and the invali
   let invalidations = 0, models = 0, huds = 0;
   const queued = [];
   const ctx = vm.createContext({
+    schedulePlanCommit: () => {},
     planIndex: { invalidate: () => invalidations++ }, dragProxy: null, afterRender: [],
     plan: { offsetParent: {} }, // the plan pane is on screen
-    renderModel: () => models++, renderHUD: () => huds++, requestAnimationFrame: (fn) => queued.push(fn),
+    renderModel: () => models++, renderHUD: () => { huds++; }, requestAnimationFrame: (fn) => queued.push(fn),
   });
   vm.runInContext("var paintLevel = 0, paintQueued = false;\n" +
-    ["schedulePaint", "render2D", "requestRenderHUD", "requestRenderHUDVisual"].map((n) => sourceFunctionText(src, n)).join("\n"), ctx);
+    ["schedulePaint", "finishPlanPaint", "render2D", "requestRenderHUD", "requestRenderHUDVisual"].map((n) => sourceFunctionText(src, n)).join("\n"), ctx);
   ctx.requestRenderHUDVisual();
   ctx.requestRenderHUDVisual();
   queued.shift()();
@@ -212,9 +213,9 @@ test("the drafting branches of planMove ask for the HUD-only paint (wiring)", ()
   const src = readFileSync(new URL("../js/interaction/plan_move.js", import.meta.url), "utf8");
   const branch = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
   for (const [from, to] of [
-    ['if (S.tool === "wall") {', 'if (S.tool === "walloffset")'],
-    ['if (S.tool === "arcwall") {', 'if (S.tool === "rect"'],
-    ['if (S.tool === "rect" || S.tool === "slabvoid") {', 'if (S.tool === "roomstamp")'],
+    ['if (editable && S.tool === "wall") {', 'if (editable && S.tool === "walloffset")'],
+    ['if (editable && S.tool === "arcwall") {', 'if (editable && (S.tool === "rect"'],
+    ['if (editable && (S.tool === "rect" || S.tool === "slabvoid")) {', 'if (editable && S.tool === "roomstamp")'],
   ]) {
     const b = branch(from, to);
     assert.ok(b.length > 40, from);
@@ -232,12 +233,13 @@ function loops(index = createSpatialIndex([])) {
   const calls = { hud: 0, full: 0, warnings: 0 };
   const queued = [];
   const ctx = vm.createContext({
+    schedulePlanCommit: () => {},
     S: { mep: { show: true } }, plan: { offsetParent: {} }, isElevation: () => false,
     isLayerVisible: (id) => layers[id] === "show", isLayerGhosted: (id) => layers[id] === "ghost",
     isLayerHidden: (id) => layers[id] === "hide", mepAliveCount: () => 3,
     activeWarnings: () => { calls.warnings++; return [{ key: "end:1" }]; },
     planIndex: index, dragProxy: null, afterRender: [],
-    renderHUD: () => calls.hud++,
+    renderHUD: () => { calls.hud++; },
     // a full paint, next frame: the model pass, then the HUD pass (which runs ensureMEPAnim)
     requestRender2D: () => { calls.full++; queued.push(() => { ctx.mepModelPass(); ctx.ensureMEPAnim(); }); },
     requestAnimationFrame: (fn) => queued.push(fn), matchMedia: () => ({ matches: false }),
@@ -247,7 +249,7 @@ function loops(index = createSpatialIndex([])) {
   vm.runInContext(top + "var paintLevel = 0, paintQueued = false;\n"
     + ["prefersReducedMotion", "mepShouldAnimate", "mepAnimStep", "ensureMEPAnim", "mepOnHud", "mepModelPass",
       "warnShouldAnimate", "warnAnimStep", "ensureWarnAnim", "bandAlpha",
-      "schedulePaint", "requestRenderHUD", "requestRenderHUDVisual"].map((n) => sourceFunctionText(src, n)).join("\n")
+      "schedulePaint", "finishPlanPaint", "requestRenderHUD", "requestRenderHUDVisual"].map((n) => sourceFunctionText(src, n)).join("\n")
     + "\nthis.phase = () => mepFlowPhase; this.running = () => [mepAnimOn, warnAnimOn];", ctx);
   let now = 0;
   const tick = (ms) => { now += ms; const q = queued.splice(0); q.forEach((fn) => fn(now)); return q.length; };
@@ -375,12 +377,13 @@ test("schedulePaint: a hidden plan pane paints nothing but still invalidates and
   let invalidations = 0, models = 0, huds = 0, hooks = 0;
   const queued = [];
   const ctx = vm.createContext({
+    schedulePlanCommit: () => {},
     planIndex: { invalidate: () => invalidations++ }, dragProxy: null, afterRender: [() => hooks++],
     plan: { offsetParent: null }, // 3D maximized / Dollhouse: the pane is display:none
-    renderModel: () => models++, renderHUD: () => huds++, requestAnimationFrame: (fn) => queued.push(fn),
+    renderModel: () => models++, renderHUD: () => { huds++; }, requestAnimationFrame: (fn) => queued.push(fn),
   });
   vm.runInContext("var paintLevel = 0, paintQueued = false;\n" +
-    ["schedulePaint", "render2D"].map((n) => sourceFunctionText(src, n)).join("\n"), ctx);
+    ["schedulePaint", "finishPlanPaint", "render2D"].map((n) => sourceFunctionText(src, n)).join("\n"), ctx);
   ctx.render2D();
   queued.shift()();
   assert.deepEqual([invalidations, models, huds, hooks], [1, 0, 0, 1]);

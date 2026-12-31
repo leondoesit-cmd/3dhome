@@ -2,6 +2,7 @@
    the report card, split out of drawing_sheet.js, split out of
    js/modeler/drawing_sheet.js. It shares the editor's state through live
    imports from ./drawing_sheet.js. */
+import { hebrewText } from "./hebrew_texts.js";
 import { holeLoop } from "../modeler_mesh_geometry.js";
 import { cloneData } from "../modeler_part_geometry.js";
 import { t } from "../modeler_strings.js";
@@ -275,6 +276,7 @@ function reportOpen() {
    the log makes from the words; opts.busy shows a spinner. */
 function flash(msg, holdMs, opts) {
   opts = opts || {};
+  msg = hebrewText(msg);
   var entry = logMessage(msg, opts);
   var hint = root && root.querySelector("#mdHint");
   if (!hint) return;

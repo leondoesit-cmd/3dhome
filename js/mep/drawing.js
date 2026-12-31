@@ -1,7 +1,8 @@
 /* MEP run/node drawing, flow arrows and device geometry, split out of
    js/mep.js. It shares the editor's state through live imports from ../mep.js.
    */
-import { detectRooms, pointInPoly, wallTangentAt } from "../geometry.js";
+import { detectRooms, wallTangentAt } from "../geometry.js";
+import { inRoom } from "../geometry/room_boundary.js";
 import { t } from "../i18n.js";
 import { layerBadge, runMidpoint, smallBadge, warnBadge } from "../mep/clashes.js";
 import { nodePos, runLength } from "../mep/topology.js";
@@ -449,8 +450,8 @@ export function deviceSurfacePosition(n) {
   var nx = -tangent.uz, nz = tangent.ux;
   var rooms = detectRooms();
   var room = rooms.find(function(r) { return r.key === n.roomKey; }) ||
-    rooms.find(function(r) { return pointInPoly(p.x + nx * 20, p.z + nz * 20, r.pts) || pointInPoly(p.x - nx * 20, p.z - nz * 20, r.pts); });
-  if (room && !pointInPoly(p.x + nx * 20, p.z + nz * 20, room.pts)) { nx = -nx; nz = -nz; }
+    rooms.find(function(r) { return inRoom(r, p.x + nx * 20, p.z + nz * 20) || inRoom(r, p.x - nx * 20, p.z - nz * 20); });
+  if (room && !inRoom(room, p.x + nx * 20, p.z + nz * 20)) { nx = -nx; nz = -nz; }
   var offset = (host.thickness || 10) / 2 + 1.6;
   return { x: p.x + nx * offset, z: p.z + nz * offset };
 }

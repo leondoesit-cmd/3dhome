@@ -1,3 +1,4 @@
+import { fitItemToSurfaces, surfaceTurnPosition } from "../js/item_surface_limits.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -11,7 +12,7 @@ import { exportSpatialProject, importSpatialProject } from "../js/core/spatial_p
 import { createHistory } from "../js/edit_history.js";
 import { markManualRot } from "../js/item_orient.js";
 import { releaseLockedRiders, rotateWith } from "../js/stack.js";
-import { S } from "../js/state.js";
+import { S, canEditPlan } from "../js/state.js";
 import { refLocked } from "../js/user_layers.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
@@ -35,16 +36,16 @@ function setup({ failSettlement = false } = {}) {
     parametric: null, roof: null, mep: null, blueprintTrace: null,
   });
   const history = load(historySource, {
-    S, createHistory, createHistoryValuePool, historyPoolRoots, retainHistoryPool,
+    S, canEditPlan, planDocumentChanged: noop, createHistory, createHistoryValuePool, historyPoolRoots, retainHistoryPool,
     exportSpatialProject, importSpatialProject, ensureParametricProject, exportParametricProject, importParametricProject,
     mergeBaselineArchives: (_a, b) => b, snapshotSmart: () => null, loadSmart: noop,
-    rebuildProject: noop, FURN: {}, cancelDraftGestures: noop, captureFloor: noop,
+    rebuildProject: noop, FURN: {}, rememberWallSolve: noop, cancelDraftGestures: noop, captureFloor: noop,
     normalizeBlueprintReference, syncBlueprintTraceControls: noop, ensureMEP: () => S.mep ||= {}, render2D: noop,
     fillProps: noop, refreshTree: noop, withoutRoomPrompts: fn => fn(), refreshMEPPanel: noop,
-    markDirty: noop, t: key => key, flabel: key => key, window: {}, setTimeout: () => 1, clearTimeout: noop,
+    markDirty: noop, recoveryLineage: () => 0, restoreRecoveryLineage: noop, t: key => key, flabel: key => key, window: {}, setTimeout: () => 1, clearTimeout: noop,
   }, "{ H, beginHistory, cancelPending, captureHistorySession, commitPending, currentHistoryId, restoreHistorySession }");
   const turnItem = load(sourceFunctionText(uiSource, "turnItem"), {
-    refLocked, releaseLockedRiders, markManualRot, syncStairVoids: noop, rotateWith, touchItem3D: noop,
+    fitItemToSurfaces, surfaceTurnPosition, refLocked, releaseLockedRiders, markManualRot, syncStairVoids: noop, rotateWith, touchItem3D: noop,
   }, "turnItem");
   const inputs = new Map(), flashes = [], moves = [], settles = [], commands = [];
   const document = {
@@ -61,7 +62,7 @@ function setup({ failSettlement = false } = {}) {
     },
   };
   const wire = load(["bindInspectorRotation", "wireItemAndRoomInputs"].map(name => sourceFunctionText(uiSource, name)).join("\n"), {
-    S, document, itemMoveCommand, turnItem, refLocked, ...history,
+    S, canEditPlan, document, itemMoveCommand, turnItem, refLocked, ...history,
     executeCommand(command, ...args) {
       commands.push(command.id);
       return executeCommand(command, ...args);
@@ -71,7 +72,7 @@ function setup({ failSettlement = false } = {}) {
       settles.push(item.id);
     },
     t: key => key, flash: (...args) => flashes.push(args),
-    touchItem3D: (_item, mode) => moves.push(mode), render2D: noop, bindNum: noop, bindLength: noop,
+    touchItem3D: (_item, mode) => moves.push(mode), render2D: noop, bindNum: noop, bindLength: noop, wireOpeningGaps: noop,
   }, "wireItemAndRoomInputs");
   wire(noop);
   for (const id of ["i_rot", "i_rot_range"]) {

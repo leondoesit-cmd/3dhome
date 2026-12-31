@@ -14,6 +14,7 @@
                              overrides their positions (the drag's start pose).
                              -> { w, d, rot, x, z } */
 import { footReach } from "./item_wall_snap.js";
+import { placementFootprint } from "./item_embedding.js";
 
 function num(v) { v = Number(v); return Number.isFinite(v) ? v : 0; }
 
@@ -112,8 +113,12 @@ export function groupProxy(items, rot, at) {
     u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
   (items || []).forEach(function (it, i) {
     if (!it) return;
-    var p = at && at[i] ? at[i] : it, x = num(p.x), z = num(p.z),
-      cu = x * ux + z * uz, cv = x * vx + z * vz, ru = footReach(it, ux, uz), rv = footReach(it, vx, vz);
+    const bounds = placementFootprint(it), angle = num(it.rot) * Math.PI / 180;
+    const rect = { w: bounds.w, d: bounds.d, rot: it.rot };
+    const p = at && at[i] ? at[i] : it;
+    const x = num(p.x) + bounds.offsetX * Math.cos(angle) - bounds.offsetZ * Math.sin(angle);
+    const z = num(p.z) + bounds.offsetX * Math.sin(angle) + bounds.offsetZ * Math.cos(angle);
+    const cu = x * ux + z * uz, cv = x * vx + z * vz, ru = footReach(rect, ux, uz), rv = footReach(rect, vx, vz);
     u0 = Math.min(u0, cu - ru); u1 = Math.max(u1, cu + ru);
     v0 = Math.min(v0, cv - rv); v1 = Math.max(v1, cv + rv);
   });

@@ -6,11 +6,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { S } from "../js/state.js";
 import { ensureWallTypes } from "../js/wall_types.js";
-import { wallOffset, wallNodeGeom } from "../js/geometry.js";
+import { wallClearLength, pendingCuts, wallOffset, wallNodeGeom } from "../js/geometry.js";
 import {
   applyWallDrawDefaults,
-  setWallDrawPreset,
-  setWallDrawFrom,
+  setWallDrawPreset, setWallDrawThickness,
+  setWallDrawFrom, setStartWallLocation, wallRunForLength,
   resolveWallDrawDefaults,
   drawFaceBack,
   previewCentreline,
@@ -24,6 +24,54 @@ import {
   applyDrawDirLock,
   resetDrawDirLock,
 } from "../js/wall_draw.js";
+
+test("recreate uses the inside face for this plan only", () => {
+  resetPlan();
+  const prior = S.wallDrawDefaults;
+  setStartWallLocation("recreate", "design");
+  const { loc, dimSide, from, datum } = resolveWallDrawDefaults();
+  assert.deepEqual({ loc, dimSide, from, datum }, { loc: "face", dimSide: 1, from: "interior", datum: "interior" });
+  assert.equal(prior.from, "center");
+  for (const type of ["generic", "exterior", "interior"]) {
+    setWallDrawPreset(type);
+    const next = resolveWallDrawDefaults();
+    assert.deepEqual([next.from, next.datum, next.loc], ["interior", "interior", "face"], type + " keeps inside sizes");
+  }
+  setStartWallLocation("design", "recreate");
+  assert.equal(resolveWallDrawDefaults().from, "center");
+  setWallDrawPreset("exterior");
+  assert.equal(resolveWallDrawDefaults().from, "exterior", "a new design follows the wall type again");
+});
+
+test("typed lengths account for the starting corner in the direction of travel", () => {
+  resetPlan();
+  S.nodes = [{ x: 0, z: 0 }, { x: 300, z: 0 }, { x: 300, z: 200 }, { x: 0, z: 200 }];
+  S.walls = [{ a: 0, b: 1, thickness: 20 }, { a: 2, b: 3, thickness: 30 }];
+  assert.equal(wallRunForLength(1, 200, Math.PI / 2), 210);
+  setWallDrawFrom("interior");
+  S.walls[0].loc = "face";
+  S.walls[0].dimSide = 1;
+  assert.equal(wallRunForLength(1, 200, Math.PI / 2), 200);
+});
+
+test("layered wall previews and corner measurements follow both core faces", () => {
+  resetPlan();
+  S.nodes = [{ x: 0, z: 0 }, { x: 300, z: 0 }, { x: 300, z: 200 }];
+  for (const [from, offset] of [["main-exterior", 7.5], ["main-interior", -12.5]]) {
+    setWallDrawPreset("exterior");
+    setWallDrawFrom(from);
+    const spec = resolveWallDrawDefaults();
+    const wall = applyWallDrawDefaults({ a: 0, b: 1 });
+    assert.equal(wall.coreFace, true);
+    S.walls = [wall];
+    assert.equal(wallOffset(wall), offset);
+    assert.equal(previewCentreline(0, 0, 300, 0, spec).a.z, offset);
+    assert.equal(pendingCuts(1, S.nodes[2]), 0);
+    S.walls.push({ ...wall, a: 1, b: 2 });
+    assert.equal(wallClearLength(wall), 300);
+    assert.equal(wallOffset({ ...wall, layersReversed: true }), -offset);
+  }
+});
 
 function resetPlan() {
   S.nodes = [];
@@ -296,5 +344,35 @@ test("eraser tool deletes the object under the cursor, including a whole wall", 
   assert.match(interaction, /function pickErase\(/);
   assert.match(interaction, /function applyRemove\(/);
   assert.match(interaction, /sel\.kind === "wall"/);
-  assert.match(interaction, /e\.key === "e" \|\| e\.key === "E"/);
+  assert.match(interaction, /key === "e"\) setTool\("erase"\)/);
+});
+
+test("the thickness typed while drawing is kept per wall type, inside what the type allows", () => {
+  S.walls = []; S.wallTypes = []; S.wallDefaults = undefined; S.wallDrawDefaults = {};
+  setWallDrawPreset("interior");
+  assert.equal(setWallDrawThickness(7).ok, true);
+  setWallDrawPreset("exterior");
+  const standard = resolveWallDrawDefaults().thickness;
+  assert.notEqual(standard, 7, "another type starts at its own thickness");
+  assert.equal(setWallDrawThickness(20).ok, true);
+  const refused = setWallDrawThickness(3);
+  assert.equal(refused.ok, false);
+  assert.ok(refused.min > 3);
+  assert.equal(resolveWallDrawDefaults().thickness, 20);
+  const wall = applyWallDrawDefaults({ id: 1, a: 0, b: 1 });
+  assert.equal(wall.thickness, 20);
+  assert.ok(Math.abs(wall.layers.reduce((sum, layer) => sum + layer.thickness, 0) - 20) < 1e-9);
+  setWallDrawPreset("interior");
+  assert.equal(resolveWallDrawDefaults().thickness, 7);
+});
+
+test("a reference line the person picked stays when only the wall type changes", () => {
+  S.wallDrawDefaults = {};
+  setWallDrawPreset("exterior");
+  assert.equal(resolveWallDrawDefaults().from, "exterior", "a type still suggests its own line");
+  setWallDrawFrom("center");
+  setWallDrawPreset("interior");
+  assert.equal(resolveWallDrawDefaults().from, "center");
+  assert.equal(resolveWallDrawDefaults().loc, "center");
+  S.wallDrawDefaults = {};
 });

@@ -270,3 +270,24 @@ test("relay rejects cross-origin WebSockets and does not expose wildcard CORS", 
     101,
   );
 });
+
+test("relay rejects malformed paths before routing and keeps private files private", async () => {
+  const {sourceFunctionText} = await import("./helpers/source_function.mjs");
+  const {readFile} = await import("node:fs/promises");
+  const {fileURLToPath} = await import("node:url");
+  const ROOT = fileURLToPath(new URL("../",import.meta.url));
+  const source = await readFile(join(ROOT,"server/relay.mjs"),"utf8");
+  const paths = JSON.parse(await readFile(join(ROOT,"server/public_paths.json"),"utf8"));
+  const STATIC_ALLOW = {files:new Set(paths.files),dirs:new Set(paths.dirs)};
+  // Run the actual handler and its error boundary without opening a listener.
+  const serve = new Function("ROOT","STATIC_ALLOW","safeStaticFile","cloud","PUBLIC_MODE","LOCAL_ROUTES","logServerError",
+    sourceFunctionText(source,"json") +
+    source.slice(source.indexOf("const handleRequest ="),source.indexOf("const http = tlsOptions")) +
+    "return serve;")(ROOT,STATIC_ALLOW,safeStaticFile,null,false,new Set(),()=>{});
+  for (const url of ["//","//x","//x/api/ping","/%","/%00","/server/relay.mjs","/tests/security.test.mjs","/js/%2e%2e/AGENTS.md"]) {
+    const status = await new Promise(resolve=>serve({url,method:"GET"},{
+      writeHead(code){this.status = code;},end(){resolve(this.status);}
+    }));
+    assert.ok(status===400 || status===404, url+" returned "+status);
+  }
+});

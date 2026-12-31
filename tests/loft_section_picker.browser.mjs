@@ -56,14 +56,14 @@ test("Loft collects ordered section sketches by click and keyboard and preserves
       assert.deepEqual(await sections(), [["2. Underside ellipse",true],["1. Offset circle",true]]);
       await clickRow("drain");
       await clickRow("rim");
-      assert.equal(await page.eval(() => document.querySelector('[data-live-selection="loft"]').textContent), "0 sketch(es) selected");
+      assert.equal(await page.eval(() => document.querySelector('[data-live-selection="loft"]').textContent), "0 sketches selected");
       await clickRow("rim");
       for (const [key,code,virtualKey] of [["Tab","Tab",9],[" ","Space",32]]) {
         for (const type of ["keyDown","keyUp"]) await page.send("Input.dispatchKeyEvent",
           {type,key,code,windowsVirtualKeyCode:virtualKey,nativeVirtualKeyCode:virtualKey});
       }
       assert.deepEqual(await sections(), [["1. Underside ellipse",true],["2. Offset circle",true]]);
-      assert.equal(await page.eval(() => document.querySelector('[data-live-selection="loft"]').textContent), "2 sketch(es) selected");
+      assert.equal(await page.eval(() => document.querySelector('[data-live-selection="loft"]').textContent), "2 sketches selected");
       await page.eval(() => document.querySelector("#mdAcceptCommand").click());
       await page.waitUntil(() => window.cadFeatureTreeSnapshot().some(f => f.type==="loft"), {what:"committed sink loft"});
       const params = await page.eval(() => window.cadFeatureTreeSnapshot().find(f => f.type==="loft").params);
@@ -106,7 +106,7 @@ test("active Loft shares ordered picks and deselections between checkboxes and t
             ready:!document.getElementById("mdAcceptCommand").disabled};
         });
         assert.deepEqual(actual,{ordered:ids.map((id,i)=>(i+1)+". "+id),trees:[[...ids].sort(),[...ids].sort()],
-          note:ids.length+" sketch(es) selected",ready:ids.length>=2});
+          note:ids.length+(ids.length===1?" sketch selected":" sketches selected"),ready:ids.length>=2});
       }
       await expectSelection(["middle"]);
       await treePick("middle"); await expectSelection([]);

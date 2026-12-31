@@ -1335,7 +1335,7 @@ test("RC mode has a top-level keyboard shortcut like walk and photo", async () =
   const [ui, html, i18n] = await Promise.all([
     moduleSource("js/ui.js"), read("index.html"), readI18nSource(),
   ]);
-  assert.match(ui, /e\.key === "c" \|\| e\.key === "C"[\s\S]*?runAction\("rc"\)/);
+  assert.match(ui, /key === "c"[\s\S]*?runAction\("rc"\)/);
   assert.match(ui, /\["C", "k_rc"\]/);
   assert.match(html, /<button data-act="rc" role="menuitem">[\s\S]*?<kbd class="menu-kbd">C<\/kbd>/);
   assert.match(i18n, /k_rc: "מרוץ משאיות RC"/);

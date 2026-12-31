@@ -59,3 +59,11 @@ test('known invalid geometry and missing issue acknowledgment block review relea
 test('modified evidence cannot reuse a previous revision and malformed evidence stays controlled',()=>{const live=items(),job=createCabinetProductionJob(live),changed=JSON.parse(JSON.stringify(job));changed.hardwareEvidence=[{partId:'p'}];assert.equal(cabinetProductionStaleness(changed,live).stale,true);assert.throws(()=>createCabinetProductionJob(live,{hardwareEvidence:null}),/array/);const invalid=createCabinetProductionJob(live,{hardwareEvidence:[null]});assert.throws(()=>transitionCabinetProductionJob(invalid,'checked',{items:live,reviewer:'R',evidence:'E'}),/invalid/);});
 
 test('import preserves ordered operator history marked unverified and rejects forged sequence',()=>{const live=items(),job=createCabinetProductionJob(live),recorded=recordCabinetStation(job,{items:live,revision:job.revision,partId:job.manifest.parts[0].id,operator:'Op',station:'cut'});const imported=importCabinetProductionJob(JSON.stringify(recorded));assert.equal(imported.stationRecords.length,1);assert.equal(imported.stationRecords[0].imported,true);assert.equal(imported.stationRecords[0].scope,'imported-operator-record-unverified');assert.equal(imported.status,'draft');assert.equal(imported.productionRelease,false);assert.ok(cabinetProductionHTML(imported,{document:'traveler'}).includes('IMPORTED, UNVERIFIED'));const forged=JSON.parse(JSON.stringify(recorded));forged.stationRecords[0].station='inspect';assert.throws(()=>importCabinetProductionJob(forged),/sequence/);});
+
+test("review labels translate roles while the package CSV keeps its codes", () => {
+  const job = {manifest:{parts:[{id:"p",itemId:"a",role:"fixedShelf"}]},stationRecords:[]};
+  assert.match(cabinetProductionCSV(job),/fixedShelf/);
+  assert.match(cabinetProductionCSV(job,true),/Fixed shelf/);
+  assert.match(cabinetProductionCSV(job,false),/מדף קבוע/);
+  assert.doesNotMatch(cabinetProductionHTML(job),/fixedShelf/);
+});

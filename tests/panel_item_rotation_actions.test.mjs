@@ -1,3 +1,4 @@
+import { fitItemToSurfaces, surfaceTurnPosition } from "../js/item_surface_limits.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -10,7 +11,7 @@ import { exportSpatialProject, importSpatialProject } from "../js/core/spatial_p
 import { createHistory } from "../js/edit_history.js";
 import { markManualRot, rotStep } from "../js/item_orient.js";
 import { releaseLockedRiders, rotateWith } from "../js/stack.js";
-import { S } from "../js/state.js";
+import { S, canEditPlan } from "../js/state.js";
 import { refLocked } from "../js/user_layers.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
@@ -38,13 +39,13 @@ function setup(rot = 0) {
     parametric: null, roof: null, mep: null, blueprintTrace: null, dirty3D: false, rotStep: 45,
   });
   const h = load(historySource, {
-    S, createHistory, createHistoryValuePool,
+    S, canEditPlan, planDocumentChanged: noop, createHistory, createHistoryValuePool,
     exportSpatialProject, importSpatialProject, ensureParametricProject, exportParametricProject, importParametricProject,
     mergeBaselineArchives: (_a, b) => b, snapshotSmart: () => null, loadSmart: noop,
-    rebuildProject: noop, FURN: {}, cancelDraftGestures: noop, captureFloor: noop,
+    rebuildProject: noop, FURN: {}, rememberWallSolve: noop, cancelDraftGestures: noop, captureFloor: noop,
     normalizeBlueprintReference, syncBlueprintTraceControls: noop, ensureMEP: () => S.mep ||= {},
     render2D: noop, fillProps: noop, refreshTree: noop, withoutRoomPrompts: fn => fn(), refreshMEPPanel: noop,
-    markDirty: noop, t: key => key, flabel: key => key, window: {}, setTimeout: noop, clearTimeout: noop,
+    markDirty: noop, recoveryLineage: () => 0, restoreRecoveryLineage: noop, t: key => key, flabel: key => key, window: {}, setTimeout: noop, clearTimeout: noop,
   }, `{
     H, pushHistory, currentHistoryId, beginHistory, cancelPending,
     captureHistorySession, commitPending, restoreHistorySession,
@@ -54,10 +55,10 @@ function setup(rot = 0) {
   const effects = [], commands = [];
   const touchItem3D = (target, mode) => effects.push(["touch", target.id, mode]);
   const turnItem = load(sourceFunctionText(uiSource, "turnItem"), {
-    refLocked, releaseLockedRiders, markManualRot, syncStairVoids: noop, rotateWith, touchItem3D,
+    fitItemToSurfaces, surfaceTurnPosition, refLocked, releaseLockedRiders, markManualRot, syncStairVoids: noop, rotateWith, touchItem3D,
   }, "turnItem");
   const bindings = {
-    ...h, S, rotStep, turnItem, refLocked, uiLocals: { AL_ACTS: {} }, itemMoveCommand,
+    ...h, S, canEditPlan, rotStep, turnItem, refLocked, uiLocals: { AL_ACTS: {} }, itemMoveCommand,
     executeCommand(command, params, env) {
       const result = executeCommand(command, params, env);
       commands.push([command.id, params, result.ok]);

@@ -1,0 +1,476 @@
+/* ==========================================================================
+   STUDIO SHELL — the new layout (js/studio_shell.js), on top of the desktop
+   one: rail, dock, inspector and search around the drawing. One structure for
+   the three looks; everything that differs is a token in studio_tokens.css.
+   Loaded last. No literal colours here.
+   ========================================================================== */
+
+/* ---- the list of looks and colours, in More (every layout) ---- */
+.ps-look { display: grid; padding: 4px 0 6px; margin-bottom: 4px; border-bottom: 1px solid var(--separator); }
+.ps-look h4 { margin: 0; padding: 8px 12px 4px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+:is(.dropdown-menu, .st-menu, .st-sheet) .ps-look-item { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 12px; border: 0; background: transparent; color: var(--text-main); text-align: start; }
+:is(.st-menu, .st-sheet) .ps-look-item { width: 100%; justify-content: flex-start; padding: 0 14px; border-radius: 0; box-shadow: none; font-size: var(--st-fs); }
+.st-sheet .ps-look-item { min-height: 44px; }
+/* the five colours stand two in a row, so the tools under them stay in sight */
+.ps-look { grid-template-columns: 1fr 1fr; }
+.ps-look > :is(h4, .ps-look-item) { grid-column: 1 / -1; }
+.ps-look > h4 ~ h4 ~ .ps-look-item:not(.ps-look-check) { grid-column: auto; }
+:is(.dropdown-menu, .st-menu, .st-sheet) .ps-look-item:hover { background: var(--btn-bg-hover); }
+.ps-look-dot { box-sizing: border-box; width: 14px; height: 14px; border: 1.5px solid var(--input-border); border-radius: 50%; flex: none; }
+.ps-look-item[aria-checked="true"] .ps-look-dot { border: 4px solid var(--accent); }
+
+/* ---- frame ---- */
+body.studio #planner-workflow:has(#workflowDone:disabled),
+body.studio #resize-left,
+body.studio #resize-right,
+body.studio #topbar .mobile-toggle { display: none !important; }
+body.studio :is(button, input, select, textarea, summary, h3, h4) { font-family: inherit; }
+/* what lies under the dock at the bottom of its row */
+body.studio #workspace { --st-below: var(--st-foot); }
+body.studio #modeler .md-body { --st-below: 46px; }
+body.studio #cabdes .cb-body { --st-below: 0px; }
+body.studio #workspace { position: relative; gap: 0; background: var(--bg-canvas-2d); }
+body.studio #center-canvas { min-width: 0; }
+
+/* ---- header ---- */
+body.studio #topbar {
+  height: var(--st-head); min-height: var(--st-head); padding: 0 16px; gap: 10px;
+  background: var(--bg-panel); border: 0; border-bottom: 1px solid var(--st-edge); box-shadow: none;
+}
+body.studio #topbar .tb-start > :is(.dropdown:not(.history-dropdown-wrap), #clearCacheBtn) { display: none; }
+@media (min-width: 961px) {
+  body.studio #topbar .ps-project-btn i { display: none; }
+}
+body.studio #topbar .ps-project-btn { font-size: calc(var(--st-fs) + 1px); font-weight: 600; }
+body.studio #topbar .st-head-menu { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--st-r-in); flex: none; background: transparent; color: var(--text-main); font-size: var(--st-fs); cursor: pointer; }
+body.studio #topbar .st-head-menu i { font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-muted); }
+body.studio #topbar .st-head-menu:hover,
+body.studio #topbar .st-head-menu[aria-expanded="true"] { background: var(--btn-bg-hover); }
+body.studio #topbar .st-head-project { order: 2; }
+body.studio #topbar .st-head-view { order: 6; }
+body.studio #topbar :is(.pr-editors, #viewModePill) {
+  height: 34px; padding: 0; gap: 0; border: 1px solid var(--st-edge); border-radius: var(--st-r-in); background: transparent; overflow: hidden;
+}
+body.studio #topbar :is(.pr-editors button, #viewModePill > button) {
+  height: 100%; padding: 0 13px; border: 0; border-radius: 0; background: transparent; color: var(--text-main); font-size: var(--st-fs); font-weight: 500; box-shadow: none;
+}
+body.studio #topbar :is(.pr-editors button, #viewModePill > button):hover { background: var(--btn-bg-hover); }
+/* the base sheet flattens .tb-pill buttons with !important */
+body.studio #topbar :is(.pr-editors, #viewModePill) > button:is(.on, .active, [aria-pressed="true"]) { background: var(--st-on) !important; color: var(--st-on-ink) !important; font-weight: 600; box-shadow: none !important; }
+body.studio #topbar .ps-actions .ps-share { height: 34px; padding: 0 16px; border: 0; border-radius: var(--st-r-in); background: var(--st-share); color: var(--st-share-ink); font-size: var(--st-fs); font-weight: 600; }
+body.studio #topbar .ps-actions .ps-ai { background: transparent; color: var(--text-main); font-size: var(--st-fs); }
+
+/* ---- rail ---- */
+.st-rail, .st-dock { display: none; }
+body.studio .st-rail {
+  display: flex; flex-direction: column; flex: none; z-index: 30; width: var(--st-rail); box-sizing: border-box;
+  margin: var(--st-gap); margin-right: 0; padding: var(--st-pad); overflow: hidden auto; scrollbar-width: none;
+  background: var(--bg-panel); border-radius: var(--st-r); box-shadow: var(--st-shadow), 0 0 0 var(--st-frame) var(--st-edge);
+}
+body.studio .st-task {
+  position: relative; display: grid; justify-items: center; align-content: center; gap: 5px; flex: none; min-height: 60px; padding: 6px 2px;
+  border: 0; border-radius: var(--st-r-in); background: transparent; color: var(--text-main); font-size: 12.5px; line-height: 1.15; text-align: center; cursor: pointer;
+}
+body.studio .st-task i { font-size: calc(var(--st-icon) + 3px); }
+body.studio .st-task:hover { background: var(--btn-bg-hover); }
+body.studio .st-task[aria-expanded="true"] { background: var(--st-on); color: var(--st-on-ink); }
+body.studio .st-task.armed:not([aria-expanded="true"])::before { content: ""; position: absolute; inset-block: 12px; inset-inline-start: 0; width: 3px; background: var(--st-mark); }
+body.studio .st-rail-gap { flex: 1 1 8px; }
+html[data-look="studio"] body.studio .st-task { border-bottom: 1px solid var(--separator); }
+html[data-look="precision"] body.studio .st-task { min-height: 48px; gap: 3px; font-size: max(11.5px, var(--fs-floor, 0px)); }
+
+/* ---- what floats over the drawing takes the look's corners ---- */
+body.studio #center-canvas .pt-panel { border-radius: min(var(--st-r), 14px); box-shadow: var(--st-shadow), 0 0 0 1px var(--st-edge); }
+
+/* ---- dock: the open task ---- */
+body.studio .st-dock:not([hidden]) {
+  position: absolute; z-index: 29; display: flex; flex-direction: column; box-sizing: border-box; width: var(--st-dock);
+  inset-block: var(--st-gap) calc(var(--st-below) + var(--st-gap)); left: calc(var(--st-rail) + 2 * var(--st-gap));
+  background: var(--bg-panel); border-radius: var(--st-r); box-shadow: var(--st-shadow), 0 0 0 var(--st-frame) var(--st-edge); overflow: hidden;
+}
+body.studio .st-dock:not(.with-side) { bottom: auto; max-height: calc(100% - var(--st-below) - 2 * var(--st-gap)); }
+body.studio :not(.st-float) > .st-dock.pinned:not([hidden]) { position: relative; inset: auto; flex: none; max-height: none; margin: var(--st-gap); margin-right: 0; }
+body.studio #workspace:not(.st-float) > .st-dock.pinned:not([hidden]) ~ #center-canvas { margin-inline-start: var(--st-gap); }
+body.studio :is(.st-dock-head, .st-insp-bar) { display: flex; align-items: center; gap: 2px; flex: none; min-height: 44px; padding: 4px 8px 4px 16px; box-sizing: border-box; }
+body.studio :is(.st-dock[dir="rtl"] .st-dock-head, .st-insp-bar[dir="rtl"]) { padding: 4px 16px 4px 8px; }
+body.studio :is(.st-dock-head, .st-insp-bar) h3 { flex: 1; margin: 0; text-align: start; font-size: var(--st-title); font-weight: 600; line-height: 1.2; color: var(--text-main); }
+body.studio .st-insp-bar h3 { font-size: calc(var(--st-fs) + 1px); }
+body:is(.studio, .st-phone) .st-icon { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--st-r-in); background: transparent; color: var(--text-muted); font-size: 16px; cursor: pointer; }
+body:is(.studio, .st-phone) .st-icon:hover { background: var(--btn-bg-hover); color: var(--text-main); }
+body:is(.studio, .st-phone) .st-icon[aria-pressed="true"] { color: var(--st-mark); }
+body.studio .st-dock-body { overflow: auto; min-height: 0; padding: 0 0 8px; scrollbar-width: thin; }
+body.studio .st-dock.with-side .st-dock-body { flex: 0 1 auto; max-height: 46%; }
+body.studio .st-dock.with-side .st-dock-body:empty,
+body.studio .st-dock.with-side[data-open="services"] .st-dock-body { display: none; } /* the services panel lists its own systems, routes and devices */
+body.studio #left-sidebar :is(.mep-chips, .mep-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* the base sheet gives every button a shadow and a ring */
+:is(.st-task, .st-tool, .st-icon, .st-head-menu, .st-selbar button) { box-shadow: none; }
+
+/* ---- a tool row ---- */
+.st-tools { display: grid; padding-inline: var(--st-pad, 4px); }
+:is(.st-tool, .st-more > summary) {
+  display: flex; align-items: center; gap: 12px; min-height: var(--st-row, 36px); padding: 4px 12px 4px 14px; box-sizing: border-box; width: 100%;
+  border: 0; border-radius: var(--st-r-in, 6px); background: transparent; color: var(--text-main); font-size: var(--st-fs, 14px); text-align: start; cursor: pointer;
+}
+[dir="rtl"] :is(.st-tool, .st-more > summary) { padding: 4px 14px 4px 12px; }
+:is(.st-tool, .st-more > summary) > i { flex: none; width: 20px; font-size: var(--st-icon, 18px); text-align: center; color: var(--text-muted); }
+:is(.st-tool, .st-more > summary) > span { flex: 1; min-width: 0; }
+.st-tool > kbd { padding: 0; border: 0; background: transparent; box-shadow: none; font: 12px var(--st-mono, monospace); color: var(--text-muted); }
+.st-tool:hover, .st-more > summary:hover { background: var(--btn-bg-hover); }
+.st-tool:disabled { opacity: 0.55; cursor: default; }
+.st-tool.on { background: var(--accent-soft); font-weight: 600; box-shadow: inset 3px 0 0 var(--st-mark); }
+[dir="rtl"] .st-tool.on { box-shadow: inset -3px 0 0 var(--st-mark); }
+.st-tool.on > i { color: var(--st-mark); }
+.st-more > summary { list-style: none; }
+.st-more > summary > i { font-size: 12px; }
+.st-more[open] > summary > i { transform: rotate(90deg); }
+.st-more[open] > summary { font-weight: 600; }
+.st-more-tools > .st-tool { padding-inline-start: 26px; }
+.st-more > summary::-webkit-details-marker { display: none; }
+.st-more > summary small { font-size: 12px; color: var(--text-muted); }
+.st-more-head { text-transform: none; letter-spacing: 0; margin: 0; padding: 12px 14px 4px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+:is(.st-task, .st-tool, .st-icon, .st-head-menu, .st-more > summary, .st-selbar button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ---- the parts column, inside the dock ---- */
+body.studio .st-dock #left-sidebar {
+  display: none; position: static; flex: 1 1 0; width: 100% !important; min-width: 0; max-width: none; height: auto; min-height: 0; margin: 0;
+  transform: none; border: 0; border-top: 1px solid var(--separator); border-radius: 0; background: transparent; box-shadow: none;
+}
+body.studio .st-dock.with-side #left-sidebar { display: flex; }
+/* Furnish shows the library alone; Layers keeps the column's own tabs */
+body.studio .st-dock[data-open="furnish"] #left-sidebar .ps-left-tabs { display: none; }
+
+/* ---- inspector: off to the side until something is selected ---- */
+body.studio #right-inspector {
+  position: absolute; z-index: 28; width: var(--st-insp) !important; min-width: 0; max-width: none; height: auto; box-sizing: border-box; margin: 0;
+  inset-block: var(--st-gap) calc(var(--st-foot) + var(--st-gap)); right: var(--st-gap); left: auto;
+  visibility: hidden; transform: translateX(calc(100% + var(--st-gap) + 4px)); transition: none;
+  background: var(--bg-panel); border: 0; border-radius: var(--st-r); box-shadow: var(--st-shadow), 0 0 0 var(--st-frame) var(--st-edge);
+}
+body.studio.st-insp-open #right-inspector { visibility: visible; transform: none; }
+body.studio.st-insp-pinned #workspace:not(.st-float) > #right-inspector { position: relative; inset: auto; flex: none; margin: var(--st-gap); margin-left: 0; }
+.st-insp-bar { display: none; }
+body.studio .st-insp-bar { display: flex; position: sticky; top: 0; z-index: 3; background: var(--bg-panel); border-bottom: 1px solid var(--separator); }
+
+/* ---- the search and ask bar ---- */
+body.studio #psPlanBar { height: var(--st-foot); min-height: var(--st-foot); box-sizing: border-box; background: var(--bg-panel); border: 0; border-top: 1px solid var(--st-edge); }
+html body.studio :is(#psPlanBar, #modeler, #cabdes) .ps-cmdbar[data-ps-bar] { border-radius: var(--st-r-in); box-shadow: none; border: 1px solid var(--input-border); background: var(--input-bg); }
+html body.studio :is(#psPlanBar, #modeler, #cabdes) .ps-cmdbar[data-ps-bar]:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+html body:is(.studio, .st-phone) .ps-cmdbar[data-ps-bar] > :is(.ps-modes, .ps-allcmds, .ps-cmd-input, .ps-mic, .ps-suggest) { display: none !important; }
+.st-find { display: none; }
+body:is(.studio, .st-phone) .st-find { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 8px; padding-inline-start: 8px; }
+.st-find > i { color: var(--text-muted); font-size: 16px; }
+body:is(.studio, .st-phone) .st-find > input, body:is(.studio, .st-phone) .st-find > input:focus {
+  flex: 1; min-width: 0; height: 100%; padding: 0; border: 0 !important; outline: 0 !important; background: none !important; box-shadow: none !important; text-align: start;
+  color: var(--text-main); font-family: inherit; font-size: var(--st-fs);
+}
+.st-find > input::placeholder { color: var(--text-muted); opacity: 1; }
+.st-find kbd { font-family: var(--st-mono); font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-muted); background: none; border: 0; white-space: nowrap; }
+.st-find.listening > .st-icon { color: var(--accent); }
+body:is(.studio, .st-phone) .ps-cmdbar:has(.st-find) { overflow: visible; }
+.st-find-list {
+  position: fixed; z-index: 90;
+  box-sizing: border-box; overflow: auto; padding: var(--st-pad); background: var(--bg-panel); color: var(--text-main);
+  border-radius: var(--st-r); box-shadow: var(--st-shadow), 0 0 0 1px var(--st-edge);
+}
+.st-find-list[hidden] { display: none; }
+.st-find-group + .st-find-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--separator); }
+.st-find-head { padding: 6px 8px 3px; font-size: 12px; color: var(--text-muted); }
+.st-find-row { display: flex; align-items: center; gap: 10px; min-height: var(--st-row); padding: 0 8px; box-sizing: border-box; border-radius: var(--st-r-in); font-size: var(--st-fs); cursor: pointer; }
+.st-find-row > i { flex: none; font-size: 17px; color: var(--text-muted); }
+.st-find-row > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-find-row > small { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-muted); }
+.st-find-row[aria-selected="true"] { background: var(--accent-soft); outline: 1px solid var(--accent); outline-offset: -1px; }
+.st-find-row[aria-selected="true"] > :is(i, small, kbd) { color: var(--text-main); }
+
+/* ---- the selection bar ---- */
+.st-selbar { display: none; }
+body.studio .st-selbar:not([hidden]) {
+  position: absolute; z-index: 27; display: flex; width: max-content; padding: var(--st-pad); box-sizing: border-box;
+  background: var(--bg-panel); border-radius: min(var(--st-r), 16px); box-shadow: var(--st-shadow), 0 0 0 1px var(--st-edge);
+}
+body.studio .st-selbar button { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 11px; border: 0; border-radius: var(--st-r-in); background: transparent; color: var(--text-main); font-size: 13px; white-space: nowrap; cursor: pointer; }
+body.studio .st-selbar button:hover { background: var(--btn-bg-hover); }
+body.studio .st-selbar button i { font-size: 17px; }
+body.studio .st-selbar button[hidden],
+body.studio .st-selbar.compact button span,
+body.studio .st-selbar :is(.danger, .st-sel-more) span { display: none; }
+body.studio .st-selbar .danger i { color: var(--danger); }
+
+body.studio .st-selbar.compact button { padding-inline: 8px; }
+body.studio .st-rail .st-details { align-self: center; flex: none; }
+body.studio .st-rail .st-details[hidden] { display: none; }
+body.studio #workspace {
+  --st-limit: calc((100% - var(--st-rail) - 3 * var(--st-gap) - 110px) / 2);
+}
+body.studio.st-insp-open #workspace.st-float:has(.st-dock:not([hidden])) > :is(.st-dock, #right-inspector),
+body.studio.st-insp-open:not(.st-insp-pinned) #workspace:has(.st-dock:not(.pinned, [hidden])) > :is(.st-dock, #right-inspector) {
+  max-width: var(--st-limit);
+}
+body.studio .st-dock[dir="rtl"] .st-more:not([open]) > summary > i,
+body.studio .st-menu[dir="rtl"] .st-more:not([open]) > summary > i { transform: scaleX(-1); }
+body.studio :is(.st-menu, .st-dock, .st-selbar, #ctx-menu) :is(kbd, small, bdi) { direction: ltr; unicode-bidi: isolate; }
+
+/* ---- the active drawing command ---- */
+html body.studio #center-canvas > #planner-workflow {
+  top: var(--st-gap); bottom: auto; left: 50%; right: auto; transform: translateX(-50%);
+  flex-direction: row; align-items: center; gap: 8px; max-width: 100%; margin: 0; padding: 6px;
+  background: var(--bg-panel); border-radius: var(--st-r); box-shadow: var(--st-shadow), 0 0 0 1px var(--st-edge);
+}
+html body.studio #center-canvas > #planner-workflow > button:not(#workflowDone) { display: none; }
+html body.studio #center-canvas > #planner-workflow > .workflow-opening:not([hidden]) {
+  flex-direction: row; padding: 0; border: 0; gap: 8px;
+}
+html body.studio #center-canvas > #planner-workflow .workflow-opening input {
+  font-family: var(--st-mono); color: var(--text-main); background: var(--input-bg); border-color: var(--input-border);
+}
+html body.studio #center-canvas > #planner-workflow > #workflowDone {
+  width: auto; height: var(--st-row); padding-inline: 10px; gap: 6px; font-size: var(--st-fs);
+  background: var(--st-on); color: var(--st-on-ink); border-radius: var(--st-r-in);
+}
+
+body.studio #right-inspector label > input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]) { min-width: 0; } /* a long caption never pushes its field out */
+
+body.studio #right-inspector input[type="color"] { border: 1px solid var(--text-muted); } /* a white swatch must show on white */
+#o_slide_warn p { margin: 0 0 6px; line-height: 1.4; }
+#o_slide_warn button { min-height: 32px; margin-inline-end: 6px; }
+
+/* The typed length of a wall: one row above the command bar, clear of the drawing. */
+html body.studio #center-canvas .typed-entry:not([hidden]) {
+  inset: auto 0 calc(var(--st-below, 48px) + 38px) !important; margin-inline: auto; width: max-content; max-width: calc(100% - 24px);
+  padding: 6px 10px; border: 0; border-radius: var(--st-r); backdrop-filter: none; box-shadow: var(--st-shadow), 0 0 0 1px var(--st-edge);
+}
+html body.studio #center-canvas .typed-entry input { width: 74px; height: var(--st-row); border-radius: var(--st-r-in); font-family: var(--st-mono); }
+html body.studio #center-canvas .typed-entry .cad-e-read { padding-bottom: 11px; font-variant-numeric: tabular-nums; }
+html body.studio #center-canvas .typed-entry label { align-items: flex-start; }
+html body.studio #center-canvas .typed-entry label + label { margin-inline-start: 8px; }
+/* the card has the thickness while a size is typed: one field, not two */
+body.studio #center-canvas:has(.typed-entry:not([hidden]) .wd-thick:not([hidden])) #plan-wall-palette .wd-thick { display: none; }
+html body.studio #center-canvas .typed-entry button { height: var(--st-row); border-radius: var(--st-r-in); }
+/* what the size is measured on, then Create and Cancel: they stand in for "Done", which would drop the size */
+.typed-entry .cad-e-basis { display: inline-flex; align-self: end; border: 1px solid var(--text-muted); border-radius: var(--st-r-in, 6px); overflow: hidden; }
+.typed-entry .cad-e-basis[hidden] { display: none; }
+html body:is(.studio, .st-phone) #center-canvas .typed-entry .cad-e-basis button { flex: 1 1 auto; border: 0; border-radius: 0; background: transparent; color: var(--text-main); white-space: nowrap; }
+html body:is(.studio, .st-phone) #center-canvas .typed-entry .cad-e-basis button[aria-pressed="true"] { background: var(--st-on); color: var(--st-on-ink); }
+.typed-entry .cad-e-act { display: inline-flex; gap: 8px; align-self: end; margin-inline-start: auto; }
+html body.studio #center-canvas .typed-entry .cad-e-act button { padding-inline: 14px; white-space: nowrap; }
+.typed-entry .cad-e-act button:disabled { opacity: 0.45; cursor: default; }
+html body.studio #center-canvas:has(#cadEntryAccept):has(.typed-entry:not([hidden])) > #planner-workflow { display: none !important; }
+body.studio #plan-wall-palette { padding-inline-end: 14px; }
+body.st-phone #center-canvas .typed-entry :is(.cad-e-basis, .cad-e-act) { flex: 1 1 100%; }
+html body.st-phone #center-canvas .typed-entry :is(.cad-e-basis, .cad-e-act) button { flex: 1 1 0; min-height: 44px; }
+body.studio #plan-tools .pt-panel:has(> :is(#plan-wall-palette, #plan-room-palette)) { margin-top: 10px; }
+html body.studio #center-canvas .cad-e-end button { height: var(--st-row); border-radius: var(--st-r-in); }
+html body.studio #center-canvas .typed-entry .cad-e-hint { display: none; } /* the command bar beside it says the same */
+html body.studio #plan-wall-palette :is(.wd-thick input, .wd-choice-select) { height: var(--st-row); border-radius: var(--st-r-in); }
+html body.studio #plan-wall-palette .wd-thick input { font-family: var(--st-mono); }
+
+/* The RC track editor borrows the inspector for its own controls. */
+body.studio:is(.rc-playing, .zombies-on, .lava-on) :is(#workspace > .st-rail, #workspace > .st-dock, .st-insp-bar, .st-selbar, #planner-workflow, #psPlanBar) {
+  display: none !important;
+}
+body.studio.rc-playing #right-inspector.rc-editor-mode { visibility: visible; transform: none; }
+
+/* ---- header menus ---- */
+.st-menu { position: fixed; z-index: 1200; width: 268px; max-height: min(76vh, 640px); overflow: auto; padding: 6px 0; background: var(--bg-panel); border-radius: min(var(--st-r), 14px); box-shadow: var(--st-shadow), 0 0 0 1px var(--st-edge); font-family: var(--st-font); }
+
+/* ---- the model editor and the cabinet designer (js/studio_shell/editor_rails.js) ---- */
+body.studio :is(#modeler, #cabdes) { font-family: var(--st-font); }
+body.studio :is(#modeler .md-body, #cabdes .cb-body) { position: relative; padding: 0; gap: 0; background: var(--bg-canvas-2d); }
+body.studio :is(#modeler, #cabdes) .st-dock.pinned + * { margin-inline-start: var(--st-gap); }
+body.studio #modeler .md-head,
+body.studio #cabdes .cb-head-main { min-height: var(--st-head); background: var(--bg-panel); border-bottom: 1px solid var(--st-edge); }
+html body.studio :is(#modeler, #cabdes) :is(.pr-editors, #mdModes, #mdDocModes, .cb-vmodes) { height: 34px; padding: 0; gap: 0; border: 1px solid var(--st-edge); border-radius: var(--st-r-in); background: transparent; box-shadow: none; overflow: hidden; }
+html body.studio :is(#modeler, #cabdes) :is(.pr-editors, #mdModes, #mdDocModes, .cb-vmodes) > button { height: 100%; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--text-main); font-size: var(--st-fs); font-weight: 500; }
+html body.studio :is(#modeler, #cabdes) :is(.pr-editors, #mdModes, #mdDocModes, .cb-vmodes) > button:hover { background: var(--btn-bg-hover); }
+html body.studio :is(#modeler, #cabdes) :is(.pr-editors, #mdModes, #mdDocModes, .cb-vmodes) > button:is(.on, .active, [aria-pressed="true"]) { background: var(--st-on); color: var(--st-on-ink); font-weight: 600; }
+body.studio :is(#modeler, #cabdes) .st-head-menu { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--st-r-in); background: transparent; color: var(--text-main); font-size: var(--st-fs); white-space: nowrap; cursor: pointer; }
+body.studio :is(#modeler, #cabdes) .st-head-menu i { font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-muted); }
+body.studio :is(#modeler, #cabdes) .st-head-menu:is(:hover, [aria-expanded="true"]) { background: var(--btn-bg-hover); }
+/* the presets column lives in Layout; its group buttons are that task's rows */
+body.studio #cabdes .st-dock .cb-left { display: none; position: static; flex: 1 1 0; width: 100%; min-width: 0; max-width: none; min-height: 0; margin: 0; padding: 8px 12px; box-sizing: border-box; overflow-x: hidden; border: 0; border-top: 1px solid var(--separator); border-radius: 0; background: transparent; box-shadow: none; }
+body.studio #cabdes .st-dock.with-side .cb-left { display: flex; }
+body.studio #cabdes .st-dock .cb-left > .cb-grp { display: none; }
+/* the right column's Review & export icons are the Check and Make tasks */
+body.studio #cabdes .cb-right .cb-grp:has([data-tab="checks"]) { display: none; }
+html body.studio #modeler .md-head > #mdModes,
+html body.studio #modeler .md-head > #mdModes > button { border-radius: var(--st-r-in); }
+html body.studio #modeler .md-head > #mdModes { height: 34px; padding: 0; gap: 0; border: 1px solid var(--st-edge); background: transparent; box-shadow: none; overflow: hidden; }
+html body.studio #modeler .md-head > #mdModes > button { height: 100%; border-radius: 0; box-shadow: none; color: var(--text-main); }
+html body.studio #modeler .md-head > #mdModes > button.on { background: var(--st-on); color: var(--st-on-ink); }
+/* the editors' headers hold more than the planner's: they give way in steps,
+   so Save, Revert, Done and Close never leave the window */
+body.studio .st-head-menu > .st-head-own { display: none; }
+@media (max-width: 1260px) {
+  body.studio :is(#modeler, #cabdes) .st-head-menu { padding: 0 7px; }
+  body.studio :is(#modeler, #cabdes) .st-head-menu > span { display: none; }
+  body.studio :is(#modeler, #cabdes) .st-head-menu > .st-head-own { display: inline-block; font-size: 17px; color: var(--text-main); }
+  html body.studio :is(#modeler, #cabdes) :is(.pr-editors, .cb-vmodes) > button,
+  html body.studio #modeler .md-head > :is(#mdModes, #mdDocModes) > button { padding: 0 9px; font-size: 13px; }
+}
+@media (max-width: 1210px) {
+  html body.studio #modeler .md-head > #mdDocModes > button { width: 36px; padding: 0; font-size: 0; gap: 0; justify-content: center; }
+  body.studio #cabdes .cb-session { display: none; }
+}
+@media (max-width: 960px) {
+  html body.studio :is(#modeler, #cabdes) .pr-editors > button { padding: 0 6px; font-size: 12px; }
+  html body.studio #modeler .md-head > #mdModes > button { width: 34px; padding: 0; font-size: 0; gap: 0; justify-content: center; }
+  body.studio #modeler .md-head :is(#mdSave, #mdClose) { width: 36px; min-width: 36px; padding: 0; font-size: 0; justify-content: center; }
+  body.studio #modeler .md-head :is(#mdSave, #mdClose) > span { display: none; }
+  body.studio #modeler .md-head [data-ps="share"], body.studio #cabdes .cb-head [data-ps="share"] { display: none; }
+}
+/* a narrow window: the planner's bar keeps every control, in less room */
+@media (max-width: 860px) {
+  body.studio #topbar .ps-actions .ps-share { width: 40px; padding: 0; justify-content: center; }
+  html body.studio #topbar .ps-actions .ps-share > span { display: none !important; } /* .ps-share > span carries !important */
+  body.studio #topbar .pr-editors { flex: none; }
+  body.studio #topbar .pr-editors button { padding: 0 8px; font-size: 13px; }
+  body.studio #topbar .st-head-menu { padding: 0 6px; gap: 3px; }
+}
+@media (max-width: 700px) {
+  /* both are also tools: Workspace under Output, the name in the Project menu */
+  body.studio #topbar :is(#workspaceBtn, .ps-project) { display: none; }
+  body.studio #topbar .pr-editors button { padding: 0 6px; font-size: 12px; }
+}
+@media (max-width: 630px) {
+  html body.studio #topbar, body.studio #topbar .tb-start, body.studio #topbar .ps-actions { gap: 3px; }
+  html body.studio #topbar { padding-inline: 8px; }
+  body.studio #topbar #viewModePill { flex: none; }
+  body.studio #topbar #viewModePill > select { width: auto; max-width: 92px; field-sizing: content; min-width: 0; padding-inline: 6px 0; font-size: 12px; }
+  body.studio #topbar .pr-editors button { padding: 0 5px; }
+  body.studio #topbar .st-head-menu { width: 32px; padding: 0; justify-content: center; }
+  body.studio #topbar .st-head-menu > :is(span, i) { display: none; }
+  body.studio #topbar .st-head-menu > .st-head-own { display: inline-block; font-size: 17px; color: var(--text-main); }
+}
+@media (max-width: 550px) {
+  body.studio #topbar .brand { display: none; } /* the mark only; its place goes to Share */
+  body.studio #topbar .tb-start > button:not(.st-head-menu), body.studio #topbar .st-head-menu { width: 27px; min-width: 0; padding: 0; }
+  body.studio #topbar .ps-actions .ps-share { width: 34px; }
+}
+body.studio #left-sidebar .mep-chip-lbl { white-space: normal; hyphens: auto; line-height: 1.15; font-size: 12px; }
+body.studio #left-sidebar .mep-chip-main { padding: 4px 2px 4px 6px; }
+body.studio #left-sidebar .mep-eye { width: 28px; }
+body.studio #left-sidebar .mep-dot { width: 8px; height: 8px; }
+
+/* ---- the Drawing view: its sheet lies over the plan, not over the tasks and the search ---- */
+html body.studio #center-canvas.sheet-view > #view-sheet:not([hidden]) { bottom: var(--st-foot); }
+html body.studio #center-canvas.sheet-view > #psPlanBar { visibility: visible; }
+body.studio:has(#center-canvas.sheet-view) :is(.st-dock, #psPlanBar) { z-index: 61; }
+body.studio:has(#center-canvas.sheet-view) .st-rail { z-index: 62; }
+body.studio .sheet-toolbar select { padding-block: 0; }
+body.studio .sheet-viewport:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; box-shadow: none; }
+
+/* Done stands at the end of the armed tool's own hint, under the plan and not on
+   it; where that does not fit, above the hint. The hint already says what the
+   status line would. */
+body.studio .pt-panel:has(> #plan-hint) { anchor-name: --st-hint; }
+body.studio #view-2d.plan-narrow .pt-panel:has(> #plan-hint) { opacity: 0; pointer-events: none; } /* its text is hidden: no empty frame */
+html body.studio #center-canvas > #planner-workflow { top: auto; bottom: calc(var(--st-below, 48px) + 34px); }
+@supports (anchor-name: --a) {
+  html body.studio #center-canvas:has(#plan-hint:not([hidden])) > #planner-workflow {
+    position-anchor: --st-hint; position-try-fallbacks: --st-over-hint;
+    /* the lengths serve while the hint itself is not drawn (a bar stands in its place) */
+    inset: auto auto anchor(bottom, calc(var(--st-below, 48px) + 34px)) anchor(right, calc(50% - 60px)); transform: none; margin-inline: 6px 0; padding-block: 0; width: max-content; min-height: anchor-size(--st-hint height, 0px);
+  }
+  @position-try --st-over-hint { inset: auto auto anchor(top) anchor(left); margin: 0 0 6px; padding-block: 6px; }
+}
+/* While a size is typed the card says it all: the hint leaves, and Done stands centred under the card. */
+body:is(.studio, .st-phone) #center-canvas:has(.typed-entry:not([hidden])) .pt-panel:has(> #plan-hint),
+html body.st-phone #center-canvas:has(.typed-entry:not([hidden])) .plan-hint { visibility: hidden; }
+/* the size card has its own Create and Cancel; "Done" beside them would throw the size away */
+html body.st-phone:has(.typed-entry:not([hidden]) #cadEntryAccept) #m-ctx .mctx-btn.m-ends-tool { display: none !important; }
+html body.studio #center-canvas:has(.typed-entry:not([hidden])) > #planner-workflow { position-anchor: auto; inset: auto 0 calc(var(--st-below, 48px) + 34px) !important; margin-inline: auto !important; }
+html body.studio #psPlanBar #cadMain { display: none; }
+body.studio .cad-target select { padding-block: 0; }
+
+/* the mouse help is under the light bulb; over the plan it only sat behind the bar */
+body.studio #view-2d > .hint { display: none; }
+/* five wall tabs keep their whole names, on a second line when they must */
+html body.studio #right-inspector .wi-tabs { flex-wrap: wrap; height: auto; }
+html body.studio #right-inspector .wi-tabs > button { flex: 1 0 auto; max-width: none; min-height: 30px; padding-inline: 8px; }
+
+/* a held relation: its name on a line of its own, its controls under it */
+html body.studio #right-inspector .con-row .con-name { flex: 1 0 calc(100% - 34px); white-space: normal; }
+html body.studio #right-inspector .con-face { order: 3; flex: 1 0 calc(50% - 6px); min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+html body.studio #right-inspector .con-face .con-face-select { flex: 1 1 0; }
+html body.studio #right-inspector .con-face-select { order: 1; flex: 1 0 84px; width: auto; min-width: 66px; height: 30px; padding-block: 0; }
+html body.studio #right-inspector .con-row .con-btn { order: 2; width: 30px; height: 30px; }
+/* the preview scrolls with its fields; stuck to the top it covered the panel's own bar */
+html body.studio #right-inspector .inspector-preview { position: relative; z-index: 0; }
+
+/* Share: what to send, each with a word on who it is for */
+.st-share-row { height: auto; min-height: 44px; padding-block: 6px; }
+.st-share-row > span > span { display: block; }
+.st-share-row small { display: block; color: var(--text-muted); font-size: 12.5px; font-weight: 400; }
+/* the client presentation: its words on one side, its pages on the other */
+dialog.pro-dialog#presentationDialog { width: min(68rem, 96vw); }
+#presentationDialog .pro-dialog-body { grid-template-columns: 260px minmax(0, 1fr); gap: 20px; }
+.pres-form { display: grid; align-content: start; gap: 12px; }
+.pres-form > label { display: grid; gap: 4px; }
+.pres-form textarea { font: inherit; font-size: 14px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--input-bg); color: var(--text-main); resize: vertical; }
+.pres-list { display: grid; gap: 8px; }
+dialog.pro-dialog label.pres-tick { display: flex; align-items: center; gap: 8px; color: var(--text-main); overflow-wrap: anywhere; }
+.pres-hint { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+.pres-pages { --pres-scale: 0.6; position: relative; height: min(60vh, 620px); overflow: hidden; border: 1px solid var(--separator); background: var(--input-bg); }
+.pres-pages > iframe { position: absolute; top: 0; left: 0; width: 1180px; height: calc(100% / var(--pres-scale)); border: 0; transform: scale(var(--pres-scale)); transform-origin: 0 0; }
+@media (max-width: 760px) { #presentationDialog .pro-dialog-body { grid-template-columns: minmax(0, 1fr); } }
+/* the assistant speaks the language of the question, and its cards the app's */
+body:is(.studio, .st-phone) .agent-line > div { unicode-bidi: plaintext; text-align: start; }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) .agent-proposal { direction: rtl; text-align: start; }
+/* its window keeps clear of the details panel only while that is open */
+body.studio:not(.st-insp-open, .st-insp-pinned, :has(#modeler, #cabdes)) .agent-dock { right: 16px; }
+
+/* A dialog reads in its language's direction: names at the start, sums at the end. */
+/* The shared dialog takes the look: its corners, flat buttons, one strong action. */
+html body:is(.studio, .st-phone) .bp-modal { border-radius: var(--st-r); }
+html body.st-phone:not(.dock-rail) .bp-modal { border-radius: var(--st-r) var(--st-r) 0 0; }
+html body:is(.studio, .st-phone) .bp-modal :is(.modal-close-x, .bp-btnrow button) { border-radius: var(--st-r-in); box-shadow: none; }
+html body:is(.studio, .st-phone) .bp-modal .btn-primary { background: var(--accent); color: var(--on-accent); }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) .bp-modal { direction: rtl; }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) .bp-modal :is(input[type="url"], input[type="number"], code, kbd, [dir="ltr"]) { direction: ltr; }
+html[data-text-dir="rtl"] body:is(.studio, .st-phone) .bp-modal input[type="number"] { text-align: right; }
+
+/* Services panel (js/ui_mep.js): which service, where it goes and what to place come first;
+   checks, automatic layout and explanations follow. */
+body:is(.studio, .st-phone) #mepPanel > * { order: 5; }
+body:is(.studio, .st-phone) #mepPanel > .mep-chips { order: 1; }
+body:is(.studio, .st-phone) #mepPanel > :is(.mep-layer-title, .mep-layers) { order: 2; }
+body:is(.studio, .st-phone) #mepPanel > .mep-palette { order: 3; }
+body:is(.studio, .st-phone) #mepPanel > .mep-auto-btn { order: 4; }
+body:is(.studio, .st-phone) #mepPanel > :is(.mep-guidance, .mep-layer-help) { order: 6; }
+body:is(.studio, .st-phone) .video-studio-toggle.active { color: var(--accent); background: var(--accent-soft); box-shadow: none; }
+body:is(.studio, .st-phone) .video-studio-toggle.active i { color: inherit; }
+
+/* The app's windows and messages take the look's corners; a message stands above the search bar, not on it. */
+body.studio dialog.pro-dialog { border-radius: min(var(--st-r), 16px); }
+body.studio dialog.pro-dialog :is(button, input:not([type="checkbox"]):not([type="radio"]), select) { border-radius: var(--st-r-in); }
+body.studio :is(.pro-toast, .toast) { border-radius: min(var(--st-r), 12px); }
+body.studio .pro-toast { bottom: 64px; }
+.code-check-count { font-weight: 650; }
+.code-check-skip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-top: 1px solid var(--border-color); }
+.code-check-skip > span { flex: 1 1 180px; color: var(--text-muted); }
+#codeCheckDialog .code-check-skip > button { min-height: 32px; margin: 0; padding: 0 10px; }
+.code-check-skip > select { flex: 1 1 180px; width: auto; min-width: 0; min-height: 32px; }
+html[data-text-dir="rtl"] #codeCheckDialog :is(ol, .code-check-body) { direction: rtl; }
+body:is(.studio, .st-phone) #codeCheckDialog > label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-block: 10px; }
+body:is(.studio, .st-phone) #codeCheckDialog > label[hidden] { display: none; }
+body:is(.studio, .st-phone) #codeCheckDialog > label select { flex: 1 1 200px; min-width: 0; }
+body:is(.studio, .st-phone) #codeCheckDialog ol { margin: 12px 0; padding-inline-start: 22px; }
+
+/* While a home is shared: do the others have what I did? (sync_badge.js) */
+.st-sync { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 0 6px; font-size: 12px; white-space: nowrap; color: var(--text-muted); order: 9; }
+.st-sync[hidden] { display: none; }
+.st-sync > i { font-size: 16px; }
+.st-sync[data-state="offline"] { color: var(--danger); font-weight: 600; }
+.ps-head .st-sync { padding: 0 4px; }
+.ps-head .st-sync > span { display: none; }
+@media (max-width: 1500px) { .st-sync:not([data-state="offline"]) > span { display: none; } }
+@media (max-width: 1100px) { .st-sync > span { display: none; } }
+.st-sync-spoken { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* the inspector's length fields say their unit, as the phone card does */
+#right-inspector .dim-row > label[data-unit] { position: relative; }
+#right-inspector .dim-row > label[data-unit]::after { content: attr(data-unit); position: absolute; inset-inline-end: 9px; top: 0; bottom: 0; height: auto; display: flex; align-items: center; color: var(--text-muted); font-size: 12px; pointer-events: none; }
+#right-inspector .dim-row > label[data-unit]:not([data-unit=""]) > input { padding-inline-end: 34px; }

@@ -32,11 +32,11 @@ import {resolveComponentBalloon} from './core/assembly_balloon.js';
  */
 
 import {
-  ORTHO_VIEWS, cropProjection, circleCropArcs, isOrthoView, projectSolid, projectionBounds, sectionBodies, viewBasis,
+  ORTHO_VIEWS, cropProjection, circleCropArcs, isOrthoView, projectSolid, projectionBounds, sectionBodies, viewBasis, viewAxes,
 } from "./core/hidden_line.js";
 import {
   addViewToSheet, availableViewDirs, bomTableItems, canRemoveViewFromSheet,
-  layoutBomTable, nextSectionTag, removeViewFromSheet, sceneToSvg,
+  layoutBomTable, nextSectionTag, removeViewFromSheet, sceneToSvg, sheetPrintDocument,
   titleBlockItems, zoneMarks,
 } from "./cad_sheet/title.js";
 import {
@@ -51,7 +51,7 @@ import {
 import { createProjector, fitScale, layoutViews } from "./cad_sheet/layout.js";
 export { createProjector, fitScale, layoutViews };
 export { buildSheetScene, chainLoops, createTopologyIndex, dimensionText, edgeAngleRefs, explodeLeaderItems, formatLength, hatchLoops, measureDim, projectedDimensionBinding, resolveDim, resolveDimAnchor, resolveNote, segmentIntersection, sheetDimIssues, topologyAnchors, topologyCrossings };
-export { addViewToSheet, availableViewDirs, canRemoveViewFromSheet, nextSectionTag, removeViewFromSheet, sceneToSvg };
+export { addViewToSheet, availableViewDirs, canRemoveViewFromSheet, nextSectionTag, removeViewFromSheet, sceneToSvg, sheetPrintDocument };
 // for js/cad_sheet/title.js (live bindings: it sees every reassignment)
 export { ANCHORS, circle, clamp, esc, line, poly, rect, round3, text };
 // for js/cad_sheet/markers.js (live bindings: it sees every reassignment)
@@ -185,9 +185,39 @@ export function createSheetDoc(options = {}) {
       tolerance: "",
     }, options.title || {}),
   };
-  const set = Array.isArray(options.views) ? options.views : ["front", "top", "right", "iso"];
+  const set = Array.isArray(options.views) ? options.views : STANDARD_VIEWS;
   set.forEach((dir, index) => doc.views.push(createView(dir, { primary: index === 0 })));
   return doc;
+}
+
+// What a sheet opens with.
+const STANDARD_VIEWS = ["front", "top", "right", "iso"];
+
+export function overallDimensions(views, project, primaryId, singleView = false, assembly = false) {
+  // The plan carries the two footprint dimensions. The front then supplies height.
+  const priority = view => assembly && view.dir === "top" ? 2 : Number(view.id === primaryId);
+  const ordered = [...views].sort((a, b) => priority(b) - priority(a));
+  const axes = new Set();
+  const dims = [];
+  for (const view of ordered) {
+    if (!singleView && (!isOrthoView(view.dir) || derivedParentId(view))) continue;
+    const projection = project(view);
+    if (!projection) continue;
+    const bounds = projection.sourceBounds || projectionBounds(projection);
+    if (!bounds) continue;
+    const mapping = viewAxes(view.dir);
+    for (const type of ["horizontal", "vertical"]) {
+      const axis = mapping[type].axis;
+      if (axes.has(axis)) continue;
+      axes.add(axis);
+      dims.push({
+        id: uid("d"), auto: "extent", viewId: view.id, type,
+        refs: boundsRefs(type, bounds), offset: type === "horizontal" ? -12 : 12,
+      });
+    }
+    if (axes.size === 3) break;
+  }
+  return dims;
 }
 
 export function createView(dir, options = {}) {
@@ -233,12 +263,20 @@ export function hasHostDimensionReference(dim) {
    opening an older model never lands on a blank page. */
 export function ensureSheetDoc(def, options = {}) {
   if (!def) return createSheetDoc(options);
+  const empty = !(def.parts || []).length && !(def.features || []).length;
   if (!def.drawing || typeof def.drawing !== "object" || !Array.isArray(def.drawing.views)) {
     // the stored name is the link to Description (see sheetTitleText)
-    const empty = !(def.parts || []).length && !(def.features || []).length;
     def.drawing = createSheetDoc(Object.assign({ title: { title: def.name || "" }, ...(empty ? {views:[]} : {}) }, options));
+    if (empty && !options.views) def.drawing.awaitsModel = true;
+    def.drawing.seeded = false;
   }
   const doc = def.drawing;
+  // A sheet opened before there was a part gets its views once there is one,
+  // unless some were placed by hand meanwhile.
+  if (doc.awaitsModel && (!empty || doc.views.length)) {
+    delete doc.awaitsModel;
+    if (!doc.views.length) doc.views = STANDARD_VIEWS.map((dir, index) => createView(dir, { primary: index === 0 }));
+  }
   doc.views = doc.views.filter(Boolean).map((view) => Object.assign(createView(view.dir, view), view));
   doc.views.forEach(view => {
     view.hatchPattern = normalizeSectionHatch(view.hatchPattern);
@@ -256,6 +294,13 @@ export function ensureSheetDoc(def, options = {}) {
     if (dim?.sourceBinding?.anchors?.length === 0 && hasHostDimensionReference(dim)) delete dim.sourceBinding;
   }
   doc.notes = Array.isArray(doc.notes) ? doc.notes : [];
+  if (doc.annotations !== undefined) {
+    doc.annotations = Array.isArray(doc.annotations) ? doc.annotations.filter((note) => note && typeof note === "object") : [];
+    for (const note of doc.annotations) if (note.kind === "revisionTable") note.rows = Array.isArray(note.rows) ? note.rows.filter((row) => row && typeof row === "object") : [];
+  }
+  // Units become labels and factors: a file may only name one we know.
+  if (doc.units !== undefined && !Object.hasOwn(UNIT_FACTORS, doc.units)) doc.units = "mm";
+  if (doc.secondaryUnits && !Object.hasOwn(UNIT_FACTORS, doc.secondaryUnits)) doc.secondaryUnits = "";
   doc.primitives = Array.isArray(doc.primitives) ? doc.primitives : [];
   doc.images = Array.isArray(doc.images) ? doc.images : [];
   doc.title = Object.assign({ revision: "A", sheet: 1, sheets: 1 }, doc.title || {});

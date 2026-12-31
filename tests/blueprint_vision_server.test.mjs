@@ -20,7 +20,7 @@ async function fixture(t,reply={choices:[{finish_reason:'stop',message:{content:
   }
   t.after(async()=>{assert.ok(resolve(root).startsWith(resolve(tmpdir())+sep));await rm(root,{recursive:true,force:true});});
   const calls=[];
-  const run=createBlueprintVision({root,allowedOrigin:req=>req.headers.origin==='http://app.test',
+  const run=createBlueprintVision({root,env:{HOME3D_BLUEPRINT_MODEL:inkling?'inkling':'4b'},allowedOrigin:req=>req.headers.origin==='http://app.test',
     json:(res,status,value)=>{res.status=status;res.value=value;res.writableEnded=true;},readJsonBody:async req=>req.payload,
     fetchImpl:async(url,options)=>{calls.push({url,options});return url.endsWith('/health')?{ok:true}:{ok:true,json:async()=>typeof reply==='function'?reply(JSON.parse(options.body)):reply};}});
   const request=(method='POST',p=payload)=>Object.assign(new EventEmitter(),{method,headers:{origin:'http://app.test'},payload:p});

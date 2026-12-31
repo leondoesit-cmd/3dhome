@@ -2,8 +2,11 @@
    split out of js/cabinet.js. It shares the editor's state through live imports
    from ../cabinet.js. */
 import { cutList, leafWeight } from "../cabinet/hardware.js";
+import { designChecks } from "./design_checks.js";
+import { priceInfo } from "../cabinet/hardware_prices.js";
+import { sagWarnings } from "../cabinet/shop_checks.js";
 import { carcassLabel, doorLabel, frontLabel, kindLabel, secLabel } from "../cabinet/labels_plan.js";
-import { layoutCab, sectionOpen } from "../cabinet/layout.js";
+import { DOOR_OPEN_ANGLE, layoutCab, sectionOpen } from "../cabinet/layout.js";
 import { innerOf } from "../cabinet/presets.js";
 import { S } from "../state.js";
 import { bandById, bandPPM, laborRate, perM2, profileById, profilePPM, sheetById } from "../stock.js";
@@ -50,31 +53,37 @@ export function hardwareList(it, pre) {
     sp = L.sp,
     c = L.hw,
     out = [];
-  function row(label, qty, unit) {
-    if (qty > 0) out.push({ label: label, qty: Math.round(qty * 10) / 10, unit: unit, total: qty * unit });
+  // `key` is the article an imported price list names
+  function row(key, heText, enText, qty, listed) {
+    if (!(qty > 0)) return;
+    const info = priceInfo(key, listed), [group, id] = key.split(".");
+    const supplier = info.row?.supplier || HW[group]?.[id]?.supplier || sp.hw.supplier || sp.supplier || it.supplier || it.sup;
+    out.push({ key, he: heText, en: enText, label: he(heText, enText), supplier,
+      qty: Number(qty.toFixed(2)), exactQty: qty, unit: info.unit, listed, total: qty * info.unit });
   }
   var hg = HW.hinge[sp.hw.hinge] || HW.hinge.soft,
     sl = HW.slide[sp.hw.slide] || HW.slide.softFull,
     rl = HW.rail[sp.hw.rail] || HW.rail.oval,
     hd = HW.handle[sp.hw.handle] || HW.handle.bar;
-  row(he("רגל מתכווננת", "Adjustable cabinet leg"), c.legs, EXTRA_PRICE.leg);
-  row(he(hg.he, hg.en), c.hinges, hg.price);
-  row(he(sl.he, sl.en) + he(" (זוג)", " (pair)"), c.slides, sl.price);
-  row(he(rl.he, rl.en) + he(" · מ'", " · m"), Math.max(0, c.railLen), rl.price);
-  row(he(hd.he, hd.en), sp.hw.handle === "push" ? 0 : c.handles, hd.price);
-  if (sp.hw.handle === "push") row(he("מנגנון פוש", "Push-to-open latch"), c.handles, 18);
-  row(he("פינים למדף", "Shelf pins"), c.pins, 1.2);
-  row(he("בריח סמוי למדף צף", "Concealed shelf bracket"), c.brackets, EXTRA_PRICE.bracket);
-  row(he("ערכת הזזה לדלת", "Sliding door kit"), c.slidingLeaves, EXTRA_PRICE.slidingKit);
-  row(he("סל נשלף", "Pull-out basket"), c.baskets, EXTRA_PRICE.basket);
-  row(he("סל כביסה", "Laundry hamper"), c.hampers, EXTRA_PRICE.hamper);
-  row(he("מתלה מכנסיים", "Trouser rack"), c.trousers, EXTRA_PRICE.trouser);
-  row(he("כספת", "Safe"), c.safes, EXTRA_PRICE.safe);
-  row(he("זרוע לטלוויזיה", "TV wall bracket"), c.tvBrackets, EXTRA_PRICE.tvBracket);
-  row(he("מעבר כבלים", "Cable grommet"), c.grommets, EXTRA_PRICE.grommet);
-  row(he("תאורת LED · מ'", "LED lighting · m"), c.ledLen, EXTRA_PRICE.led);
-  if (sp.hw.mirrorInside) row(he("מראה פנימית", "Interior mirror"), 1, EXTRA_PRICE.mirrorInside);
-  if (sp.hw.lock) row(he("מנעול", "Lock"), 1, EXTRA_PRICE.lock);
+  row("leg", "רגל מתכווננת", "Adjustable cabinet leg", c.legs, EXTRA_PRICE.leg);
+  row("hinge." + (HW.hinge[sp.hw.hinge] ? sp.hw.hinge : "soft"), hg.he, hg.en, c.hinges, hg.price);
+  row("slide." + (HW.slide[sp.hw.slide] ? sp.hw.slide : "softFull"), sl.he + " (זוג)", sl.en + " (pair)", c.slides, sl.price);
+  row("rail." + (HW.rail[sp.hw.rail] ? sp.hw.rail : "oval"), rl.he + " · מ'", rl.en + " · m", Math.max(0, c.railLen), rl.price);
+  row("handle." + (HW.handle[sp.hw.handle] ? sp.hw.handle : "bar"), hd.he, hd.en, sp.hw.handle === "push" ? 0 : c.handles, hd.price);
+  if (sp.hw.handle === "push") row("pushLatch", "מנגנון פוש", "Push-to-open latch", c.handles, 18);
+  row("pin", "פינים למדף", "Shelf pins", c.pins, 1.2);
+  row("bracket", "בריח סמוי למדף צף", "Concealed shelf bracket", c.brackets, EXTRA_PRICE.bracket);
+  row("slidingKit", "ערכת הזזה לדלת", "Sliding door kit", c.slidingLeaves, EXTRA_PRICE.slidingKit);
+  row("basket", "סל נשלף", "Pull-out basket", c.baskets, EXTRA_PRICE.basket);
+  row("hamper", "סל כביסה", "Laundry hamper", c.hampers, EXTRA_PRICE.hamper);
+  row("trouser", "מתלה מכנסיים", "Trouser rack", c.trousers, EXTRA_PRICE.trouser);
+  row("safe", "כספת", "Safe", c.safes, EXTRA_PRICE.safe);
+  row("tvBracket", "זרוע לטלוויזיה", "TV wall bracket", c.tvBrackets, EXTRA_PRICE.tvBracket);
+  row("grommet", "מעבר כבלים", "Cable grommet", c.grommets, EXTRA_PRICE.grommet);
+  row("led", "תאורת LED · מ'", "LED lighting · m", c.ledLen, EXTRA_PRICE.led);
+  row("ventGrille", "רשת אוורור למכשיר", "Appliance ventilation grille", c.ventGrilles, EXTRA_PRICE.ventGrille);
+  if (sp.hw.mirrorInside) row("mirrorInside", "מראה פנימית", "Interior mirror", 1, EXTRA_PRICE.mirrorInside);
+  if (sp.hw.lock) row("lock", "מנעול", "Lock", 1, EXTRA_PRICE.lock);
   return out;
 }
 
@@ -204,11 +213,12 @@ export function cabinetDoorSwings(it, pre) {
   return out;
 }
 
-/* Each hinged leaf at 90 degrees open, in room coordinates. */
-export function doorSweeps(it, pre) {
+/* The plan uses 90 degrees. Clearance needs the full travel of the 3D leaf. */
+export function doorSweeps(it, pre, full = false) {
   return cabinetDoorSwings(it,pre).map(function(sw){
-    var angle=sw.start+sw.sweep;
-    return {...sw,pivot:toWorld(it,sw.pivot.x,sw.pivot.z),
+    const sweep = full && !isCorner(it.cab) && sw.type !== "folding" ? Math.sign(sw.sweep) * DOOR_OPEN_ANGLE : sw.sweep;
+    var angle=sw.start+sweep;
+    return {...sw,sweep,pivot:toWorld(it,sw.pivot.x,sw.pivot.z),
       tip:toWorld(it,sw.pivot.x+Math.cos(angle)*sw.reach,sw.pivot.z+Math.sin(angle)*sw.reach)};
   });
 }
@@ -217,8 +227,8 @@ export function doorSweeps(it, pre) {
    Each finding is {level, msg, col} — `err` is "this will not work", `warn`
    is "this will disappoint", `info` is a suggestion. Nothing here blocks the
    design: it is a second pair of eyes, not a validator. */
-export function checkCab(it, ceilH) {
-  var L = layoutCab(it),
+export function checkCab(it, ceilH, pre) {
+  var L = pre || layoutCab(it),
     sp = L.sp,
     out = [],
     innerD = L.zc - L.zb;
@@ -234,8 +244,12 @@ export function checkCab(it, ceilH) {
     add("warn", "שינויי מודל מתקדמים דורשים בדיקת ייצור; כתב הכמויות הוא אומדן חלקי.", "Advanced model edits require manufacturing review; the bill of materials is a partial estimate.");
   if (ceilH && sp.elev + it.h > ceilH + 0.5)
     add("err", "הארון גבוה מהתקרה (" + Math.round(ceilH) + ' ס"מ)', "Taller than the ceiling (" + Math.round(ceilH) + " cm)");
-  if (sp.elev > 0 && sp.elev < 40 && sp.plinth > 0)
+  if (sp.elev > 0 && sp.elev < 40 && sp.plinth > 0) {
     add("warn", "יחידה תלויה עם סוקל — בחרו סוקל 'ללא'", "A hung unit with a plinth — set the plinth to none");
+    const patch = { plinthType: "none", plinth: 0 };
+    out.at(-1).fixes = [{ id: "plinth:none", kind: "removePlinth", scope: "cabinet",
+      patch, before: { plinthType: sp.plinthType, plinth: sp.plinth }, after: { ...patch } }];
+  }
 
   /* What being in a run means for this unit. Worth saying out loud: the run is
      invisible in the drawing (it is a property of where the pieces stand), so a
@@ -285,6 +299,11 @@ export function checkCab(it, ceilH) {
     return out;
   }
 
+  designChecks(L).forEach(function (c) { addMsg(c.level, c.msg, c.col); });
+
+  // shelf sag, computed from the board itself (js/cabinet/shelf_sag.js)
+  if (!isCorner(sp)) sagWarnings(L).forEach(function (w) { out.push({ level: "warn", ...w }); });
+
   L.cols.forEach(function (col, ci) {
     var n = ci + 1,
       dr = col.ref.door || { t: "none" },
@@ -306,14 +325,17 @@ export function checkCab(it, ceilH) {
     var dfit = doorFit(dr.t, fc);
     if (!dfit.ok) addMsg("err", doorLabel(dr.t) + " — " + dfit.why + where, ci);
 
-    if (!isCorner(sp) && col.w > STD.maxSpan)
-      add("warn", "מפתח מדף " + Math.round(col.w) + ' ס"מ — מעל ' + STD.maxSpan + " המדף ישקע (עמודה " + n + ")",
-        "Shelf span " + Math.round(col.w) + " cm — over " + STD.maxSpan + " it will sag (column " + n + ")", ci);
     // a corner unit's leaf is the diagonal, not the column it spans
     var leafW = isCorner(sp) ? L.cornerFront || col.w : col.w / (col.doorLeaves || 1);
-    if (dr.t !== "none" && dr.t !== "drawer" && dr.t !== "sliding" && leafW > STD.maxDoor + 5)
+    if (dr.t !== "none" && dr.t !== "drawer" && dr.t !== "sliding" && leafW > STD.maxDoor + 5) {
       add("warn", "כנף דלת " + Math.round(leafW) + ' ס"מ — עדיף זוג כנפיים (עמודה ' + n + ")",
         "Door leaf " + Math.round(leafW) + " cm — better as a pair (column " + n + ")", ci);
+      if (!isCorner(sp) && dfit.ok && ["hinged", "glass", "mirror"].includes(dr.t) &&
+          col.doorLeaves === 1 && col.w / 2 <= STD.maxDoor) {
+        out.at(-1).fixes = [{ id: "door:pair:" + ci, kind: "doorPair", scope: "column " + n,
+          patch: { col: ci, door: { leaves: 2 } }, before: { leaves: 1 }, after: { leaves: 2 } }];
+      }
+    }
     /* What the leaf weighs, and whether the ironmongery is up to it. A lacquered
        or glass front is half as heavy again as melamine at the same size. */
     if (dr.t !== "none" && dr.t !== "drawer") {
@@ -330,7 +352,8 @@ export function checkCab(it, ceilH) {
     col.secs.forEach(function (cell) {
       var s = cell.ref,
         H = cell.y1 - cell.y0;
-      var sfit = secFit(s.t, col.w, fc.colH, innerD);
+      // a chosen machine is measured by its own class (design_checks.js)
+      var sfit = s.t === "appl" && s.appl ? { ok: true } : secFit(s.t, col.w, fc.colH, innerD);
       if (!sfit.ok) addMsg("err", secLabel(s.t) + " — " + sfit.why + where, ci);
       if (s.t === "hang" || s.t === "hangS" || s.t === "hang2") {
         // deep enough to hang in at all is covered above; this is the "you will

@@ -189,6 +189,14 @@ function regionOf(subpaths) {
   return hull.length >= 3 ? hull : [];
 }
 
+// one convex ring: its hull is the clip itself, not a wider guess
+function isConvexRing(subpaths) {
+  const rings = subpaths.filter((s) => s.points.length >= 3);
+  if (rings.length !== 1) return false;
+  const area = (pts) => Math.abs(pts.reduce((s, p, i) => s + cross(pts[0], p, pts[(i + 1) % pts.length]), 0));
+  return area(rings[0].points) >= 0.999 * area(regionOf(rings));
+}
+
 // inside test for a convex polygon of either orientation
 function orientation(poly) {
   let area = 0;
@@ -304,16 +312,19 @@ function clipFill(subpaths, poly) {
  * .transform). Each path: { subpaths, stroke, fill, evenOdd, lineWidth,
  * dashed } with colours as [r,g,b] (or "pattern"), lineWidth in sheet units,
  * already clipped to the visible region (clip paths — each as its convex
- * hull — and form bounding boxes). `dashed` describes the stroke only.
+ * hull — and form bounding boxes). `dashed` describes the stroke only;
+ * `covers` marks a fill known to be opaque and exactly placed, so it hides
+ * what was painted before it.
  */
 export function primitivesFromOperatorList(opList, OPS, viewTransform = IDENTITY) {
   const paths = [];
   let images = 0;
   let state = {
     ctm: IDENTITY.slice(), lineWidth: 1, stroke: [0, 0, 0], fill: [0, 0, 0], dashed: false,
-    strokeAlpha: 1, fillAlpha: 1, clip: null,
+    strokeAlpha: 1, fillAlpha: 1, clip: null, looseClip: false, blended: false, masked: false,
   };
   const stack = [];
+  const groups = []; // open transparency groups: true where see-through
   let pending = null; // legacy: path waiting for its paint operator
   let clipNext = false; // a W / W* waiting for the path it clips to
   const strokeOps = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
@@ -326,6 +337,7 @@ export function primitivesFromOperatorList(opList, OPS, viewTransform = IDENTITY
     if (clipNext) {
       // the clip takes effect after this path is painted (PDF 8.5.4)
       state.clip = intersectRegion(state.clip, regionOf(subpaths));
+      state.looseClip ||= !isConvexRing(subpaths);
       clipNext = false;
     }
     if (!subpaths.length) return;
@@ -335,12 +347,13 @@ export function primitivesFromOperatorList(opList, OPS, viewTransform = IDENTITY
     // legacy lists keep `s` / `b` as the paint op: it closes the current
     // (last) subpath only; packed paths already carry their close command
     if (legacy && closeOps.has(paintOp)) subpaths[subpaths.length - 1].closed = true;
+    const covers = fill && state.fillAlpha >= 0.99 && Array.isArray(state.fill) && !state.looseClip && !state.blended && !state.masked && !groups.some(Boolean);
     const base = { evenOdd: evenOddOps.has(paintOp), lineWidth: Math.max(0, state.lineWidth) * scaleOf(device()) };
     const clip = state.clip;
     if (clip && clip.length < 3) return; // clipped away entirely
     if (stroke && fill && clip) {
       // paint and outline clip differently; emit them separately
-      paths.push({ ...base, subpaths: clipFill(subpaths, clip), stroke: null, fill: state.fill, dashed: false });
+      paths.push({ ...base, subpaths: clipFill(subpaths, clip), stroke: null, fill: state.fill, dashed: false, covers });
       paths.push({ ...base, subpaths: clipStroke(subpaths, clip), stroke: state.stroke, fill: null, dashed: state.dashed });
       return;
     }
@@ -352,6 +365,7 @@ export function primitivesFromOperatorList(opList, OPS, viewTransform = IDENTITY
       stroke: stroke ? state.stroke : null,
       fill: fill ? state.fill : null,
       dashed: stroke && state.dashed,
+      ...(covers && { covers }),
     });
   };
   const { fnArray, argsArray } = opList;
@@ -395,7 +409,15 @@ export function primitivesFromOperatorList(opList, OPS, viewTransform = IDENTITY
           else if (key === "D" && Array.isArray(value)) state.dashed = !!(value[0] && value[0].length && value[0].some((v) => v > 0));
           else if (key === "CA" && Number.isFinite(value)) state.strokeAlpha = value;
           else if (key === "ca" && Number.isFinite(value)) state.fillAlpha = value;
+          else if (key === "BM") state.blended = !!value && value !== "source-over" && value !== "Normal";
+          else if (key === "SMask") state.masked = !!value;
         }
+        break;
+      case OPS.beginGroup:
+        groups.push(state.fillAlpha < 0.99 || state.blended || state.masked);
+        break;
+      case OPS.endGroup:
+        groups.pop();
         break;
       case OPS.clip:
       case OPS.eoClip:

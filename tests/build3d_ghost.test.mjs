@@ -74,6 +74,32 @@ test("rect: four wall boxes and a thin floor, refused like room.create below 20 
   assert.ok(small.length && small.every((s) => s.tone === "blocked"));
 });
 
+test("M35. The 3D draft shares the wall and labels the clear size",()=>{
+  const defaults = {loc:"face",dimSide:1,datum:"interior",thickness:10};
+  const state = room({tool:"rect",rectDraft:{x:605,z:60,host:2},previewPt:{x:755,z:200}});
+  for (const wall of state.walls) Object.assign(wall,defaults);
+  const deps = {wallDefaults:defaults,state};
+  const label = ghostLabels(state,deps)[0];
+  assert.deepEqual(label.lens,[150,140]);
+  assert.equal(label.x,680);
+  const specs = ghostSpecs(state,deps);
+  assert.equal(boxes(specs).length,3);
+  assert.equal(specs.at(-1).pts[1].x,760);
+});
+
+test("The 3D continuation uses the host band and the label uses its outer face",()=>{
+  const defaults = {loc:"face",dimSide:1,datum:"interior",thickness:10};
+  const state = room({tool:"rect",rectDraft:{x:120,z:-10,host:1},
+    previewPt:{x:-30,z:-110,roomInside:{width:150,depth:100}}});
+  for (const wall of state.walls) Object.assign(wall,defaults,{thickness:20});
+  const deps = {wallDefaults:defaults,state};
+  const walls = boxes(ghostSpecs(state,deps));
+  assert.deepEqual(walls.map(b=>b.d),[10,10,20,10]);
+  assert.equal(walls[2].cz,-10);
+  assert.equal(walls[2].w,30);
+  assert.deepEqual(ghostLabels(state,deps)[0].lens,[150,100]);
+});
+
 test("roomstamp: walls round the ghost rectangle, blocked tone when the stamp is refused", () => {
   const ghost = { rect: { x0: 700, z0: 0, x1: 1000, z1: 300 }, size: { w: 290, d: 290 }, blocked: null, corridor: { x0: 600, z0: 0, x1: 700, z1: 120 } };
   const ok = ghostSpecs(room({ tool: "roomstamp", roomGhost: ghost }), {});
@@ -114,7 +140,7 @@ test("door / window / passage: the opening.place plan — size, sill, clamp and 
   const [c] = ghostSpecs(probe(door, 590, 0), {});
   assert.ok(near(c.cx, 600 - 45 - 5), "clamped to width/2 + half the wall thickness from the end");
   const label = ghostLabels(probe(door, 590, 0), {})[0];
-  assert.deepEqual([label.lens[0], label.gap], [90, 5]);
+  assert.deepEqual([label.lens[0], label.gap], [90, 0], "the clear gap: the jamb is flush with the corner's face");
   // over an existing opening the command refuses: blocked tone
   const taken = { ...door, openings: [{ id: 9, wall: 1, s: 300, width: 90, height: 205, sill: 0 }] };
   const [x] = ghostSpecs(probe(taken, 320, 0), {});
@@ -144,6 +170,22 @@ test("furniture placement: the real w × d × h at the pose the click gives, wal
   // without a pose service: the command's 2 cm snap, unrotated
   const [plain] = ghostSpecs({ ...st, previewPt: { x: 301, z: 199 } }, { catalog: FURN });
   assert.deepEqual([plain.cx, plain.cz, plain.rotY], [302, 200, -0]);
+});
+
+test("the placement preview suppresses an impossible pose and respects an authored ceiling recess", () => {
+  Object.assign(S, room());
+  const type = "ghostTallFixture";
+  FURN[type] = { w: 30, d: 30, h: 310 };
+  const state = { ...S, placeType: type, previewPt: { x: 300, z: 200 } };
+  try {
+    assert.equal(placementPose(type, 300, 200), null);
+    assert.deepEqual(ghostSpecs(state, { catalog: FURN, placePose: placementPose }), []);
+    FURN[type].embed = { ceiling: { mode: "partial", depth: 40 } };
+    const pose = placementPose(type, 300, 200);
+    assert.ok(pose && pose.y1 === 310 && pose.y0 === 0);
+  } finally {
+    delete FURN[type];
+  }
 });
 
 test("fitcab: the fit-cabinet draft's box, as tall as the unit", () => {
@@ -206,4 +248,17 @@ test("idle tools and unchanged drafts cost nothing", () => {
   const st = room({ tool: "wall", drawing: true, drawFrom: 0, previewPt: { x: 0, z: 300 } });
   assert.equal(ghostSignature(ghostSpecs(st, {})), ghostSignature(ghostSpecs(st, {})));
   assert.notEqual(ghostSignature(ghostSpecs(st, {})), ghostSignature(ghostSpecs({ ...st, previewPt: { x: 0, z: 310 } }, {})));
+});
+
+test("C41. Untyped ghost checks locks and equal lengths before showing a size",()=>{
+  const wallDefaults = {loc:"face",dimSide:1,thickness:10};
+  for (const locked of [true,false]) {
+    const state = room({tool:"rect",rectDraft:{x:605,z:60,host:2},previewPt:{x:755,z:200},idc:100});
+    for (const wall of state.walls) Object.assign(wall,wallDefaults);
+    if (locked) state.walls[1].locked = true;
+    else state.wallCons = [{id:51,type:"equalLength",wall:2,ref:4}];
+    const deps = {wallDefaults,state};
+    assert.ok(ghostSpecs(state,deps).every(part=>part.tone==="blocked"));
+    assert.deepEqual(ghostLabels(state,deps),[]);
+  }
 });

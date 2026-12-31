@@ -1,8 +1,6 @@
 :root,
-[data-theme="light"],
-[data-theme="classic"] {
-  /* LIGHT (and "Classic light", which keeps exactly these in the Round-6
-     layout, where "light" is the mockup palette — css/pro_skin.css) — daylight drafting. Crisp elevation, indigo tools, readable chrome. */
+[data-theme="light"] {
+  /* LIGHT — daylight drafting. Crisp elevation, indigo tools, readable chrome. */
   --bg-app: #edf0f5;
   --bg-panel: rgba(255, 255, 255, 0.94);
   --bg-topbar: rgba(255, 255, 255, 0.96);
@@ -17,7 +15,7 @@
   --btn-bg-hover: #e2e8f0;
   --btn-border: #cbd5e1;
   --input-bg: #ffffff;
-  --input-border: #94a3b8;
+  --input-border: #74839a;
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
   --separator: rgba(100, 116, 139, 0.24);
@@ -212,6 +210,11 @@ body.compact-nav #modeler .md-rail-end {
 #modeler .md-tree-row:hover .md-history-actions,
 #modeler .md-tree-row:focus-within .md-history-actions,
 #modeler .md-tree-row.on .md-history-actions { opacity: 1; visibility: visible; pointer-events: auto; }
+/* With a mouse, a row that is only selected keeps its whole name readable: the
+   buttons come back when the pointer or the keyboard is on the row. */
+@media (hover: hover) {
+  #modeler .md-tree-row.on:not(:hover, :focus-within) .md-history-actions { opacity: 0; visibility: hidden; pointer-events: none; }
+}
 #modeler .md-history-actions .md-part-x { flex: none; }
 html[dir="rtl"] #modeler .md-history-actions { background: linear-gradient(to left,transparent,var(--bg-panel) 20px); }
 #modeler .md-parametric-node.md-dependency-focus,
@@ -270,7 +273,7 @@ html[dir="rtl"] #modeler .md-history-actions { background: linear-gradient(to le
   --btn-bg-hover: rgba(255, 255, 255, 0.13);
   --btn-border: rgba(255, 255, 255, 0.14);
   --input-bg: rgba(0, 0, 0, 0.50);
-  --input-border: rgba(255, 255, 255, 0.18);
+  --input-border: rgba(255, 255, 255, 0.46);
   --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.55);
   --separator: rgba(255, 255, 255, 0.10);
@@ -319,7 +322,7 @@ html[dir="rtl"] #modeler .md-history-actions { background: linear-gradient(to le
   --btn-bg-hover: rgba(202, 222, 216, 0.95);
   --btn-border: rgba(26, 83, 83, 0.36);
   --input-bg: rgba(255, 252, 247, 0.96);
-  --input-border: rgba(78, 62, 49, 0.36);
+  --input-border: rgba(78, 62, 49, 0.62);
   --shadow-sm: 0 2px 6px rgba(50, 36, 25, 0.10);
   --shadow-md: 0 10px 28px rgba(50, 36, 25, 0.16);
   --separator: rgba(78, 62, 49, 0.18);
@@ -368,7 +371,7 @@ html[dir="rtl"] #modeler .md-history-actions { background: linear-gradient(to le
   --btn-bg-hover: rgba(255, 255, 255, 0.14);
   --btn-border: rgba(255, 255, 255, 0.14);
   --input-bg: rgba(12, 17, 26, 0.48);
-  --input-border: rgba(255, 255, 255, 0.18);
+  --input-border: rgba(255, 255, 255, 0.46);
   --shadow-sm: 0 4px 10px rgba(0, 0, 0, 0.25);
   --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.40);
   --separator: rgba(255, 255, 255, 0.12);
@@ -417,7 +420,7 @@ html[dir="rtl"] #modeler .md-history-actions { background: linear-gradient(to le
   --btn-bg-hover: rgba(255, 255, 255, 0.12);
   --btn-border: rgba(255, 255, 255, 0.14);
   --input-bg: rgba(32, 33, 36, 0.65);
-  --input-border: rgba(255, 255, 255, 0.18);
+  --input-border: rgba(255, 255, 255, 0.46);
   --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.50);
   --separator: rgba(255, 255, 255, 0.12);
@@ -1055,7 +1058,7 @@ button.btn-accent .md-cad-icon,
 /* display:flex would otherwise beat the UA's [hidden] rule, and the wall
    palette — which comes and goes with the tool — would leave its grip behind
    as a sliver wedged between two panels that are supposed to be flush. */
-.pt-panel[hidden] { display: none; }
+.pt-panel[hidden], .pt-panel:has(> .pt-inner[hidden]) { display: none; }
 .pt-zone > .pt-panel[data-give] { flex: 0 1 auto; }
 .pt-zone > .pt-panel.pt-sized {
   flex: 0 0 auto;
@@ -1205,14 +1208,14 @@ button.btn-accent .md-cad-icon,
   gap: 1px;
   padding: 2px 4px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bg-surface, #000) 4%, transparent);
+  background: color-mix(in srgb, var(--text-main) 4%, transparent);
   border: 1px solid var(--border-color);
   box-sizing: border-box;
   transition: 0.15s ease; transition-property: var(--ease-paint);
 }
 #layer-chips[data-axis="h"] .lchip:hover {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border-color));
-  background: color-mix(in srgb, var(--bg-surface, #000) 7%, transparent);
+  background: color-mix(in srgb, var(--text-main) 7%, transparent);
 }
 #layer-chips[data-axis="h"] .lchip.on {
   background: var(--accent-soft);

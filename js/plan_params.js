@@ -18,7 +18,7 @@
    `value` alone. `value` is still written — it is the resolved number, kept so
    that everything that reads a constraint (the solver, the plan labels, the
    inspector, the DOF report) needs to know nothing about expressions. */
-import { S, uid } from "./state.js";
+import { S, uid } from "./wall_context.js";
 import { evaluateExpression, isValidName } from "./sketch_equations.js";
 import { wallCons } from "./wall_constraints.js";
 
@@ -71,7 +71,7 @@ export function setPlanVar(id, name, expr) {
    means one bad character in one field stops the whole plan from solving,
    which is not a document anyone can work in. Same bargain sketch_equations
    struck, and the same reason. */
-export function resolvePlanParams() {
+export function resolvePlanParams({ readOnly = false } = {}) {
   var vars = planVars(),
     values = new Map(),
     visiting = new Set(),
@@ -107,12 +107,12 @@ export function resolvePlanParams() {
   vars.forEach(resolveVar);
 
   wallCons().forEach(function (c) {
-    if (!c.expr) return;
+    if (!c.expr || c.report || c.off) return;
     try {
       var n = evaluateExpression(c.expr, lookupFor);
       // an expression that resolves to nonsense must not overwrite a good
       // number with NaN — the solver would then move corners to nowhere
-      if (Number.isFinite(n)) c.value = n;
+      if (Number.isFinite(n)) { if (!readOnly) c.value = n; }
       else errors.push({ id: c.id, name: c.expr, message: "Result is not a number" });
     } catch (e) {
       errors.push({ id: c.id, name: c.expr, message: e.message });

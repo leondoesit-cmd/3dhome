@@ -1,6 +1,6 @@
 import {S} from './state.js';
 import {t} from './i18n.js';
-import {detectRooms,reconcileRoomMeta} from './geometry.js';
+import {detectRooms,reconcileRoomMeta,roomName} from './geometry.js';
 import {roomMergeCommand} from './commands/room_merge.js';
 import {prepareCommand,executeCommand} from './commands/executor.js';
 import {beginHistoryTransaction,commitHistoryTransaction,abortHistoryTransaction,currentHistoryId} from './history.js';
@@ -14,7 +14,7 @@ export function roomMergeSection(room,helpers){
  const {section,el,field,button}=helpers,node=section('room-merge','merge_title');
  const own=new Set(room.key.split(',')),neighbors=detectRooms().filter(r=>r.key!==room.key&&r.key.split(',').some(id=>own.has(id)));
  if(!neighbors.length){node.append(el('p',t('merge_no_neighbor'),'guide-note'));return node;}
- const select=el('select');neighbors.forEach(r=>{const option=el('option',S.roomMeta[r.key]?.name||r.key);option.value=r.key;select.append(option);});
+ const select=el('select');neighbors.forEach(r=>{const option=el('option',roomName(r.key)||r.key);option.value=r.key;select.append(option);});
  let preview=null,version=null;const note=el('p',t('merge_hint'),'guide-note');
  watchPlanningSection('merge',node,()=>preview?{stamp:version,current:planningVersion()}:null,()=>{preview=null;clearAgentPreview();});
  select.addEventListener('change',()=>{preview=null;clearAgentPreview();});node.append(field('merge_neighbor',select),note);

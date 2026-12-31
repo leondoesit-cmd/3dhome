@@ -78,8 +78,6 @@ export const MENU_MORE_CHILDREN = [
   "more:autoGenerate",
   "more:friends",
   "more:agent",
-  "sep:more-2",
-  "more:toggleLegacy",
 ];
 
 const MENU_CONSTRAINTS = Object.freeze({

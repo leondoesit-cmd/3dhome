@@ -1,3 +1,4 @@
+import { roleLabelHe } from "./cabinet/labels_plan.js";
 import { getLang } from './i18n.js';
 import { cabinetProductionStaleness } from './cabinet_production_workflow.js';
 import { createCabinetInspectionPlan, addCabinetInspectionCharacteristic, recordCabinetInspection, cabinetInspectionReport, validateCabinetInspectionPlan, importCabinetInspectionPlan, cabinetInspectionHTML, cabinetInspectionCSV } from './cabinet_inspection.js';
@@ -44,6 +45,6 @@ export function mountCabinetInspection(host,getContext,download){
    if([...checks.options].some(o=>o.value===previous))checks.value=previous;
  }
  for(const input of [part,basis,dimension])input.addEventListener('change',showNominal);
- function refresh(){try{const {job}=context(),selected=part.value;part.replaceChildren();options(part,[['',t('Select a current part','בחרו חלק נוכחי')]]);for(const p of job?.manifest?.parts||[])options(part,[[p.id,p.id+' · '+p.role]]);if([...part.options].some(o=>o.value===selected))part.value=selected;add.disabled=!job;showNominal();render();}catch(error){status.textContent=error.message;}}
+ function refresh(){try{const {job}=context(),selected=part.value;part.replaceChildren();options(part,[['',t('Select a current part','בחרו חלק נוכחי')]]);for(const p of job?.manifest?.parts||[])options(part,[[p.id,p.id+' · '+roleLabelHe(p.role)]]);if([...part.options].some(o=>o.value===selected))part.value=selected;add.disabled=!job;showNominal();render();}catch(error){status.textContent=error.message;}}
  refresh();return {refresh,getPlan:()=>{context();if(!plan)return null;const {job,items}=fresh(),valid=validateCabinetInspectionPlan(plan,job,items);if(!valid.valid)throw new Error(valid.issues.map(issue=>typeof issue==='string'?issue:issue.message).join(' '));return plan;}};
 }

@@ -4,7 +4,7 @@
 // - Left Sidebar (#left-sidebar) with library tabs (#leftTabs), search (#furnSearch), and item catalog.
 // - Central Canvas (#view-2d / #view-3d) with plan toolbar (#plan-toolbar), CAD entry (#cad-entry), and hint bar.
 // - Right Inspector (#right-inspector) with wall properties (#wallProps), tabs (#w_tabs), inputs (#w_len, #w_ang, #w_th, #w_h), and lock switch (#w_lockRow).
-import { t, getLang, onLangChange } from "./i18n.js";
+import { getLang, onLangChange } from "./i18n.js";
 
 var cachedTopicFrames = {};
 
@@ -1311,49 +1311,4 @@ export function getTopicVideoFrames(topicId, overrideLang) {
 
   cachedTopicFrames[cacheKey] = frames;
   return frames;
-}
-
-/**
- * Pre-configured ready-made video reels ready for instant preview and presentation.
- */
-export function getReadyMadeReels(overrideLang) {
-  var lang = overrideLang || getLang() || "he";
-  return [
-    {
-      id: "orbit_villa_360",
-      icon: "ph-cube",
-      title: t("video_reel_orbit_title") || (lang === "he" ? "סיבוב 360° מהיר של וילה יוקרתית" : "360° Luxury Villa Turntable"),
-      desc: t("video_reel_orbit_desc") || (lang === "he" ? "סיבוב מצלמה קולנועי רציף של מודל וילה תלת־ממדית." : "Continuous cinematic camera turntable around a 3D villa."),
-      fps: 12,
-      transition: "crossfade",
-      frames: getTopicVideoFrames("quick_videos", lang),
-    },
-    {
-      id: "walls_and_joins",
-      icon: "ph-wall",
-      title: t("video_reel_walls_title") || (lang === "he" ? "שרטוט מדויק וחיבורי קירות" : "Precision Wall Layout & T-Junctions"),
-      desc: t("video_reel_walls_desc") || (lang === "he" ? "רצף שרטוט מהיר המדגים חיבורי T, פינות ומדידות." : "Fast sequential drafting demonstration with T-joins and precision snaps."),
-      fps: 6,
-      transition: "crossfade",
-      frames: getTopicVideoFrames("basic", lang),
-    },
-    {
-      id: "wall_assemblies",
-      icon: "ph-stack",
-      title: t("video_reel_types_title") || (lang === "he" ? "שכבות קיר, בידוד ופרופילים" : "Wall Assemblies & Multi-Layer Construction"),
-      desc: t("video_reel_types_desc") || (lang === "he" ? "אנימציית שכבות הכוללת בלוקים, בידוד וניצבים." : "Layer stack animation showing concrete core, insulation, and studs."),
-      fps: 6,
-      transition: "wipe_left",
-      frames: getTopicVideoFrames("wall_types", lang),
-    },
-    {
-      id: "doors_and_windows",
-      icon: "ph-door-open",
-      title: t("video_reel_openings_title") || (lang === "he" ? "פתחים, דלתות ומחיצות זכוכית" : "Window Sills, Door Swings & Mullions"),
-      desc: t("video_reel_openings_desc") || (lang === "he" ? "מיקום פתחים עם הגדרת גובה סף וחלוקת זכוכית." : "Placing doors and windows with sill elevation adjustments in 3D."),
-      fps: 6,
-      transition: "crossfade",
-      frames: getTopicVideoFrames("opening", lang),
-    },
-  ];
 }

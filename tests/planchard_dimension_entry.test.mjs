@@ -6,8 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { addSmartDimension } from '../js/sketch_dimensions.js';
 import { solveSketch } from '../js/sketch_solver.js';
-import { evaluateFeatureNumber } from '../js/modeler_feature_form.js';
-import {dimensionUnit} from '../js/sketch_equations.js';
+import {collectSymbols,dimensionUnit} from '../js/sketch_equations.js';
 import {parseSketchDimensionEntry} from '../js/core/sketch_dimension_entry.js';
 import {toleranceFields,makeDimensionTolerance} from '../js/core/dimension_tolerance.js';
 
@@ -55,11 +54,11 @@ function editor(text, constraint, unit = 'cm') {
     if (!controls.has(key)) controls.set(key, { value: '', focus() {}, select() {} });
     return controls.get(key);
   } };
-  const E = {};
+  const E = {def:{}};
   const base = { root, E, Number, String, hideDimensionEditor() { E.dimEditor = null; }, dimensionEditorUnit: () => unit, positionDimensionEditor() {}, requestAnimationFrame: (fn) => fn() };
   load('showDimensionEditor', base)({}, constraint);
   controls.get('#mdDimValue').value = text;
-  return load('applyDimensionEditor', { ...base, dimensionUnit, fin: Number.isFinite, evaluateFeatureNumber, nameAvailable: () => true, pushUndo() {}, activateDrawingSketch() {}, resolveSketch: () => true, refreshAll() {}, H: { discard() {} }, flash() {}, t: (k) => k, constraintMeasure: () => 0 });
+  return load('applyDimensionEditor', { ...base, collectSymbols, dimensionUnit, fin: Number.isFinite, parseSketchDimensionEntry, nameAvailable: () => true, pushUndo() {}, activateDrawingSketch() {}, resolveSketch: () => true, refreshAll() {}, H: { discard() {} }, flash() {}, t: (k) => k, constraintMeasure: () => 0 });
 }
 
 test('Smart Dimension opening and refusal focus the field without scrolling the phone editor header',()=>{
@@ -72,7 +71,7 @@ test('Smart Dimension opening and refusal focus the field without scrolling the 
  const context={root,E,hideDimensionEditor(){},dimensionEditorUnit:()=> 'mm',positionDimensionEditor(){},requestAnimationFrame:fn=>fn()};
  load('showDimensionEditor',context)({},constraint);
  assert.equal(root.scrollTop,0);assert.equal(controls.get('#mdDimValue').value,'24');
- load('showDimensionRefusal',{root,refusalMessage:()=> 'Conflicting relation',flash(){},refreshAll(){}})({sketch:{},constraint},'24',{ids:[]});
+ load('showDimensionRefusal',{root,refusalMessage:()=> 'Conflicting relation',rememberSketchRefusal(){},flash(){},refreshAll(){}})({sketch:{},constraint},'24',{ids:[]});
  assert.equal(root.scrollTop,0);assert.equal(focusOptions.length,2);
  assert.ok(focusOptions.every(options=>options.preventScroll===true));
  const css=stylesSource();

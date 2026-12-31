@@ -2,6 +2,7 @@
 // a tangent arc; this module turns that result into a safe plan edit while
 // keeping hosted openings and MEP points at their parametric wall positions.
 import { makeTangentArc, wallCurveGeom } from "./wall_curves.js";
+import { guardWallEdit } from "./wall_protection.js";
 
 const EPS = 1e-6;
 const GEOMETRY_KEYS = new Set([
@@ -68,6 +69,11 @@ function trimInfo(state, wall, jointEnd, tangent) {
  * touching model state.
  */
 export function proposeWallFillet(state, firstWall, secondWall, radiusValue) {
+  const trial = guardWallEdit(state,()=>applyWallFilletEdit(state, firstWall, secondWall, radiusValue, {}),"locked",{preview:true});
+  return trial?.reason === "locked" ? trial : planWallFillet(state, firstWall, secondWall, radiusValue);
+}
+
+function planWallFillet(state, firstWall, secondWall, radiusValue) {
   const radius = Number(radiusValue);
   if (!state || !firstWall || !secondWall || firstWall === secondWall || !Number.isFinite(radius) || radius <= EPS)
     return fail("radius");
@@ -98,7 +104,11 @@ function shiftHosted(state, trim) {
 
 /** Apply a previously validated fillet as two trims plus one analytic arc. */
 export function applyWallFillet(state, firstWall, secondWall, radiusValue, options = {}) {
-  const proposal = proposeWallFillet(state, firstWall, secondWall, radiusValue);
+  return guardWallEdit(state,()=>applyWallFilletEdit(state, firstWall, secondWall, radiusValue, options),"locked");
+}
+
+function applyWallFilletEdit(state, firstWall, secondWall, radiusValue, options = {}) {
+  const proposal = planWallFillet(state, firstWall, secondWall, radiusValue);
   if (!proposal.ok) return proposal;
   const node1 = state.nodes.push({ x: proposal.arc.a.x, z: proposal.arc.a.z }) - 1;
   const node2 = state.nodes.push({ x: proposal.arc.b.x, z: proposal.arc.b.z }) - 1;
@@ -133,6 +143,11 @@ export function applyWallFillet(state, firstWall, secondWall, radiusValue, optio
  * diagonal therefore remains unambiguous at any corner angle.
  */
 export function proposeWallChamfer(state, firstWall, secondWall, setbackValue) {
+  const trial = guardWallEdit(state,()=>applyWallChamferEdit(state, firstWall, secondWall, setbackValue, {}),"locked",{preview:true});
+  return trial?.reason === "locked" ? trial : planWallChamfer(state, firstWall, secondWall, setbackValue);
+}
+
+function planWallChamfer(state, firstWall, secondWall, setbackValue) {
   const setback = Number(setbackValue);
   if (!state || !firstWall || !secondWall || firstWall === secondWall || !Number.isFinite(setback) || setback <= EPS)
     return fail("distance");
@@ -164,7 +179,11 @@ export function proposeWallChamfer(state, firstWall, secondWall, setbackValue) {
 
 /** Apply an equal-setback chamfer as two trims plus one straight wall. */
 export function applyWallChamfer(state, firstWall, secondWall, setbackValue, options = {}) {
-  const proposal = proposeWallChamfer(state, firstWall, secondWall, setbackValue);
+  return guardWallEdit(state,()=>applyWallChamferEdit(state, firstWall, secondWall, setbackValue, options),"locked");
+}
+
+function applyWallChamferEdit(state, firstWall, secondWall, setbackValue, options = {}) {
+  const proposal = planWallChamfer(state, firstWall, secondWall, setbackValue);
   if (!proposal.ok) return proposal;
   const node1 = state.nodes.push({ x: proposal.cut.a.x, z: proposal.cut.a.z }) - 1;
   const node2 = state.nodes.push({ x: proposal.cut.b.x, z: proposal.cut.b.z }) - 1;
@@ -211,6 +230,11 @@ function armRecord(state, spec, connectorNode) {
 
 /** Validate collapsing a generated fillet/chamfer back into one sharp joint. */
 export function proposeCornerRestore(state, connector) {
+  const trial = guardWallEdit(state,()=>applyCornerRestoreEdit(state, connector),"locked",{preview:true});
+  return trial?.reason === "locked" ? trial : planCornerRestore(state, connector);
+}
+
+function planCornerRestore(state, connector) {
   const treatment = connector && connector.cornerTreatment;
   if (!state || !connector || !treatment || !Array.isArray(treatment.arms) || treatment.arms.length !== 2)
     return fail("not-treatment");
@@ -236,7 +260,11 @@ function extendHosted(state, arm, amount) {
 
 /** Remove a generated corner connector and extend its two arms to intersect. */
 export function applyCornerRestore(state, connector) {
-  const proposal = proposeCornerRestore(state, connector);
+  return guardWallEdit(state,()=>applyCornerRestoreEdit(state, connector),"locked");
+}
+
+function applyCornerRestoreEdit(state, connector) {
+  const proposal = planCornerRestore(state, connector);
   if (!proposal.ok) return proposal;
   let jointNode = proposal.treatment.originalNode;
   const oldJoint = Number.isInteger(jointNode) ? state.nodes[jointNode] : null;
@@ -278,6 +306,11 @@ function restoredPreview(state, connector) {
 
 /** Validate changing an existing treatment's size and/or kind atomically. */
 export function proposeCornerTreatmentUpdate(state, connector, typeValue, value) {
+  const trial = guardWallEdit(state,()=>applyCornerTreatmentUpdateEdit(state, connector, typeValue, value),"locked",{preview:true});
+  return trial?.reason === "locked" ? trial : planCornerTreatmentUpdate(state, connector, typeValue, value);
+}
+
+function planCornerTreatmentUpdate(state, connector, typeValue, value) {
   const type = typeValue === "fillet" || typeValue === "chamfer" ? typeValue : null;
   if (!type) return fail("treatment-type");
   const preview = restoredPreview(state, connector);
@@ -294,7 +327,11 @@ export function proposeCornerTreatmentUpdate(state, connector, typeValue, value)
  * independently edited wall style.  Validation is complete before mutation.
  */
 export function applyCornerTreatmentUpdate(state, connector, typeValue, value) {
-  const update = proposeCornerTreatmentUpdate(state, connector, typeValue, value);
+  return guardWallEdit(state,()=>applyCornerTreatmentUpdateEdit(state, connector, typeValue, value),"locked");
+}
+
+function applyCornerTreatmentUpdateEdit(state, connector, typeValue, value) {
+  const update = planCornerTreatmentUpdate(state, connector, typeValue, value);
   if (!update.ok) return update;
   const connectorId = connector.id;
   const preservedStyle = styleFrom(connector);

@@ -403,6 +403,19 @@ test("a reference dimension measures without driving anything", () => {
   assert.equal(conIssues().length, 0, "reference dimensions never report as issues");
 });
 
+test("equal angles use the tangents on both the reference and driven arcs", () => {
+  lPlan();
+  S.walls[1].bulge = 0.2;
+  S.nodes.push({x:500,z:0},{x:800,z:0},{x:500,z:200});
+  S.walls.push({id:3,a:3,b:4,thickness:10,lock:false},
+    {id:4,a:5,b:3,thickness:10,bulge:0.1,lock:false});
+  const c = addEqualAngle(angleSectorAtNode(0),angleSectorAtNode(3));
+  assert.ok(Math.abs(c.value-67.380135052)<1e-7);
+  solveWallCons();
+  assert.ok(conSatisfied(c));
+  assert.ok(Math.abs(conCurrent(c)-c.value)<1e-7);
+});
+
 test("a reference equal-angle compares two corners without equalising them", () => {
   bayPlan();
   const left = angleSectorAtNode(0, 1, 2), right = angleSectorAtNode(1, 1, 3);

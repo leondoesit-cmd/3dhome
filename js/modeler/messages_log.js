@@ -191,6 +191,7 @@ export function runToast(host, entry, holdMs, actions, hooks) {
   text.className = "md-toast-text";
   text.setAttribute("dir", "auto");
   text.textContent = host.textContent;
+  text.title = text.textContent;
   host.textContent = "";
   host.appendChild(severityDot(doc, severity, busy));
   host.appendChild(text);

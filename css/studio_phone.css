@@ -1,0 +1,232 @@
+/* ==========================================================================
+   STUDIO ON A PHONE OR FOLD (js/studio_shell/phone.js), over the compact
+   layout (css/pro_compact.css): tasks along the foot, half-height sheets, the
+   selected object's sheet. Colours and shape are css/studio_tokens.css's.
+   ========================================================================== */
+
+/* the foot: the tasks, and over them the row of the tool in hand */
+html body.st-phone { --ps-dock-h: 60px; --st-strip: 0px; }
+html body.st-phone.ps-editor-open { --ps-dock-h: 108px; --st-strip: 48px; }
+html body.st-phone.st-armed:not(.ps-editor-open) { --st-strip: 48px; --ps-dock-h: 108px; }
+body.st-phone .ps-dock {
+  flex-direction: column; gap: 0; padding: 0 0 env(safe-area-inset-bottom, 0px); box-shadow: none;
+  height: calc(60px + var(--st-strip) + env(safe-area-inset-bottom, 0px)); background: var(--bg-panel); border-top: 1px solid var(--st-edge);
+}
+body.st-phone.dock-rail .ps-dock { height: calc(60px + var(--st-strip)); border: 1px solid var(--st-edge); border-radius: var(--st-r); box-shadow: var(--st-shadow); overflow: hidden; }
+body.st-phone .ps-dock > :is(.ps-dock-grid, .ps-dock-browse, .ps-dock-ask) { display: none; }
+body.st-phone .ps-dock > .ps-dock-slot { flex: none; height: var(--st-strip); margin: 0; padding: 0 6px; border: 0; border-bottom: 1px solid var(--separator); box-sizing: border-box; }
+/* the model editor's selection row, feature stepper and hint stand on the bar, not over its tasks */
+html body.st-phone.dock-rail #modeler :is(.md-entity-nav, .md-feature-nav):not([hidden]) { bottom: calc(var(--ps-dock-h) + 20px); inset-inline: 10px; }
+html body.st-phone.dock-rail #md-selection-bar { bottom: calc(var(--ps-dock-h) + 20px) !important; }
+/* the bar floats 10px up here: a full-width tools sheet ends above it, not behind it */
+html body.st-phone.dock-rail #m-sheet { bottom: max(var(--kb, 0px), calc(var(--ps-dock-h) + 10px)) !important; }
+html body.st-phone.dock-rail #cabdes.cb-compact .cb-m-sheet { bottom: calc(82px + var(--st-strip)) !important; }
+/* closed, it waits behind the bar: gone once it has slid away */
+body.st-phone #m-sheet:not(.on) { visibility: hidden; transition: transform .22s ease, visibility 0s .22s; }
+/* the keyboard covers the task bar: a sheet sits on the keyboard, not a bar's height above it */
+html body.st-phone:not(.dock-rail) { --st-foot: max(var(--kb, 0px), calc(var(--mobile-nav-block) + var(--m-ctx-reserve))); }
+html body.st-phone:not(.dock-rail) #m-sheet { bottom: var(--st-foot) !important; max-height: calc(100dvh - var(--mobile-topbar-block) - var(--st-foot)) !important; }
+/* the model editor's window ends there itself, and its form hangs from the window */
+html body.st-phone:not(.dock-rail) #modeler { bottom: var(--st-foot) !important; height: auto !important; }
+html body.st-phone:not(.dock-rail) #md-sheet { bottom: 0 !important; max-height: calc(100% - var(--md-head-block, 48px)) !important; }
+html body.st-phone.dock-rail:has(#modeler.md-tree-on.md-is3d:not(.md-model-sketching)) #md-selection-bar { inset-inline-start: calc(clamp(220px, 32vw, 280px) + 10px); inset-inline-end: 10px; } /* beside the open tree, not over it */
+html body.st-phone.dock-rail #modeler.md-tree-on.md-is3d:not(.md-model-sketching) .md-feature-nav { display: none; } /* the tree is open beside it */
+html body.st-phone.dock-rail #modeler .md-mid > .md-hint { bottom: calc(var(--ps-dock-h) + 22px) !important; }
+html body.st-phone.dock-rail :is(#modeler:has(.md-entity-nav:not([hidden])), #modeler:has(~ #md-selection-bar:not([hidden])), #modeler:has(#md-selection-bar:not([hidden]))) .md-mid > .md-hint { bottom: calc(var(--ps-dock-h) + 78px) !important; }
+html body.st-phone.dock-rail:has(#md-selection-bar:not([hidden])) #modeler :is(.md-entity-nav, .md-feature-nav):not([hidden]) {
+  bottom: calc(var(--ps-dock-h) + 78px);
+}
+html body.st-phone.dock-rail:has(#md-selection-bar:not([hidden])) #modeler:has(:is(.md-entity-nav, .md-feature-nav):not([hidden])) .md-mid > .md-hint {
+  bottom: calc(var(--ps-dock-h) + 136px) !important;
+}
+html body.st-phone #cabdes .ps-dock .cb-m-ctx .cbm-chip {
+  font: 600 12px/1.1 var(--st-font) !important;
+  background: var(--bg-panel); color: var(--text-main); opacity: 1;
+}
+html body.st-phone #cabdes .ps-dock .cb-m-ctx .cbm-chip.on {
+  background: var(--st-on); color: var(--st-on-ink);
+}
+body.st-phone:not(.st-armed, .ps-editor-open) .ps-dock > .ps-dock-slot { display: none; }
+.st-tabs { display: none; }
+body.st-phone .st-tabs { flex: none; height: 60px; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+body.st-phone .st-tabs > button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 0; height: 100%; padding: 0 2px;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--text-main); font: 600 12px/1.1 var(--st-font);
+}
+body.st-phone .st-tabs > button > i { font-size: 22px; }
+@media not ((orientation: landscape) and (min-width: 640px) and (max-height: 500px)) { body.st-phone:not(.dock-rail) .st-tabs > .st-wide-tab { display: none; } }
+/* the tasks are all in the bar, so the catalog's own rail would be a second set */
+html body.st-phone.compact-nav.dock-rail :is(#m-fold-rail, #md-fold-rail, #cabdes .cb-fold-rail) { display: none; }
+body.st-phone .st-tabs > button > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.st-phone .st-tabs > button[aria-expanded="true"] { background: var(--st-on); color: var(--st-on-ink); }
+html[data-look="friendly"] body.st-phone .st-tabs > button { margin: 5px 3px; height: 50px; border-radius: var(--st-r-in); }
+@media (max-width: 350px) { html[data-look] body.st-phone .st-tabs > button { margin-inline: 1px; padding-inline: 0; letter-spacing: -.02em; } }
+
+/* the header: one search button more, the old one's controls in the look's shape */
+.ps-head .st-find-open { display: none !important; }
+html body.st-phone .ps-head .st-find-open { display: grid !important; }
+html body.st-phone .ps-head :is(.ps-hbtn, .ps-head-hist > :is(#mdUndo, #mdRedo, #cbUndo, #cbRedo)) { width: 42px !important; min-width: 42px !important; height: 44px; border-radius: var(--st-r-in); }
+html body.st-phone :is(.st-sheet, .st-pick) :is(h3, h4) { text-transform: none; letter-spacing: 0; }
+html body.st-phone:not(.dock-rail) .ps-head :is([data-ph="redo"], .ps-head-hist > :is(#mdRedo, #cbRedo)),
+html body.st-phone .ps-head > .ps-hbtn:is([data-ph="more"], :not([data-ph], .st-find-open)) { display: none !important; } /* both are in the More sheet */
+body.st-phone .st-find kbd { display: none; }
+html body.st-phone .ps-head.st-hide-undo :is(#mdUndo, #cbUndo) { display: none !important; }
+html body.st-phone .st-find-row { min-height: 44px; }
+body.st-phone .st-find-list { z-index: 161; touch-action: pan-y; overscroll-behavior: contain; }
+body.st-phone #modeler .ps-dock #md-ctx .mctx-btn.primary { max-width: none; }
+body.st-phone #modeler .ps-dock #md-ctx .mctx-btn.primary span { overflow: visible; }
+html body.st-phone:not(.dock-rail) #modeler .md-mid > .md-hint { bottom: 8px; max-width: calc(100% - 32px); }
+html body.st-phone:not(.dock-rail) #modeler .md-scale-bar { bottom: 66px; } /* over the row of steps or the tip */
+body.st-phone :is(#topbar, .md-head, .cb-head-main) { font-family: var(--st-font); }
+html body.st-phone .ps-head-view > :is(#mdModes, .cb-vmodes) { height: auto; padding: 1px; }
+html body.st-phone .ps-head-view > :is(#mdModes, .cb-vmodes) > button { min-height: 40px; min-width: 38px; }
+html body.st-phone .ps-head-view > .cb-vmodes > button { min-width: 38px; }
+html body.st-phone #cabdes .ps-head-done > #cbClose { width: 44px; height: 40px; border-radius: var(--st-r-in); }
+/* "240 cm × 90 cm · Living Room" keeps its own direction inside a Hebrew header */
+body.st-phone :is(.ps-title-sub, .st-pick > header small) { unicode-bidi: plaintext; text-align: start; }
+
+/* ---- sheets ---- */
+body.st-phone :is(.st-sheet, .st-pick) {
+  position: fixed; z-index: 141; inset-inline: 0; bottom: calc(60px + var(--st-strip) + env(safe-area-inset-bottom, 0px)); box-sizing: border-box;
+  background: var(--bg-panel); color: var(--text-main); border-top: 1px solid var(--st-edge); font-family: var(--st-font);
+  border-radius: var(--st-r) var(--st-r) 0 0; box-shadow: var(--st-shadow);
+}
+body.st-phone .st-pick { z-index: 60; overflow-y: auto; }
+html body.st-phone .st-pick {
+  bottom: max(var(--kb, 0px), calc(60px + var(--st-strip) + env(safe-area-inset-bottom, 0px)));
+  max-height: calc(100dvh - var(--mobile-topbar-block, 56px) - max(var(--kb, 0px), var(--ps-dock-h)));
+}
+html body.st-phone.dock-rail .st-pick { bottom: max(var(--kb, 0px), calc(82px + var(--st-strip))); }
+body.st-phone.dock-rail :is(.st-sheet, .st-pick) { inset-inline: auto 12px; width: min(400px, calc(100vw - 24px)); bottom: calc(82px + var(--st-strip)); border: 1px solid var(--st-edge); border-radius: var(--st-r); }
+body.st-phone.dock-rail .st-sheet { inset-inline: 12px auto; } /* above its tab, not across the screen from it */
+body.st-phone .st-sheet { display: flex; flex-direction: column; max-height: min(56vh, 460px); }
+.st-sheet > header, .st-pick > header { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; padding-inline: 16px 6px; }
+.st-sheet > header:has(> .st-icon:first-child) { padding-inline-start: 6px; }
+:is(.st-sheet, .st-pick) > header h3 { margin: 0; font-size: 18px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-sheet > header h3, .st-pick > header > div { flex: 1; min-width: 0; }
+.st-pick > header small { display: block; font-size: 13px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.st-phone :is(.st-sheet, .st-pick) .st-icon { width: 44px; height: 44px; font-size: 19px; }
+.st-sheet[dir="rtl"] > header .ph-arrow-left { transform: scaleX(-1); }
+.st-sheet:focus { outline: none; } /* the sheet itself is no control */
+.st-sheet-body { overflow-y: auto; overscroll-behavior: contain; padding-bottom: 10px; }
+body.st-phone :is(.st-sheet, .st-pick) :is(.st-tool, .st-more > summary) { min-height: 48px; width: 100%; font-size: 15px; }
+/* A finger's menu is tiles, not a column of rows: a task's main tools are all in
+   sight over half the height, and the drawing stays in view above them. */
+body.st-phone .st-sheet :is(.st-tools, .st-more-tools, .st-sheet-body:has(> .st-tool)) {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(max(78px, 23%), 1fr)); grid-auto-rows: max-content; gap: 6px; padding: 4px 12px;
+}
+body.st-phone .st-sheet .st-sheet-body:has(> .st-tool) > .st-tools { display: contents; }
+body.st-phone .st-sheet .st-more-tools { padding: 2px 0 8px; }
+body.st-phone .st-sheet :is(.st-more-head, .st-more) { grid-column: 1 / -1; }
+body.st-phone .st-sheet .st-more-head { padding: 8px 4px 0; }
+body.st-phone .st-sheet .st-more > summary { min-height: 44px; padding-inline: 4px; }
+html body.st-phone .st-sheet .st-tool.st-tool {
+  position: relative; flex-direction: column; justify-content: center; gap: 6px; min-height: 68px; padding: 8px 2px;
+  border-radius: var(--st-r-in); background: var(--btn-bg); font-size: 12px; line-height: 1.2; text-align: center; white-space: normal;
+}
+body.st-phone .st-sheet .st-tool > i { width: auto; font-size: 22px; color: var(--text-main); }
+body.st-phone .st-sheet .st-tool > span { flex: none; max-width: 100%; overflow-wrap: break-word; hyphens: auto; }
+body.st-phone .st-sheet .st-tool.on { background: var(--st-on); color: var(--st-on-ink); box-shadow: none; }
+body.st-phone .st-sheet .st-tool.on > i { color: inherit; }
+.st-sheet[dir="rtl"] .st-more:not([open]) > summary > i { transform: scaleX(-1); }
+body.st-phone .st-sheet kbd { display: none; }
+
+/* the selected object */
+.st-pick-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; padding: 0 12px 10px; }
+body.st-phone .st-pick-actions > button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 60px; padding: 4px 3px;
+  border: 0; border-radius: var(--st-r-in); background: var(--btn-bg); box-shadow: none; color: var(--text-main); font: 600 12px/1.15 var(--st-font); white-space: normal;
+}
+body.st-phone .st-pick-actions > button.danger { color: var(--danger); }
+.st-pick-actions > button > i { font-size: 20px; }
+.st-pick-actions > button > span { max-width: 100%; overflow-wrap: break-word; }
+.st-pick-sizes { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-top: 1px solid var(--separator); border-bottom: 1px solid var(--separator); }
+.st-pick-sizes > label { min-width: 0; padding: 6px 12px 2px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 4px; direction: ltr; }
+.st-pick-sizes > label > span { grid-column: 1 / -1; direction: inherit; }
+.st-pick[dir="rtl"] .st-pick-sizes > label > span { direction: rtl; }
+.st-pick-sizes > label > small { color: var(--text-muted); font-size: 12px; }
+.st-pick-sizes > label + label { border-inline-start: 1px solid var(--separator); }
+/* a door's four sizes: two rows, its corners as they lie on the plan */
+.st-pick-sizes:has([data-source="o_gap1"]) { grid-auto-flow: row; grid-template-columns: repeat(6, 1fr); }
+.st-pick-sizes:has([data-source="o_gap1"]) > label { grid-column: span 3; }
+.st-pick-sizes:has([data-source="o_sill"]) > label:not(:has([data-source^="o_gap"])) { grid-column: span 2; }
+.st-pick-sizes > label:has([data-source^="o_gap"]) { border-top: 1px solid var(--separator); grid-row: 2; }
+.st-pick-sizes > label:has([data-source="o_gap1"]) { border-inline-start: 0; }
+.st-pick[dir="rtl"] .st-pick-sizes > label:has([data-source="o_gap1"]) { border-inline-start: 1px solid var(--separator); }
+.st-pick[dir="rtl"] .st-pick-sizes > label:has([data-source="o_gap2"]) { border-inline-start: 0; }
+.st-pick-sizes span { display: block; font-size: 12px; color: var(--text-muted); }
+body.st-phone .st-pick-sizes input { min-width: 0; width: 100%; min-height: 40px; height: 40px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--text-main); font: 18px var(--st-mono); }
+body.st-phone .st-pick-sizes > label:focus-within { background: var(--accent-soft); box-shadow: inset 0 -2px 0 var(--accent); }
+body.st-phone .st-pick-sizes input:focus { outline: none; }
+
+/* what floats over the drawing makes room */
+body.st-phone:has(.st-pick) :is(.plan-scale, #scale-bar, .aid-stack) { bottom: calc(var(--st-pick, 0px) + 12px); }
+body.st-phone:not(.ps-editor-open):has(#start-screen:not([hidden])) :is(.st-pick, .st-sheet) { display: none; }
+/* a message says all of it: there is no hover on a phone to read the rest */
+body.st-phone .toast { white-space: normal; max-width: calc(100vw - 24px); }
+html[data-text-dir="rtl"] body.st-phone .st-pick > header :is(h3, small) { text-align: right; }
+
+/* what the tool in hand is waiting for, over its row at the foot */
+html body.st-phone .plan-hint:not([hidden]) {
+  display: block !important; position: fixed; z-index: 58; inset: auto auto calc(72px + var(--st-strip) + env(safe-area-inset-bottom, 0px)) 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100vw - 136px); box-sizing: border-box; padding: 9px 14px; border: 1px solid var(--st-edge); border-radius: var(--st-r-in);
+  background: var(--bg-panel); color: var(--text-main); font: 600 14px/1.3 var(--st-font); text-align: center;
+}
+body.st-phone:has(.st-sheet) .plan-hint { visibility: hidden; }
+
+/* ---- the older sheets (app menu, all tools, view), sized for a finger ---- */
+html body.st-phone #m-sheet :is(.m-list-btn, .m-grid-btn) { white-space: normal; }
+html body.st-phone #m-sheet .m-list-btn span { overflow-wrap: break-word; }
+html body.st-phone #m-sheet :is(.pro-sheet-chips > button, .ps-mic) { min-height: 40px; min-width: 40px; }
+
+/* One panel at a time: the tip gives way to a panel that was asked for, and the
+   empty floor's own invitation gives way to the tip that speaks of that floor. */
+body.st-phone:is(.show-left, .show-right, .m-sheet-open, .ps-layers-open):not(.ps-editor-open) .coach-card,
+body.st-phone:has(.st-sheet, .st-pick, #survey-panel:not([hidden]), #st-fit-card:not([hidden])) .coach-card { display: none; }
+body.st-phone:has(.coach-card:not([hidden])):not(:has(.st-sheet)) .empty-plan { visibility: hidden; }
+/* over a dialog a message goes to the top: its buttons are at the foot */
+body.st-phone:has(:is(.bp-overlay, .tex-modal-container):not([hidden]), dialog[open]) .pro-toast { top: calc(10px + env(safe-area-inset-top, 0px)); bottom: auto; }
+
+/* The parts and services drawer scrolls: its long panes (services, structure) do not fit a phone. */
+html body.st-phone.compact-nav.sheet-drawers #left-sidebar { overflow: hidden auto; overscroll-behavior: contain; }
+html body.st-phone.compact-nav #left-sidebar > .panel-section:not([data-left-pane="library"]) { flex-shrink: 0; min-height: min-content; }
+/* the AI helper and the chat start under the top bar, so their own close button stays in reach */
+html body.st-phone :is(.agent-dock, #chat-dock) { top: calc(var(--mobile-topbar-block, 48px) + 8px); inset-inline: 8px; bottom: max(calc(var(--kb, 0px) + 8px), calc(68px + env(safe-area-inset-bottom, 0px))); width: auto; max-width: 560px; height: auto; max-height: none; margin-inline: auto; border-radius: var(--st-r); }
+/* a colour key stands clear of the two round buttons */
+body.st-phone .qt-legend { inset-inline-start: 56px; width: min(15rem, calc(100vw - 72px)); }
+body.st-phone .qt-legend button { min-width: 40px; min-height: 40px; }
+/* open layers hang under their own chip (on the right in Hebrew), with nothing on top of them */
+body.st-phone.ps-layers-open #view-2d #layer-chips .lchip > .lchip-expand { width: 34px !important; }
+html[data-text-dir="rtl"] body.st-phone.ps-layers-open #view-2d #plan-tools { inset-inline: auto 8px !important; }
+body.st-phone.ps-layers-open :is(.ps-coach-float, .plan-style-btn) { visibility: hidden; }
+/* sliders: a finger-high strip around the thin track */
+body.st-phone input[type="range"] { min-height: 32px; }
+html body.st-phone.compact-nav #left-sidebar > .left-tabs { position: sticky; top: 0; z-index: 3; background: var(--bg-panel); }
+html body.st-phone #left-sidebar :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select) { min-height: 40px; }
+html body.st-phone #left-sidebar .sh-section input:not([type="checkbox"], [type="radio"], [type="range"]) { border: 1px solid var(--separator); border-radius: var(--st-r-in); background: transparent; color: var(--text-main); }
+
+/* ---- a phone on its side: panels stand beside the drawing, never over all of it ---- */
+@media (orientation: landscape) and (min-width: 640px) and (max-height: 500px) {
+  body.st-phone:not(.dock-rail) :is(.st-sheet, .st-pick) {
+    top: calc(var(--mobile-topbar-block) + 6px); bottom: max(var(--kb, 0px), calc(66px + var(--st-strip) + env(safe-area-inset-bottom, 0px))); max-height: none;
+    width: min(46vw, 400px); border: 1px solid var(--st-edge); border-radius: var(--st-r);
+  }
+  body.st-phone:not(.dock-rail) .st-sheet { inset-inline: 8px auto; }
+  body.st-phone:not(.dock-rail) .st-pick { inset-inline: auto 8px; }
+  body.st-phone:not(.dock-rail):has(.st-pick) :is(.plan-scale, #scale-bar, .aid-stack) { bottom: 12px; }
+  body.st-phone:not(.dock-rail) .st-sheet > header, body.st-phone:not(.dock-rail) .st-pick > header { min-height: 44px; }
+  body.st-phone:not(.dock-rail) .st-tabs > button { padding-inline: 2px; }
+}
+
+/* the same quiet headings in all three editors, and a long word kept whole */
+html body.st-phone .st-sheet :is(.st-more-head, .ps-look h4) { text-transform: none; letter-spacing: 0; }
+html body.st-phone .st-sheet .st-tool.st-tool > span { max-width: none; margin-inline: -2px; letter-spacing: -.03em; }
+/* a row of a few steps ("Finish", "Cancel") shares the width instead of two small tiles in a corner */
+html body.st-phone.pro-compact .ps-dock :is(#md-ctx, #cabdes .cb-m-ctx):not(:has(> :nth-child(5 of :not(.ps-ctx-over, .mctx-undo, .cbm-undo)))) > :is(.mctx-btn, .cbm-btn):not(.mctx-chip):not(.cbm-chip) { flex: 1 1 0 !important; max-width: var(--st-step, none); flex-direction: row; gap: 8px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  body.st-phone { --st-step: 180px; }
+  /* the whole cabinet stands above the bars, not behind them */
+  html body.st-phone.sheet-drawers:not(.dock-rail) #cabdes.cb-compact { --cbm-ctx-reserve: var(--ps-dock-h); }
+  /* half of so little height was one row of tools */
+  html body.st-phone:not(.dock-rail) #md-sheet.on { height: calc(100% - var(--md-head-block, 48px)) !important; }
+}

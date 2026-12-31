@@ -1,3 +1,4 @@
+import { floorList } from "./floor_scene.js";
 /* Stairs across storeys: the rise to the floor above, the jurisdiction's
    stair limits, a new flight's first design, and the stairwell voids bound to
    a flight (`stairsId`) that live in OTHER storeys' stored scenes.
@@ -5,21 +6,22 @@
    Stored scenes are interned by identity in the undo history, so every edit
    here goes through js/floors.js updateStairVoidsOnFloors (which clones the
    scene before touching it) or addSlabOpeningToFloor. */
+import { boundToFlight, stairSourceFloor } from "./stair_links.js";
 import { S } from "./state.js";
 import { getLang } from "./i18n.js";
 import { addSlabOpeningToFloor, floorAbove, updateStairVoidsOnFloors } from "./floors.js";
 import { applyStairMoveTo, stairVoidFields } from "./slab_openings.js";
-import { codeProfile, defaultCodeProfileId, localized } from "./code_profiles.js";
+import { codeProfile, projectCodeProfileId, localized } from "./code_profiles.js";
 import { applyStairConfig, autoStair, normalizeStair, stairPreset, stairRiserCount, stairRulesFrom, stairVariantShape } from "./stair_layout.js";
 
 export var DEFAULT_STAIR_RISE = 300;
 export var DEFAULT_STAIR_WIDTH = 100;
 
-export function syncStairVoids(it) {
+export function syncStairVoids(it, sourceId, state = S) {
   if (it?.type !== "stairs" || it.id == null) return false;
-  let changed = applyStairMoveTo(S.slabOpenings, it);
-  if (updateStairVoidsOnFloors(it, applyStairMoveTo)) changed = true;
-  if (changed) S.dirty3D = true;
+  let changed = applyStairMoveTo(state.slabOpenings, it, state.workspace?.activeFloor, sourceId, state);
+  if (updateStairVoidsOnFloors(it, applyStairMoveTo, sourceId, state)) changed = true;
+  if (changed) state.dirty3D = true;
   return changed;
 }
 
@@ -44,8 +46,7 @@ export function riseToFloorAbove(state) {
    limits as plain numbers. */
 export function activeStairCode(state) {
   state = state || S;
-  var id = state.workspace && state.workspace.codeProfile;
-  var profile = codeProfile(id) || codeProfile(defaultCodeProfileId(getLang()));
+  var profile = codeProfile(projectCodeProfileId(state, getLang()));
   return { profile: profile, name: profile ? localized(profile.name, getLang()) : "", rules: stairRulesFrom(profile) };
 }
 
@@ -93,50 +94,37 @@ export function applyStairVariant(it, variant) {
 
 /* ---- voids bound to a flight, on any storey ---- */
 
-function sceneItems(scene) {
-  if (!scene) return [];
-  if (Array.isArray(scene.items)) return scene.items;
-  var sp = scene.spatial;
-  return (sp && (sp.instances || sp.items)) || [];
-}
-function sceneVoids(scene) {
-  if (!scene) return [];
-  return (scene.slabOpenings || []).concat((scene.spatial && scene.spatial.slabOpenings) || []);
-}
-
 /* The flight a void is bound to and the storey it stands on, or null. */
 export function findStairsForVoid(o, state) {
   state = state || S;
   if (!o || o.stairsId == null) return null;
-  var ws = state.workspace, active = ws && ws.activeFloor;
-  var own = (state.items || []).find(function (it) { return it.id === o.stairsId; });
-  if (own) return { item: own, floor: activeFloor(state), active: true };
-  var floors = floorsOf(state);
-  for (var i = 0; i < floors.length; i++) {
-    if (floors[i].id === active) continue;
-    var hit = sceneItems(floors[i].scene).find(function (it) { return it && it.id === o.stairsId; });
-    if (hit) return { item: hit, floor: floors[i], active: false };
-  }
-  return null;
+  const host = o.stairsFloorId == null && !(state.slabOpenings || []).includes(o)
+    ? floorsOf(state).find(f => floorList(f.scene, "slabOpenings")?.includes(o)) : null;
+  const source = stairSourceFloor(o, state, host?.id);
+  const active = source === state.workspace?.activeFloor;
+  const floor = floorsOf(state).find(f => f.id === source) || null;
+  const items = active ? state.items || [] : floorList(floor?.scene, "instances") ?? [];
+  const item = items.find(it => it?.type === "stairs" && it.id === o.stairsId);
+  return item ? { item, floor, active } : null;
 }
 
-function dropBound(list, it) {
+function dropBound(list, it, hostId, sourceId, state = S) {
   if (!Array.isArray(list)) return false;
   var before = list.length;
-  for (var i = list.length - 1; i >= 0; i--) if (list[i] && list[i].stairsId === it.id) list.splice(i, 1);
+  for (var i = list.length - 1; i >= 0; i--) if (boundToFlight(list[i], it, state, hostId, sourceId)) list.splice(i, 1);
   return list.length !== before;
 }
 
 /* Remove every void bound to these flights, on this storey and the others.
    The caller has pushed history; returns true when something went. */
-export function removeStairVoids(items) {
+export function removeStairVoids(items, sourceId, state = S) {
   var changed = false;
   (items || []).forEach(function (it) {
     if (!it || it.type !== "stairs" || it.id == null) return;
-    if (dropBound(S.slabOpenings, it)) changed = true;
-    if (floorsOf(S).length && updateStairVoidsOnFloors(it, dropBound)) changed = true;
+    if (dropBound(state.slabOpenings, it, state.workspace?.activeFloor, sourceId, state)) changed = true;
+    if (floorsOf(state).length && updateStairVoidsOnFloors(it, dropBound, sourceId, state)) changed = true;
   });
-  if (changed) S.dirty3D = true;
+  if (changed) state.dirty3D = true;
   return changed;
 }
 
@@ -145,11 +133,11 @@ export function removeStairVoids(items) {
 export function cutStairVoidAbove(it) {
   var above = floorAbove(S.workspace);
   if (!above || !it) return null;
-  var has = sceneVoids(above.scene).some(function (o) { return o && o.stairsId === it.id; });
+  var has = (floorList(above.scene, "slabOpenings") ?? []).some(function (o) { return boundToFlight(o, it, S, above.id); });
   if (has) {
     updateStairVoidsOnFloors(it, applyStairMoveTo);
     return { floor: above, reseated: true };
   }
-  addSlabOpeningToFloor(above.id, stairVoidFields(it));
+  addSlabOpeningToFloor(above.id, stairVoidFields(it, S.workspace.activeFloor));
   return { floor: above, reseated: false };
 }

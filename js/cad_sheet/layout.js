@@ -94,6 +94,19 @@ function uniquePositive(values) {
   });
 }
 
+/* The principal views, below the revision table when the table's corner would
+   cover them. A front view the user has placed stays where it was put. */
+function clearOfRevisions(doc, extents, sheetScale, area, mustFit) {
+  const principal = placePrincipalCluster(doc, extents, sheetScale, area, mustFit), corner = doc.revisionBox;
+  const covered = (cluster) => [...cluster.placed.values()].some((place) => rectsOverlap(occupancyBox(place.x, place.y, place.w, place.h, true), corner, 2));
+  if (!principal || !corner || principal.primary.x != null || principal.primary.y != null || !covered(principal)) return principal;
+  const y0 = corner.y + corner.h + 6;
+  const lower = placePrincipalCluster(doc, extents, sheetScale, { ...area, y0, h: area.y1 - y0 }, mustFit);
+  const inside = lower && [...lower.placed.values()].every((place) => place.y + place.h / 2 <= area.y1 + .5);
+  if (inside && !covered(lower)) return lower;
+  return mustFit ? null : principal;
+}
+
 /* Place every view at one scale. mustFit rejects a scale that would pile
    pictorials or sections on top of each other or the principal cluster. */
 function placeAtScale(doc, extents, sheetScale, mustFit) {
@@ -138,10 +151,11 @@ function placeAtScale(doc, extents, sheetScale, mustFit) {
 
   for (const columnW of columnCandidates) {
     const area = drawingArea(doc, columnW);
-    const principal = placePrincipalCluster(doc, extents, sheetScale, area, mustFit);
+    const principal = clearOfRevisions(doc, extents, sheetScale, area, mustFit);
     if (!principal) continue;
     const placements = new Map(principal.placed);
-    const occupied = [titleOcc];
+    // A revision table in its standard corner is paper a pictorial may not take.
+    const corner = doc.revisionBox, occupied = corner ? [titleOcc, corner] : [titleOcc];
     for (const place of principal.placed.values()) {
       occupied.push(occupancyBox(place.x, place.y, place.w, place.h, true));
     }
@@ -153,11 +167,12 @@ function placeAtScale(doc, extents, sheetScale, mustFit) {
       occupied.push(occupancyBox(x, y, item.geomW, item.geomH, item.view.labelled));
     }
 
+    const floatTop = corner ? Math.max(area.y0, corner.y + corner.h + 6) : area.y0;
     const floatRect = columnW ? {
       x: area.x1 + 8,
-      y: area.y0,
+      y: floatTop,
       w: frame.x1 - 8 - (area.x1 + 8),
-      h: title.y - 8 - area.y0,
+      h: title.y - 8 - floatTop,
     } : null;
     const packed = floatRect ? shelfPack(autoFloats, floatRect, FLOAT_GAP) : { placed: [], leftover: autoFloats.slice() };
     for (const place of packed.placed) {

@@ -1,15 +1,15 @@
 /* The plan view's edge auto-pan while dragging, lifted out of initInteraction,
    split out of js/interaction.js. It shares the editor's state through live
    imports from ../interaction.js. */
-import { canWeld, enforceLocks, snapshotNodes } from "../constraint_engine.js";
+import { WALL_NODE_COINCIDENT_CM } from "../constraint_engine.js";
 import { wallGeom, wallProject } from "../geometry.js";
 import { weldNodes } from "../interaction/layout_drag.js";
 import { apActive, apAxis } from "../interaction/pointer_down.js";
-import { splitWallAt } from "../interaction/wall_edit.js";
+import { splitIntersectionWalls, splitWallAt } from "../interaction/wall_edit.js";
 import { render2DViewport } from "../plan2d.js";
 import { planRotRad } from "../planner_input.js";
 import { S, clamp, fin } from "../state.js";
-import { solveWallCons } from "../wall_constraints.js";
+import { pinnedNodes } from "../wall_constraints.js";
 import { interactionLocals } from "../interaction.js";
 
 function apStep(now) {
@@ -53,23 +53,28 @@ function stopAutoPan() {
   interactionLocals.apPtr = null;
 }
 
-  /* The constraint pass that runs sixty times a second, as opposed to the one
-     that runs when a gesture lands. Two differences, both deliberate:
-
-       - it solves only the constraints reachable from the corners being
-         dragged. Re-relaxing every dimension in the drawing on every mouse
-         move is work whose result is thrown away a sixteenth of a second
-         later, and on a large plan it is what makes a drag feel heavy.
-       - Alt suppresses it entirely (S.conOverride), so a corner can be pulled
-         somewhere a dimension forbids without first dismantling the dimension.
-         The full solve at endAction still runs, so letting go snaps the plan
-         back to what it says — the override is for the gesture, not a way to
-         quietly leave the drawing contradicting itself. */
-function dragSolve(nodes) {
-  if (S.conOverride) return { passes: 0, moved: 0, unresolved: 0 };
-  return solveWallCons({
-    nodes: (nodes || []).filter(function (n) { return n != null; }),
-  });
+/* The split and its trial solve can rewrite existing records as well as append
+   walls and vertices. Restore the original records in place on rejection so
+   the active selection and drag references are still valid. */
+function checkpointCornerLanding() {
+  const arrays = [S.nodes, S.walls, S.openings, S.wallCons, S.mep?.nodes];
+  const records = arrays.map(array => array?.map(record => [record, record &&
+    (array === S.wallCons ? structuredClone(record) : { ...record })]));
+  const { idc, jointsReleased, planVars, roomCons } = S;
+  return function () {
+    arrays.forEach(function (array, index) {
+      if (!array) return;
+      array.length = records[index].length;
+      records[index].forEach(function ([record, saved], i) {
+        array[i] = record;
+        if (!record) return;
+        for (const key of Object.keys(record)) if (!Object.hasOwn(saved, key)) delete record[key];
+        Object.assign(record, saved);
+      });
+    });
+    [S.nodes, S.walls, S.openings, S.wallCons] = arrays;
+    Object.assign(S, { idc, jointsReleased, planVars, roomCons });
+  };
 }
 
   /* Finish a corner that was dragged onto a wall: split the host where the
@@ -77,21 +82,27 @@ function dragSolve(nodes) {
      once, from the end of the gesture — see the note in the drag handler about
      why doing it per frame tore the host wall to pieces. Returns whichever
      corner index survives, which is the one the drag now owns. */
-function landNodeOnWall(ni, host, active) {
+function landNodeOnWall(ni, host, active, crossing) {
   var n = S.nodes[ni];
-  if (!host || !n || host.a === ni || host.b === ni) return ni;
-  var g = wallGeom(host),
-    pr = wallProject(host, n.x, n.z);
-  if (!pr || !fin(pr.s) || pr.s <= 1 || pr.s >= g.L - 1) return ni;
-  var before = snapshotNodes(),
-    mid = splitWallAt(host, pr.s);
-  S.nodes[ni].x = S.nodes[mid].x;
-  S.nodes[ni].z = S.nodes[mid].z;
-  S.jointsReleased += enforceLocks(before, active);
-  (0, interactionLocals.dragSolve)([ni, mid]);
-  if (!canWeld(mid, ni, active)) return ni;
-  weldNodes(mid, ni);
-  return mid;
+  if (pinnedNodes()[ni] || n?.locked) return ni;
+  if (!n || (!crossing && (!host || host.a === ni || host.b === ni))) return ni;
+  var pr = crossing ? null : wallProject(host, n.x, n.z);
+  if (!crossing && (!pr || !fin(pr.s) || pr.s <= 1 || pr.s >= wallGeom(host).L - 1)) return ni;
+  const restore = checkpointCornerLanding();
+  let welded = false;
+  try {
+    const mid = crossing ? splitIntersectionWalls(crossing) : splitWallAt(host, pr.s);
+    if (mid == null || mid === ni) return ni;
+    S.nodes[ni].x = S.nodes[mid].x;
+    S.nodes[ni].z = S.nodes[mid].z;
+    const from = S.nodes[ni], to = S.nodes[mid];
+    if (Math.hypot(from.x - to.x, from.z - to.z) > WALL_NODE_COINCIDENT_CM) return ni;
+    weldNodes(mid, ni);
+    welded = true;
+    return mid;
+  } finally {
+    if (!welded) restore();
+  }
 }
 
-export { autoPanFrom, dragSolve, landNodeOnWall, stopAutoPan };
+export { autoPanFrom, landNodeOnWall, stopAutoPan };

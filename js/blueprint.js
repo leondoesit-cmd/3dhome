@@ -1,44 +1,33 @@
 // Blueprint-to-draft parsers. Automatic analysis combines browser geometry/OCR
 // with the local vision service; the walls-only parser runs in the browser.
-import { recognizeRaster, rasterWorkingImage, WALL_MATERIAL_WARNING } from './core/blueprint_raster.js';
-import { compileAutomaticBlueprint } from './core/blueprint_vision.js';
-import { readBlueprintText } from './blueprint_ocr.js';
-import { blueprintVisionSymbols, placeBlueprintVisionSymbols, refineBlueprintFurniture } from './core/blueprint_furniture.js';
-import { refineBlueprintOpenings } from './core/blueprint_openings.js';
-import { BLUEPRINT_INKLING_BUDGET_MS, BLUEPRINT_OCR_BUDGET_MS, BLUEPRINT_VISION_BUDGET_MS, BLUEPRINT_VISION_LOAD_MS,
+import { blueprintTask } from './blueprint_tasks.js';
+import { placeBlueprintVisionSymbols } from './core/blueprint_furniture.js';
+import { BLUEPRINT_BASALT_BUDGET_MS, BLUEPRINT_BASALT_SYMBOL_BUDGET_MS, BLUEPRINT_INKLING_BUDGET_MS, BLUEPRINT_OCR_BUDGET_MS, BLUEPRINT_VISION_BUDGET_MS, BLUEPRINT_VISION_LOAD_MS,
   blueprintVisionRoomsToCanvas, blueprintVisionSize } from './core/blueprint_vision_image.js';
-import { straightenCanvas, STRAIGHTENED_WARNING } from './blueprint_straighten.js';
-import { planRectification, scaleRectification } from './core/blueprint_rectify.js';
+import { STRAIGHTENED_WARNING } from './blueprint_straighten.js';
 export { STRAIGHTENED_WARNING };
 
 export const BP_ENDPOINT = "http://localhost:11434";
 // blueprint_cv.py --serve (tools/): classic-CV parser, no model inference
 export const CV_ENDPOINT = "http://localhost:8077";
 
+// Models offered by name. Qwen 3.5 0.8B reads the plan in this browser on
+// WebGPU (js/blueprint_qwen.js, loaded only when picked); Qwen 4 35B is the
+// Basalt server's model, used only when that server is running.
 export const BP_MODELS = [
-  { id: "qwen3.8-27b", label: "Qwen 3.8 27B" },
-  { id: "gemma4:12b-instruct-q8_0", label: "Gemma 4 12B (8-bit)" },
-  { id: "qwen3.6-vl:27b-q4_K_M", label: "Qwen 3.6 27B (4-bit)" },
-  { id: "gemma4:e4b", label: "Gemma 4 E4B (light)" },
+  { id: "qwen3.5-0.8b", label: "Qwen 3.5 0.8B · browser", engine: "qwen-browser" },
+  { id: "Qwen4-35B-A3B", label: "Qwen 4 35B · Basalt", engine: "basalt" },
 ];
 
 // Engine choices for the import modal. "browser" needs no service.
-// "cv" runs tools/blueprint_cv.py
-// (geometry via OpenCV, heuristic room names); "cv+<model>" is the hybrid —
-// CV geometry plus the VLM reading only the printed room labels; a bare
-// model id is the original full-VLM parse.
+// "cv" runs tools/blueprint_cv.py (geometry via OpenCV, heuristic room names).
 export const BP_ENGINES = [
   { id: "auto", label: "Automatic · full image analysis" },
   { id: "browser", label: "Walls only (offline)" },
   { id: "cv", label: "OpenCV (fast, no AI)" },
-].concat(
-  BP_MODELS.map(function (m) {
-    return { id: "cv+" + m.id, label: "OpenCV + " + m.label + " labels" };
-  }),
-  BP_MODELS.map(function (m) {
-    return { id: m.id, label: m.label + " (full VLM)" };
-  })
-);
+].concat(BP_MODELS.map(function (m) {
+  return { id: m.id, label: m.label };
+}));
 
 async function decodeBlueprint(file, signal, keepVisionSource=false) {
   if (!file || file.size > 20 * 1024 * 1024) throw new Error('Choose a JPG, PNG or WebP smaller than 20 MB.');
@@ -80,32 +69,18 @@ async function decodeBlueprint(file, signal, keepVisionSource=false) {
       octx.drawImage(image, 0, 0, ocr.width, ocr.height);
       canvas.ocrSource = ocr;
     }
-    const straight=straightenCanvas(canvas);
-    if(keepVisionSource)straight.visionSource={image,file,canvas};
+    const straight=await blueprintTask('straighten',{canvas:await createImageBitmap(canvas),
+      ocr:canvas.ocrSource&&await createImageBitmap(canvas.ocrSource)},{signal});
+    if(keepVisionSource)straight.visionSource={image,file,canvas:{width:canvas.width,height:canvas.height}};
     return straight;
   } finally { URL.revokeObjectURL(url); }
 }
 
-// Phone photos are straightened before any recognition (blueprint_straighten.js);
+// Phone photos are straightened before any recognition (blueprint_worker.js);
 // the straightened image is also the reference overlay, so walls stay registered.
 function noteStraightened(canvas, result) {
   if (canvas.straightened) result.warnings = [STRAIGHTENED_WARNING, ...(result.warnings || [])];
   return result;
-}
-
-function measureBlueprint(pixels,widthCm){
-  const {image,factor}=rasterWorkingImage(pixels);
-  const raster=recognizeRaster(image,{widthCm,requireRooms:false});
-  const {bounds}=raster,scale=raster.layout.w/(bounds.x1-bounds.x0);
-  const walls=raster.segments.map(s=>s.vertical?[s.c/factor,s.a/factor,s.c/factor,s.b/factor,s.thickness/factor]
-    :[s.a/factor,s.c/factor,s.b/factor,s.c/factor,s.thickness/factor]);
-  const openings=['door','window'].flatMap(type=>raster.cad[type+'s'].map(o=>{
-    const x=(o.center.x/scale+bounds.x0)/factor,y=(o.center.z/scale+bounds.y0)/factor,width=o.width/scale/factor;
-    const wallIndex=raster.segments.findIndex(s=>Math.abs(s.c-(s.vertical?x:y)*factor)<.1
-      &&(s.vertical?y:x)*factor>=s.a&&(s.vertical?y:x)*factor<=s.b);
-    return {type,x,y,width,wallIndex};
-  }));
-  return {walls,openings,materials:raster.wallMaterials,enclosed:raster.floorplan.rooms.length>0};
 }
 
 function blueprintSymbolSheet(canvas,symbols){
@@ -138,11 +113,11 @@ function blueprintSignal(parent,ms){
   return parent?AbortSignal.any([parent,timeout]):timeout;
 }
 
-export async function warmBlueprintVision({signal,onLoading}={}){
+export async function warmBlueprintVision({signal,onLoading,readyOnly=false}={}){
   const response=await fetch('/api/blueprint',{signal:blueprintSignal(signal,10000)});
   if(!response.ok)throw new Error('Local vision service is unavailable.');
   const status=await response.json();
-  if(status.ready)return status;
+  if(status.ready||readyOnly)return status;
   if(!status.installed)throw new Error('Local vision engine is not installed.');
   onLoading?.();
   const warm=await fetch('/api/blueprint?warm=1',{method:'POST',signal:blueprintSignal(signal,BLUEPRINT_VISION_LOAD_MS+5000)});
@@ -172,38 +147,72 @@ async function blueprintPlanImage({image,file}){
 }
 
 function blueprintVisionProjection({width,height},straightened){
-  if(!straightened)return {width,height};
-  const canvas=straightened.visionSource.canvas,f=Math.min(1,1000/Math.max(width,height));
-  const small=document.createElement('canvas');
-  small.width=Math.round(width*f);small.height=Math.round(height*f);
-  const ctx=small.getContext('2d',{willReadFrequently:true});ctx.drawImage(canvas,0,0,small.width,small.height);
-  const rect=planRectification(ctx.getImageData(0,0,small.width,small.height));
-  return {width,height,H:rect&&scaleRectification(rect,width/small.width).H};
+  return {width,height,H:straightened?.straightened?.H};
+}
+
+// Basalt is only read here, never warmed: a warm would start the legacy local
+// engine. Picking Qwen 4 35B with Basalt down is an error, not a fallback.
+async function basaltStatus(signal){
+  const response=await fetch('/api/blueprint',{signal:blueprintSignal(signal,10000)});
+  const status=response.ok?await response.json():{};
+  if(status.engine!=='basalt')throw new Error('Qwen 4 35B is not running. Start Basalt on port 8081 with Qwen4-35B-A3B loaded, then retry.');
+  return status;
+}
+
+// Qwen 3.5 0.8B: the browser reader's room boxes, placed like the server's
+// Basalt room boxes (pixels of the sent plan image). Symbols are not read.
+async function analyzeQwenBrowser(canvas,opts,warnings,startText){
+  try{
+    const plan=await blueprintPlanImage(canvas.visionSource);
+    startText();
+    const {readQwenRooms}=await import('./blueprint_qwen.js');
+    const grid=await readQwenRooms(plan.image,{signal:opts.signal,onLoading:()=>opts.onProgress?.('vision-loading'),onReady:()=>opts.onProgress?.('vision')});
+    const rooms=grid.map(room=>({...room,label:room.name||({living:'Living room',bedroom:'Bedroom',bathroom:'Bathroom',balcony:'Balcony',kitchen:'Kitchen',dining:'Dining room',entrance:'Entrance'})[room.type]||room.type,box:room.box.map((v,i)=>Math.round(v*(i%2?plan.height:plan.width)/1000))}));
+    return {reader:'qwen-browser',rooms:blueprintVisionRoomsToCanvas(rooms,plan,blueprintVisionProjection(canvas.visionSource.canvas,canvas.straightened&&canvas)),warnings:[]};
+  }catch(error){
+    startText();
+    opts.signal?.throwIfAborted();
+    warnings.push('Qwen 3.5 0.8B could not read the rooms ('+error.message+').');
+    return {reader:'none',reason:error.message};
+  }
 }
 
 async function analyzeBlueprintVision(canvas,pixels,sourceDataUrl,measured,opts,warnings,startText){
-  let status,loading=false;
-  try{status=await warmBlueprintVision({signal:opts.signal,onLoading:()=>{
-    loading=true;
-    startText();
-    opts.onProgress?.('vision-loading');
-  }});}
-  catch(error){
-    startText();
+  if(opts.engine==='qwen-browser')return analyzeQwenBrowser(canvas,opts,warnings,startText);
+  let status;
+  let reason;
+  try{
+    status=opts.engine==='basalt'?await basaltStatus(opts.signal):await warmBlueprintVision({signal:opts.signal,readyOnly:true});
+  }catch(error){
     opts.signal?.throwIfAborted();
-    warnings.push(loading&&error.name==='TimeoutError'?'Loading the local vision model reached its time limit. Available walls and printed text were retained.':
-      'Local vision was unavailable. Available walls and printed text were retained.');
-    return {};
+    if(opts.engine==='basalt')throw error;
+    reason=error.message;
   }
-  const duration=status.roomBoxes?BLUEPRINT_INKLING_BUDGET_MS:BLUEPRINT_VISION_BUDGET_MS;
+  if(!status?.ready&&opts.engine!=='basalt'){
+    const browser=await analyzeQwenBrowser(canvas,opts,warnings,startText);
+    if(browser.reader!=='none')return browser;
+    if(!status?.installed){
+      browser.reason=(reason||'Local vision engine is not installed.')+' '+browser.reason;
+      return browser;
+    }
+    try{
+      status=await warmBlueprintVision({signal:opts.signal,onLoading:()=>opts.onProgress?.('vision-loading')});
+    }catch(error){
+      opts.signal?.throwIfAborted();
+      browser.reason=error.message+' '+browser.reason;
+      return browser;
+    }
+  }
+  const basalt=status.engine==='basalt';
+  const duration=basalt?BLUEPRINT_BASALT_BUDGET_MS:status.roomBoxes?BLUEPRINT_INKLING_BUDGET_MS:BLUEPRINT_VISION_BUDGET_MS;
   const analysisSignal=blueprintSignal(opts.signal,duration);
   const deadline=performance.now()+duration;
   opts.onProgress?.('vision');
   const {width,height}=canvas,measuredGeometry=!!measured?.enclosed;
-  function readSymbols(signal=analysisSignal){
-    const symbols=measuredGeometry?blueprintVisionSymbols(pixels,measured.walls):[];
+  async function readSymbols(signal=analysisSignal){
+    const symbols=measuredGeometry?await blueprintTask('symbols',{pixels,walls:measured.walls},{signal}):[];
     if(!symbols.length)return null;
-    return requestBlueprintFeatures({task:'symbols',image:blueprintSymbolSheet(canvas,symbols),width,height,
+    return requestBlueprintFeatures({task:'symbols',image:blueprintSymbolSheet(await createImageBitmap(canvas.pixels),symbols),width,height,
       measuredGeometry,symbolCount:symbols.length},signal)
       .then(value=>({...value,furniture:placeBlueprintVisionSymbols(symbols,value.symbols),measuredSymbols:true}));
   }
@@ -213,86 +222,68 @@ async function analyzeBlueprintVision(canvas,pixels,sourceDataUrl,measured,opts,
       const plan=await blueprintPlanImage(canvas.visionSource);
       const rooms=requestBlueprintFeatures({task:'rooms',...plan},analysisSignal);
       startText();
-      vision=await rooms;
-      vision.rooms=blueprintVisionRoomsToCanvas(vision.rooms,plan,blueprintVisionProjection(canvas.visionSource.canvas,canvas.straightened&&canvas));
+      const result=await rooms;
+      if(!Array.isArray(result.rooms)||result.rooms.some(room=>!Array.isArray(room?.box)))throw new Error('Room-box analysis became unavailable. Retry Automatic.');
+      vision={rooms:blueprintVisionRoomsToCanvas(result.rooms,plan,blueprintVisionProjection(canvas.visionSource.canvas,canvas.straightened&&canvas)),warnings:result.warnings};
       stage='vision furniture';
-      const symbols=deadline-performance.now()>=25000&&readSymbols(blueprintSignal(analysisSignal,22000));
+      const symbolBudget=basalt?BLUEPRINT_BASALT_SYMBOL_BUDGET_MS:22000;
+      const symbols=deadline-performance.now()>=symbolBudget+3000&&await readSymbols(blueprintSignal(analysisSignal,symbolBudget));
       if(symbols){
         const result=await symbols;
         vision={...vision,...result,warnings:[...vision.warnings,...result.warnings]};
       }
-      return vision;
+      return {...vision,reader:status.engine||'local-vision'};
     }
-    const features=readSymbols()||requestBlueprintFeatures({image:sourceDataUrl,width,height,measuredGeometry},analysisSignal);
     startText();
-    return await features;
+    const features=await readSymbols()||requestBlueprintFeatures({image:sourceDataUrl,width,height,measuredGeometry},analysisSignal);
+    return {...await features,reader:status.engine||'local-vision'};
   }catch(error){
     startText();
     opts.signal?.throwIfAborted();
     warnings.push(error.name==='TimeoutError'?'Local '+stage+' analysis reached its time limit. Available features were retained.':
-      'Local '+stage+' analysis failed. Available walls and printed text were retained.');
-    return vision;
+      basalt&&stage==='vision'?error.message+' Available walls and printed text were retained.':
+        'Local '+stage+' analysis failed. Available walls and printed text were retained.');
+    if(vision.rooms)return {...vision,reader:status.engine||'local-vision'};
+    if(basalt)throw error;
+    return analyzeQwenBrowser(canvas,opts,warnings,startText);
   }
 }
 
 export async function parseBlueprintLocal(file, opts = {}) {
   const canvas=await decodeBlueprint(file,opts.signal,true);
   opts.signal?.throwIfAborted();
-  const {width,height}=canvas;
-  const pixels=canvas.getContext('2d',{willReadFrequently:true}).getImageData(0,0,width,height);
+  const pixels=canvas.pixels;
   const widthCm=opts.widthCm||1000,options={widthCm,usePrintedScale:opts.usePrintedScale!==false};
   let measured=null,lines=[];
   const warnings=[];
-  try{measured=measureBlueprint(pixels,widthCm);}
-  catch{warnings.push('Measured wall extraction failed; image-estimated geometry needs manual review.');}
-  const sourceDataUrl=canvas.toDataURL('image/jpeg',.9);
-  // Cached OCR can occupy the browser thread. Dispatch vision before starting
-  // that work, or start OCR immediately when the runtime is still loading.
+  try{measured=await blueprintTask('measure',{pixels,widthCm},opts);}
+  catch{opts.signal?.throwIfAborted();warnings.push('Measured wall extraction failed; image-estimated geometry needs manual review.');}
+  const sourceDataUrl=canvas.sourceDataUrl;
+  // Start OCR once the vision request is dispatched or its model starts loading.
   const textReady=Promise.withResolvers();
   const text=textReady.promise.then(async()=>{
     const signal=blueprintSignal(opts.signal,BLUEPRINT_OCR_BUDGET_MS);
     if(signal.aborted)return;
-    let stop;
-    const deadline=new Promise((_,reject)=>{
-      stop=()=>reject(signal.reason);
-      signal.addEventListener('abort',stop,{once:true});
-    });
-    try{lines=await Promise.race([readBlueprintText(canvas,measured?.walls||[],{...opts,signal,returnLines:true,onProgress:undefined,
-      onPartialLines:value=>{lines=value;}}),deadline]);}
+    try{lines=await blueprintTask('ocr',{pixels,ocr:canvas.ocr,walls:measured?.walls||[]},
+      {signal,onPartialLines:value=>{lines=value;}});}
     catch{
       warnings.push(signal.reason?.name==='TimeoutError'?'OCR reached its time limit. Check partially read labels and dimensions.':
         'OCR could not finish reading printed labels and dimensions.');
-    }finally{signal.removeEventListener('abort',stop);}
+    }
   });
   opts.onProgress?.('ocr');
   const [vision]=await Promise.all([analyzeBlueprintVision(canvas,pixels,sourceDataUrl,measured,opts,warnings,textReady.resolve),text]);
+  opts.onProgress?.('cv');
   opts.signal?.throwIfAborted();
-  const compile=(geometry)=>compileAutomaticBlueprint({image:pixels,measured:geometry,vision,lines,warnings},options);
-  let result;
-  try{result=compile(measured?.enclosed||!vision.walls?.length?measured:null);}
-  catch(error){
-    if(measured?.enclosed&&vision.walls?.length)result=compile(null);
-    else if(measured&&!measured.enclosed&&vision.walls?.length)result=compile(measured);
-    else throw error;
-  }
+  const result=await blueprintTask('compile',{image:pixels,measured,vision,lines,warnings,options},opts);
   result.sourceDataUrl=sourceDataUrl;
-  if(vision.measuredSymbols&&result.reconstruction.items.length)result.recognition.symbolGeometry='measured';
-  refineBlueprintOpenings(result,pixels);
-  if(result.recognition.geometry==='raster'&&measured?.materials.some(Boolean))result.warnings.push(WALL_MATERIAL_WARNING);
-  return noteStraightened(canvas,refineBlueprintFurniture(result,pixels));
+  return noteStraightened(canvas,result);
 }
 
 export async function parseBlueprintRaster(file, opts = {}) {
-  const source=await decodeBlueprint(file);
-  // Recognize on our own bilinear downsize (see rasterWorkingImage); the
-  // browser-scaled canvas of the same size is only the reference overlay.
-  const {image:working}=rasterWorkingImage(source.getContext('2d',{willReadFrequently:true}).getImageData(0,0,source.width,source.height));
-  const canvas=document.createElement('canvas');canvas.width=working.width;canvas.height=working.height;
-  canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+  const source=await decodeBlueprint(file,opts.signal);
   opts.onProgress?.('cv');
-  await new Promise(resolve=>setTimeout(resolve,0));
-  const result=recognizeRaster(working,opts);
-  result.sourceDataUrl=canvas.toDataURL('image/jpeg',.88);
+  const result=await blueprintTask('raster',{pixels:source.pixels,widthCm:opts.widthCm},opts);
   return noteStraightened(source,result);
 }
 

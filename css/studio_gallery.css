@@ -1,0 +1,76 @@
+/* The Material Library (js/ui_textures.js) in the new design: the open look's own
+   surfaces and ink instead of dark glass, flat controls, and reading order by
+   language. Colours for desktop and phone, sizes for the desktop; the phone keeps
+   its layout from css/styles_09_texture_gallery.css. */
+body:is(.studio, .st-phone) .tex-modal-backdrop { background: color-mix(in srgb, var(--text-main) 34%, transparent); backdrop-filter: none; }
+html[data-theme="dark"] body:is(.studio, .st-phone) .tex-modal-backdrop { background: color-mix(in srgb, var(--bg-app) 72%, transparent); }
+body:is(.studio, .st-phone) .tex-modal-container {
+  --tex-accent: var(--accent); --tex-accent-strong: var(--accent); --tex-surface: var(--btn-bg);
+  --text-main: inherit; --text-muted: inherit;
+  background: var(--bg-panel); color: var(--text); backdrop-filter: none; -webkit-backdrop-filter: none;
+  border: 0; border-radius: var(--st-r); box-shadow: var(--st-shadow), 0 0 0 1px var(--st-edge); font-family: var(--st-font);
+}
+body:is(.studio, .st-phone) :is(.tex-modal-header, .tex-modal-toolbar, .tex-categories-bar, .tex-source-filters, .tex-modal-footer) {
+  background: none; backdrop-filter: none; box-shadow: none; border-color: var(--border-color);
+}
+body:is(.studio, .st-phone) :is(.tex-modal-title, .tex-selection-copy strong, .tex-card-title, .tex-control-group span) { color: var(--text); background: none; -webkit-text-fill-color: currentColor; text-shadow: none; }
+body:is(.studio, .st-phone) :is(.tex-modal-title small, .tex-selection-copy span, .tex-card-meta, .tex-control-group label, .tex-target-box, .tex-empty, .tex-search-box > i) { color: var(--text-dim); }
+body:is(.studio, .st-phone) .tex-title-icon { display: none; }
+body:is(.studio, .st-phone) :is(.tex-search-box input, .tex-target-box select) {
+  color: var(--text); background-color: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--st-r-in); box-shadow: none; text-align: start;
+}
+body:is(.studio, .st-phone) .tex-search-box input::placeholder { color: var(--text-dim); }
+body:is(.studio, .st-phone) .tex-search-box input:focus ~ i { filter: none; }
+body:is(.studio, .st-phone) .tex-modal-container[dir="rtl"] .tex-target-box select { background-position: left 14px center; padding-inline: 14px 36px; }
+body:is(.studio, .st-phone) .tex-target-box i { color: var(--text-dim); }
+body:is(.studio, .st-phone) .tex-result-count { color: var(--text-dim); background: none; border: 0; box-shadow: none; }
+body:is(.studio, .st-phone) .tex-view-toggle { background: none; border: 1px solid var(--border-color); border-radius: var(--st-r-in); padding: 2px; }
+body:is(.studio, .st-phone) :is(.tex-cat-btn, .tex-source-chip, .tex-view-btn, .tex-modal-close, .tex-search-clear) {
+  color: var(--text); background: none; border-color: transparent; border-radius: var(--st-r-in); box-shadow: none; transform: none; font-weight: 500;
+}
+body:is(.studio, .st-phone) :is(.tex-cat-btn, .tex-source-chip, .tex-view-btn, .tex-modal-close, .tex-search-clear):hover { color: var(--text); background: var(--btn-bg-hover); transform: none; box-shadow: none; }
+body:is(.studio, .st-phone) :is(.tex-cat-btn, .tex-view-btn).active { color: var(--st-on-ink); background: var(--st-on); box-shadow: none; transform: none; }
+body:is(.studio, .st-phone) .tex-cat-btn.active i { filter: none; }
+body:is(.studio, .st-phone) .tex-source-chip.active { color: var(--accent); background: var(--accent-soft); box-shadow: none; }
+body:is(.studio, .st-phone) .tex-card { background: none; border: 1px solid var(--border-color); border-radius: var(--st-r-in); box-shadow: none; }
+body:is(.studio, .st-phone) .tex-card:hover { border-color: var(--text-dim); box-shadow: none; transform: none; }
+body:is(.studio, .st-phone) .tex-card.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); transform: none; }
+body:is(.studio, .st-phone) .tex-selected-mark { color: var(--on-accent); background: var(--accent); box-shadow: none; }
+body:is(.studio, .st-phone) .tex-selection-swatch { background-color: var(--btn-bg); border-color: var(--border-color); border-radius: var(--st-r-in); color: var(--text-dim); }
+body:is(.studio, .st-phone) .tex-footer-actions button { color: var(--text); background: var(--btn-bg); border: 1px solid var(--btn-border); border-radius: var(--st-r-in); box-shadow: none; }
+body:is(.studio, .st-phone) .tex-footer-actions .tex-apply-btn { color: var(--on-accent); background: var(--accent); border-color: transparent; }
+body:is(.studio, .st-phone) :is(.tex-cat-btn, .tex-source-chip, .tex-view-btn, .tex-card, .tex-card-star, .tex-modal-close, .tex-footer-actions button, .tex-search-clear, .tex-search-box input, .tex-target-box select, .tex-control-group input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+body:is(.studio, .st-phone) .tex-progress-bar { background: var(--btn-bg); border: 0; box-shadow: none; }
+body:is(.studio, .st-phone) .tex-progress-fill { background: var(--accent); animation: none; }
+body:is(.studio, .st-phone) #texSearchStatusText { color: var(--text-dim); text-shadow: none; animation: none; }
+body:is(.studio, .st-phone) .tex-modal-container [dir="ltr"] { unicode-bidi: isolate; }
+
+body.studio .tex-modal-header { padding: 14px 20px 10px; }
+body.studio .tex-modal-title { font-size: var(--st-title); }
+body.studio .tex-modal-toolbar { padding: 8px 20px; }
+body.studio .tex-search-box input { padding-block: 9px; font-size: 14px; }
+body.studio .tex-categories-bar { padding: 8px 20px; gap: 4px; flex-wrap: wrap; overflow: visible; } /* every kind in sight, none cut at the edge */
+body.studio .tex-cat-btn { padding: 7px 12px; }
+body.studio .tex-source-filters { padding: 6px 20px; }
+body.studio .tex-modal-body { padding: 14px 20px; }
+body.studio .tex-modal-footer { padding: 10px 20px; }
+/* three settings and four buttons share the row; what does not fit goes to a second row, never under a neighbour */
+body.studio .tex-modal-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 16px; }
+body.studio .tex-selection { flex: 1 1 200px; }
+body.studio .tex-controls { flex: 0 1 auto; }
+body.studio .tex-control-group { flex: none; width: 120px; }
+body.studio #texTintGroup { width: auto; grid-template-columns: auto 34px; }
+body.studio #texTintGroup input { grid-row: 1; }
+body:is(.studio, .st-phone) .tex-modal-container[dir="rtl"] .tex-search-box > i { inset: auto 14px auto auto; }
+body:is(.studio, .st-phone) .tex-modal-container[dir="ltr"] .tex-search-box > i { inset: auto auto auto 14px; }
+/* Fingers: the star and the clear button keep their look inside a full-size target. */
+@media (pointer: coarse) {
+  body:is(.studio, .st-phone) :is(.tex-card-star, .tex-search-clear) { width: 40px; height: 40px; }
+}
+/* The adjust button promises the tint too, on the narrowest phone as well. */
+body.st-phone .tex-modal-footer #texTintGroup { display: grid; }
+/* A setting is one line and its slider: the value sits beside its label. A white tint keeps an edge. */
+body:is(.studio, .st-phone) .tex-control-group span { grid-row: 1; grid-column: 2; }
+body:is(.studio, .st-phone) .tex-control-group input[type="color"] { border: 1px solid var(--input-border); border-radius: var(--st-r-in); }
+body.st-phone .tex-modal-footer .tex-controls { gap: 4px; }
+body.st-phone .tex-modal-footer #texTintGroup input { width: 56px; height: 40px; }

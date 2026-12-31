@@ -1,10 +1,11 @@
+import { insideUV, isPrism } from './cabinet/shapes.js';
 import { applyCabinetStockMapping } from './cabinet_stock_datum.js';
 // Machine-neutral cabinet manufacturing review. No machine code is emitted:
 // geometry validation is distinct from hardware and machine qualification.
 import { S } from './state.js';
 import { layoutCab, cabRun, drillPlan, checkCab, S32 } from './cabinet.js';
 import { semanticCabinetParts } from './core/cabinet_parts.js';
-import { cabinetItemIdentity, cabinetProductionParts } from './cabinet_production_parts.js';
+import { cabinetItemIdentity, cabinetProductionParts, runNeighbours } from './cabinet_production_parts.js';
 
 export const CABINET_HARDWARE_TEMPLATES = Object.freeze({
   pin: Object.freeze({ id: 'generic-shelf-pin-v1', diameter: S32.pin, depth: S32.pinDepth, setback: S32.setback }),
@@ -52,7 +53,7 @@ export function validateDrillingPanel(panel) {
 
 function frontPanels(pattern, layout, parts, prefix, add) {
   const front = pattern.front;
-  const components = layout.parts.map((p, i) => ({ p, i })).filter(({p}) => p.unit === pattern.unit && p.k === 'box' && ['door', 'drawerFront', 'doorPanel', 'glazing'].includes(p.role));
+  const components = layout.parts.map((p, i) => ({ p, i })).filter(({p}) => p.unit === pattern.unit && (p.k === 'box' || isPrism(p)) && ['door', 'drawerFront', 'doorPanel', 'glazing'].includes(p.role));
   if (!['flat', 'shaker', 'glazed'].includes(front.style)) {
     add('front-relief', 'Relieved or slatted fronts need a depth-aware machining template.', pattern.id);
     return [];
@@ -69,7 +70,8 @@ function frontPanels(pattern, layout, parts, prefix, add) {
     const y = front.y0 * 10 + h.x;
     const matches = components.map(({p}, i) => ({ p, i })).filter(({p}) =>
       x - h.d / 2 >= p.x0 * 10 - 0.01 && x + h.d / 2 <= p.x1 * 10 + 0.01 &&
-      y - h.d / 2 >= p.y0 * 10 - 0.01 && y + h.d / 2 <= p.y1 * 10 + 0.01);
+      y - h.d / 2 >= p.y0 * 10 - 0.01 && y + h.d / 2 <= p.y1 * 10 + 0.01 &&
+      (!isPrism(p) || p.axis !== 'z' || insideUV(p.pts, x / 10, y / 10, h.d / 20)));
     if (matches.length !== 1) {
       add('front-hole-unmapped', 'A front hole crosses a component edge or cannot be assigned to one physical board.', h.id); continue;
     }
@@ -99,7 +101,7 @@ function recipeInventory(layout, parts) {
 // saved joinery do not alter the finished drilling definition.
 export function cabinetRecipeSourceSignature(item, layout) {
   const cab=clone(item.cab);
-  delete cab.open;delete cab.joineryPlans;delete cab.productionOverrides;
+  delete cab.open;delete cab.joineryPlans;delete cab.productionOverrides;delete cab.clientPage;delete cab.runRules;
   return JSON.stringify({cab,w:item.w,h:item.h,d:item.d,parts:layout.parts});
 }
 
@@ -157,7 +159,7 @@ export function cabinetManufacturingReport(items = [], recipes = []) {
     if (S.parametric?.definitions?.[source.definitionId]?.metadata?.manufacturingReviewRequired)
       add('advanced-edits', 'Advanced edits require a manufacturing review; semantic drilling may not match the edited solid.');
     try {
-      const layout = layoutCab(item, cabRun(source, items)), parts = semanticCabinetParts(layout);
+      const layout = layoutCab(item, cabRun(source, runNeighbours(items))), parts = semanticCabinetParts(layout);
       for (const part of parts) if (part.source?.authoredPartId) part.id = part.source.authoredPartId;
       entry.recipeDraft={itemId:id,itemIndex:index+1,sourceSignature:cabinetRecipeSourceSignature(item,layout),
         partNumber:'',sourceDrawing:'',panels:recipeInventory(layout,parts)};

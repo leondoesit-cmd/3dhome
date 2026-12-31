@@ -12,7 +12,7 @@ test('density and inspector choices persist; origin planes start a sketch',opts,
   await page.eval(()=>document.getElementById('mdWelcomeClose').click());
   assert.equal(await page.eval(()=>document.getElementById('modeler').classList.contains('md-right-collapsed')),true);
   assert.equal(await page.eval(()=>!!document.querySelector('#mdCons #mdName')),true);
-  assert.equal(await page.eval(()=>document.querySelectorAll('#mdEmptyStart button').length),3);
+  assert.equal(await page.eval(()=>document.querySelectorAll('#mdEmptyStart [data-origin-plane]').length),3);
   assert.equal(await page.eval(()=>window.cadPreviewView.grp.children.filter(x=>x.isMesh&&x.userData.cadReferenceId?.startsWith('plane:')).length),3);
   await page.eval(()=>{document.getElementById('mdToggleRight').click();const d=document.getElementById('mdDensity');d.value='standard';d.dispatchEvent(new Event('change',{bubbles:true}));});
   const prefs=await page.eval(()=>JSON.parse(localStorage.getItem('home3d_modeler_prefs')));

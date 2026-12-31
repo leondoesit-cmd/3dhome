@@ -1,6 +1,26 @@
 // js/split_dock.js: whether the planner's Split docks its 3D into the right
 // column, or keeps plan and 3D side by side / stacked in the canvas.
 import test from "node:test";
+import {sourceFunctionText as dockFunction} from "./helpers/source_function.mjs";
+import {readFileSync as readDock} from "node:fs";
+
+test("C22. Switching design returns a previously docked size card to its pane", () => {
+  const source = readDock(new URL("../js/plan_tools_dock.js",import.meta.url),"utf8");
+  const card = {id:"cad-entry",classList:{remove(){}},removeAttribute(){}};
+  const wrapper = {remove(){this.removed=true;}};
+  card.parentElement = wrapper;
+  const pane = {appendChild(el){el.parentElement=this;}};
+  const wraps = {entry:wrapper}, grips = {entry:{}}, els = {entry:card};
+  const document = {body:{matches:()=>true}};
+  const claim = new Function("pane","PANELS","findEl","document","wraps","grips","els",
+    dockFunction(source,"claimPanels")+";return claimPanels");
+  claim(pane,[{key:"entry",overlay:true}],()=>card,document,wraps,grips,els)(true);
+  assert.equal(card.parentElement,pane);
+  assert.equal(wrapper.removed,true);
+  assert.equal(wraps.entry,undefined);
+  assert.equal(grips.entry,undefined);
+  assert.equal(els.entry,undefined);
+});
 import assert from "node:assert/strict";
 import { dockSplit3D, inspectorFacts } from "../js/split_dock.js";
 

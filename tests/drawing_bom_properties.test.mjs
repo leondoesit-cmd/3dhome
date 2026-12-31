@@ -40,6 +40,19 @@ test('parts-only drawing BOM retains document properties and assigned stock mate
   assert.ok(text.includes('1060 Alloy'));
 });
 
+test('the sheet shows the stock size and omits empty columns, including in SVG',()=>{
+  const model={kind:'assembly',context:{units:{length:'mm'}},components:[
+    {id:1,modelKey:'top',name:'Top',def:{parts:[{kind:'box',x0:0,x1:120,y0:0,y1:3,z0:0,z1:70}]}}
+  ]};
+  const svg=()=>sceneToSvg(buildDrawingScene(model,{views:['iso'],units:'in'}));
+  assert.match(svg(),/1200 × 700 × 30/);
+  assert.match(svg(),/L × W × T \(mm\)/);
+  assert.doesNotMatch(svg(),/>PART NUMBER<|>MATERIAL<[^]*>MATERIAL</);
+  model.components[0].material='Oak';
+  assert.match(svg(),/>Oak</);
+  assert.equal(svg().match(/>MATERIAL</g).length,2);
+});
+
 test('long BOM descriptions fit their cell and preserve the full exported tooltip',()=>{
   const description='A long source description '.repeat(30);
   const scene=buildDrawingScene({kind:'assembly',parts:[]},{views:['iso'],balloons:[{item:1,name:'Source',description,qty:1}]});

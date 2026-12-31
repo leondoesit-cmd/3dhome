@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<title>Plan review</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; height: 100vh; background: #e9e9e6; color: #222; }
+  #stage { flex: 1; position: relative; overflow: hidden; }
+  canvas { position: absolute; left: 0; top: 0; }
+  #tools { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; flex-wrap: wrap; z-index: 2; }
+  #tools button { font: inherit; padding: 6px 10px; border: 1px solid #999; background: #fff; border-radius: 4px; cursor: pointer; }
+  #tools button.on { background: #1d4f91; color: #fff; border-color: #1d4f91; }
+  #hint { position: absolute; left: 8px; bottom: 8px; background: rgba(255,255,255,.92); padding: 6px 10px; border-radius: 4px; font-size: 12px; z-index: 2; max-width: 70%; }
+  #side { width: 400px; display: flex; flex-direction: column; border-left: 1px solid #ccc; background: #fff; }
+  #head { padding: 10px; border-bottom: 1px solid #ddd; }
+  #head .title { font-weight: 600; }
+  #head .meta { color: #666; font-size: 12px; margin-top: 2px; }
+  #list { flex: 1; overflow: auto; padding: 6px 10px; }
+  h4 { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; color: #666; letter-spacing: .04em; }
+  .row { display: grid; grid-template-columns: 14px 104px 1fr 26px; gap: 6px; align-items: center; padding: 3px 4px; border-radius: 4px; }
+  .row.sel { background: #e6f0ff; }
+  .row .sw { width: 12px; height: 12px; border-radius: 2px; }
+  .row select, .row input { font: inherit; padding: 2px 4px; min-width: 0; }
+  .row button { padding: 0; height: 24px; }
+  .scale { display: flex; gap: 6px; align-items: center; padding: 3px 4px; }
+  .scale input { width: 80px; font: inherit; }
+  .warn { color: #a33; font-size: 12px; padding: 2px 4px; }
+  #bar { padding: 10px; border-top: 1px solid #ddd; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #bar button { padding: 8px; font: inherit; cursor: pointer; }
+  #approve { grid-column: 1 / -1; background: #1f7a3a; color: #fff; border: 0; border-radius: 4px; font-weight: 600; }
+  #note { grid-column: 1 / -1; font: inherit; padding: 4px; }
+  .status-ok { color: #1f7a3a; } .status-skip { color: #a15c00; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="tools"></div>
+  <div id="hint"></div>
+</div>
+<div id="side">
+  <div id="head"><div class="title" id="title"></div><div class="meta" id="meta"></div></div>
+  <div id="list"></div>
+  <div id="bar">
+    <button id="prev">← Previous</button><button id="next">Next →</button>
+    <input id="note" placeholder="Note (optional): e.g. two apartments on this sheet">
+    <button id="reset">Reset to draft</button><button id="skip">Not a plan / skip</button>
+    <button id="export">Save + export for app</button><button id="approve" style="grid-column:auto">Approve and next (Ctrl+Enter)</button>
+  </div>
+</div>
+<script type="module">
+// Label schema (image pixels): rooms[{type,name,poly:[[x,y]…]}] drawn on the INNER faces of
+// their walls, straight across door openings; outline:[[x,y]…] on the OUTER face of the
+// exterior walls; doors[{a,b,swing}] / windows[{a,b}] = the opening's width along its wall;
+// scale {a,b,cm} = one printed dimension. Walls are derived later (tools/plan_label_walls).
+const KINDS = ['bedroom', 'living', 'kitchen', 'dining', 'bathroom', 'balcony', 'entrance', 'storage', 'laundry', 'corridor', 'other'];
+const COLORS = { bedroom: '#2f6fd6', living: '#d9822b', kitchen: '#c93c3c', dining: '#8a4fc9', bathroom: '#1d9aa8', balcony: '#4c9a2a',
+  entrance: '#a8890f', storage: '#7a5a3a', laundry: '#3a7a6a', corridor: '#999', other: '#666' };
+const SWINGS = ['L_IN', 'R_IN', 'L_OUT', 'R_OUT', 'sliding'];
+const MODES = [
+  ['edit', 'Edit (E)', 'Drag a corner to move it (snaps to 90°/45° and to other corners). Click an edge to add a corner, double-click a corner to delete it. Click inside a room to select it. Right-drag or wheel-drag to pan, wheel to zoom.'],
+  ['room', 'Room (Q)', 'Click the corners of a room along the INNER faces of its walls, straight across doorways. Enter or double-click closes it, Esc cancels. Drag instead of clicking for a rectangle.'],
+  ['outline', 'Outline (O)', 'Click the corners of the apartment along the OUTER face of its exterior walls. Enter or double-click closes it.'],
+  ['door', 'Door (D)', 'Drag across a door opening along its wall, from jamb to jamb. Set the swing in the list.'],
+  ['window', 'Window (W)', 'Drag along a window opening in an exterior wall, from jamb to jamb.'],
+  ['scale', 'Scale (S)', 'Drag along one printed dimension line, end mark to end mark, then type its value in cm in the list.'],
+];
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d'), stage = document.getElementById('stage');
+let pages = [], index = 0, label = null, img = null, mode = 'edit', sel = null, dirty = false;
+let view = { s: 1, x: 0, y: 0 }, drag = null, drawing = null, hover = null, history = [];
+
+const boxPoly = b => [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+function fromSaved(page) {
+  const src = page.saved || {};
+  const rooms = (page.saved ? src.rooms : page.draft).map(r => ({ type: KINDS.includes(r.type) ? r.type : 'other', name: r.name || '',
+    poly: (r.poly || boxPoly(r.box)).map(p => [...p]) }));
+  return { rooms, outline: src.outline ? src.outline.map(p => [...p]) : null, doors: (src.doors || []).map(d => ({ ...d })),
+    windows: (src.windows || []).map(w => ({ ...w })), scale: src.scale ? { ...src.scale } : null };
+}
+const snapshot = () => JSON.stringify(label);
+function remember() { history.push(snapshot()); if (history.length > 100) history.shift(); dirty = true; }
+
+async function load() {
+  pages = await (await fetch('/pages')).json();
+  const first = pages.findIndex(p => !p.status);
+  show(first < 0 ? 0 : first);
+}
+function show(i) {
+  index = Math.max(0, Math.min(pages.length - 1, i));
+  const page = pages[index];
+  label = fromSaved(page); sel = null; dirty = false; drawing = null; history = [];
+  document.getElementById('note').value = page.note || '';
+  img = new Image();
+  img.onload = () => { fit(); draw(); };
+  img.src = '/img?id=' + encodeURIComponent(page.id);
+  side();
+}
+function fit() {
+  cv.width = stage.clientWidth; cv.height = stage.clientHeight;
+  const s = Math.min(cv.width / img.width, (cv.height - 50) / img.height);
+  view = { s, x: (cv.width - img.width * s) / 2, y: 45 + (cv.height - 50 - img.height * s) / 2 };
+}
+const toScreen = ([x, y]) => [x * view.s + view.x, y * view.s + view.y];
+const toImage = ev => { const r = cv.getBoundingClientRect(); return [(ev.clientX - r.left - view.x) / view.s, (ev.clientY - r.top - view.y) / view.s]; };
+
+function path(poly, close = true) {
+  ctx.beginPath(); poly.forEach((p, i) => { const [x, y] = toScreen(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); if (close) ctx.closePath();
+}
+function centroid(poly) { let x = 0, y = 0; poly.forEach(p => { x += p[0]; y += p[1]; }); return [x / poly.length, y / poly.length]; }
+function draw() {
+  if (!img?.complete) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(img, view.x, view.y, img.width * view.s, img.height * view.s);
+  if (label.outline) { path(label.outline); ctx.lineWidth = 2.5; ctx.strokeStyle = '#111'; ctx.setLineDash([8, 4]); ctx.stroke(); ctx.setLineDash([]); }
+  label.rooms.forEach((r, i) => {
+    const on = sel?.kind === 'room' && sel.i === i, color = COLORS[r.type];
+    path(r.poly); ctx.fillStyle = color + (on ? '38' : '1c'); ctx.fill(); ctx.lineWidth = on ? 3 : 2; ctx.strokeStyle = color; ctx.stroke();
+    const [cx, cy] = toScreen(centroid(r.poly)), text = `${i + 1} ${r.type}${r.name ? ' · ' + r.name : ''}`;
+    ctx.font = '12px system-ui'; const tw = ctx.measureText(text).width + 6;
+    ctx.fillStyle = color; ctx.fillRect(cx - tw / 2, cy - 8, tw, 16); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(text, cx, cy + 4); ctx.textAlign = 'start';
+  });
+  const vertices = poly => poly.forEach(p => { const [x, y] = toScreen(p); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.fillRect(x - 3.5, y - 3.5, 7, 7); ctx.strokeRect(x - 3.5, y - 3.5, 7, 7); });
+  if (sel?.kind === 'room') vertices(label.rooms[sel.i].poly);
+  if (sel?.kind === 'outline' && label.outline) vertices(label.outline);
+  const segment = (s, color, on, width = 5) => { const [ax, ay] = toScreen(s.a), [bx, by] = toScreen(s.b); ctx.lineCap = 'round';
+    ctx.strokeStyle = color; ctx.lineWidth = on ? width + 3 : width; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.lineCap = 'butt'; };
+  label.doors.forEach((d, i) => segment(d, '#d1007a', sel?.kind === 'door' && sel.i === i));
+  label.windows.forEach((w, i) => segment(w, '#00a0d6', sel?.kind === 'window' && sel.i === i));
+  if (label.scale) { segment(label.scale, '#f0a000', sel?.kind === 'scale', 3); const [x, y] = toScreen(label.scale.b); ctx.fillStyle = '#000'; ctx.font = 'bold 13px system-ui'; ctx.fillText(`${label.scale.cm || '?'} cm`, x + 6, y - 6); }
+  if (drawing) {
+    ctx.setLineDash([5, 4]); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
+    if (drawing.points) { path([...drawing.points, hover || drawing.points.at(-1)], false); ctx.stroke(); }
+    else if (drawing.a && drawing.b) { path(drawing.rect ? boxPoly([...drawing.a, ...drawing.b]) : [drawing.a, drawing.b], !!drawing.rect); ctx.stroke(); }
+    ctx.setLineDash([]);
+  }
+}
+
+// ---- side panel
+function side() {
+  const page = pages[index], done = pages.filter(p => p.status).length, root = document.getElementById('list');
+  document.getElementById('title').textContent = `Page ${index + 1} / ${pages.length} · ${page.set}`;
+  const status = page.status ? ` · <span class="status-${page.status}">${page.status === 'ok' ? 'approved' : 'skipped'}</span>` : '';
+  document.getElementById('meta').innerHTML = `${page.id}${status}<br>${done} reviewed`;
+  root.textContent = '';
+  const head = t => { const h = document.createElement('h4'); h.textContent = t; root.append(h); };
+  const del = (fn) => { const b = document.createElement('button'); b.textContent = '✕'; b.title = 'Delete'; b.onclick = ev => { ev.stopPropagation(); remember(); fn(); sel = null; side(); draw(); }; return b; };
+  head(`Rooms (${label.rooms.length})`);
+  label.rooms.forEach((r, i) => {
+    const row = document.createElement('div'); row.className = 'row' + (sel?.kind === 'room' && sel.i === i ? ' sel' : '');
+    const sw = document.createElement('div'); sw.className = 'sw'; sw.style.background = COLORS[r.type];
+    const kind = document.createElement('select'); for (const k of KINDS) kind.add(new Option(k, k, false, k === r.type));
+    kind.onchange = () => { remember(); r.type = kind.value; select({ kind: 'room', i }); };
+    const name = document.createElement('input'); name.value = r.name; name.dir = 'auto'; name.placeholder = 'name as printed';
+    name.onfocus = () => { remember(); sel = { kind: 'room', i }; draw(); };
+    name.oninput = () => { r.name = name.value; dirty = true; draw(); };
+    row.onclick = ev => { if (ev.target === row || ev.target === sw) select({ kind: 'room', i }); };
+    row.append(sw, kind, name, del(() => label.rooms.splice(i, 1))); root.append(row);
+  });
+  head('Outline (outer faces)');
+  if (label.outline) { const row = document.createElement('div'); row.className = 'row' + (sel?.kind === 'outline' ? ' sel' : '');
+    const sw = document.createElement('div'); sw.className = 'sw'; sw.style.background = '#111';
+    const t = document.createElement('span'); t.textContent = `${label.outline.length} corners`; t.style.gridColumn = 'span 2';
+    row.onclick = () => select({ kind: 'outline' }); row.append(sw, t, del(() => { label.outline = null; })); root.append(row); }
+  else { const w = document.createElement('div'); w.className = 'warn'; w.textContent = 'No outline yet: use Outline (O).'; root.append(w); }
+  for (const [list, kind, color] of [[label.doors, 'door', '#d1007a'], [label.windows, 'window', '#00a0d6']]) {
+    head(`${kind}s (${list.length})`);
+    list.forEach((o, i) => {
+      const row = document.createElement('div'); row.className = 'row' + (sel?.kind === kind && sel.i === i ? ' sel' : '');
+      const sw = document.createElement('div'); sw.className = 'sw'; sw.style.background = color;
+      const w = document.createElement('span'); w.textContent = `${Math.round(Math.hypot(o.b[0] - o.a[0], o.b[1] - o.a[1]))} px`;
+      let extra = document.createElement('span');
+      if (kind === 'door') { extra = document.createElement('select'); for (const s of SWINGS) extra.add(new Option(s, s, false, s === (o.swing || 'L_IN')));
+        extra.onchange = () => { remember(); o.swing = extra.value; }; }
+      row.onclick = ev => { if (ev.target.tagName !== 'SELECT') select({ kind, i }); };
+      row.append(sw, w, extra, del(() => list.splice(i, 1))); root.append(row);
+    });
+  }
+  head('Scale');
+  const sc = document.createElement('div'); sc.className = 'scale';
+  if (label.scale) {
+    const input = document.createElement('input'); input.type = 'number'; input.min = 10; input.value = label.scale.cm || ''; input.placeholder = 'cm';
+    input.onfocus = () => remember(); input.oninput = () => { label.scale.cm = Number(input.value) || null; dirty = true; draw(); };
+    const px = Math.hypot(label.scale.b[0] - label.scale.a[0], label.scale.b[1] - label.scale.a[1]);
+    const t = document.createElement('span'); t.textContent = `cm over ${Math.round(px)} px` + (label.scale.cm ? ` → ${(label.scale.cm / px).toFixed(3)} cm/px` : '');
+    sc.append(input, t, del(() => { label.scale = null; }));
+    if (!label.scale.cm) setTimeout(() => input.focus(), 0);
+  } else sc.textContent = 'None yet: use Scale (S) on a printed dimension.';
+  root.append(sc);
+}
+function select(s) { sel = s; side(); draw(); }
+
+// ---- geometry helpers
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+function inside(poly, [x, y]) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];
+  if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
+function segDist(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy; const t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+  return [dist(p, [a[0] + t * dx, a[1] + t * dy]), t]; }
+const polys = () => [...label.rooms.map((r, i) => ({ poly: r.poly, sel: { kind: 'room', i } })), ...(label.outline ? [{ poly: label.outline, sel: { kind: 'outline' } }] : [])];
+// Snap a moved/added point: to another corner first, then the edges from its neighbours to 0/45/90°.
+function snap(p, neighbours = [], skip = null) {
+  const tol = 8 / view.s;
+  let best = null;
+  for (const { poly } of polys()) for (const q of poly) if (q !== skip) { const d = dist(p, q); if (d < tol && (!best || d < best.d)) best = { d, q }; }
+  if (best) return [...best.q];
+  let out = [...p];
+  for (const n of neighbours) {
+    const dx = out[0] - n[0], dy = out[1] - n[1], ang = Math.atan2(dy, dx), step = Math.PI / 4, k = Math.round(ang / step) * step;
+    if (Math.abs(ang - k) < 0.07) { const len = Math.hypot(dx, dy) * Math.cos(ang - k);
+      if (Math.abs(Math.cos(k)) < 1e-6) out = [n[0], n[1] + len * Math.sin(k)]; else if (Math.abs(Math.sin(k)) < 1e-6) out = [n[0] + len * Math.cos(k), n[1]];
+      else out = [n[0] + len * Math.cos(k), n[1] + len * Math.sin(k)]; }
+  }
+  if (neighbours.length === 2) { // keep both edges square when the two neighbours allow it
+    const [a, b] = neighbours, cands = [[a[0], b[1]], [b[0], a[1]]].filter(c => dist(c, p) < tol); if (cands.length) out = [...cands.sort((u, v) => dist(u, p) - dist(v, p))[0]];
+  }
+  return out;
+}
+function hitVertex(p) {
+  const tol = 10 / view.s; const targets = sel?.kind === 'room' ? [{ poly: label.rooms[sel.i].poly, sel }] : sel?.kind === 'outline' ? [{ poly: label.outline, sel }] : polys();
+  for (const t of targets) for (let k = 0; k < t.poly.length; k++) if (dist(p, t.poly[k]) < tol) return { ...t, k };
+  return null;
+}
+function hitEdge(p) {
+  const tol = 8 / view.s;
+  for (const t of polys()) for (let k = 0; k < t.poly.length; k++) { const [d, u] = segDist(p, t.poly[k], t.poly[(k + 1) % t.poly.length]); if (d < tol && u > 0.05 && u < 0.95) return { ...t, k }; }
+  return null;
+}
+function hitSegment(p) {
+  const tol = 7 / view.s;
+  for (const [list, kind] of [[label.doors, 'door'], [label.windows, 'window']]) for (let i = 0; i < list.length; i++) if (segDist(p, list[i].a, list[i].b)[0] < tol) return { kind, i };
+  if (label.scale && segDist(p, label.scale.a, label.scale.b)[0] < tol) return { kind: 'scale' };
+  return null;
+}
+
+// ---- pointer
+cv.oncontextmenu = ev => ev.preventDefault();
+cv.onwheel = ev => { ev.preventDefault(); const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top, k = Math.exp(-ev.deltaY * 0.0015);
+  view.x = mx - (mx - view.x) * k; view.y = my - (my - view.y) * k; view.s *= k; draw(); };
+cv.onpointerdown = ev => {
+  cv.setPointerCapture(ev.pointerId);
+  if (ev.button === 1 || ev.button === 2) { drag = { pan: true, x: ev.clientX, y: ev.clientY, vx: view.x, vy: view.y }; return; }
+  const p = toImage(ev);
+  if (mode === 'edit') {
+    const v = hitVertex(p);
+    if (v) { remember(); sel = v.sel; drag = { vertex: v }; side(); return; }
+    const s = hitSegment(p);
+    if (s) { remember(); const o = s.kind === 'scale' ? label.scale : label[s.kind + 's'][s.i]; sel = s; drag = { move: o, start: p, a: [...o.a], b: [...o.b] }; side(); draw(); return; }
+    const e = hitEdge(p);
+    if (e) { remember(); const q = snap(p, [e.poly[e.k], e.poly[(e.k + 1) % e.poly.length]]); e.poly.splice(e.k + 1, 0, q); sel = e.sel; drag = { vertex: { ...e, k: e.k + 1 } }; side(); draw(); return; }
+    const r = label.rooms.map((r, i) => i).reverse().find(i => inside(label.rooms[i].poly, p));
+    if (r !== undefined) { select({ kind: 'room', i: r }); return; }
+    if (label.outline && inside(label.outline, p)) { select({ kind: 'outline' }); return; }
+    select(null); return;
+  }
+  if (mode === 'room' || mode === 'outline') {
+    const q = snap(p, drawing?.points?.length ? [drawing.points.at(-1)] : []);
+    if (!drawing) drawing = { points: [q], down: p, kind: mode };
+    else if (drawing.points.length >= 3 && dist(q, drawing.points[0]) < 8 / view.s) finishPoly();
+    else drawing.points.push(q);
+    draw(); return;
+  }
+  drawing = { a: snapEnd(p), b: snapEnd(p), kind: mode }; draw();
+};
+function snapEnd(p) { return p; }
+cv.onpointermove = ev => {
+  const p = toImage(ev);
+  if (drag?.pan) { view.x = drag.vx + ev.clientX - drag.x; view.y = drag.vy + ev.clientY - drag.y; draw(); return; }
+  if (drag?.vertex) { const { poly, k } = drag.vertex, n = poly.length; poly[k] = snap(p, [poly[(k - 1 + n) % n], poly[(k + 1) % n]], poly[k]); dirty = true; draw(); return; }
+  if (drag?.move) { const dx = p[0] - drag.start[0], dy = p[1] - drag.start[1]; drag.move.a = [drag.a[0] + dx, drag.a[1] + dy]; drag.move.b = [drag.b[0] + dx, drag.b[1] + dy]; dirty = true; draw(); return; }
+  if (drawing?.points) {
+    hover = snap(p, [drawing.points.at(-1)]);
+    // A press-and-drag on the first corner draws a rectangle.
+    if (ev.buttons === 1 && drawing.points.length === 1 && dist(p, drawing.down) > 6 / view.s) drawing.rectFrom = drawing.points[0];
+    if (drawing.rectFrom) { drawing.points = [drawing.rectFrom]; drawing.a = drawing.rectFrom; drawing.b = p; drawing.rect = true; }
+    draw(); return;
+  }
+  if (drawing?.a && ev.buttons === 1) { let b = p; const dx = b[0] - drawing.a[0], dy = b[1] - drawing.a[1];
+    if (Math.abs(dx) > 3 * Math.abs(dy)) b = [b[0], drawing.a[1]]; else if (Math.abs(dy) > 3 * Math.abs(dx)) b = [drawing.a[0], b[1]];
+    drawing.b = b; draw(); return; }
+  if (mode === 'edit') cv.style.cursor = hitVertex(p) ? 'move' : hitSegment(p) ? 'grab' : hitEdge(p) ? 'copy' : 'default';
+  else cv.style.cursor = 'crosshair';
+};
+cv.onpointerup = ev => {
+  if (drag) { drag = null; side(); draw(); return; }
+  if (drawing?.rect) { const [a, b] = [drawing.a, drawing.b]; drawing.points = boxPoly([Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]); finishPoly(); return; }
+  if (drawing?.a && drawing.b) {
+    const { a, b, kind } = drawing; drawing = null;
+    if (dist(a, b) < 4 / view.s) { draw(); return; }
+    remember();
+    if (kind === 'door') { label.doors.push({ a, b, swing: 'L_IN' }); sel = { kind, i: label.doors.length - 1 }; }
+    else if (kind === 'window') { label.windows.push({ a, b }); sel = { kind, i: label.windows.length - 1 }; }
+    else { label.scale = { a, b, cm: null }; sel = { kind: 'scale' }; }
+    side(); draw();
+  }
+};
+cv.ondblclick = ev => {
+  if (drawing?.points) { drawing.points.pop(); finishPoly(); return; }
+  if (mode !== 'edit') return;
+  const v = hitVertex(toImage(ev));
+  if (v && v.poly.length > 3) { remember(); v.poly.splice(v.k, 1); side(); draw(); }
+};
+function finishPoly() {
+  const d = drawing; drawing = null; hover = null;
+  if (!d || d.points.length < 3) { draw(); return; }
+  remember();
+  if (d.kind === 'outline') { label.outline = d.points; sel = { kind: 'outline' }; }
+  else { label.rooms.push({ type: 'bedroom', name: '', poly: d.points }); sel = { kind: 'room', i: label.rooms.length - 1 }; }
+  side(); draw();
+  if (d.kind === 'room') document.querySelectorAll('#list .row select')[label.rooms.length - 1]?.focus();
+}
+
+// ---- modes, keys, saving
+function setMode(m) { mode = m; drawing = null; hover = null;
+  document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  document.getElementById('hint').textContent = MODES.find(x => x[0] === m)[2]; draw(); }
+for (const [m, text] of MODES) { const b = document.createElement('button'); b.textContent = text; b.dataset.mode = m; b.onclick = () => setMode(m); document.getElementById('tools').append(b); }
+const fitBtn = document.createElement('button'); fitBtn.textContent = 'Fit (F)'; fitBtn.onclick = () => { fit(); draw(); }; document.getElementById('tools').append(fitBtn);
+
+function problems() {
+  const out = [];
+  if (!label.outline) out.push('no outline');
+  if (!label.scale?.cm) out.push('no scale');
+  if (!label.rooms.length) out.push('no rooms');
+  return out;
+}
+async function save(status) {
+  const page = pages[index];
+  if (status === 'ok') { const p = problems(); if (p.length && !confirm('This page has ' + p.join(', ') + '. Save anyway?')) return false; }
+  const round = p => p.map(v => Math.round(v * 10) / 10);
+  const body = { id: page.id, status, note: document.getElementById('note').value, version: 2,
+    rooms: label.rooms.map(r => ({ type: r.type, name: r.name, poly: r.poly.map(round) })),
+    outline: label.outline?.map(round) || null,
+    doors: label.doors.map(d => ({ a: round(d.a), b: round(d.b), swing: d.swing || 'L_IN' })),
+    windows: label.windows.map(w => ({ a: round(w.a), b: round(w.b) })),
+    scale: label.scale ? { a: round(label.scale.a), b: round(label.scale.b), cm: label.scale.cm } : null };
+  const res = await fetch('/save', { method: 'POST', body: JSON.stringify(body) });
+  if (!res.ok) { alert('Save failed: ' + await res.text()); return false; }
+  Object.assign(page, { status, saved: body, note: body.note }); dirty = false;
+  return true;
+}
+const go = i => { if (dirty && !confirm('Leave this page without saving your changes?')) return; show(i); };
+document.getElementById('approve').onclick = async () => { if (await save('ok')) show(index + 1); };
+document.getElementById('export').onclick = async () => { if (await save('ok')) location.href = '/export?id=' + encodeURIComponent(pages[index].id); };
+document.getElementById('skip').onclick = async () => { if (await save('skip')) show(index + 1); };
+document.getElementById('prev').onclick = () => go(index - 1);
+document.getElementById('next').onclick = () => go(index + 1);
+document.getElementById('reset').onclick = () => { remember(); label = fromSaved({ ...pages[index], saved: null }); sel = null; side(); draw(); };
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); document.getElementById('approve').click(); return; }
+  if (ev.target.matches('input, select')) { if (ev.key === 'Enter' || ev.key === 'Escape') ev.target.blur(); return; }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') { const prev = history.pop(); if (prev) { label = JSON.parse(prev); sel = null; side(); draw(); } ev.preventDefault(); return; }
+  if (ev.key === 'Enter' && drawing?.points) { finishPoly(); return; }
+  if (ev.key === 'Escape') { drawing = null; hover = null; draw(); return; }
+  if (ev.key === 'Delete' || ev.key === 'Backspace') {
+    if (!sel) return; remember();
+    if (sel.kind === 'room') label.rooms.splice(sel.i, 1); else if (sel.kind === 'outline') label.outline = null;
+    else if (sel.kind === 'scale') label.scale = null; else label[sel.kind + 's'].splice(sel.i, 1);
+    sel = null; side(); draw(); ev.preventDefault(); return;
+  }
+  const keys = { e: 'edit', q: 'room', o: 'outline', d: 'door', w: 'window', s: 'scale' };
+  if (keys[ev.key.toLowerCase()]) setMode(keys[ev.key.toLowerCase()]);
+  else if (ev.key.toLowerCase() === 'f') { fit(); draw(); }
+  else if (ev.key === 'ArrowRight') go(index + 1);
+  else if (ev.key === 'ArrowLeft') go(index - 1);
+});
+addEventListener('resize', () => { if (img?.complete) { fit(); draw(); } });
+window.reviewState = () => ({ label, view, sel, mode });
+setMode('edit');
+load();
+</script>
+</body>
+</html>

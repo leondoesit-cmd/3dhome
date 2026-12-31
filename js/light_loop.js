@@ -1,6 +1,7 @@
 import { openingCut, wallSolidPieces } from "./floor_stack.js";
 import { normalizeWallProfile, pointAtWall, verticalSegments, wallCurveGeom, wallProfileHeight } from "./wall_curves.js";
 import { openingTransmittance } from "./view3d/backdrop.js";
+import { syncCasterSlot } from "./view3d/shadow_slots.js";
 /* ---- one loop for the lights that cast no shadow ----
    three writes every light into every lit shader as its own copy of the
    lighting code (the light vector, its falloff, the room mask, the whole
@@ -134,6 +135,7 @@ export function createLightLoop(THREE, TSL, opts) {
       var n = Math.min(looped.length, LOOP_MAX), all = Math.min(n + mapless.length, LOOP_MAX);
       for (var i = 0; i < all; i++) {
         var l = i < n ? looped[i] : mapless[i - n];
+        l = l.plannerEmitter || l; // retain the actual cone on mapless surfaces
         wp.setFromMatrixPosition(l.matrixWorld);
         vp.copy(wp).applyMatrix4(cam.matrixWorldInverse);
         if (l.isSpotLight) tp.setFromMatrixPosition(l.target.matrixWorld);
@@ -199,6 +201,16 @@ export function createLightLoop(THREE, TSL, opts) {
       this._all = lights;
       if (this.loopOn) {
         splitLights(lights, this._kept, this._looped, LOOP_MAX, opts.shadows?.() ?? true, this._mapless);
+        // Scene traversal order follows the fixture. Three hashes the kept
+        // lights in array order, so key them in permanent binding order.
+        if (this._kept.some(l => l.plannerCaster)) {
+          for (let i = 0; i < this._kept.length; i++) this._kept[i] = syncCasterSlot(this._kept[i]);
+          this._kept.sort((a, b) => a.id - b.id);
+          for (let i = 0; i < this._mapless.length; i++) {
+            const l = this._mapless[i];
+            this._mapless[i] = l.plannerCaster || l;
+          }
+        }
         this._lights = this._kept;
       } else {
         this._looped.length = 0;
@@ -396,7 +408,7 @@ const fragmentMaps = [
   "anisotropyMap",
 ];
 
-export function sceneShadowBudget(roots, maximum) {
+export function sceneShadowBudget(roots, maximum, punctual) {
   const seen = new Set();
   let budget = maximum;
   function count(material) {
@@ -410,6 +422,7 @@ export function sceneShadowBudget(roots, maximum) {
   for (const root of roots) {
     if (!root || (root.parent && roots.includes(root.parent))) continue;
     root.traverse(object => {
+      if (punctual && (object.isPointLight || object.isSpotLight)) punctual.add(object);
       if (Array.isArray(object.material)) object.material.forEach(count);
       else count(object.material);
     });

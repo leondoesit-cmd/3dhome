@@ -34,3 +34,25 @@ test('operating clearances follow the proposed pose and are checked during rearr
  const result=suggestRoomLayout(s,'rearrange');assert.equal(result.ok,true);
  for(const option of result.options)assert.deepEqual(checkRoomFit(s,option.moves),[]);
 });
+test('a chair anywhere along a long table is seated at it, not blocked by it',()=>{
+ const s=snapshot(),table={...item,id:1,type:'table',w:160,d:90,rot:90},chair={type:'chair',w:45,d:45,h:90,elev:0,rot:270};
+ s.scene.items=[table,{...chair,id:2,x:125,z:160},{...chair,id:3,x:125,z:240}];
+ assert.deepEqual(checkRoomFit(s),[]);
+ s.scene.items.push({...item,id:4,type:'plant',x:55,z:170,w:30,d:30});
+ assert.deepEqual(checkRoomFit(s),[],'what stands behind the chairs is not in front of them');
+ s.scene.items[1].rot=90;assert.ok(checkRoomFit(s).some(i=>i.kind==='access'&&i.itemId===2),'a chair with its back to the table is not seated');
+});
+test('a curtain and the things on a desk do not block the way to a piece',()=>{
+ const s=snapshot(),desk={...item,type:'desk',h:75};
+ s.scene.items=[desk,{...item,id:2,type:'officeChair',w:60,d:60,h:100,z:260,rot:180},{...item,id:3,type:'laptop',w:35,d:25,h:20,elev:75,on:1}];
+ assert.deepEqual(checkRoomFit(s),[]);
+ s.scene.items=[desk,{...item,id:2,type:'curtain',w:120,d:14,h:240,z:260}];assert.deepEqual(checkRoomFit(s),[]);
+});
+test('a report forgives a worktop lip at the wall and keeps real problems',()=>{
+ const s=snapshot(),wall=z=>[{id:9,thickness:10,height:270,points:[{x:0,z},{x:400,z}]}];
+ const piece={...item,type:'sideboard',w:160,d:45,rot:0,x:200,z:27.5,footprint:{w:162,d:48,offsetX:0,offsetZ:1}};
+ s.scene.items=[piece];s.scene.walls=wall(0);
+ assert.ok(checkRoomFit(s).some(i=>i.kind==='physical'));
+ assert.deepEqual(checkRoomFit(s,undefined,{report:true}),[]);
+ s.scene.items=[{...piece,z:20}];assert.ok(checkRoomFit(s,undefined,{report:true}).some(i=>i.kind==='physical'));
+});

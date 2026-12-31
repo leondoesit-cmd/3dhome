@@ -8,7 +8,7 @@ import {tessellateParts} from '../js/core/part_tessellate.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
 import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 
-const names = ['queueExactMesh','publishExactBodies','regenerateExactModelNow',
+const names = ['carriesFusedCopies','queueExactMesh','publishExactBodies','regenerateExactModelNow',
   'refreshChangedPart','refreshChangedParts','refreshChangedPartPreviews','invalidateDrawing'];
 const production = modelerFunctionTexts(names).join('\n');
 const flush = ()=>new Promise(setImmediate);

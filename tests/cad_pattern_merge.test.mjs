@@ -241,14 +241,13 @@ test("one placement path lays every pattern copy, merged or not", () => {
   // placePatternCopy stays the single choke point: Apply and the rebuild that
   // follows a parameter edit both go through layPatternCopies, which is the
   // only caller left.
-  assert.match(modeler, /function layPatternCopies\(seed, params, feature, placements, circularStep, push\) \{/);
+  assert.match(modeler, /function layPatternCopies\(seed, params, feature, placements, circularStep, push, previous\) \{/);
   assert.match(modeler, /layPatternCopies\(p,params,feature,placements,circularStep,addPart\);/);
-  assert.match(modeler, /layPatternCopies\(seed,feature\.params,feature,placements,circularStep,function\(copy\)\{markLiveDirtyPart\(copy\);E\.def\.parts\.push\(copy\);\}\);/);
+  assert.match(modeler, /layPatternCopies\(seed,feature\.params,feature,placements,circularStep,function\(copy\)\{markLiveDirtyPart\(copy\);E\.def\.parts\.push\(copy\);\},previous\);/);
   const layer = modeler.match(/function layPatternCopies\([\s\S]*?\n\}\n/)[0];
   assert.match(layer, /placePatternCopy\(copy,params,placement,circularStep\)/);
   assert.match(layer, /params\.mergeResult\?patternMergeSource\(seed\):null/, "the control is read here and nowhere else");
-  // exactly two calls: the definition and the one place it is used per caller
-  assert.equal((modeler.match(/placePatternCopy\(/g) || []).length, 2, "the preview and the layer, and no third path");
+  assert.equal((modeler.match(/placePatternCopy\(/g) || []).length, 3, "the preview, the layer and re-laying existing copies, and no other path");
 });
 
 test("a merged pattern is fused by the kernel, not guessed from boxes", () => {

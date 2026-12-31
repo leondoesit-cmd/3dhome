@@ -137,7 +137,7 @@ test("the Layers tab carries workspaces, counts, the floor reference and user la
   assert.match(src, /function followReference\(/);
   assert.match(src, /function renderUserRows\(/);
   // a tool that moves the work set says so, with a way back
-  assert.match(src, /t\("lay_ws_auto"/);
+  assert.match(src, /t\(action \? "lay_ws_auto" : "lay_ws_now"/);
   assert.match(src, /label: t\("lay_ws_stay"/);
 });
 

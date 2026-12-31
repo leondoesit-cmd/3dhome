@@ -1,4 +1,5 @@
 import {S} from './state.js';
+import {workspaceStamp} from './workspace_stamp.js';
 import {t} from './i18n.js';
 import {apartmentGenerateCommand} from './generator.js';
 import {prepareCommand,executeCommand} from './commands/executor.js';
@@ -15,7 +16,7 @@ import {parseXYList} from './display_units.js';
 let worker=null,preview=null,size='large',replace=false,activeStamp=null,boundaryText='';
 const cancel=()=>{worker?.terminate();worker=null;preview=null;activeStamp=null;clearAgentPreview();};
 const env=()=>({state:S,history:{begin:beginHistoryTransaction,commit:commitHistoryTransaction,abort:abortHistoryTransaction,current:currentHistoryId},version:{current:currentHistoryId}});
-const fingerprint=()=>JSON.stringify([currentHistoryId(),S.nodes,S.walls,S.items,S.openings,S.slabOpenings,S.mep,S.roomMeta,S.workspace,S.sel]);
+const fingerprint=()=>JSON.stringify([currentHistoryId(),S.nodes,S.walls,S.items,S.openings,S.slabOpenings,S.mep,S.roomMeta,workspaceStamp(S.workspace),S.sel]);
 const changed=()=>window.dispatchEvent(new CustomEvent('planner-analysis-change'));
 export function draftToolsSection(helpers,guide){
  const {section,el,field,choices,button}=helpers,node=section('generate-draft','draft_title');

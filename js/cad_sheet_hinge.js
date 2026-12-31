@@ -1,10 +1,14 @@
 import { endConditionHidesDepth, extrusionMapPoint } from "./core/extrude_extent.js";
 import { frameNormalize } from "./core/frame.js";
+import { plateCutouts } from "./core/sheet_cutouts.js";
 import { segmentProfilePoints } from "./core/profile_curves.js";
 import { activeHistoryTargetIds, recordSketchInHistory, createFeatureDefinition } from "./core/parametric_document.js";
 
 const delta = (a,b) => ({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z});
 const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+
+// The plate before its holes and cutouts; js/core/sheet_cutouts.js reads those.
+const sheetBlank = part => sheetPlate(part && {...part,holes:[],cuts3d:[]});
 
 // Return the rectangle in sketch coordinates, keeping the frame for folded tools.
 export function sheetPlate(part) {
@@ -194,15 +198,26 @@ export function repairSheetOwner(document) {
   return owner;
 }
 
-export function sheetWithPlateDimensions(sheet,plate) {
-  return {...sheet,base:{...sheet.base,width:plate.width,height:plate.height},thickness:plate.thickness};
+/* The flat blank is drawn base width along +x and height along +y, so it is
+   seen from the side along x across points to. A rolled hem curls towards the
+   plate's "up"; where the two disagree it bends away from the viewer: DOWN. */
+export function hemRollsDown(document) {
+  const plate = document?.sheetMetal?.hinge ? sheetBlank(sheetOwner(document)) : null;
+  if (!plate) return false;
+  const a=plate.along, b=plate.across, up=plate.up;
+  return (a.y*b.z-a.z*b.y)*up.x + (a.z*b.x-a.x*b.z)*up.y + (a.x*b.y-a.y*b.x)*up.z < 0;
+}
+
+export function sheetWithPlateDimensions(sheet,plate,part) {
+  const cutouts = part ? plateCutouts(part,plate) : [];
+  return {...sheet,base:{...sheet.base,width:plate.width,height:plate.height},thickness:plate.thickness,...(cutouts.length?{cutouts}:{})};
 }
 
 export function sheetForExport(document) {
   const sheet = document.sheetMetal;
   const stale = () => new Error("The hinge has changed. Restore its base and all rolled tabs before exporting the flat pattern or bend report.");
   const part = sheetOwner(document);
-  const plate = sheetPlate(part);
+  const plate = sheetBlank(part);
   const records = part?.merges3d?.filter(tool=>tool.sheetHinge) || [];
   if (part?.exactPending) throw new Error("Wait for the sheet to finish rebuilding before exporting.");
   if (!plate || part.suppressed || part.exactError) {
@@ -215,7 +230,7 @@ export function sheetForExport(document) {
   // interval cannot establish a uniform stock thickness for manufacturing.
   if (part.kind==="ext" && endConditionHidesDepth(baseFeature?.params?.endCondition ?? part.endCondition))
     throw new Error("Flat export requires a fixed-depth base extrusion to determine the sheet thickness.");
-  if (!sheet.hinge) return sheetWithPlateDimensions(sheet,plate);
+  if (!sheet.hinge) return sheetWithPlateDimensions(sheet,plate,part);
   if (records.length!==sheet.hinge.count) throw stale();
   const horizontal = ["top","bottom"].includes(sheet.hinge.edge);
   const intervals = hingeIntervals(horizontal?plate.width:plate.height,sheet.hinge);
@@ -246,5 +261,5 @@ export function sheetForExport(document) {
       target = ids[i];
     }
   }
-  return sheetWithPlateDimensions(sheet,plate);
+  return sheetWithPlateDimensions(sheet,plate,part);
 }

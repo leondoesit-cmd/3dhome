@@ -23,6 +23,13 @@ export function effectivePhaseView(view, walls) {
   return view;
 }
 
+/* The walls that stand in a view. Walls on screen join with these only: one
+   the view leaves out must not cut or fill the corners of the others. */
+export function phaseWalls(walls = S.walls, view = S.phaseView) {
+  const effective = effectivePhaseView(view, walls);
+  return effective === "all" ? walls : walls.filter(wall => phaseWallShown(wallPhase(wall), effective));
+}
+
 export function phaseHiddenWalls(walls, view, into) {
   const effective = effectivePhaseView(view, walls);
   if (effective === "all") return;

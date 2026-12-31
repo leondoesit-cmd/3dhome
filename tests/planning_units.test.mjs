@@ -31,5 +31,6 @@ test('HUD and inspector follow the project display unit, including a mid-entry s
  assert.match(props, /function writeInspectorLen\(/);
  assert.match(ui, /function bindLength\(/);
  const plan = moduleSource("js/plan2d.js");
- assert.match(plan, /planLen\(wallClearLength\(w\), \{ suffix: false \}\)/);
+ assert.match(plan, /c = wallCuts\(w, context\), clear = Math\.max\(0, gm\.L - c\.a - c\.b\)/);
+ assert.match(plan, /planLen\(clear, \{ suffix: false \}\)/);
 });

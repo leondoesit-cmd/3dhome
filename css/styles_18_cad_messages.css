@@ -4,11 +4,44 @@
    buttons, and a close button whose ring runs down with the hold. The dot
    carries a glyph as well as a colour, so severity never rests on hue alone.
    The Messages panel reuses the report card's dialog frame. Theme tokens only. */
-#modeler .md-hint.md-toast > * { vertical-align: middle; }
-#modeler .md-hint.md-toast .md-toast-text {
-  display: inline-block; max-width: calc(100% - 52px); overflow: hidden; text-overflow: ellipsis;
+/* Keep expanded groups at their content height so the panel can scroll. */
+#modeler .md-sheet-panel > * { flex: 0 0 auto; }
+#modeler .md-sheet-group-body > .md-sheet-row > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex-basis: 44%;
 }
-#modeler .md-hint.md-toast:has(.md-toast-act) .md-toast-text { max-width: calc(100% - 140px); }
+#modeler .md-sheet-row:has(.md-sheet-notes) { display: grid; grid-template-columns: minmax(0, 1fr); }
+#modeler .md-sheet-notes {
+  min-width: 0;
+  resize: vertical;
+  font: inherit;
+  color: var(--text-main);
+  background: var(--input-bg);
+  border: 1px solid var(--separator);
+  padding: 6px;
+}
+#modeler.md-isdrawing #mdHint:not(.flash) { white-space: normal; text-overflow: clip; line-height: 1.3; }
+#modeler .md-bom-size { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#modeler .md-eval-body:has(.md-bom) { overflow-x: auto; }
+
+#modeler .md-hint.flash.md-toast, body.compact-nav #modeler .md-mid > #mdHint.flash.md-toast {
+  background: var(--panel-bg); color: var(--text-main); border-color: var(--separator);
+  height: auto; max-height: none; max-width: min(560px, calc(100% - 32px));
+  white-space: normal; line-height: 1.35;
+}
+#modeler .md-hint.flash.md-toast-success, body.compact-nav #modeler .md-mid > #mdHint.flash.md-toast-success {
+  background: color-mix(in srgb, var(--success) 15%, var(--panel-bg)); border-color: var(--success);
+}
+#modeler .md-hint.flash.md-toast-error, body.compact-nav #modeler .md-mid > #mdHint.flash.md-toast-error {
+  background: color-mix(in srgb, var(--danger) 15%, var(--panel-bg)); border-color: var(--danger);
+}
+#modeler .md-hint.md-toast { display: flex; align-items: center; }
+#modeler .md-hint.md-toast > * { flex: none; }
+#modeler .md-hint.md-toast .md-toast-text {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal;
+}
 
 #modeler .md-toast-sev {
   display: inline-grid; place-items: center; flex: none; box-sizing: border-box;

@@ -145,7 +145,6 @@ def point_browser(browser_model):
     source,count = re.subn(r"const modelId = '[^']+';",f"const modelId = '{browser_model.name}';",source)
     if count!=1:
         raise ValueError('Expected one browser test model ID')
-    source = source.replace('max_new_tokens:640','max_new_tokens:750')
     temporary = page.with_suffix('.tmp')
     temporary.write_text(source,encoding='utf-8')
     temporary.replace(page)

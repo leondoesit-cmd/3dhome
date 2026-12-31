@@ -1,11 +1,26 @@
 # Local floor-plan import
 
-Run `npm run setup:blueprint` once, then `npm start`. The setup verifies pinned
-model and runtime checksums. Windows automatic import prefers Qwen3.5-9B when
-installed; older installations remain supported. `--light` installs Qwen3.5-4B,
-and `--legacy-8b` / `--legacy-4b` install the older Qwen3-VL models. Prompt RAM
-caching is disabled because each image crop differs, avoiding an unnecessary
-8 GB cache allocation.
+Run `npm start` with a local Basalt server already serving a vision model. By
+default, Automatic prefers Basalt when `/health` succeeds and `/v1/models`
+advertises `Qwen4-35B-A3B`. The app checks readiness and leaves the Basalt
+process under your control. The default Basalt connection uses no API key.
+
+Set these environment variables before starting the app relay to change the
+connection or select a different model.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `HOME3D_BLUEPRINT_BASALT_URL` | `http://127.0.0.1:8081` | Loopback HTTP(S) origin. Use `[::1]` for IPv6 loopback. |
+| `HOME3D_BLUEPRINT_BASALT_MODEL` | `Qwen4-35B-A3B` | Exact model ID from the Basalt catalog. |
+| `HOME3D_BLUEPRINT_BASALT_GRID` | `1000` | Room-box coordinate grid. Use `pixels` for a model that reports pixel coordinates. |
+| `HOME3D_BLUEPRINT_MODEL` | Unset | Unset or `basalt` allows Basalt and the installed fallback order. `inkling` selects the llama.cpp Inkling path. |
+
+If Basalt is unavailable or its catalog lacks the configured model, Automatic
+tries the existing llama.cpp models, starting with Inkling when installed. Run
+`npm run setup:blueprint` to install a fallback. The setup verifies pinned model
+and runtime checksums. `--light` installs Qwen3.5-4B and `--legacy-8b` /
+`--legacy-4b` install the older Qwen3-VL models. Prompt RAM caching is disabled
+because each image crop differs.
 
 Optional local model comparisons: `npm run setup:blueprint -- --gemma-e4b` or
 `npm run setup:blueprint -- --gemma-12b` install pinned Gemma 4 weights and
@@ -31,9 +46,10 @@ undone. Printed dimensions calibrate the image when readable; otherwise the
 entered plan width is used.
 
 Image decoding, wall and symbol measurement, and OCR run in the browser. The
-same-origin `/api/blueprint` bridge sends images only to the authenticated local
-runtime at `127.0.0.1:8078`. No external inference service is used by automatic
-import. The runtime key and models stay in ignored `.local/blueprint-vision`.
+same-origin `/api/blueprint` bridge sends images to the selected loopback
+runtime. Basalt returns room boxes that the relay converts to image pixels.
+The llama.cpp fallback keeps its runtime key and models in ignored
+`.local/blueprint-vision`.
 
 The model classifies pixel-measured symbol crops; it cannot replace their
 positions with guessed coordinates. Geometry survives individual crop failures.

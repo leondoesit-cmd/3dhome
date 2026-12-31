@@ -202,3 +202,16 @@ test("elevation hit prefers an opening, and dragging slides it along the wall", 
   assert.ok(opening.sill < 90, "window sill follows the pointer down");
   assert.ok(opening.sill >= 0);
 });
+
+test("no elevation is a mirror image: right is the viewer's right hand", () => {
+  // a wall square to each view; the viewer stands on the side the view names
+  const eye = { front: [0, 1], back: [0, -1], right: [1, 0], left: [-1, 0] };
+  for (const [view, [x, z]] of Object.entries(eye)) {
+    const hand = { x: z, z: -x }; // looking along (-x, -z), up is +y
+    S.nodes = [{ x: 0, z: 0 }, { x: hand.x * 300, z: hand.z * 300 }];
+    const wall = { id: 5, a: 0, b: 1, height: 270, thickness: 10 };
+    S.walls = [wall];
+    const samples = wallElevationSamples(view, wall);
+    assert.ok(samples.at(-1).u > samples[0].u + 200, view);
+  }
+});

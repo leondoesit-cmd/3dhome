@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {proTools,proLabel} from '../js/pro_catalog.js';
+import {toolPlace} from '../js/studio_tasks.js';
 import {sourceFunctionText} from './helpers/source_function.mjs';
 
 const [runCommandSource] = modelerFunctionTexts(["runCommand"]);
@@ -10,11 +11,11 @@ const [runCommandSource] = modelerFunctionTexts(["runCommand"]);
 const source=readFileSync(new URL('../js/pro_ribbon.js',import.meta.url),'utf8');
 test('Cmd resolves canonical Custom properties, legacy caption and Hebrew to the actual modeler command',()=>{
   let opened=0,closed=0;
-  const runCommand=new Function('commandUnavailableReason','DIRECT_COMMAND_TOOLS','openCustomProperties','closeCommandSearch',runCommandSource+';return runCommand;')
-    (()=>null,{},()=>opened++,()=>closed++);
-  const api=new Function('proTools','proLabel','L','runProBinding','syncActive',
+  const runCommand=new Function('E','commandUnavailableReason','DIRECT_COMMAND_TOOLS','openCustomProperties','closeCommandSearch',runCommandSource+';return runCommand;')
+    ({},()=>null,{},()=>opened++,()=>closed++);
+  const api=new Function('toolPlace','he','proTools','proLabel','L','runProBinding','syncActive',
     ['editorToolNames','editorToolNamed','suggestTools'].map(name=>sourceFunctionText(source,name)).join('\n')+';return {editorToolNamed,suggestTools};')
-    (proTools,proLabel,label=>label,bind=>runCommand(bind.split(':')[1]),()=>{});
+    (toolPlace,()=>false,proTools,proLabel,label=>label,bind=>runCommand(bind.split(':')[1]),()=>{});
   for(const text of ['Custom properties','custom props','  CUSTOM PROPERTIES  ',proLabel('Custom properties','he')]){
     const tool=api.editorToolNamed('model',text);
     assert.equal(tool.bind,'mcmd:customprops');assert.equal(tool.label,'Custom properties');

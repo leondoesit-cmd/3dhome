@@ -172,15 +172,17 @@ test("mobile view detour cannot preserve a hidden drawing gesture", opts, async 
   } finally { await page.close(); }
 });
 
-test("two-finger undo cancels a wall run after its first host split", opts, async () => {
+test("two-finger undo cancels the first wall point without splitting its host", opts, async () => {
   const page = await openPage({ width: 390, height: 844, lang: "en", mobile: true, touch: true });
   try {
     await mobilePlanner(page);
     const out = await page.eval(async () => {
       const q = window.__mobileQa, plan = document.getElementById("plan");
       q.room(); q.inter.setTool("wall");
-      q.tap(300, 0); await q.frame(); // first corner splits the north host
-      const split = { walls: q.S.walls.length, drawing: q.S.drawing };
+      const outline = () => JSON.stringify([q.S.nodes, q.S.walls]);
+      const before = outline();
+      q.tap(300, 0); await q.frame();
+      const draft = { walls: q.S.walls.length, drawing: q.S.drawing, unchanged: outline() === before };
       const box = plan.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
       const ids = [1801, 1802];
       ids.forEach((pointerId, i) => plan.dispatchEvent(new PointerEvent("pointerdown", {
@@ -191,10 +193,10 @@ test("two-finger undo cancels a wall run after its first host split", opts, asyn
         bubbles: true, pointerId, pointerType: "touch", clientX: x, clientY: y,
       })));
       await q.frame();
-      return { split, undone: { walls: q.S.walls.length, drawing: q.S.drawing,
+      return { draft, undone: { walls: q.S.walls.length, drawing: q.S.drawing, unchanged: outline() === before,
         drawFrom: q.S.drawFrom, rooms: q.geom.detectRooms().length } };
     });
-    assert.deepEqual(out.split, { walls: 5, drawing: true });
-    assert.deepEqual(out.undone, { walls: 4, drawing: false, drawFrom: null, rooms: 1 });
+    assert.deepEqual(out.draft, { walls: 4, drawing: true, unchanged: true });
+    assert.deepEqual(out.undone, { walls: 4, drawing: false, unchanged: true, drawFrom: null, rooms: 1 });
   } finally { await page.close(); }
 });

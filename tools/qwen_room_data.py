@@ -22,6 +22,8 @@ PROMPT = ('Read this apartment floor plan. Return only JSON like '
           'a balcony, e entrance, u laundry, s storage, o office, x other. '
           'Skip common stairs, legends and voids.')
 SKIP = re.compile(r'מסתור|מעלית|מדרגות|מעבר משותף|legend|elevator|stair|void', re.I)
+NAMED_PROMPT = (PROMPT.replace('350,410','350,410,""').replace('[kind,x0,y0,x1,y1]', '[kind,x0,y0,x1,y1,name]')
+                + ' Copy each printed name exactly, including Hebrew. Use an empty string when unreadable.')
 UNIT_ID = re.compile(r'^(?:דיר[הי]|דייר[הי]?|apartment|apt\.?|unit)\s*\d+[a-zא-ת]?$',re.I)
 AMBIGUOUS_SERVICE = {'שרות','שירות','חשרות','חשירות','חדרשרות','חדרשירות'}
 
@@ -123,7 +125,7 @@ def assemble(manifest, checkpoint, split):
     return result
 
 
-def augment(page, copy):
+def augment(page, copy, directory=None):
     seed = hashlib.sha256(f"{page['id']}:{copy}".encode()).digest()
     rng = random.Random(seed)
     width, height = page['width'], page['height']
@@ -148,7 +150,7 @@ def augment(page, copy):
         return dict(label, box=[round(v) for v in box], x=x, y=y)
 
     variant = f"{page['id']}-aug{copy}"
-    path = WORK / 'augmented' / f'{variant}.jpg'
+    path = (directory or WORK / 'augmented') / f'{variant}.jpg'
     if not path.is_file():
         with Image.open(ROOT / page['png']) as source:
             inverse = (cos/scale,sin/scale,mx-(cos*cx+sin*cy)/scale,

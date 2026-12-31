@@ -1,6 +1,20 @@
 // Shared procedural-shape helpers used by furniture model builders.
 import { HANDLE, FABRIC, WOOD, DARK } from "./state.js";
 import { box, cyl, sph } from "./primitives.js";
+import { THREE } from "./three_lazy.js";
+
+// Bake the pivot into direct mesh children so furniture merging, physics and
+// placement bounds all see the same posed parts.
+export function poseItemPart(group, start, x, y, z, pitch = 0, yaw = 0) {
+  if (!pitch && !yaw) return;
+  const pivot = new THREE.Vector3(x, y, z);
+  const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, 0, "YXZ"));
+  for (let i = start; i < group.children.length; i++) {
+    const part = group.children[i];
+    part.position.sub(pivot).applyQuaternion(rotation).add(pivot);
+    part.quaternion.premultiply(rotation);
+  }
+}
 
 export function handleBar(g, it) {
   box(g, -7, 7, it.h - 18, it.h - 14, it.d / 2 - 2, it.d / 2 - 0.4, HANDLE, {
@@ -189,7 +203,7 @@ export function basin(g, x0, x1, z0, z1, top, depth, col, opt) {
 // Chrome mixer tap: riser, 180° gooseneck arch over the bowl, spout and lever.
 // The arc is a chain of short cylinders; at parameter θ the tube centre sits at
 // (cx, yc+R·cosθ, zc+R·sinθ) and its axis is the tangent, hence rx = θ + π/2.
-export function gooseneck(g, cx, baseY, z, reach, riseH, col, tubeR) {
+export function gooseneck(g, cx, baseY, z, reach, riseH, col, tubeR, swivel = 0) {
   var R = reach / 2,
     yc = baseY + riseH,
     zc = z + R,
@@ -197,6 +211,7 @@ export function gooseneck(g, cx, baseY, z, reach, riseH, col, tubeR) {
     mo = { metal: 0.92, rough: 0.14, seg: 16 };
   col = col == null ? 0xc9cfd2 : col;
   cyl(g, cx, baseY + riseH / 2, z, tr, riseH, col, mo); // riser
+  const spoutStart = g.children.length;
   var N = 10,
     segL = (Math.PI * R) / N + 0.8;
   for (var i = 0; i < N; i++) {
@@ -214,6 +229,7 @@ export function gooseneck(g, cx, baseY, z, reach, riseH, col, tubeR) {
   }
   cyl(g, cx, yc - 3, zc + R, tr * 0.85, 6, col, mo); // spout, pointing down
   cyl(g, cx, yc - 6.2, zc + R, tr * 0.7, 0.8, 0xdfe4e6, mo); // aerator
+  poseItemPart(g, spoutStart, cx, yc, z, 0, swivel);
   // single lever, angled back over the riser
   cyl(g, cx - tr - 1.5, baseY + 6, z - 1, 0.9, 9, col, {
     metal: 0.9,

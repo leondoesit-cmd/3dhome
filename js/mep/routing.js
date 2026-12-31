@@ -1,6 +1,7 @@
+import { inRoom } from "../geometry/room_boundary.js";
 /* MEP auto-connect and routing policy, split out of js/mep.js. It shares the
    editor's state through live imports from ../mep.js. */
-import { detectRooms, distSeg, pointInPoly, roomName } from "../geometry.js";
+import { detectRooms, distSeg, roomName } from "../geometry.js";
 import { makeRouter } from "../mep_route.js";
 import { validateMEPModel } from "../mep_validate.js";
 import { addRun, emitMEP, linkRunEndpoints, nodePos, nodeTouchesRun, runCrossesOpening, runLength } from "../mep/topology.js";
@@ -269,7 +270,7 @@ export function roomIsBedroom(room) {
   var nm = (roomName(room.key) || "").toLowerCase();
   if (/bed|שינה/.test(nm)) return true;
   return (S.items || []).some(function (it) {
-    return it && it.type === "bed" && room.pts && pointInPoly(it.x, it.z, room.pts);
+    return it && it.type === "bed" && room.pts && inRoom(room, it.x, it.z);
   });
 }
 function segmentCutsRoom(a, b, room) {
@@ -278,7 +279,7 @@ function segmentCutsRoom(a, b, room) {
   for (var s = 0; s <= steps; s++) {
     var t = s / steps;
     var p = { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
-    if (pointInPoly(p.x, p.z, room.pts) && boundaryGap(p, room.pts) > 12) return true;
+    if (inRoom(room, p.x, p.z) && boundaryGap(p, room.pts) > 12) return true;
   }
   return false;
 }

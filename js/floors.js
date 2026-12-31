@@ -1,9 +1,12 @@
-import { S, cancelDraftGestures } from "./state.js";
+import { sceneLists, floorList } from "./floor_scene.js";
+import { boundToFlight, stairSourceFloor } from "./stair_links.js";
+import { S, cancelDraftGestures, allocatePlanId, canEditPlan } from "./state.js";
 import { t } from "./i18n.js";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const makeId = () => "floor-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 let floorIO = null;
+export const pendingRoomPrompts = new Set();
 let floorSwitchGeneration = 0;
 let pendingFloorApplication = Promise.resolve(true);
 
@@ -31,23 +34,8 @@ function workspaceOf(workspace) {
   return workspace && typeof workspace === "object" ? workspace : S.workspace;
 }
 
-function sceneNodes(scene) {
-  if (!scene || typeof scene !== "object") return [];
-  if (Array.isArray(scene.nodes)) return scene.nodes;
-  return scene.spatial && Array.isArray(scene.spatial.nodes) ? scene.spatial.nodes : [];
-}
-
 function sceneWalls(scene) {
-  if (Array.isArray(scene)) return scene;
-  if (!scene || typeof scene !== "object") return [];
-  if (Array.isArray(scene.walls)) return scene.walls;
-  return scene.spatial && Array.isArray(scene.spatial.walls) ? scene.spatial.walls : [];
-}
-
-function sceneWallTypes(scene) {
-  if (!scene || typeof scene !== "object") return [];
-  if (Array.isArray(scene.wallTypes)) return scene.wallTypes;
-  return scene.spatial && Array.isArray(scene.spatial.wallTypes) ? scene.spatial.wallTypes : [];
+  return Array.isArray(scene) ? scene : floorList(scene, "walls") ?? [];
 }
 
 function finite(value) {
@@ -171,7 +159,7 @@ function wallDatumOffset(wall, rawDatum, options, role) {
  */
 export function alignWallToFloor(currentWall, referencedWall, opts = {}) {
   const currentNodes = opts.currentNodes || opts.nodes || S.nodes;
-  const referenceNodes = opts.referenceNodes || opts.refNodes || sceneNodes(opts.referenceScene);
+  const referenceNodes = opts.referenceNodes || opts.refNodes || (floorList(opts.referenceScene, "nodes") ?? []);
   const current = wallGeometry(currentWall, currentNodes);
   const reference = wallGeometry(referencedWall, referenceNodes);
   if (!current || !reference) return null;
@@ -215,7 +203,7 @@ export function alignWallToFloor(currentWall, referencedWall, opts = {}) {
 /** Find the closest parallel reference wall whose projected spans overlap. */
 export function findOverlappingReferenceWall(currentWall, referenceScene, opts = {}) {
   const currentNodes = opts.currentNodes || opts.nodes || S.nodes;
-  const referenceNodes = opts.referenceNodes || opts.refNodes || sceneNodes(referenceScene);
+  const referenceNodes = opts.referenceNodes || opts.refNodes || (floorList(referenceScene, "nodes") ?? []);
   const current = wallGeometry(currentWall, currentNodes);
   if (!current) return null;
   const parallelTolerance = finite(opts.parallelTolerance) ? Math.max(0, opts.parallelTolerance) : 0.035;
@@ -268,7 +256,7 @@ export function alignSelectedWallToReference(state, direction, options = {}) {
   if (!referenceFloor || referenceFloor.id === workspace.activeFloor || !referenceFloor.scene) return null;
 
   const wall = state.sel.ref;
-  const referenceNodes = sceneNodes(referenceFloor.scene);
+  const referenceNodes = floorList(referenceFloor.scene, "nodes") ?? [];
   let referencedWall = opts.referenceWall;
   if (referencedWall != null && typeof referencedWall !== "object")
     referencedWall = sceneWalls(referenceFloor.scene).find((candidate) => candidate && candidate.id === referencedWall) || null;
@@ -286,7 +274,7 @@ export function alignSelectedWallToReference(state, direction, options = {}) {
     },
     reference: {
       ...(opts.reference || {}),
-      wallTypes: (opts.reference && opts.reference.wallTypes) || sceneWallTypes(referenceFloor.scene),
+      wallTypes: (opts.reference && opts.reference.wallTypes) || (floorList(referenceFloor.scene, "wallTypes") ?? []),
     },
     currentNodes: state.nodes,
     referenceNodes,
@@ -316,10 +304,25 @@ export function captureFloor() {
   return floor;
 }
 
+export function hasPlanFrameContent(scene = S) {
+  const { walls, items, slabOpenings } = sceneLists(scene);
+  return !!(walls.length || items.length || slabOpenings.length);
+}
+
 export function addFloor(name, elevation, duplicate) {
+  if (!canEditPlan()) return null;
   captureFloor();
   const source = duplicate ? sceneObject(false) : { nodes: [], walls: [], openings: [], items: [], markers: [], slabOpenings: [], roomMeta: {}, idc: 1 };
   const floor = { id: makeId(), name: String(name || "New floor").slice(0, 60), elevation: Number(elevation) || 0, scene: clone(source) };
+  if (duplicate) {
+    const openings = sceneLists(floor.scene).slabOpenings;
+    for (const o of openings) {
+      if (o.stairsId == null) continue;
+      const sourceId = stairSourceFloor(o, S);
+      o.stairsFloorId = sourceId === S.workspace.activeFloor ? floor.id : sourceId;
+    }
+    if (openings.length) writeSlabOpenings(floor.scene, openings);
+  }
   S.workspace.floors.push(floor);
   return switchFloor(floor.id);
 }
@@ -340,7 +343,9 @@ export function switchFloor(id, { fromTab = false } = {}) {
     fromTab,
     current: () => generation === floorSwitchGeneration && S.workspace === workspace && workspace.floors.includes(floor),
     activate() {
-      this.keepPlanView = fromTab && (S.walls.length > 0 || S.items.length > 0);
+      this.keepPlanView = fromTab && hasPlanFrameContent();
+      this.previousPlanRot = S.planRot;
+      pendingRoomPrompts.forEach(cancel => cancel());
       cancelDraftGestures();
       captureFloor();
       previous = workspace.activeFloor;
@@ -379,6 +384,17 @@ export async function switchFloorAndWait(id, options) {
   const generation = floorSwitchGeneration;
   if (!floor || !await pendingFloorApplication) return null;
   return generation === floorSwitchGeneration && S.workspace === workspace && workspace.activeFloor === id ? floor : null;
+}
+
+// An inactive scene may already have been copied for a pending switch.
+// Commit only once that copy is applied or superseded by a newer request.
+export async function applyAfterFloorSwitches(apply) {
+  let pending;
+  do {
+    pending = pendingFloorApplication;
+    await pending;
+  } while (pending !== pendingFloorApplication);
+  return apply();
 }
 
 /* The storey immediately above the active one, by elevation. A stairwell void
@@ -433,38 +449,50 @@ export function addSlabOpeningToFloor(floorId, opening) {
   if (!floor) return null;
   // History interns inactive scenes by identity. Never edit a pooled scene.
   const scene = floor.scene && typeof floor.scene === "object" ? clone(floor.scene) : {};
-  const spatial = scene.spatial && typeof scene.spatial === "object";
-  if (spatial) {
-    if (!Array.isArray(scene.spatial.slabOpenings)) scene.spatial.slabOpenings = [];
-    scene.spatial.slabOpenings.push(clone(opening));
+  /* Each storey counts its own ids. One taken from the open storey can name
+     something else up there already, or be handed out there later. */
+  if (opening.id == null || typeof opening.id === "number") {
+    let next = Number.isSafeInteger(scene.idc) && scene.idc > 0 ? scene.idc : 1;
+    function includeIds(data) {
+      if (!data || typeof data !== "object") return;
+      if (Number.isFinite(data.id)) next = Math.max(next, Math.floor(data.id) + 1);
+      for (const key of Object.keys(data)) {
+        if (key === "nodes" && (data === scene || data === scene.spatial)) continue;
+        includeIds(data[key]);
+      }
+    }
+    includeIds(scene);
+    scene.idc = next;
+    opening = { ...opening, id: allocatePlanId(scene,S) };
   }
-  /* A spatial scene's voids live in spatial.slabOpenings (applyData reads
-     them there). Starting a flat list beside it would hold only this one
-     void, and readers that look at the flat list first (walk mode's
-     headroom test) would lose every other stairwell on the storey. */
-  if (!spatial || Array.isArray(scene.slabOpenings)) {
-    if (!Array.isArray(scene.slabOpenings)) scene.slabOpenings = [];
-    scene.slabOpenings.push(clone(opening));
-  }
+  const openings = sceneLists(scene).slabOpenings;
+  openings.push(clone(opening));
+  writeSlabOpenings(scene, openings);
   floor.scene = scene;
   return floor;
+}
+
+// Some older snapshots mirror the spatial list at the top level.
+function writeSlabOpenings(scene, openings) {
+  if (scene.spatial) scene.spatial.slabOpenings = openings;
+  if (!scene.spatial || Array.isArray(scene.slabOpenings)) scene.slabOpenings = openings;
 }
 
 /* A stairwell void usually lives on a different storey from its flight, so
    moving the stairs has to reach into the stored scenes as well as the active
    one. Floors are few, so a straight walk is fine. */
-export function updateStairVoidsOnFloors(stairs, apply) {
+export function updateStairVoidsOnFloors(stairs, apply, sourceId, state = S) {
   if (stairs?.id == null) return false;
-  const floors = Array.isArray(S.workspace && S.workspace.floors) ? S.workspace.floors : [];
+  const floors = Array.isArray(state.workspace?.floors) ? state.workspace.floors : [];
   let changed = false;
   floors.forEach((floor) => {
-    if (!floor || floor.id === S.workspace.activeFloor || !floor.scene) return;
-    const hasBoundVoid = list => Array.isArray(list) && list.some(o => o && o.stairsId === stairs.id);
-    if (!hasBoundVoid(floor.scene.slabOpenings) && !hasBoundVoid(floor.scene.spatial?.slabOpenings)) return;
+    if (!floor || floor.id === state.workspace.activeFloor || !floor.scene) return;
+    const hasBoundVoid = list => Array.isArray(list) && list.some(o => boundToFlight(o, stairs, state, floor.id, sourceId));
+    if (!hasBoundVoid(floorList(floor.scene, "slabOpenings"))) return;
     const scene = clone(floor.scene);
-    let floorChanged = !!apply(scene.slabOpenings, stairs);
-    if (scene.spatial && apply(scene.spatial.slabOpenings, stairs)) floorChanged = true;
-    if (floorChanged) {
+    const openings = floorList(scene, "slabOpenings");
+    if (apply(openings, stairs, floor.id, sourceId, state)) {
+      writeSlabOpenings(scene, openings);
       floor.scene = scene;
       changed = true;
     }
@@ -473,6 +501,7 @@ export function updateStairVoidsOnFloors(stairs, apply) {
 }
 
 export function removeFloor(id) {
+  if (!canEditPlan()) return false;
   ensureFloors();
   if (S.workspace.floors.length <= 1) return false;
   const wasActive = id === S.workspace.activeFloor;
@@ -493,12 +522,6 @@ export function removeFloor(id) {
    elevation plus its height, and that height is the tallest wall on it plus a
    slab (never under 300 cm). The active storey is live in S, so its walls are
    read from `liveScene`; every other storey from its stored scene. */
-function sceneItems(scene) {
-  if (!scene || typeof scene !== "object") return [];
-  if (Array.isArray(scene.items)) return scene.items;
-  return scene.spatial && Array.isArray(scene.spatial.instances) ? scene.spatial.instances : [];
-}
-
 export function storeyHeight(floor, workspace = S.workspace, liveScene = null) {
   if (!floor) return 300;
   const ws = workspaceOf(workspace);
@@ -542,7 +565,7 @@ export function nextFloorName(workspace = S.workspace, format = (n) => "Floor " 
    above them (catalogue stairs are 260 high, a storey 300). */
 export function stairsReachingStorey(scene, rise, { tolerance = 45, defaultHeight = 260 } = {}) {
   if (!finite(Number(rise)) || Number(rise) <= 0) return [];
-  return sceneItems(scene).filter((it) => {
+  return (floorList(scene, "instances") ?? []).filter((it) => {
     if (!it || it.type !== "stairs") return false;
     const h = Number(it.h != null ? it.h : defaultHeight);
     return Math.abs((Number(it.elev) || 0) + h - Number(rise)) <= tolerance;
@@ -557,8 +580,10 @@ export function cutStairwellVoids(belowScene, rise, openings, makeVoid, options)
   if (!Array.isArray(openings) || typeof makeVoid !== "function") return 0;
   let added = 0;
   stairsReachingStorey(belowScene, rise, options).forEach((it) => {
-    if (openings.some((o) => o && o.stairsId === it.id)) return;
-    const vo = makeVoid(it);
+    if (openings.some(o => options?.stairsFloorId != null
+      ? boundToFlight(o, it, S, S.workspace?.activeFloor, options.stairsFloorId)
+      : o && o.stairsId === it.id)) return;
+    const vo = makeVoid(it, options?.stairsFloorId);
     if (!vo) return;
     openings.push(vo);
     added++;

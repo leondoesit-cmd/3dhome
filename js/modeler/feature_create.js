@@ -10,31 +10,36 @@ import { knurlBandMesh, knurlCallout, normalizeKnurlSpec, validateKnurl } from "
 import { createHelix } from "../cad_reference_geometry.js";
 import { cosmeticThread, modeledThreadSolid, normalizeThreadSpec, threadCallout, validateThreadFeature } from "../cad_thread.js";
 import { PVC_D1785, TOOLBOX_CATEGORY_LABELS, lengthOptionsForSize, listToolboxLibrary, reducingBranchRows, searchToolbox, toolboxFamily } from "../cad_toolbox.js";
+import { disposeBrep, shapeSolidCount } from "../cad_kernel.js";
 import { cancelCadWorkerWork } from "../core/cad_worker_client.js";
 import { cylindricalHolePlacement, cylindricalHoleSource } from "../core/cylindrical_hole_placement.js";
 import { aabbFromBox, isUpToFace, resolveExtrudeExtent } from "../core/extrude_extent.js";
 import { featureDefaults } from "../core/feature_catalog.js";
+import { frameProjectPoint } from "../core/frame.js";
 import { canonicalFeatureTopologyReferences } from "../core/feature_input_stage.js";
 import { holeCutRecords, holePositionPointIds, holeToolPlacements } from "../core/hole_geometry.js";
 import { createHoleWizardSketchPair } from "../core/hole_wizard_sketches.js";
 import { isKernelBody, meshDataBounds } from "../core/kernel_body.js";
+import { copyLayout } from "../core/layout_copies.js";
 import { createFeatureDefinition, historyEntryRolled, reconnectLaterBodyConsumers, recordSketchInHistory, removeHistoryNode } from "../core/parametric_document.js";
 import { leavesInputStanding } from "../core/rebuild.js";
-import { assertSketchAxisProfile, axisMeridian, isSketchAxis, revolvePreviewAxis, sketchAxisReference } from "../core/revolve_geometry.js";
+import { assertSketchAxisProfile, axisMeridian, isSketchAxis, planeRevolveProjection, revolvePreviewAxis, sketchAxisReference } from "../core/revolve_geometry.js";
 import { helixFromSketch } from "../core/sketch_helix.js";
 import { circularSweepProfile, loftSectionSourceRecord, loftSourceRecord, resolveSketchSources as resolveSweptSources, sampleSketchPath, sketchPathSegments, sketchWorldPoint, sweepSourceRecord } from "../core/swept_sources.js";
 import { threadPlacementFromCircularEdge } from "../core/thread_circular_start.js";
 import { threadPlacementFromFace } from "../core/thread_placement.js";
-import { featureField as featureFieldCore } from "../modeler_feature_form.js";
-import { cloneData, kernelRecipeBounds, partBounds, partSupportsExactMesh } from "../modeler_part_geometry.js";
+import { featureField as featureFieldCore, holePlacementStatus } from "../modeler_feature_form.js";
+import { cloneData, exactBrepForPart, kernelRecipeBounds, partBounds, partSupportsExactMesh } from "../modeler_part_geometry.js";
 import { topologyReferenceFromEntry } from "../modeler_pick_geometry.js";
 import { t, tf } from "../modeler_strings.js";
 import { refreshParts } from "../modeler/component_mates.js";
 import { openDesignTable } from "../modeler/design_table.js";
 import { planeAxis, pushUndo, scheduleModelerDraft } from "../modeler/document_history.js";
 import { sheetForm } from "./drawing_sheet_forms.js";
-import { closedSketchProfile, extrusionSketchAreas } from "./drawing_sheet_profiles.js";
+import { closedSketchProfile, extrusionSketchAreas, newSketchPoint } from "./drawing_sheet_profiles.js";
 import { flash, showPickList } from "./drawing_sheet_touch.js";
+import { compareNamedConfigurations } from "./configuration_comparison.js";
+import { editReviewText } from "./cad_edit_review.js";
 import { el } from "../modeler/editor_dom.js";
 import { scheduleExactRestore } from "../modeler/export_measure.js";
 import { refreshModelHistoryPane } from "../modeler/feature_tree.js";
@@ -44,9 +49,9 @@ import { activeParts, addPart, featureTypeLabel, topologyEntriesForPart } from "
 import { featureReferenceOptions, selectedSolid } from "../modeler/part_commands.js";
 import { addKernelBodyPart, exactDisplayBody, invalidatePartMeshAfterEdit, queueExactMesh, scheduleKernelBody } from "../modeler/prefs_snap.js";
 import { addSketchCircle, resolveSketch, selEntities, syncSketchDrivenParts } from "../modeler/sketch_entities.js";
-import { attachSketchToSelectedFace, isCanonicalAuthoring, modelLengthUnit } from "../modeler/sketch_workflow.js";
+import { attachSketchToSelectedFace, faceSketchAttachment, isCanonicalAuthoring, modelLengthUnit, setFaceSketchFrame } from "../modeler/sketch_workflow.js";
 import { analyzeSketchChains, analyzeSketchProfiles } from "../sketch_profiles.js";
-import { ensureSketch, resolveProfilePoints, sketchPoint } from "../sketch_solver.js";
+import { addSketch, ensureSketch, resolveProfilePoints, sketchPoint } from "../sketch_solver.js";
 import { uid } from "../state.js";
 import {
   E, H, insertToolboxFastener, lastToolboxPick, refreshAll,
@@ -319,12 +324,49 @@ function selectedHelixRecord() {
   return null;
 }
 
-async function createHoleFeature(options) {
+// Keep the position sketch in the form until Apply owns the undo transaction.
+function placeHolePoint(state, hit) {
+  const {part, reference, pickPoint} = hit;
+  if (!part || !pickPoint || reference?.kind !== "face" || reference.descriptor?.surface !== "plane") return false;
+  let placement = state.holePlacement;
+  if (placement && (placement.partId !== part.id || placement.face.persistentId !== reference.persistentId)) {
+    flash(t("holeSameFace"));
+    return true;
+  }
+  if (!placement) {
+    const attachment = faceSketchAttachment(reference);
+    if (!attachment?.frame) return false;
+    const sketch = {plane:attachment.plane, support:attachment.support, points:[], entities:[]};
+    setFaceSketchFrame(sketch, attachment);
+    placement = state.holePlacement = {partId:part.id, face:reference, sketch};
+  }
+  const sketch = placement.sketch;
+  const local = frameProjectPoint(sketch.frame, pickPoint);
+  const pointId = newSketchPoint(sketch, local);
+  sketch.entities.push({id:uid(), type:"point", p:pointId, name:"Point"});
+  E.sel = part;
+  E.topologySelection = [reference];
+  E.ssel = [];
+  return true;
+}
+
+function commitHolePositions(draft) {
+  const sketch = addSketch(E.def, draft.plane, 0, t("holeWizard"), draft.support);
+  setFaceSketchFrame(sketch, draft);
+  sketch.points = cloneData(draft.points);
+  sketch.entities = cloneData(draft.entities);
+  E.view = sketch.plane;
+  return sketch;
+}
+
+async function createHoleFeature(options, placement) {
   if(E._holeBuildPending)return false;
   var params={...featureDefaults("hole"),...(options || {}),displayUnit:modelLengthUnit()};
-  var target=selectedSolid() || (E.def && activeParts(E.def)[activeParts(E.def).length-1]);
+  if(params.layout!=="sketch" || params.cylindricalSource)placement=null;
+  var target=placement ? E.def.parts.find(part=>part.id===placement.partId)
+    : selectedSolid() || (E.def && activeParts(E.def)[activeParts(E.def).length-1]);
   if(!target){flash(t("cmdNeedSolid"));return false;}
-  var face=(E.topologySelection || []).find(function(reference){return reference.kind==="face";});
+  var face=placement?.face || (E.topologySelection || []).find(function(reference){return reference.kind==="face";});
   var radialSource=params.cylindricalSource || cylindricalHoleSource(E.def,face);
   if(radialSource){
     params.cylindricalSource=radialSource;params.layout='sketch';
@@ -339,19 +381,20 @@ async function createHoleFeature(options) {
     try{holeSketchPair=createHoleWizardSketchPair(params,E.def,{positionId:uid('sk'),profileId:uid('sk')});params=holeSketchPair.params;}
     catch(error){flash(String(error.message || error));return false;}
   }
-  var holeCreationSnapshot=holeSketchPair?cloneData(E.def):null;
+  var holeCreationSnapshot=holeSketchPair || placement ? cloneData(E.def) : null;
   function restoreHoleSketchCreation(){
     if(!holeCreationSnapshot)return;
     Object.keys(E.def).forEach(function(key){delete E.def[key];});Object.assign(E.def,cloneData(holeCreationSnapshot));
+    if(placement)E.sel=E.def.parts.find(part=>part.id===placement.partId);
   }
   var profile=closedSketchProfile();
   if(!profile && !face && !holePositionPointIds(ensureSketch(E.def)).length){flash(t("holeNeed"));return false;}
-  if(face && !radialSource && !attachSketchToSelectedFace()){flash(t("needPlanarFace"));return false;}
+  if(face && !placement && !radialSource && !attachSketchToSelectedFace()){flash(t("needPlanarFace"));return false;}
   var wizard=holeWizardSolids(params);
   var diameter=Math.max(.1, Number(wizard.hole.diameter)||Number(params.diameter)||1);
   profile=closedSketchProfile();
   if(!params.layout || params.layout==="sketch"){
-    var positionIds=holePositionPointIds(ensureSketch(E.def));
+    var positionIds=holePositionPointIds(placement?.sketch || ensureSketch(E.def));
     if(positionIds.length){params.holePositionPointIds=positionIds;profile={entityIds:[]};}
   }
   if(radialSource){profile={entityIds:[]};}
@@ -367,7 +410,7 @@ async function createHoleFeature(options) {
   } else {
     pushUndo(t("holeWizard"));
   }
-  var sketch=ensureSketch(E.def);
+  var sketch=placement ? commitHolePositions(placement.sketch) : ensureSketch(E.def);
   if(holeSketchPair){
     E.def.sketches.push(holeSketchPair.position,holeSketchPair.profile);
     recordSketchInHistory(E.def,holeSketchPair.position);
@@ -405,8 +448,8 @@ async function createHoleFeature(options) {
     invalidatePartMeshAfterEdit(target);
     scheduleModelerDraft();
   } catch(error) {
-    if(E.def===documentAtStart && H.tree().find(function(node){return node.current;})?.i===historyAtStart){if(holeSketchPair)restoreHoleSketchCreation();else if(feature)removeHistoryNode(E.def,"history:feature:"+feature.id);H.discard();}
-    flash(String(error.message || error));return false;
+    if(E.def===documentAtStart && H.tree().find(function(node){return node.current;})?.i===historyAtStart){if(holeCreationSnapshot)restoreHoleSketchCreation();else if(feature)removeHistoryNode(E.def,"history:feature:"+feature.id);H.discard();}
+    flash(holePlacementStatus(error, t));return false;
   } finally {E._holeBuildPending=false;if(verified)verified.release();}
   if(thread){
     target.cosmeticThread=thread;
@@ -678,11 +721,13 @@ function showConfigurations() {
   });
   if(isCanonicalAuthoring() && configurationDocument.designTable?.kind!=="circular-sweep")items.unshift({id:"__design_table__",label:"Edit design table",hint:"Configuration rows, driving dimensions and feature suppression"});
   if(circularSweepTableRows(configurationDocument))items.push({id:"__sweep_table__",label:"Edit circular-sweep design table",hint:"Default, Small, Medium and Large · path and profile diameters"});
+  if(!assemblyConfiguration && isCanonicalAuthoring() && configurationDocument.configurations.length>1)items.push({id:'__compare__',label:editReviewText('Compare configurations','השוואת תצורות')});
   items.push({id:"__edit__",label:"Rename active configuration",hint:"Name and description"});
   items.push({id:"__capture__",label:"Update active configuration from model",hint:assemblyConfiguration?"Capture component poses, grounding, mate settings and suppression":"Capture current dimensions, feature settings, suppression, material and properties"});
   items.push({id:"__new__",label:"+ "+t("configNew")});
   showPickList(t("configurations"), t("configurations"), items, function(item){
     if(!documentIsCurrent())return;
+    if(item.id==='__compare__'){compareNamedConfigurations(configurationDocument);return;}
     if(item.id==="__design_table__"){
       openDesignTable(configurationDocument,{
         isCurrent:documentIsCurrent,
@@ -743,17 +788,18 @@ function showConfigurations() {
 function resolvedRevolve(sketch,params) {
   if(!sketch)throw new Error("Feature profile is missing its sketch");
   var spec=resolveSketchProfile({sketches:[sketch]},params),basis=spec.axisBasis;
-  var pts=spec.points;
+  var pts=spec.points,turned=null;
   if(basis){
     assertSketchAxisProfile(spec);
     pts=pts.map(q=>axisMeridian(basis,q));
   }else if(params.useSketchPlane){
     var axis=params.axis || "y";
-    pts=pts.map(function(q){var p=sketchWorldPoint(sketch,q.u,q.v);return {u:axis==='x'?Math.hypot(p.y,p.z):axis==='z'?Math.hypot(p.x,p.y):Math.hypot(p.x,p.z),v:p[axis]};});
+    turned=Number(params.angle ?? 360)<360 ? planeRevolveProjection(sketch,axis,pts) : null;
+    pts=turned ? turned.points : pts.map(function(q){var p=sketchWorldPoint(sketch,q.u,q.v);return {u:axis==='x'?Math.hypot(p.y,p.z):axis==='z'?Math.hypot(p.x,p.y):Math.hypot(p.x,p.z),v:p[axis]};});
   }
   var extent={axis:params.axis,angle:params.angle,direction:params.direction,symmetric:params.symmetric};
   return {
-    projection:{...extent,axisBasis:basis || null,pts,
+    projection:{...extent,axisBasis:basis || turned?.axisBasis || null,pts,
       revolveProfile:basis && spec.segments?.some(s=>s.type!=="line")?{points:spec.points,segments:spec.segments}:null},
     tool:{...extent,kind:"revolve",axisBasis:basis || null,profileFrame:spec.profileFrame || null,
       radialProfile:!!spec.radialProfile,segments:spec.segments,loop:spec.points}
@@ -842,6 +888,25 @@ function mergeTargetBody(box, params) {
   return candidates.includes(selected) ? selected : candidates[candidates.length - 1];
 }
 
+/* A merged pattern or mirror is fused onto its body, and the body's own step
+   does not hold the fused copies: such a body is built from the part. */
+function carriesFusedCopies(part, document = E.def, built = null) {
+  return (part?.merges3d || []).some(function (entry) {
+    if (!entry.patternFeatureId || entry.suppressed) return false;
+    if (built) return built(entry.patternFeatureId);
+    var feature = (document.features || []).find(function (item) { return item.id === entry.patternFeatureId; });
+    return !!feature && !feature.suppressed && !(document.history || []).some(function (item, index) {
+      return item?.targetId === feature.id && (item.suppressed || historyEntryRolled(document, index));
+    });
+  });
+}
+
+/* What a body's mass is measured on: a step of the history, or the part itself. */
+function massBodyKey(part, document) {
+  var stepped = document.metadata?.authoringSystem === "parametric-v1" && (document.features || []).some(function (feature) { return feature.id === part.featureId; });
+  return stepped && !carriesFusedCopies(part, document) ? cutTargetFeatureId(part, document) : part;
+}
+
 function cutTargetFeatureId(target, document = E.def, built = null) {
   if (!target) return null;
   /* `built(id)`, when given, also stops the chain at a step the run did not
@@ -880,6 +945,19 @@ function cutTargetFeatureId(target, document = E.def, built = null) {
    part now shows the last step of its chain that did build, flagged with the
    failure; a part none of whose steps built loses its mesh. Returns the parts
    whose display changed. */
+/* The kernel result of a body pattern holds the original and every copy
+   together, so it is no copy's own shape: publishing it drew the whole pattern
+   once per copy (turned again on a circle) and counted and saved its material
+   each time. This is the copy's own solid, as the viewport builds it. */
+async function layoutCopyMesh(part, meshOf) {
+  var brep = await exactBrepForPart(part);
+  try {
+    var mesh = await meshOf(brep);
+    mesh.nativeSolidCount = await shapeSolidCount(brep);
+    return mesh;
+  } finally { disposeBrep(brep); }
+}
+
 async function publishExactBodies(parts, run, document, meshOf, isCurrent=function(){return true;}) {
   var failed = (run.issues || []).find(function (issue) { return issue.code === "regeneration-failed"; });
   var failure = run.ok ? null : failed ? failed.message : "The body could not be rebuilt";
@@ -890,6 +968,17 @@ async function publishExactBodies(parts, run, document, meshOf, isCurrent=functi
     var head = cutTargetFeatureId(part, document);
     if (!head) continue;
     var shown = run.ok ? head : cutTargetFeatureId(part, document, built);
+    var isCopy = part.derivedFeatureId && copyLayout(part, document);
+    // A merged pattern is fused onto its body, whose own step does not hold it.
+    var fused = carriesFusedCopies(part, document, built);
+    if (isCopy || fused) {
+      var ownMesh = null, ownError = isCopy || run.ok || shown === head ? null : failure;
+      try { if (partSupportsExactMesh(part)) ownMesh = await layoutCopyMesh(part, meshOf); }
+      catch (error) { ownError = String(error && error.message || error); }
+      if (!isCurrent()) return [];
+      publications.push({part, mesh:ownMesh, bounds:ownMesh && meshDataBounds(ownMesh.positions), error:ownError});
+      continue;
+    }
     var body = shown ? run.results.get(shown) : null;
     if (body && built(shown)) {
       var mesh=await meshOf(body);
@@ -979,11 +1068,11 @@ function extrudePreviewParts(type,params) {
 }
 
 export {
-  activeLoftCreation, clearFeaturePreview, createHelixFeature,
+  activeLoftCreation, carriesFusedCopies, clearFeaturePreview, massBodyKey, createHelixFeature,
   createHoleFeature, createInsertFeature, createKnurlFeature,
   createMultiSketchFeature, createRevolveCutFeature, createRevolveFeature,
   createThreadFeature, cutTargetFeatureId, documentHelixRecords,
-  extrudePreviewParts, featureField, mergeTargetBody, preselectedRevolveAxis,
+  extrudePreviewParts, featureField, mergeTargetBody, placeHolePoint, preselectedRevolveAxis,
   publishExactBodies, resolvedRevolve, retargetSweepHelix, revolveContour,
   selectedFeatureIds, selectedHelixRecord, selectedRevolve, selectedSketchIds,
   selectedThreadStart, setFeatureReferencesFromForm, showConfigurations,

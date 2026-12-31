@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {sourceFunctionText} from './helpers/source_function.mjs';
-import {parseModelerDraft,serializeModelerDraft,modelerDraftKey,readModelerDraft,writeModelerDraft} from '../js/modeler_draft.js';
+import {draftHasContent,parseModelerDraft,serializeModelerDraft,modelerDraftKey,readModelerDraft,writeModelerDraft} from '../js/modeler_draft.js';
 import { inferSmartMate } from '../js/modeler_smartmates.js';
 import { sampleSketchPath } from '../js/core/swept_sources.js';
 import { createMotionStudy,addRotaryMotor,evaluateMotionStudy } from '../js/cad_motion_study.js';
@@ -42,7 +42,7 @@ test('clockwise full circles do not duplicate the seed',()=>{
 });
 test('assembly autosave persists a recoverable draft without a part definition, including storage fallback',async()=>{
  for(const failIndexedDB of [false,true]){
-  const E={open:true,docType:'assembly',def:null,assembly:{key:'assembly',name:'Edited assembly',components:[]}};
+  const E={open:true,docType:'assembly',def:null,assembly:{key:'assembly',name:'Edited assembly',components:[{id:'leg'}]}};
   const baseline={...structuredClone(E.assembly),name:'Saved assembly'},values=new Map(),statuses=[];
   const storage={setItem:(key,value)=>values.set(key,value),getItem:key=>values.get(key)};
   let saved,owner;
@@ -51,7 +51,7 @@ test('assembly autosave persists a recoverable draft without a part definition, 
   });
   const flush=extract('modeler','flushModelerDraft',{
    E,draftSaveTimer:0,draftRevision:0,modelerDraftCache:null,modelerDraftOwnerId:'tab-a',libraryOpenBaseline:null,assemblyOpenBaseline:baseline,draftFailureReported:false,
-   residentDirtyState,parseModelerDraft,serializeModelerDraft,modelerDraftKey,localStorage:storage,modelerDraftStorage:()=>storage,
+   draftHasContent,residentDirtyState,parseModelerDraft,serializeModelerDraft,modelerDraftKey,localStorage:storage,modelerDraftStorage:()=>storage,
    saveModelerDraftRecord:async(d,id)=>{if(failIndexedDB)throw Error('IndexedDB unavailable');saved=d;owner=id;},
    writeModelerDraft,syncDraftStatus:key=>statuses.push(key),flash:()=>assert.fail('successful fallback must not report a failed save'),
   });

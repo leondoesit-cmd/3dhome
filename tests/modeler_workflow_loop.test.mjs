@@ -198,10 +198,10 @@ test("Measure answers while the pointer moves, and a finish amount repeats", () 
   assert.match(source, /var live = liveMeasureReadout\(\)/);
   assert.match(source, /E\.hoverPoint = found && found\.pickPoint/);
 
-  // Repeat-last seeds the next fillet from the last one that was applied.
+  // Keep the last typed amount and let the geometry decide whether it fits.
   assert.match(source, /var REPEATABLE_AMOUNT = \{ fillet: "radius", chamfer: "distance", shell: "thickness" \}/);
   assert.match(body("rememberFinishAmount"), /E\.lastFinishAmount\[type\] = Number\(params\[key\]\)/);
-  assert.match(source, /if\(REPEATABLE_AMOUNT\[type\] && fin\(E\.lastFinishAmount && E\.lastFinishAmount\[type\]\)\)/);
-  // Remembered only on a successful apply, never on a refused one.
+  assert.match(body("trackFinishAmount"), /rememberFinishAmount\(type,\{\[key\]:value\}\)/);
+  assert.match(body("addFinishBodyTargetControl"), /initialFinishAmount\([\s\S]*?E\.lastFinishAmount\?\.\[type\]/);
   assert.match(source, /if\(ok\)\{[\s\S]{0,600}?rememberFinishAmount\(type,params\)/);
 });

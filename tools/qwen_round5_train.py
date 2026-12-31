@@ -110,7 +110,8 @@ def make_model(rank,device='cuda:0',host_embedding=False):
 
 def loss_for(model, processor, page, device='cuda'):
     x = prepare(processor,page).to(device)
-    suffix = processor.tokenizer(target(page)+processor.tokenizer.eos_token,add_special_tokens=False,return_tensors='pt').input_ids.to(device)
+    suffix = processor.tokenizer(target(page)+processor.tokenizer.eos_token,
+                                 add_special_tokens=False,truncation=False,return_tensors='pt').input_ids.to(device)
     assert suffix[0,-1].item()==processor.tokenizer.eos_token_id
     x['input_ids'] = torch.cat((x.input_ids,suffix),dim=1)
     x['attention_mask'] = F.pad(x.attention_mask,(0,suffix.shape[1]),value=1)

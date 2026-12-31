@@ -2,8 +2,10 @@ import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { exportSpatialProject } from '../js/core/spatial_project.js';
+import { exportSpatialProject, sceneDefaults } from '../js/core/spatial_project.js';
 import { ensureWallTypes, wallThickness } from '../js/wall_types.js';
+import { savedWallFinish } from '../js/item_finishes.js';
+import { wallCurveGeom, wallHeights } from '../js/wall_curves.js';
 import { getDirtyRevision, isDirty, markDirty, markSaved } from '../js/persist.js';
 
 const [applyDataRequestSource] = moduleFunctionTexts("js/ui.js", ["applyDataRequest"]);
@@ -28,7 +30,8 @@ test('the browser load mapper preserves an authored wall assembly after JSON exp
   const apply = applyDataRequestSource;
   const mapping = apply.slice(apply.indexOf('  S.walls = (d.walls || [])'), apply.indexOf('  S.openings = (d.openings || [])'));
   const loaded = {nodes:data.spatial.nodes,wallTypes:data.spatial.wallTypes};
-  new Function('S','d','fin','uid',mapping)(loaded,data.spatial,Number.isFinite,()=>99);
+  new Function('S','d','fin','uid','savedWallFinish','wallCurveGeom','wallHeights','sceneDefaults',mapping)(
+    loaded,data.spatial,Number.isFinite,()=>99,savedWallFinish,wallCurveGeom,wallHeights,sceneDefaults);
   ensureWallTypes(loaded);
   assert.equal(wallThickness(loaded.walls[0],loaded),13.97);
   loaded.walls[0].layers[0].thickness=20;

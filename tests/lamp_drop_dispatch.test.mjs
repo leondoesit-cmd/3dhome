@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { canEditPlan } from "../js/state.js";
 import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { hideGripChipFor } from "./helpers/grip_chip.mjs";
 import { queueTextureRefresh, takeTextureRefresh } from "../js/view3d/rebuild_hold.js";
@@ -17,12 +18,12 @@ function release({ movedBoundary, hidden, physics, alreadyDirty = false, fixture
   const noop = () => {};
   const plan = { classList: { remove: noop } };
   const services = {
-    S, plan, hideGripChip: hideGripChipFor(plan),
+    S, canEditPlan, plan, hideGripChip: hideGripChipFor(plan),
     interactionLocals: { cancelLongPress: noop, stopAutoPan: noop },
     dropDragProxy: () => moved, endSnapSession: noop, touchPrecisionTrialOwns: () => false,
     finalizeItemPlacement: noop, fillProps: noop, render2DItemSelection: noop, syncStairVoids: () => false,
     settleGroupKeeps: () => [], broadcastItemDrag: noop, refreshTree: noop,
-    cancelPending: noop, disarmHistoryGesture: noop, finishGestureSave: noop,
+    syncStructureIfChanged: noop, cancelPending: noop, disarmHistoryGesture: noop, finishGestureSave: noop,
     itemCache: new Map([[1, { g: { fixture }, sig: "initial", missedTexture }], [2, {sig:"initial"}]]),
     itemSig: it => (it===rider ? dependentChanged : geometryChanged) ? "changed" : "initial",
     missingStructureTexture: structureTexture, builtContentBounds: { minx: 0, maxx: 100, minz: 0, maxz: 100 },

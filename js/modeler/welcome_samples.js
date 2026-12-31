@@ -7,6 +7,7 @@ import {
   CAD_SAMPLES, CAD_SAMPLE_TEXT, cadSampleById, cadSampleDocument,
   cadSampleDocumentUrl, cadSampleText, cadSampleThumbUrl,
 } from "../core/cad_samples.js";
+import { sampleBodies } from "../core/sample_bodies.js";
 import { getLang } from "../i18n.js";
 import { flash } from "./drawing_sheet_touch.js";
 import { E, openModeler } from "../modeler.js";
@@ -62,6 +63,7 @@ async function openWelcomeSample(id) {
     return false;
   }
   var def = cadSampleDocument(shipped, sample, { lang: getLang() });
+  def.parts = sampleBodies(def);
   await openModeler(null, def, null);
   return !!(E.def && E.def.key === def.key);
 }

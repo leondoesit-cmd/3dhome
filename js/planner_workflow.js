@@ -6,7 +6,7 @@ import { fitView, render2D, onAfterRender } from './plan2d.js';
 import { frameView } from './view3d.js';
 import { unitLabel, fmtLen, parseLen } from './display_units.js';
 import { openingDrawDefaults, setOpeningDrawDefault } from './opening_draw_defaults.js';
-import { ROOM_PRESETS } from './room_presets.js';
+import { initRoomTypeField } from './ui/room_type_field.js';
 
 export function initPlannerWorkflow() {
   const workspace = document.getElementById('workspace');
@@ -22,31 +22,7 @@ export function initPlannerWorkflow() {
   bar.id = 'planner-workflow';
   bar.setAttribute('role', 'toolbar');
   const controls = {};
-  const nameInput = document.getElementById('r_name');
-  const roomLabels = document.createElement('select');
-  roomLabels.id = 'workflow-room-label';
-  roomLabels.style.cssText = 'width:100%;margin:0 0 12px';
-  nameInput?.parentElement.after(roomLabels);
-  const labelKeys = [...new Set(ROOM_PRESETS.map(p => p.i18n)), 'workflow_powder', 'workflow_mudroom', 'workflow_kitchen_beverage'];
-  function updateRoomLabels() {
-    roomLabels.replaceChildren();
-    roomLabels.setAttribute('aria-label', t('workflow_room_label'));
-    for (const key of ['', ...labelKeys]) {
-      const option = document.createElement('option');
-      option.value = key; option.textContent = t(key || 'workflow_room_label');
-      roomLabels.append(option);
-    }
-  }
-  roomLabels.addEventListener('change', () => {
-    if (!roomLabels.value || !nameInput || S.sel?.kind !== 'room') return;
-    nameInput.focus();
-    nameInput.value = t(roomLabels.value);
-    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
-    nameInput.blur();
-    roomLabels.value = '';
-  });
-  updateRoomLabels();
-  onLangChange(updateRoomLabels);
+  initRoomTypeField();
   let entryKey = '';
   function button(id, icon, action) {
     const b = document.createElement('button');
@@ -95,9 +71,19 @@ export function initPlannerWorkflow() {
       input.setCustomValidity(valid ? '' : t('workflow_valid_size'));
     });
     input.addEventListener('change', () => input.reportValidity());
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      event.preventDefault(); event.stopPropagation();
+      if (event.key === 'Escape') entryKey = ''; // back to the size in use
+      input.blur(); update();
+    });
     row.append(caption, input); sizes.append(row); fields[field] = { row, caption, input };
   }
   bar.append(sizes);
+  // a click on the plan leaves the size: the next key is a shortcut again
+  document.addEventListener('pointerdown', event => {
+    if (sizes.contains(document.activeElement) && !sizes.contains(event.target)) document.activeElement.blur();
+  }, true);
   const hint = document.createElement('span'); hint.className = 'workflow-hint'; bar.append(hint);
   button('workflowDone', 'check', () => {
     // Placed walls/items are already committed. Discard only the next preview.

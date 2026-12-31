@@ -123,9 +123,7 @@ export function createEditorView(opts) {
       if (disposed) rr.dispose();
       else view.render();
     }, function () { /* createRenderer reports backend initialization errors. */ });
-    /* alpha:true alone no longer clears transparent — WebGPURenderer defaults
-       to an opaque clear, so the preview came out on a black slab instead of
-       the panel behind it. Ask for a fully transparent clear explicitly. */
+    // WebGPU defaults to an opaque clear even with alpha enabled.
     rr.setClearColor(0x000000, 0);
     rr.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     rr.outputColorSpace = THREE.SRGBColorSpace;
@@ -294,6 +292,7 @@ export function createEditorView(opts) {
       }
       if (drag.mode === "pan" || (drag.mode === "maybePan" && drag.moved)) view.panBy(dx, dy, false);
       else if (drag.mode === "orbit") {
+        view.userFramed = true;
         view.az += dx * 0.009;
         view.el = clamp(view.el + dy * 0.006, minEl, maxEl);
       }
@@ -389,7 +388,25 @@ export function createEditorView(opts) {
     }
     var lastW = 0, lastH = 0, settling = 0, sizeDirty = true;
     view.invalidateSize = function () { sizeDirty = true; };
+    /* Draw at a fixed pixel size, whatever the panel measures (a video frame).
+       The page shows it letterboxed; null returns to the panel's own size. */
+    view.setCaptureSize = function (size) {
+      view.captureSize = size || null;
+      lastW = lastH = 0;
+      rr.setPixelRatio(size ? 1 : Math.min(2, window.devicePixelRatio || 1));
+      cv.style.objectFit = size ? "contain" : "";
+      view.resize(true);
+    };
     view.resize = function (force) {
+      if (view.captureSize) {
+        if (lastW === view.captureSize.width && lastH === view.captureSize.height) return false;
+        lastW = view.captureSize.width;
+        lastH = view.captureSize.height;
+        cam.aspect = lastW / lastH;
+        cam.updateProjectionMatrix();
+        rr.setSize(lastW, lastH, false);
+        return true;
+      }
       if (!force && !sizeDirty) return false;
       var box = cv.parentElement;
       if (!box) return false;
@@ -572,11 +589,10 @@ export function createEditorView(opts) {
       view.cam=cam;view.render();return true;
     };
     if(orbitProjection==='orthographic'){cam=switchEditorCamera(cam,perspectiveCam,normalCam,orbitProjection,view.dist*(view.big?bigZoom():1));view.cam=cam;}
-    // Keep every zoom entry point on the same distance limits. Editors use
-    // this for their toolbar and for the sketch canvas layered over the model;
-    // the preview canvas wheel uses it too.
+    // Share distance limits across wheel, toolbar and sketch zoom.
     view.zoomBy = function (factor) {
       if (!(factor > 0)) return;
+      view.userFramed = true;
       view.dist = clamp(view.dist * factor, minDist, maxDist);
       view.render();
     };
@@ -602,6 +618,7 @@ export function createEditorView(opts) {
     };
 
     view.panBy = function (dx, dy, render) {
+      view.userFramed = true;
       view.place();
       cam.updateMatrixWorld();
       var height = Math.max(1, cv.clientHeight || 1);
@@ -615,6 +632,7 @@ export function createEditorView(opts) {
     // Keep an actual sketch-plane point beneath the moving pinch midpoint.
     view.pinchAt = function (factor, anchor, x, y) {
       if (!(factor > 0) || !anchor) return;
+      view.userFramed = true;
       view.dist = clamp(view.dist * factor, minDist, maxDist);
       view.place();cam.updateMatrixWorld(true);
       var point = new THREE.Vector3(anchor.x,anchor.y,anchor.z);
@@ -634,6 +652,7 @@ export function createEditorView(opts) {
       if (render !== false) view.render();
     };
     view.frame = function (radius,bounds) {
+      view.userFramed = false;
       view.resize(true);
       const scale=view.big?bigZoom():1;
       const fit=editorBoundsFitDistance(bounds,lastW,lastH,cam.fov,cam.isOrthographicCamera,cam.zoom);

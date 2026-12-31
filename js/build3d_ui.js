@@ -12,7 +12,7 @@
      cabinet selected and nothing drafting it offers Design instead.
    - The hint chip: the active tool's name and its next step, in the words
      the 2D plan already uses (js/build3d_input.js toolHintKey). */
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { canDrag } from "./layers.js";
 import { getLang, onLangChange, t, tTouch } from "./i18n.js";
 import { buildText } from "./build3d_strings.js";
@@ -256,7 +256,7 @@ function selectedCabinet() {
   return S.sel && S.sel.kind === "item" && isCabinetItem(S.sel.ref) ? S.sel.ref : null;
 }
 function canOpenDesigner(item) {
-  return !!item && S.workspace?.role !== "viewer" && canDrag({kind:"item",ref:item});
+  return !!item && canEditPlan() && canDrag({kind:"item",ref:item});
 }
 /** Open the cabinet designer on `it` (or the selected cabinet). */
 export function openDesigner(it) {

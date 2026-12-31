@@ -55,7 +55,7 @@ test("the shaders read the room map the masks are written in", async () => {
     "mip 0 always: the environment pass samples at its roughness level, and the map has no other mips");
   assert.match(rb, /var v = TSL\.clamp\(uv\.y, edge, 1 - edge\)\.add\(place\.x\)\.div\(STOREY_LAYERS\);/,
     "each storey reads its own layer, never the next one's");
-  assert.match(rb, /return \(ud && ud\.lightPlace\) \|\| activePlace;/, "a mesh's storey comes from its own tag");
+  assert.match(rb, /var place = createPlaceInput\(THREE, TSL, activePlace\);/, "a mesh's storey comes from its own tag (tests/light_place_uniform.test.mjs)");
   assert.match(rb, /map\.magFilter = map\.minFilter = THREE\.NearestFilter;/, "room numbers are never blended");
   assert.match(rb, /nodes\.set\(THREE\.PointLight, maskedLightNode\(THREE\.PointLightNode\)\);/);
   assert.match(rb, /nodes\.set\(THREE\.SpotLight, maskedLightNode\(THREE\.SpotLightNode\)\);/);

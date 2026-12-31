@@ -9,7 +9,7 @@
 // The network side lives in js/prodsize.js and runs on the relay
 // (server/relay.mjs → /api/prodsize): retailer pages send no CORS headers, so
 // the browser can never read them directly.
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { flabel, clearCabinetVSpanCache, clearVSpanCache } from "./furniture.js";
 import { pushHistory } from "./history.js";
 import { t, getLang } from "./i18n.js";
@@ -65,6 +65,11 @@ export function fillSpecRow(it) {
   var row = document.getElementById("i_spec_row");
   if (!row) return;
   row.innerHTML = "";
+  if (it?.product) { // bought from a maker's catalogue: its name, shop page and price
+    row.style.display = "flex";
+    import("./ui_catalog.js").then((m) => { if (S.sel?.ref === it) m.fillProductRow(row, it); });
+    return;
+  }
   if (!it || !it.spec) {
     row.style.display = "none";
     return;
@@ -83,6 +88,7 @@ export function fillSpecRow(it) {
   clear.innerHTML = '<i class="ph ph-x"></i>';
   clear.title = t("ps_unlink");
   clear.onclick = function () {
+    if (!canEditPlan()) return;
     pushHistory();
     delete it.spec;
     fillProps();
@@ -395,6 +401,7 @@ export function openProdSizeDialog() {
   }
 
   function apply() {
+    if (!canEditPlan()) return;
     var d = applyDims(it, dimsOf(chosen));
     var named = query();
     pushHistory();

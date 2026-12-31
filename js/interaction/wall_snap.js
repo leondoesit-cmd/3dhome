@@ -1,11 +1,12 @@
 /* The planner's wall snapping, joins and connection picking, split out of
    js/interaction.js. It shares the editor's state through live imports from
    ../interaction.js. */
-import { armAngles, hiddenSets, openingAtWallPosition, usedNodes, wallById, wallGeom, wallPointAt, wallProject } from "../geometry.js";
+import { armAngles, draftArmAngles, isDraftHost, hiddenSets, usedNodes, wallById, wallGeom, wallPointAt, wallProject } from "../geometry.js";
+import { openingAtLanding, wallIntersections } from "../wall_curves.js";
 import { nearRecs, tolCm } from "../interaction/hit_test.js";
 import { angDelta } from "../interaction/room_tools.js";
 import { inputScale } from "../planner_input.js";
-import { S, SNAP_GRID, clamp, fin } from "../state.js";
+import { drawOrigin, S, SNAP_GRID, clamp, fin } from "../state.js";
 import { itemUserVis } from "../user_layers.js";
 import { applyDrawDirLock, drawFaceBack, extendToHit } from "../wall_draw.js";
 import {
@@ -35,10 +36,7 @@ function orthoActive() {
    intentional near-wall gaps. */
 function wallJoinTolerance() {
   if (S.osnap === false) return 0;
-  /* 30 cm is also the validator's definition of an endpoint "near another
-     wall". If the plan would otherwise show the red near-wall open-end cross,
-     placement resolves the connection instead. */
-  return Math.min(50, Math.max(30, tolCm(28) * snapMul()));
+  return Math.min(50, tolCm(28) * snapMul());
 }
 // is this individual snap enabled? OSNAP is still the master switch for the
 // two that pick geometry (corner / on-wall); the angular ones answer only to
@@ -46,19 +44,6 @@ function wallJoinTolerance() {
 function snapOn(kind) {
   var k = S.snapKinds;
   return !k || k[kind] !== false;
-}
-
-function wallLineIntersection(a, b) {
-  var ga = wallGeom(a), gb = wallGeom(b),
-    den = ga.dx * gb.dz - ga.dz * gb.dx;
-  if (!fin(den) || Math.abs(den) < 1e-8) return null;
-  var qx = gb.a.x - ga.a.x, qz = gb.a.z - ga.a.z,
-    ta = (qx * gb.dz - qz * gb.dx) / den,
-    tb = (qx * ga.dz - qz * ga.dx) / den;
-  return {
-    x: ga.a.x + ga.dx * ta, z: ga.a.z + ga.dz * ta,
-    ta: ta, tb: tb, ga: ga, gb: gb,
-  };
 }
 
 function kindGate(kind) {
@@ -70,6 +55,7 @@ function kindGate(kind) {
    full on every mouse move. A padded bounding-box test in front of it costs
    nothing and drops almost every pair on a large plan. */
 function nearCursor(w, px, pz, pad) {
+  if (wallGeom(w).curve) return true; // The broad phase already includes the arc bounds.
   var A = S.nodes[w.a], B = S.nodes[w.b];
   if (!A || !B) return false;
   return (
@@ -225,7 +211,7 @@ export function snapPoint(px, pz, fromIdx) {
   // eyeballing or a temporary half-length dimension.
   nearWalls.forEach(function (rec) {
     var w = rec.ref;
-    if (origins.indexOf(w.a) !== -1 || origins.indexOf(w.b) !== -1) return;
+    if (isDraftHost(w.id) || origins.indexOf(w.a) !== -1 || origins.indexOf(w.b) !== -1) return;
     var g = wallGeom(w), midpoint = wallPointAt(w, g.L / 2);
     offer("midpoint", midpoint.x, midpoint.z,
       { wall: w, s: g.L / 2 });
@@ -246,7 +232,7 @@ export function snapPoint(px, pz, fromIdx) {
      being aimed at, and at any real zoom the offset centreline is further away
      than the snap tolerance. */
   function snapWallHidden(id) {
-    return snapHidden().walls[id];
+    return isDraftHost(id) || snapHidden().walls[id];
   }
   function openingSnapHost(o) {
     if (snapWallHidden(o.wall)) return null;
@@ -289,21 +275,21 @@ export function snapPoint(px, pz, fromIdx) {
       var wb = wideWalls[ib].ref;
       if (origins.indexOf(wb.a) !== -1 || origins.indexOf(wb.b) !== -1) continue;
       if (!nearCursor(wb, px, pz, extWindow)) continue;
-      var ip = wallLineIntersection(wa, wb);
-      if (!ip) continue;
-      var beyondA = ip.ta < 0 ? -ip.ta * ip.ga.L : ip.ta > 1 ? (ip.ta - 1) * ip.ga.L : 0,
-        beyondB = ip.tb < 0 ? -ip.tb * ip.gb.L : ip.tb > 1 ? (ip.tb - 1) * ip.gb.L : 0;
-      if (beyondA > extWindow || beyondB > extWindow) continue;
-      var land = [];
-      if (ip.ta > 0.001 && ip.ta < 0.999) land.push({ id: wa.id });
-      if (ip.tb > 0.001 && ip.tb < 0.999) land.push({ id: wb.id });
-      offer("intersection", ip.x, ip.z, { walls: land });
+      const ga = wallGeom(wa), gb = wallGeom(wb);
+      for (const ip of wallIntersections(ga,gb)) {
+        const beyond = (t,g) => Math.max(-t,t-1,0)*g.L;
+        if (beyond(ip.ta,ga) > extWindow || beyond(ip.tb,gb) > extWindow) continue;
+        const land = [];
+        if (ip.ta > 0.001 && ip.ta < 0.999) land.push({id:wa.id,s:ip.ta*ga.L});
+        if (ip.tb > 0.001 && ip.tb < 0.999) land.push({id:wb.id,s:ip.tb*gb.L});
+        offer("intersection", ip.x, ip.z, { walls: land });
+      }
     }
   }
 
   // 6. perpendicular foot from any active origin to a wall segment.
   origins.forEach(function (oi) {
-    var O = S.nodes[oi];
+    var O = drawOrigin(oi);
     if (!O) return;
     nearWalls.forEach(function (rec) {
       var w = rec.ref;
@@ -339,7 +325,7 @@ export function snapPoint(px, pz, fromIdx) {
         projected = wallPointAt(w, s);
       }
     }
-    var opening = openingAtWallPosition(w, s, 0.05);
+    var opening = openingAtLanding(S.openings, w, s);
     offer(
       opening ? "openingBlocked" : "wall",
       projected.x,
@@ -397,7 +383,7 @@ export function snapPoint(px, pz, fromIdx) {
     var u = usedNodes();
     var pick = null;
     origins.forEach(function (oi) {
-      var a = S.nodes[oi];
+      var a = drawOrigin(oi);
       if (!a) return;
       var dx = px - a.x,
         dz = pz - a.z,
@@ -412,7 +398,7 @@ export function snapPoint(px, pz, fromIdx) {
          being reported once the damage is done. Only the SAME direction is
          blocked; the opposite one (180°, a straight run through the corner) is
          how a split wall continues and stays available. */
-      var folds = armAngles(oi, origins);
+      var folds = oi === -1 ? draftArmAngles() : armAngles(oi, origins);
       function foldBlocked(c) {
         for (var fi = 0; fi < folds.length; fi++)
           if (Math.abs(angDelta(c, folds[fi])) < FOLD_TOL) return true;
@@ -475,6 +461,7 @@ export function snapPoint(px, pz, fromIdx) {
           }
         }
         if (snapOn("walldir")) S.walls.forEach(function (w) {
+          if (oi === -1 && isDraftHost(w.id)) return;
           var g = wallGeom(w);
           if (!fin(g.ang)) return;
           [g.ang, g.ang + Math.PI].forEach(function (c) {
@@ -623,14 +610,14 @@ export function snapPoint(px, pz, fromIdx) {
 function snapWallPoint(px, pz, fromIdx) {
   var p = snapPoint(px, pz, fromIdx);
   if (!(S.tool === "wall" && S.drawing && fromIdx != null)) return p;
-  var origin = S.nodes[fromIdx];
+  var origin = drawOrigin(fromIdx);
   if (!origin) return p;
   p = applyDrawDirLock(origin, p);
   if (p.node != null || p.wall || (p.walls && p.walls.length)) return p;
   var hit = extendToHit(origin, p, wallJoinTolerance());
   if (!hit) return p;
   S.snapInfo = { type: "hit", x: hit.x, z: hit.z, alts: (S.snapInfo && S.snapInfo.alts) || 1 };
-  return { x: hit.x, z: hit.z, node: null, wall: hit.wall, s: hit.s };
+  return { x: hit.x, z: hit.z, node: null, wall: hit.wall, s: hit.s, automatic: true };
 }
 
 export { snapMul, snapWallPoint, wallJoinTolerance };

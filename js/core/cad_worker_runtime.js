@@ -7,6 +7,7 @@ import { createTopologyRegistry, resolveTopologyReference } from './topology.js'
 import { resolveFinishFace } from './finish_face_reference.js';
 import { workerInterference, workerAssemblyStep } from './worker_interference.js';
 import {workerAssemblyPrint} from './worker_assembly_print.js';
+import { carriesMeshes, EVALUATE_KINDS, runEvaluateRequest } from './worker_analysis.js';
 import { isWorkerCacheBody, persistsWorkerCacheBody, workerCacheRecord } from './worker_body_cache.js';
 import { createNativeBodyStore } from './native_body_store.js';
 import { leavesInputStanding, resolveParameters } from './rebuild.js';
@@ -141,8 +142,8 @@ function sketchEquationScope(document,overrides) {
         seen.add(name);
         const entry=symbols.get(name);
         if(!entry)continue;
-        const {expr,value,parameter,type}=entry.node;
-        if(entry.kind==='dimension'){dimensions.set(name,{expr,value,parameter,type});field=undefined;}
+        const {expr,value,parameter,type,exprUnit}=entry.node;
+        if(entry.kind==='dimension'){dimensions.set(name,{expr,value,parameter,type,exprUnit});field=undefined;}
         pending.push(...identifierTokens(expr));
       }
     },
@@ -512,7 +513,7 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
       }
       const run=await regenerateFeatures(document,{...options,cachedResults,restoredExtrusions,onProgress:clock.onProgress});
       for(const body of run.results.values())retain(bodies,body);
-      run.buildMs=clock.finish();
+      run.buildMs=clock.finish();run.reused=[...cachedResults.keys()];
       for(const feature of features)if(isWorkerCacheBody(feature.type)){
         const body=run.results.get(feature.id),key=keys.get(feature.id),prior=liveEntry(key);
         if(!key || !body?.shape || body.approximate || body.invalid)continue;
@@ -547,7 +548,7 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
   // failed, as replayable JSON for tools/replay_failure.mjs.
   const failures=[];
   const recordFailure=(request,outcome)=>{
-    if(request?.kind==='failure-dumps' || request?.kind==='trace')return;
+    if(['failure-dumps','trace'].includes(request?.kind) || carriesMeshes(request?.kind))return;
     try{
       failures.push(JSON.parse(JSON.stringify({at:new Date().toISOString(),kernelRevision:nativeOperationRevisions,request,outcome})));
       while(failures.length>5)failures.shift();
@@ -572,9 +573,9 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
   return execute;
   async function executeRequest(request,progress,control) {
     const rebuildWithControl=(document,options,notify)=>rebuild(document,{...options,...control},notify);
-    if(request.kind==='interference')return workerInterference(request.components,rebuildWithControl,progress,{release:releaseRun});
-    if(request.kind==='assembly-step')return workerAssemblyStep(request.components,rebuildWithControl,progress,{release:releaseRun});
-    if(request.kind==='assembly-print')return workerAssemblyPrint(request.components,request.settings,rebuildWithControl,progress,{release:releaseRun});
+    const own={interference:workerInterference,'assembly-step':workerAssemblyStep}[request.kind];
+    if(own)return own(request.components,rebuildWithControl,progress,{release:releaseRun});
+    if(EVALUATE_KINDS.has(request.kind))return runEvaluateRequest(request,rebuildWithControl,progress,control,{release:releaseRun}); else if(request.kind==='assembly-print')return workerAssemblyPrint(request.components,request.settings,rebuildWithControl,progress,{release:releaseRun});
     progress({stage:'start',name:request.kind==='finish'?request.type:'Exact model'});
     let document=request.document;
     if(request.canonical){const compiled=compileKernelFeatureTree(document);if(!compiled.ok)throw new Error(compiled.issues[0]?.message || 'Invalid feature history');document={...compiled.document,features:compiled.features};}
@@ -666,7 +667,7 @@ export function createCadWorkerExecutor({bodyStore=createNativeBodyStore(),kerne
         results.push([id,payload]);
       }
       return {ok:run.ok,results,finalId,topology:run.topology,topologyBindings:run.topologyBindings,
-        resolvedExtrusions:[...run.resolvedExtrusions],boundaryUpdates:[...run.boundaryUpdates],referenceUpdates:run.referenceUpdates,issues:run.issues,buildMs:run.buildMs || {}};
+        resolvedExtrusions:[...run.resolvedExtrusions],boundaryUpdates:[...run.boundaryUpdates],referenceUpdates:run.referenceUpdates,issues:run.issues,buildMs:run.buildMs || {},reused:run.reused || []};
     }finally{releaseRun(run);}
   }
 }

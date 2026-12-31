@@ -62,3 +62,37 @@ test("item.move fails closed without the canonical placement service", () => {
   assert.equal(applyItemMove(prepared.plan, f.env).reason, "PLACEMENT_SERVICE_UNAVAILABLE");
   assert.deepEqual([f.state.items[0].x, f.state.items[0].z], [355, 55]);
 });
+
+test("rotating beside a wall constrains the destination before preview and rechecks on commit", () => {
+  const {state,env} = fixture();
+  state.nodes = [{x:0,z:0},{x:400,z:0}];
+  state.walls = [{id:1,a:0,b:1,thickness:10}];
+  Object.assign(state.items[0],{x:200,z:42,w:120,d:20,rot:0});
+  const {plan} = prepareItemMove({itemId:15,rot:90},env);
+  assert.deepEqual(previewItemMove(plan,env).center,{x:200,z:65});
+  state.walls[0].thickness = 30;
+  assert.equal(applyItemMove(plan,env).reason,"PLACEMENT_GEOMETRY_CHANGED");
+  assert.equal(state.items[0].z,42);
+});
+
+test("moving into a room respects its ceiling and each fixture's recess", () => {
+  const {state,env} = fixture();
+  state.nodes = [{x:0,z:0},{x:200,z:0},{x:200,z:200},{x:0,z:200}];
+  state.walls = state.nodes.map((_,a)=>({id:a+1,a,b:(a+1)%4,height:220,thickness:10}));
+  const item = state.items[0];
+  Object.assign(item,{elev:215,h:20,w:10,d:10,embed:{ceiling:{mode:"partial",depth:4}}});
+  const {plan} = prepareItemMove({itemId:15,x:100,z:100},env);
+  assert.equal(previewItemMove(plan,env).elev,204);
+  env.services.commitItemPlacement = (it,pose) => { Object.assign(it,pose); return {ok:true}; };
+  assert.ok(applyItemMove(plan,env).ok);
+  assert.equal(item.elev,204);
+});
+
+test("raised tracks can pass over a low or sloping wall until the solid reaches them", () => {
+  const {state,env} = fixture();
+  state.nodes = [{x:0,z:0},{x:300,z:0}];
+  state.walls = [{id:1,a:0,b:1,height:270,thickness:10,profile:[{s:0,height:70},{s:300,height:270}]}];
+  Object.assign(state.items[0],{x:50,z:100,w:20,d:10,h:10,elev:180});
+  assert.deepEqual(prepareItemMove({itemId:15,x:50,z:0},env).plan.params.to,{x:50,z:0});
+  assert.equal(Math.abs(prepareItemMove({itemId:15,x:250,z:0},env).plan.params.to.z),10);
+});

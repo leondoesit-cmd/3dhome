@@ -6,7 +6,8 @@ import { advanceDoorPoses } from "./door_motion.js";
 import { floorPlanFramePending, holdRebuild, plannerCanvasHidden, takeTextureRefresh } from "./rebuild_hold.js";
 import { renderPlannerFrame } from "./render_recovery.js";
 import { failPlannerRendering } from "./renderer_setup.js";
-import { plannerStartup } from "./startup_progress.js";
+import { canvasSampler, createPictureWatch } from "./picture_watch.js";
+import { plannerStartup, showPictureNotice } from "./startup_progress.js";
 import { pbrLoadsPending } from "../pbr_material.js";
 import { currentPicturesPending } from "../plan_sprites.js";
 import { initialPrewarmPending } from "../plan_sprite_prewarm.js";
@@ -21,6 +22,7 @@ import { applyEnv, buildViewGizmo, updateViewGizmo } from "../view3d/gizmo_env.j
 import { applyItemOps, rebuild3D, rebuildMEP3D } from "../view3d/items_layers.js";
 import { finishPrewarm, fitBounceLights, prewarmHolds, schedulePrewarm, settlePracticalLights, startPrewarm, syncOutlineForFrame, trackPrewarmState } from "../view3d/lighting.js";
 import { editMove, editUp, focusAt, navTick } from "../view3d/navigation_edit.js";
+import { followOpenTop } from "../view3d/site_cutaway.js";
 import { cP, panPixels, stepSeeFades, upd, zoomBy } from "../view3d/see_through.js";
 import { moveWalk, walkLook } from "../view3d/walk_mode.js";
 import {
@@ -36,7 +38,7 @@ import {
   set_shadowsDirty, set_shadowsFromRebuild, set_tgtTween, set_theta,
   set_tpDist, set_usePost, set_viewTween, set_yaw, settle, shadowDirtyBox,
   shadowThrottleT, shadowsDirty, shadowsFromRebuild, syncCameraVelocity,
-  syncShadowUpdates, tgt, tgtTween, theta, tpDist, usePost,
+  syncShadowUpdates, tgt, tgtTween, theta, tpDist, traaPass, usePost,
   view3dLocals, viewTween, walk, walkView, windowLights, yaw,
 } from "../view3d.js";
 
@@ -60,6 +62,25 @@ function trackPlannerFrame(renderer) {
   const work = queue.onSubmittedWorkDone();
   work.then(retire, retire);
   return work;
+}
+
+// An empty scene canvas under live labels: see picture_watch.js. A walk or a
+// game may rightly be black, and the start-up panel covers the first frame.
+function watchPlannerPicture(visible) {
+  const watch = createPictureWatch({
+    sample: canvasSampler(renderer.domElement),
+    remedies: [
+      () => { traaPass?.setSize(1, 1); set_settle(SETTLE_FRAMES); }, // drop the blended earlier frames
+      () => { S.dirty3D = true; },
+      () => { set_usePost(false); set_settle(0); },
+    ],
+    notify: showPictureNotice,
+    repaint: () => set_needsRender(true),
+    visible,
+    exempt: () => !!walk || !!gameRendererLock || !!extTick || plannerStartup.loading || !ready3D,
+  });
+  document.getElementById("v3dRetry")?.addEventListener("click", watch.retry);
+  return watch;
 }
 
 // lifted out of build3D()
@@ -244,6 +265,7 @@ function wireRenderLoopAndGestures() {
      frame (and TRAA's settle) from the observer below: whatever changed
      meanwhile, or nothing, the canvas holds a picture from before. */
   var walkStill = 0; // frames with no live animation, for moveWalk's idle skip
+  const pictureWatch = watchPlannerPicture(() => canvasVisible);
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(function (entries) {
       var box = entries[entries.length - 1].contentRect;
@@ -251,7 +273,8 @@ function wireRenderLoopAndGestures() {
       if (canvasVisible) {
         set_needsRender(true);
         set_settle(SETTLE_FRAMES);
-      }
+        if (drewOnce) pictureWatch.shown();
+      } else pictureWatch.hidden();
     }).observe(renderer.domElement);
   }
   buildViewGizmo();
@@ -298,7 +321,7 @@ function wireRenderLoopAndGestures() {
           console.error("rebuild3D failed:", err);
       }
     }
-    if (!heldNow) settlePracticalLights();
+    if (!heldNow) settlePracticalLights(time, editPointers.size || viewTween || tgtTween || time - editInputT < 200);
     // CAD view-gizmo camera tween (eased snap to a standard view)
     if (viewTween) {
       viewTween.t += delta;
@@ -432,6 +455,7 @@ function wireRenderLoopAndGestures() {
       syncCameraVelocity();
       syncShadowUpdates(shadowPass, shadowBox, shadowHold, held && (!shadowPass || !live));
       syncOutlineForFrame();
+      followOpenTop();
       const frameDrawn = renderPlannerFrame(renderer, scene, camera, THREE.RendererUtils,
         usePost, renderScene, renderWithoutPost, failPlannerRendering);
       if (!frameDrawn) return;
@@ -439,6 +463,7 @@ function wireRenderLoopAndGestures() {
       if (!drewOnce) plannerStartup.frameSubmitted(submittedWork, failPlannerRendering);
       if (retired.length) disposeRetired();
       notePlannerPictureFrame();
+      pictureWatch.frame(submittedWork);
       drewOnce = true;
       updateViewGizmo();
       trackPrewarmState(); // use the light list and render context from the submitted frame

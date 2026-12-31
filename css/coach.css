@@ -276,3 +276,44 @@ body.compact-nav .coach-card {
   0%, 72% { transform: rotate(0deg) scale(0.8); }
   86%, 100% { transform: rotate(90deg) scale(0.8); }
 }
+
+/* A floor with nothing on it (js/empty_plan.js). Only its buttons take the
+   pointer, so the canvas behind still pans and zooms. */
+.empty-plan {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+}
+.empty-plan[hidden] { display: none; }
+.empty-plan h2 { margin: 0 0 6px; font-size: 18px; font-weight: 600; color: var(--text-main); }
+.empty-plan p { max-width: 42ch; margin: 0 0 16px; font-size: 13.5px; line-height: 1.5; color: var(--text-muted); }
+.empty-plan-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 460px; }
+.empty-plan-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  box-shadow: none;
+  color: var(--text-main);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.empty-plan-actions button:hover { background: var(--btn-bg-hover); }
+.empty-plan-actions button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.empty-plan-actions button.primary:hover { filter: brightness(1.08); }
+.empty-plan-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.empty-plan-actions i { font-size: 17px; }
+body.compact-nav .empty-plan-actions button { min-height: 44px; }

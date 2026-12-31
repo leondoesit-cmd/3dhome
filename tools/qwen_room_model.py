@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from qwen_plan_train import PlanLinear, decoder_linears
-from qwen_room_data import PROMPT, ROOT
+from qwen_room_data import NAMED_PROMPT, PROMPT, ROOT
 
 MERGER = 'model.visual.merger'
 
@@ -22,7 +22,8 @@ def image_inputs(processor,page):
     size = tuple(max(1,round(side*ratio)) for side in image.size)
     if image.size != size:
         image = image.resize(size,Image.Resampling.BILINEAR)
-    messages = [{'role':'user','content':[{'type':'image','image':image},{'type':'text','text':PROMPT}]}]
+    prompt = NAMED_PROMPT if page.get('readNames') else PROMPT
+    messages = [{'role':'user','content':[{'type':'image','image':image},{'type':'text','text':prompt}]}]
     inputs = processor.apply_chat_template(messages,enable_thinking=False,add_generation_prompt=True,
                                           tokenize=True,return_dict=True,return_tensors='pt')
     return inputs,size

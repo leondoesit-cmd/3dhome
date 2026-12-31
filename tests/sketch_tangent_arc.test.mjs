@@ -35,7 +35,7 @@ test("HandlePath continues past the line endpoint, not back along the segment", 
   assert.ok(Math.abs(right.tangent.x - 1) < 1e-9);
 });
 
-test("a tangent constraint keeps the arc on the line after the line moves", () => {
+test("a tangent constraint preserves the side until a deliberate flip", () => {
   const sketch = {
     points: [
       { id: "a", x: 0, y: 0, fixed: true }, { id: "b", x: 10, y: 0, fixed: true },
@@ -53,10 +53,15 @@ test("a tangent constraint keeps the arc on the line after the line moves", () =
   assert.equal(solveSketch(sketch).converged, true);
   const centre = sketch.points.find((point) => point.id === "c");
   assert.ok(Math.abs(Math.hypot(centre.x, centre.y - 0) - 1) < 1e-4 || Math.abs(centre.x) < 1e-3);
-  sketch.points.find((point) => point.id === "a").y = 2;
-  sketch.points.find((point) => point.id === "b").y = 2;
-  assert.equal(solveSketch(sketch).converged, true);
-  const lineY = sketch.points.find((point) => point.id === "a").y;
-  const start = sketch.points.find((point) => point.id === "p");
+  const translated = structuredClone(sketch);
+  translated.points.find((point) => point.id === "a").y = 2;
+  translated.points.find((point) => point.id === "b").y = 2;
+  const side = translated.constraints[1].tangentSide;
+  assert.equal(solveSketch(structuredClone(translated)).converged, false,
+    "the fixed opposite endpoint has crossed the translated line");
+  translated.constraints[1].tangentSide = -side;
+  assert.equal(solveSketch(translated).converged, true);
+  const lineY = translated.points.find((point) => point.id === "a").y;
+  const start = translated.points.find((point) => point.id === "p");
   assert.ok(Math.abs(start.y - lineY) < 1e-4, JSON.stringify(start));
 });

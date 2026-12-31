@@ -40,3 +40,13 @@ test('rack pieces use actual dimensions, no second trim, and leftovers preserve 
  assert.ok(result.leftovers.some(r=>r.w>r.l));
  }finally{clearOffcuts();}
 });
+
+test("the cut plan names the shelf and drawer front in both languages", () => {
+  const parts = ["fixedShelf", "drawerFront"].map((role, i) => ({
+    x:i*50, y:0, w:50, h:30, p:{role, no:i+1, l:50, w:30, item:"A"}
+  }));
+  const sheet = {l:100,w:100,en:"Board"};
+  const q = {items:[],nest:{groups:[{sheet,sheets:[{sheet,i:0,eff:.3,place:parts,offcuts:[]}]}]}};
+  assert.match(nestDXF(q,true), /#1 Fixed shelf[\s\S]*#2 Drawer front/);
+  assert.match(nestDXF(q,false), /#1 מדף קבוע[\s\S]*#2 חזית מגירה/);
+});

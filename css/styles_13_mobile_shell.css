@@ -146,7 +146,7 @@ body.compact-nav #chat-dock,
 body.compact-nav .agent-dock {
   bottom: calc(var(--mobile-nav-block) + var(--m-ctx-reserve, 0px) + 8px);
   max-height: calc(100dvh - var(--mobile-topbar-block) - var(--mobile-nav-block) - var(--m-ctx-reserve, 0px) - 16px);
-  inset-inline-end: 8px;
+  right: 8px;
   width: calc(100vw - 16px);
   max-width: 360px;
 }
@@ -939,16 +939,16 @@ body.compact-nav #m-sheet.tall {
 }
 /* Keep the document/canvas coordinate system LTR, but give Hebrew mobile
    chrome its natural reading direction. This avoids mirroring CAD geometry. */
-html[lang="he"] #m-sheet,
-html[lang="he"] #m-ctx,
-html[lang="he"] #mobile-nav,
-html[lang="he"] #md-sheet,
-html[lang="he"] #md-ctx,
-html[lang="he"] #md-nav,
-html[lang="he"] #cabdes.cb-compact .cb-m-ctx,
-html[lang="he"] #cabdes.cb-compact .cb-m-nav,
-html[lang="he"] #cabdes.cb-compact .cb-m-sheet,
-html[lang="he"] #cabdes.cb-compact .cb-m-sizebar {
+html[data-text-dir="rtl"] #m-sheet,
+html[data-text-dir="rtl"] #m-ctx,
+html[data-text-dir="rtl"] #mobile-nav,
+html[data-text-dir="rtl"] #md-sheet,
+html[data-text-dir="rtl"] #md-ctx,
+html[data-text-dir="rtl"] #md-nav,
+html[data-text-dir="rtl"] #cabdes.cb-compact .cb-m-ctx,
+html[data-text-dir="rtl"] #cabdes.cb-compact .cb-m-nav,
+html[data-text-dir="rtl"] #cabdes.cb-compact .cb-m-sheet,
+html[data-text-dir="rtl"] #cabdes.cb-compact .cb-m-sizebar {
   direction: rtl;
 }
 .m-sheet-sec {
@@ -1268,10 +1268,10 @@ body.dock-rail #m-sheet-backdrop {
   display: none !important;
 }
 body.dock-rail #left-sidebar {
-  border-inline-end: 1px solid var(--border-color);
+  border-right: 1px solid var(--border-color);
 }
 body.dock-rail #right-inspector {
-  border-inline-start: 1px solid var(--border-color);
+  border-left: 1px solid var(--border-color);
 }
 /* Its own sheets stay available (Tools / View / More) but sit above the canvas
    rather than filling the short screen. */
@@ -1298,14 +1298,14 @@ body.compact-nav.sheet-drawers.side-inspector #right-inspector {
   position: fixed !important;
   top: var(--mobile-topbar-block, 56px) !important;
   bottom: calc(var(--mobile-nav-block, 0px) + var(--m-ctx-reserve, 0px) + var(--kb, 0px)) !important;
-  inset-inline: auto 0 !important;
+  left: auto !important; right: 0 !important;
   width: var(--side-inspector-col) !important;
   min-width: 0 !important;
   max-width: none !important;
   height: auto !important;
   max-height: none !important;
   border: none;
-  border-inline-start: 1px solid var(--border-color);
+  border-left: 1px solid var(--border-color);
   border-radius: 0;
   box-shadow: none;
   overflow-x: hidden;

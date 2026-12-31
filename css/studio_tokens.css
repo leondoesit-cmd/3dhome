@@ -1,0 +1,119 @@
+/* ==========================================================================
+   STUDIO TOKENS — the new interface's three looks (js/studio_tasks.js), each
+   in light and dark. Only colours, type, spacing, corners and shadows live
+   here; the layout is css/studio_shell.css, the same for every look.
+
+   The app's own tokens (--bg-app, --accent, …) are set from the look, so every
+   panel, dialog and menu that already follows a theme follows the look too.
+   Soft, Mid and Chrome are colour themes of their own: they keep their
+   palettes and take the look's shape (the fallback block below).
+   Contrast is checked for every look by tools/token_check.mjs.
+   ========================================================================== */
+html[data-look="studio"][data-theme="light"] body:is(.studio, .st-phone) {
+  --bg-app: #eef2f1; --bg-canvas-2d: #eef2f1; --bg-panel: #ffffff; --bg-topbar: #ffffff; --panel-bg: #ffffff; --panel: #ffffff;
+  --pro-surface: #ffffff; --pro-raised: #ffffff; --pro-ink: #15191c; --pro-on-ink: #ffffff;
+  --text-main: #15191c; --text: #15191c; --text-bright: #15191c; --text-muted: #56605f; --text-dim: #56605f; --pro-faint-text: #56605f;
+  --btn-bg: #f3f6f5; --btn-bg-hover: #e6ecea; --btn-border: #c6cecc; --border-color: #c6cecc; --separator: #c6cecc;
+  --input-bg: #ffffff; --input-border: #76817f;
+  --accent: #c2311b; --accent-hover: color-mix(in srgb, #c2311b 82%, #15191c); --on-accent: #ffffff;
+  --accent-soft: color-mix(in srgb, #c2311b 11%, #ffffff); --accent-alpha: color-mix(in srgb, #c2311b 14%, transparent);
+  --hud-bg: #ffffff; --hud-fg: #15191c;
+  --st-edge: #15191c; --st-on: #15191c; --st-on-ink: #ffffff; --st-share: #c2311b; --st-share-ink: #ffffff; --st-mark: #c2311b;
+}
+html[data-look="studio"][data-theme="dark"] body:is(.studio, .st-phone) {
+  --bg-app: #121517; --bg-canvas-2d: #121517; --bg-panel: #1a1e20; --bg-topbar: #1a1e20; --panel-bg: #1a1e20; --panel: #1a1e20;
+  --pro-surface: #1a1e20; --pro-raised: #2c3336; --pro-ink: #e9edec; --pro-on-ink: #15191c;
+  --text-main: #e9edec; --text: #e9edec; --text-bright: #e9edec; --text-muted: #9da8a6; --text-dim: #9da8a6; --pro-faint-text: #9da8a6;
+  --btn-bg: #22272a; --btn-bg-hover: #2c3336; --btn-border: #30373a; --border-color: #30373a; --separator: #30373a;
+  --input-bg: #121517; --input-border: #76827f;
+  --accent: #ff8166; --accent-hover: color-mix(in srgb, #ff8166 82%, #e9edec); --on-accent: #15191c;
+  --accent-soft: color-mix(in srgb, #ff8166 18%, #1a1e20); --accent-alpha: color-mix(in srgb, #ff8166 14%, transparent);
+  --hud-bg: #1a1e20; --hud-fg: #e9edec;
+  --st-edge: #5c6769; --st-on: #e9edec; --st-on-ink: #15191c; --st-share: #c2311b; --st-share-ink: #ffffff; --st-mark: #ff8166;
+}
+html[data-look="precision"][data-theme="light"] body:is(.studio, .st-phone) {
+  --bg-app: #e4e6e8; --bg-canvas-2d: #e4e6e8; --bg-panel: #fafbfb; --bg-topbar: #fafbfb; --panel-bg: #fafbfb; --panel: #fafbfb;
+  --pro-surface: #fafbfb; --pro-raised: #fafbfb; --pro-ink: #f2c94c; --pro-on-ink: #17181a;
+  --text-main: #1b1d20; --text: #1b1d20; --text-bright: #1b1d20; --text-muted: #555c64; --text-dim: #555c64; --pro-faint-text: #555c64;
+  --btn-bg: #eceef0; --btn-bg-hover: #e0e3e6; --btn-border: #cdd1d5; --border-color: #cdd1d5; --separator: #cdd1d5;
+  --input-bg: #ffffff; --input-border: #7b828a;
+  --accent: #7a5b00; --accent-hover: color-mix(in srgb, #7a5b00 82%, #1b1d20); --on-accent: #ffffff;
+  --accent-soft: color-mix(in srgb, #7a5b00 11%, #fafbfb); --accent-alpha: color-mix(in srgb, #7a5b00 14%, transparent);
+  --hud-bg: #fafbfb; --hud-fg: #1b1d20;
+  --st-edge: #cdd1d5; --st-on: #f2c94c; --st-on-ink: #17181a; --st-share: #1b1d20; --st-share-ink: #ffffff; --st-mark: #7a5b00;
+}
+html[data-look="precision"][data-theme="dark"] body:is(.studio, .st-phone) {
+  --bg-app: #17181a; --bg-canvas-2d: #17181a; --bg-panel: #232528; --bg-topbar: #232528; --panel-bg: #232528; --panel: #232528;
+  --pro-surface: #232528; --pro-raised: #3a3e43; --pro-ink: #f2c94c; --pro-on-ink: #17181a;
+  --text-main: #ecedee; --text: #ecedee; --text-bright: #ecedee; --text-muted: #a4a9b0; --text-dim: #a4a9b0; --pro-faint-text: #a4a9b0;
+  --btn-bg: #2f3236; --btn-bg-hover: #3a3e43; --btn-border: #3a3e43; --border-color: #3a3e43; --separator: #3a3e43;
+  --input-bg: #17181a; --input-border: #8a9199;
+  --accent: #f2c94c; --accent-hover: color-mix(in srgb, #f2c94c 82%, #ecedee); --on-accent: #17181a;
+  --accent-soft: color-mix(in srgb, #f2c94c 18%, #232528); --accent-alpha: color-mix(in srgb, #f2c94c 14%, transparent);
+  --hud-bg: #232528; --hud-fg: #ecedee;
+  --st-edge: #3a3e43; --st-on: #f2c94c; --st-on-ink: #17181a; --st-share: #ecedee; --st-share-ink: #17181a; --st-mark: #f2c94c;
+}
+html[data-look="friendly"][data-theme="light"] body:is(.studio, .st-phone) {
+  --bg-app: #e9f1ed; --bg-canvas-2d: #e9f1ed; --bg-panel: #ffffff; --bg-topbar: #ffffff; --panel-bg: #ffffff; --panel: #ffffff;
+  --pro-surface: #ffffff; --pro-raised: #ffffff; --pro-ink: #1c7549; --pro-on-ink: #ffffff;
+  --text-main: #1d2b25; --text: #1d2b25; --text-bright: #1d2b25; --text-muted: #54645c; --text-dim: #54645c; --pro-faint-text: #54645c;
+  --btn-bg: #eff4f1; --btn-bg-hover: #dff0e6; --btn-border: #dce5e0; --border-color: #dce5e0; --separator: #dce5e0;
+  --input-bg: #ffffff; --input-border: #74857b;
+  --accent: #1c7549; --accent-hover: color-mix(in srgb, #1c7549 82%, #1d2b25); --on-accent: #ffffff;
+  --accent-soft: color-mix(in srgb, #1c7549 11%, #ffffff); --accent-alpha: color-mix(in srgb, #1c7549 14%, transparent);
+  --hud-bg: #ffffff; --hud-fg: #1d2b25;
+  --st-edge: #dce5e0; --st-on: #1c7549; --st-on-ink: #ffffff; --st-share: #1c7549; --st-share-ink: #ffffff; --st-mark: #1c7549;
+}
+html[data-look="friendly"][data-theme="dark"] body:is(.studio, .st-phone) {
+  --bg-app: #14201b; --bg-canvas-2d: #14201b; --bg-panel: #1f2d27; --bg-topbar: #1f2d27; --panel-bg: #1f2d27; --panel: #1f2d27;
+  --pro-surface: #1f2d27; --pro-raised: #26493a; --pro-ink: #7bd3a3; --pro-on-ink: #0f2419;
+  --text-main: #eaf3ee; --text: #eaf3ee; --text-bright: #eaf3ee; --text-muted: #a5b8ae; --text-dim: #a5b8ae; --pro-faint-text: #a5b8ae;
+  --btn-bg: #2a3a33; --btn-bg-hover: #26493a; --btn-border: #33443c; --border-color: #33443c; --separator: #33443c;
+  --input-bg: #16221d; --input-border: #7f9488;
+  --accent: #7bd3a3; --accent-hover: color-mix(in srgb, #7bd3a3 82%, #eaf3ee); --on-accent: #0f2419;
+  --accent-soft: color-mix(in srgb, #7bd3a3 18%, #1f2d27); --accent-alpha: color-mix(in srgb, #7bd3a3 14%, transparent);
+  --hud-bg: #1f2d27; --hud-fg: #eaf3ee;
+  --st-edge: #33443c; --st-on: #7bd3a3; --st-on-ink: #0f2419; --st-share: #7bd3a3; --st-share-ink: #0f2419; --st-mark: #7bd3a3;
+}
+
+/* Soft, Mid and Chrome: their own colours on the look's shape. */
+html[data-look]:is([data-theme="soft"], [data-theme="mid"], [data-theme="chrome"]) body:is(.studio, .st-phone) {
+  --st-edge: var(--border-color); --st-on: var(--accent); --st-on-ink: var(--on-accent);
+  --st-share: var(--accent); --st-share-ink: var(--on-accent); --st-mark: var(--accent);
+}
+
+/* ---- shape ---- */
+html[data-look="studio"] body:is(.studio, .st-phone) {
+  --st-font: "IBM Plex Sans", "IBM Plex Sans Hebrew", "Inter", "Rubik", system-ui, sans-serif;
+  --st-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --st-gap: 0px; --st-r: 0px; --st-r-in: 0px; --st-pad: 0px; --st-shadow: 0 0 0 transparent;
+  --st-head: 52px; --st-rail: 80px; --st-dock: 260px; --st-insp: 300px; --st-foot: 48px;
+  --st-row: 40px; --st-fs: 14px; --st-title: 20px; --st-icon: 19px; --st-frame: 1px;
+}
+html[data-look="precision"] body:is(.studio, .st-phone) {
+  --st-font: "Heebo", "Inter", "Rubik", system-ui, sans-serif;
+  --st-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --st-gap: 8px; --st-r: 8px; --st-r-in: 5px; --st-pad: 4px; --st-shadow: 0 0 0 transparent;
+  --st-head: 56px; --st-rail: 68px; --st-dock: 248px; --st-insp: 292px; --st-foot: 40px;
+  --st-row: 32px; --st-fs: 13px; --st-title: 14px; --st-icon: 17px; --st-frame: 1px;
+}
+html[data-look="friendly"] body:is(.studio, .st-phone) {
+  --st-font: "Rubik", system-ui, sans-serif;
+  --st-mono: "Rubik", system-ui, sans-serif;
+  --st-gap: 12px; --st-r: 20px; --st-r-in: 14px; --st-pad: 6px;
+  --st-shadow: 0 1px 2px rgba(20, 32, 27, 0.12), 0 10px 28px rgba(20, 32, 27, 0.14);
+  --st-head: 76px; --st-rail: 84px; --st-dock: 276px; --st-insp: 312px; --st-foot: 52px;
+  --st-row: 44px; --st-fs: 15px; --st-title: 20px; --st-icon: 21px; --st-frame: 0px;
+}
+/* the planner's shared control system (css/ui_system.css) takes the shape too */
+html[data-look] body:is(.studio, .st-phone) {
+  --ui-r-sm: var(--st-r-in); --ui-r: var(--st-r-in); --ui-r-lg: var(--st-r-in);
+  --ui-fs: var(--st-fs); --ui-on-ring: none; --ui-float-bg: var(--pro-surface);
+  --ui-float-ring: 0 0 0 var(--st-frame) var(--st-edge); --ui-track-ring: inset 0 0 0 1px var(--border-color);
+  --pro-mono: var(--st-mono);
+  font-family: var(--st-font);
+}
+/* A finger needs taller rows than the dense look gives a mouse. */
+@media (pointer: coarse) {
+  html[data-look="precision"] body:is(.studio, .st-phone) { --st-row: 40px; }
+}

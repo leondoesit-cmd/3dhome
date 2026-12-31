@@ -2,13 +2,16 @@
    room/lamp panes, split out of js/ui_props.js. It shares the editor's state
    through live imports from ../ui_props.js. */
 import { fmtAreaM2, fmtLen, unitLabel, writeLen } from "../display_units.js";
-import { flabel, isLamp, lampColor } from "../furniture.js";
+import { FURN, flabel } from "../furniture.js";
 import { itemsInRoom, jointInfo, roomByKey, roomFloor, roomName, wallClearLength, wallGeom } from "../geometry.js";
 import { t } from "../i18n.js";
+import { renderRoomFurnish } from "../generator/room_panel.js";
 import { syncInspectorPreview } from "../inspector_preview.js";
+import { fixtureLamp } from "../primitives.js";
+import { fillRoomFinishes } from "../ui_room_finishes.js";
 import { roomClearArea } from "../room_area.js";
 import { roomMeasurements } from "../room_summary.js";
-import { S, TILE, hexStr } from "../state.js";
+import { canEditPlan, S, TILE, hexStr } from "../state.js";
 import { fillMEP } from "../ui_mep.js";
 import { renderRoomCons } from "../ui_params.js";
 import { fillSpecRow } from "../ui_prodsize.js";
@@ -21,9 +24,13 @@ import { fillStairDesign } from "../ui_props/stairs.js";
 import { refreshTree, refreshTreeItemSelection } from "../ui_tree.js";
 import { frameSpec } from "../view3d.js";
 import { CON_TOL_A, CON_TOL_L, angleSectorAtNode, conCurrent, conDrivable, conError, conLabelText, conSatisfied, conUnit, pinnedNodes, wallCons } from "../wall_constraints.js";
-import { normalizeWallGeometry, normalizeWallKind, normalizeWallProfile, wallProfileHeight } from "../wall_curves.js";
+import { halfWallTop, normalizeWallGeometry, normalizeWallKind, normalizeWallProfile, wallProfileHeight } from "../wall_curves.js";
 import { normalizeWall, wallPhase, wallThickness } from "../wall_types.js";
+import { fillOpeningGaps } from "../ui/opening_gap_fields.js";
+import { fillOpeningNote, openingSlideSpace } from "../ui/opening_note.js";
 import { fillKeeps } from "./keeps.js";
+import { fillItemsBulk } from "../ui_items_bulk.js";
+import { fillItemAdjustments } from "./item_adjustments.js";
 import {
   baseProfileEnds, conCanFlip, datumForControl, fillHoldRow, fillStackRow,
   fillWallCons, fillWallEndActions, fillWallLock, fillWallTypeSelect, select,
@@ -163,6 +170,7 @@ function fmtVal(v, unit) {
    Reuses conRow() so a dimension looks and behaves identically wherever it is
    shown — the value is editable in place, and the delete is in the same spot. */
 function fillOpeningCons(o) {
+  fillOpeningGaps(o);
   var host = document.getElementById("o_conList"),
     hint = document.getElementById("o_con_hint");
   if (!host) return;
@@ -210,7 +218,7 @@ export function refreshDraggedWall() {
   document.getElementById("w_ang").value = Math.round(Math.atan2(gm.dz, gm.dx) * 180 / Math.PI);
 }
 
-export function fillProps({ selectionOnly = false } = {}) {
+export function fillProps({ selectionOnly = false, displayOnly = false } = {}) {
   /* Every committed Inspector edit and every selection ends here. Say so, so
      the status readout (js/cad_hud.js) follows in any view, not only after a
      2D paint. */
@@ -227,12 +235,12 @@ export function fillProps({ selectionOnly = false } = {}) {
   }
   if (S.sel.kind === "marker") {
     fillMarker(S.sel.ref);
-    refreshTree();
+    if (!displayOnly) refreshTree();
     return;
   }
   if (S.sel.kind === "slabvoid") {
     fillSlabVoid(S.sel.ref);
-    refreshTree();
+    if (!displayOnly) refreshTree();
     return;
   }
   if (S.sel.kind === "node") {
@@ -253,6 +261,7 @@ export function fillProps({ selectionOnly = false } = {}) {
   }
   if (S.sel.kind === "items") {
     showPanel("items");
+    fillItemsBulk(S.sel.refs);
     if (selectionOnly) refreshTreeItemSelection();
     return;
   }
@@ -268,13 +277,13 @@ export function fillProps({ selectionOnly = false } = {}) {
     writeInspectorLen("w_len", wallClearLength(w));
     document.getElementById("w_ang").value = Math.round((Math.atan2(gm.dz, gm.dx) * 180) / Math.PI);
     writeInspectorLen("w_th", wallThickness(w, S));
-    writeInspectorLen("w_h", w.height);
+    var kind = normalizeWallKind(w);
+    writeInspectorLen("w_h", kind === "half" ? halfWallTop(w) : w.height);
     fillWallHead(w);
     fillWallEndActions(w);
 
     fillWallTypeSelect("w_type", w.wallTypeId);
     fillWallTypeSelect("w_upper_type", w.upperWallTypeId || w.wallTypeId);
-    var kind = normalizeWallKind(w);
     var kindEl = document.getElementById("w_kind");
     if (kindEl) kindEl.value = kind;
     var phaseEl = document.getElementById("w_phase");
@@ -369,28 +378,7 @@ export function fillProps({ selectionOnly = false } = {}) {
     fillStairDesign(it); // the stair designer; W/D/H are its outputs for a designed flight
     document.getElementById("lockItemSpan").textContent = it.locked ? t("lockItemOn") : t("lockItem");
     document.getElementById("lockItemBtn").querySelector("i").className = it.locked ? "ph ph-lock-key" : "ph ph-lock-key-open";
-    if (isLamp(it)) {
-      document.getElementById("lightProps").classList.add("on");
-      document.getElementById("l_on").checked = it.lightOn !== false;
-      var mul = it.lightI != null ? it.lightI : 1;
-      document.getElementById("l_int").value = mul;
-      document.getElementById("l_intval").textContent = Math.round(mul * 100) + "%";
-      document.getElementById("l_col").value = hexStr(lampColor(it));
-      
-      document.getElementById("lightSpotProps").style.display = "flex";
-      var lTypeSel = document.getElementById("l_type");
-      if (it.spot) {
-        lTypeSel.value = "spot";
-        document.getElementById("l_cone").value = it.cone != null ? it.cone : 45;
-        document.getElementById("l_pitch").value = it.pitch != null ? it.pitch : 0;
-        document.getElementById("l_cone_l").style.display = "flex";
-        document.getElementById("l_pitch_l").style.display = "flex";
-      } else {
-        lTypeSel.value = "omni";
-        document.getElementById("l_cone_l").style.display = "none";
-        document.getElementById("l_pitch_l").style.display = "none";
-      }
-    }
+    fillItemAdjustments(it);
   } else if (S.sel.kind === "opening") {
     var o = S.sel.ref;
     showPanel("opening");
@@ -399,7 +387,7 @@ export function fillProps({ selectionOnly = false } = {}) {
     var oUnit = document.getElementById("o_unit");
     if (oUnit) oUnit.textContent = unitLabel("openings");
     writeInspectorLen("o_sill", o.sill);
-    document.getElementById("o_sill_l").style.display = o.type === "window" ? "flex" : "none";
+    document.getElementById("o_sill_l").style.display = o.type === "window" ? "" : "none"; // its row's own layout
     fillOpeningCons(o);
       
     if (o.type === "door") {
@@ -414,56 +402,20 @@ export function fillProps({ selectionOnly = false } = {}) {
         document.getElementById("o_dir_l").style.display = "flex";
         document.getElementById("o_swing_dir_l").style.display = "none";
         
-        var w = S.walls.find(function(wa) { return wa.ops && wa.ops.indexOf(o) !== -1; });
-        if (w) {
-          var gm = wallGeom(w);
-          var s = Math.max(o.width / 2, Math.min(gm.L - o.width / 2, o.s));
-          var spaceLeft = s - o.width / 2;
-          var spaceRight = gm.L - (s + o.width / 2);
-          
-          var canLeft = spaceLeft >= o.width - 10;
-          var canRight = spaceRight >= o.width - 10;
-          
-          var optRight = document.querySelector('#o_slide_dir option[value="1"]');
-          var optLeft = document.querySelector('#o_slide_dir option[value="-1"]');
-          
-          if (!canRight) {
-            optRight.disabled = true;
-            optRight.textContent = t("d_right") + " (" + t("no_space") + ")";
-          } else {
-            optRight.disabled = false;
-            optRight.textContent = t("d_right");
-          }
-          
-          if (!canLeft) {
-            optLeft.disabled = true;
-            optLeft.textContent = t("d_left") + " (" + t("no_space") + ")";
-          } else {
-            optLeft.disabled = false;
-            optLeft.textContent = t("d_left");
-          }
-          
-          if (!canRight && !canLeft) {
-             document.getElementById("o_slide_warn").style.display = "block";
-             document.getElementById("o_slide_dir").disabled = true;
-          } else {
-             document.getElementById("o_slide_warn").style.display = "none";
-             document.getElementById("o_slide_dir").disabled = false;
-             var currentVal = document.getElementById("o_slide_dir").value;
-             if ((currentVal === "1" && !canRight) || (currentVal === "-1" && !canLeft)) {
-                document.getElementById("o_slide_dir").value = "auto";
-                o.slideDir = "auto";
-             }
-          }
-        }
+        var space = openingSlideSpace(o);
+        if (space) [["1", "canRight", "d_right"], ["-1", "canLeft", "d_left"]].forEach(function ([value, can, key]) {
+          var option = document.querySelector('#o_slide_dir option[value="' + value + '"]');
+          option.disabled = !space[can] && !space.inFrame;
+          option.textContent = t(key) + (option.disabled ? " (" + t("no_space") + ")" : "");
+        });
       } else {
         document.getElementById("o_mat_l").style.display = "none";
         document.getElementById("o_col_l").style.display = "none";
         document.getElementById("o_dir_l").style.display = "none";
-        document.getElementById("o_slide_warn").style.display = "none";
         document.getElementById("o_swing_dir_l").style.display = "flex";
         document.getElementById("o_swing_dir").value = o.swingDir || "R_IN";
       }
+      fillOpeningNote(o);
       var pairBox = document.getElementById("o_pair_box");
       if (pairBox) pairBox.style.display = o.isDouble ? "grid" : "none";
       if (o.isDouble) {
@@ -562,11 +514,13 @@ export function fillProps({ selectionOnly = false } = {}) {
     }
     var clearArea = roomClearArea(S, r);
     document.getElementById("r_area").textContent = clearArea.area == null
-      ? t("room_area_reference", { area: fmtAreaM2(r.area / 10000) })
-      : t("room_area_usable", { area: fmtAreaM2(clearArea.area) });
+      ? t("room_area_reference", { area: "\u2068" + fmtAreaM2(r.area / 10000) + "\u2069" })   // isolated: the unit stays after its figure in Hebrew
+      : t("room_area_usable", { area: "\u2068" + fmtAreaM2(clearArea.area) + "\u2069" });
     document.getElementById("r_wall").value = hexStr(
       S.roomMeta[r.key] && S.roomMeta[r.key].wall != null ? S.roomMeta[r.key].wall : S.wallColor
     );
+    renderRoomFurnish(r.key);
+    fillRoomFinishes(r);
     document.getElementById("lockRoomSpan").textContent = S.roomMeta[r.key] && S.roomMeta[r.key].locked ? t("lockRoomOn") : t("lockRoom");
     document.getElementById("lockRoomBtn").querySelector("i").className = S.roomMeta[r.key] && S.roomMeta[r.key].locked ? "ph ph-lock-key" : "ph ph-lock-key-open";
 
@@ -613,17 +567,19 @@ export function fillProps({ selectionOnly = false } = {}) {
   } else {
     showPanel("empty");
   }
+  if (displayOnly) return;
   if (selectionOnly && S.sel?.kind === "item") refreshTreeItemSelection();
   else refreshTree();
 }
 
 export function roomMetaFor() {
-  if (!S.sel || S.sel.kind !== "room") return null;
+  if (!canEditPlan() || !S.sel || S.sel.kind !== "room") return null;
   return (S.roomMeta[S.sel.ref] = S.roomMeta[S.sel.ref] || {});
 }
 
 export function selLamp() {
-  return S.sel && S.sel.kind === "item" && isLamp(S.sel.ref) ? S.sel.ref : null;
+  const item = canEditPlan() && S.sel?.kind === "item" ? S.sel.ref : null;
+  return item && fixtureLamp(FURN[item.type]) ? item : null;
 }
 
 export { syncPinBtn };

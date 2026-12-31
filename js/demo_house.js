@@ -28,7 +28,7 @@ export function clearDoorSwings(state) {
    furnished two-bedroom "large" layout from js/generation_layout.js, without
    services. Falls back to the old single-room scene if generation is refused. */
 export function defaultApartment() {
-  const result = generateApartment("large", true, { infrastructure: false });
+  const result = generateApartment("large", true, { infrastructure: false, roomNames: "app" });
   if (result && result.ok === false) { defaultScene(); S.roomMeta = {}; return result; }
   clearDoorSwings(S);
   S.sel = null;
@@ -38,7 +38,7 @@ export function defaultApartment() {
 export const SHOWCASE_VIEW = Object.freeze({ planStyle: "presentation", cutaway: { on: true, height: 150, cap: "white" }, hour: DEFAULT_HOUR });
 
 export function showcaseHouse() {
-  const result = generateApartment("showcase", true, { infrastructure: false });
+  const result = generateApartment("showcase", true, { infrastructure: false, roomNames: "app" });
   if (result && result.ok === false) return result;
   clearDoorSwings(S);
   dressSite(S);

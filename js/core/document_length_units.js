@@ -6,6 +6,15 @@ export function documentLengthUnit(value) {
   return Object.hasOwn(FACTORS, value) ? value : 'cm';
 }
 
+// The STEP reader has already converted the shape to centimetres.
+export function keepImportLengthUnit(imported, current) {
+  const unit = documentLengthUnit(current?.context?.units?.length);
+  imported.context ??= {};
+  imported.context.units ??= {};
+  imported.context.units.length = unit;
+  if (imported.documentProperties) imported.documentProperties.lengthUnit = unit;
+}
+
 export function lengthToDocument(cm, unit) {
   return Number(cm) / FACTORS[documentLengthUnit(unit)];
 }

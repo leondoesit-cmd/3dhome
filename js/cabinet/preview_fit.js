@@ -13,6 +13,17 @@
 
 export var PREVIEW_FILL = 0.75;
 
+export function sizeCutSheetCanvas(canvas, sheet, pixelRatio) {
+  const width = canvas.clientWidth;
+  if (!width) return 0;
+  const scale = width / sheet.l;
+  const height = sheet.w * scale;
+  canvas.style.height = height + "px";
+  canvas.width = Math.round(width * pixelRatio);
+  canvas.height = Math.round(height * pixelRatio);
+  return scale;
+}
+
 /* Distance from the box centre at which a w × h × d box (cm; x wide, y high,
    z deep), seen from (az, el), fills `fill` of the limiting pane dimension of
    a perspective camera with vertical `fovDeg` and `aspect` (width / height):

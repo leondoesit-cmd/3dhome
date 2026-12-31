@@ -1,3 +1,4 @@
+import { floorList } from "./floor_scene.js";
 /* The planner coach's topics: what each tip says, when it applies and whether
    it may show by itself. Pure data and predicates — no DOM — so Node can test
    every topic against small fake states. The card and the light-bulb live in
@@ -34,6 +35,10 @@ const TXT = {
   stairs3: ["Turn them with the round handle on the plan, or press R.", "סובבו אותן בעזרת הידית העגולה בתוכנית, או הקישו R."],
   stairs4: ["The opening in the floor above follows them.", "הפתח ברצפת הקומה שמעל עוקב אחריהן."],
 
+  nextTitle: ["What next?", "מה השלב הבא?"],
+  next1: ["Pick Door or Window and click a wall to add an opening.", "בחרו דלת או חלון ולחצו על קיר כדי להוסיף פתח."],
+  next2: ["Open the 3D view to check the layout from inside.", "פתחו את תצוגת התלת־ממד כדי לבדוק את התכנון מבפנים."],
+  next3: ["Add a storey in the workspace to plan the next level.", "הוסיפו קומה בסביבת העבודה כדי לתכנן את המפלס הבא."],
   firstTitle: ["Your first plan", "התוכנית הראשונה שלכם"],
   first1: ["Draw a room: pick the Wall tool and click its corners on the plan; click the first corner again to close it.", "שרטטו חדר: בחרו בכלי הקיר ולחצו על הפינות בתוכנית; לחיצה חוזרת על הפינה הראשונה סוגרת אותו."],
   first2: ["Add a door: pick Door and click on a wall.", "הוסיפו דלת: בחרו בכלי הדלת ולחצו על קיר."],
@@ -56,11 +61,6 @@ export function coachText(key, vars) {
 export const COACH_TEXT = TXT;
 
 function list(v) { return Array.isArray(v) ? v : []; }
-function wallList(scene) {
-  if (!scene || typeof scene !== "object") return [];
-  if (Array.isArray(scene.walls)) return scene.walls;
-  return scene.spatial && Array.isArray(scene.spatial.walls) ? scene.spatial.walls : [];
-}
 function floorInfo(f) {
   return f ? { id: f.id, name: String(f.name || ""), elevation: Number(f.elevation) || 0 } : null;
 }
@@ -81,7 +81,7 @@ export function coachContext(state) {
     floor: floorInfo(active),
     below: floorInfo(below),
     above: floorInfo(above),
-    belowWalls: below ? wallList(below.scene).length : 0,
+    belowWalls: below ? (floorList(below.scene, "walls")?.length ?? 0) : 0,
     wallCount: list(st.walls).length,
     itemCount: list(st.items).length,
     empty: list(st.walls).length === 0,
@@ -121,6 +121,17 @@ export const COACH_TOPICS = [
     actions: [{ id: "rotate90", label: "aRotate", primary: true, when: (c) => c.selType === "stairs" }],
   },
   {
+    id: "what_next",
+    general: true,
+    auto: false,
+    when: () => false, // manual fallback only, never light the pending dot
+    scope: (c) => c.activeId,
+    title: "nextTitle",
+    steps: ["next1", "next2", "next3"],
+    anim: "upper",
+    actions: [{ id: "moreGuides", label: "aMore" }],
+  },
+  {
     id: "first_plan",
     general: true,
     auto: false,
@@ -153,10 +164,10 @@ export function topicScopeKey(topic, ctx) {
   return topic.id + ":" + (typeof topic.scope === "function" ? topic.scope(ctx) : "");
 }
 
-/* What the light-bulb opens: the first topic that applies, else the first-plan
+/* What the light-bulb opens: the first topic that applies, else the general
    guide. Muting does not apply here — the bulb always answers. */
 export function bulbTopic(ctx) {
-  return COACH_TOPICS.find((topic) => topic.when(ctx)) || coachTopic("first_plan");
+  return COACH_TOPICS.find((topic) => topic.when(ctx)) || coachTopic(ctx.roomCount ? "what_next" : "first_plan");
 }
 
 /* The topic that may open by itself now, or null. */

@@ -154,8 +154,8 @@ test("resizing a room walled in on both sides changes nothing at all", () => {
 
   // both axes: the sides are shared left and right, and the CORNERS are shared
   // top and bottom because that is where the party walls were split
-  assert.equal(applyRoomClearSize(mid.key, size.w + 160, size.d).reason, "ROOM_SIDE_SHARED");
-  assert.equal(applyRoomClearSize(mid.key, size.w, size.d + 80).reason, "ROOM_SIDE_SHARED");
+  assert.equal(applyRoomClearSize(mid.key, size.w + 160, size.d).reason, "ROOM_BOUNDARY_CHOICE");
+  assert.equal(applyRoomClearSize(mid.key, size.w, size.d + 80).reason, "ROOM_BOUNDARY_CHOICE");
   untouched(before, census(), [], "a refused resize is not a partial one");
 });
 

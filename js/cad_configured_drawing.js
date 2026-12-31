@@ -155,7 +155,7 @@ export function assemblySourceBodies(assembly, { bodiesOf = partSourceBodies, vi
       ? partSourceBodies(def,undefined,undefined,{viewportPrecision, placement:{matrix,translation:position}})
       : bodiesOf(def).map(body => placeDrawingBody(body,matrix,position));
     for (const placed of placedBodies) {
-      bodies.push({ ...placed, id: occurrence.path.join("/") + ":" + placed.id });
+      bodies.push({ ...placed, id: occurrence.path.join("/") + ":" + placed.id, occurrence: occurrence.path.join("/") });
       if (collectCenters) {
         const low = [Infinity,Infinity,Infinity], high = [-Infinity,-Infinity,-Infinity];
         for (let i = 0; i < placed.positions.length; i += 3) {

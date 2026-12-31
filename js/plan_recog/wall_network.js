@@ -70,7 +70,31 @@ function dropLattices(walls, k, maxCrossings = 3) {
   return walls.filter((_, i) => !isLattice(parts.find(i)));
 }
 
-function keepMainNetwork(walls, k) {
+// A long filled exterior run may end at a door on one side and a glazed
+// corner on the other. Its closed leaf should hit the jamb, parallel to
+// the wall and pointing away from it. Rounded fixture corners lack this reach.
+function doorAtEnd(w, swings, k) {
+  const d = sub(w.b, w.a), L = len(d);
+  if (L * k < 120 || w.thickness * k < 8) return false;
+  for (const a of swings) {
+    for (const tip of [a.start, a.end]) {
+      const leaf = sub(tip, a.center);
+      const along = dot(d, leaf) / L;
+      if (Math.abs(along) < 0.995 * a.r) continue;
+      const meets = (p, end) => {
+        const gap = sub(p, end);
+        return Math.abs(dot(d, gap)) / L <= 10 / k &&
+          Math.abs(d.x * gap.y - d.y * gap.x) / L <= w.thickness / 2 + 3 / k;
+      };
+      // the wall is the jamb the leaf closes on, or the one it hangs from
+      if (meets(tip, along > 0 ? w.a : w.b) || meets(a.center, along > 0 ? w.b : w.a)) return true;
+    }
+  }
+  return false;
+}
+
+function keepMainNetwork(walls, k, arcs = []) {
+  const swings = arcs.filter(a => a.r * k >= 55 && a.r * k <= 110 && a.sweep >= Math.PI / 4 && a.sweep <= Math.PI * 0.6);
   walls = dropLattices(walls, k);
   const tol = 4 / k;
   const wallLen = (w) => len(sub(w.b, w.a));
@@ -94,15 +118,19 @@ function keepMainNetwork(walls, k) {
       } else if ((!filledSheet || (a.filled && b.filled)) && acrossOpening(a, b, k)) bridged.union(i, j);
     }
   }
-  const size = new Map(), filled = new Map(), thick = new Map();
+  const size = new Map(), filled = new Map(), thick = new Map(), substantial = new Set(), structural = new Set();
   walls.forEach((w, i) => {
     const r = joined.find(i);
+    if (wallLen(w) * k >= 60 || w.thickness * k >= 7) substantial.add(r);
+    if (w.thickness * k >= 7) structural.add(r);
     size.set(r, (size.get(r) || 0) + wallLen(w));
     if (w.filled) filled.set(r, (filled.get(r) || 0) + wallLen(w));
-    thick.set(r, Math.max(thick.get(r) || 0, w.thickness));
+    // A squat pier at a corner can be wider than either adjoining wall.
+    // Judge detached runs by their walls, excluding these short caps.
+    if (wallLen(w) >= w.thickness) thick.set(r, Math.max(thick.get(r) || 0, w.thickness));
   });
   let biggest = 0, main = -1;
-  for (const [r, v] of size) if (v > biggest) { biggest = v; main = r; }
+  for (const [r, v] of size) if (substantial.has(r) && v > biggest) { biggest = v; main = r; }
   // one building is one connected wall network; a detached cluster has to be
   // substantial (an annex, a separate unit), reach the main network across
   // an opening, or — on a sheet that fills its walls — be a filled run of
@@ -114,11 +142,83 @@ function keepMainNetwork(walls, k) {
   const mainThick = walls.filter((w, i) => w.filled && joined.find(i) === main).map((w) => w.thickness).sort((p, q) => p - q);
   const usual = mainThick.length ? mainThick[Math.floor(0.9 * (mainThick.length - 1))] : Infinity;
   const keep = (i) => {
+    const w = walls[i];
     const r = joined.find(i);
+    if (!substantial.has(r)) return false;
+    // A row of separate thin frames can accumulate the length of a wall.
+    // Keep thin returns and piers connected to a structural component.
+    if (structural.has(main) && !structural.has(r) && bridged.find(i) !== mainBridged) return false;
     return size.get(r) >= 0.35 * biggest || bridged.find(i) === mainBridged
-      || (filledSheet && (filled.get(r) || 0) >= Math.max(0.6 * size.get(r), 0.08 * biggest) && thick.get(r) <= 1.35 * usual);
+      || (filledSheet && w.filled && swings.length && doorAtEnd(w, swings, k))
+      || (filledSheet && (filled.get(r) || 0) >= Math.max(0.6 * size.get(r), 0.08 * biggest) && (thick.get(r) ?? Infinity) <= 1.35 * usual);
   };
   return walls.filter((_, i) => keep(i));
 }
 
 export { acrossOpening, dropLattices, keepMainNetwork };
+
+// Test the actual bands after openings and junctions have been joined.
+// Separate faces can produce disjoint pairs which only then occupy the
+// same run. Compare in the wall's frame, including the width of a pen.
+export function distinctWalls(walls, k, wallStyles, angleTol) {
+  const runs = [];
+  for (const w of walls) {
+    const { u, n } = w.line, length = len(sub(w.b, w.a));
+    if (length * k < 1) continue;
+    // White polygons and pale bands have their own style. A rare heavy
+    // facade stroke was admitted individually, outside the learned pens.
+    const extra = w.line.styles.some(s => s.startsWith("band|") || (!wallStyles.has(s) && s.startsWith("|")));
+    runs.push({ w, u, n, length, extra });
+  }
+  // Prefer a solid run over a pen along its face, then the continuous
+  // wall over a shorter layer. Do not extrapolate either layer's width.
+  runs.sort((a, b) => a.extra - b.extra || Number(b.w.filled) - Number(a.w.filled) ||
+    b.length - a.length || b.w.thickness - a.w.thickness);
+  const kept = new Set();
+  for (const { w, u, n, length, extra } of runs) {
+    if (!extra) {
+      kept.add(w);
+      continue;
+    }
+    let duplicate = false;
+    for (const other of kept) {
+      if (Math.abs(dot(other.line.u, n)) > angleTol) continue;
+      const a = sub(other.a, w.a), b = sub(other.b, w.a);
+      const reach = (w.thickness + other.thickness) / 2 + 0.25 / k;
+      const s = dot(a, u), t = dot(b, u);
+      const start = Math.max(0, Math.min(s, t)), end = Math.min(length, Math.max(s, t));
+      if (end - start <= length / 2) continue;
+      const slope = (dot(b, n) - dot(a, n)) / (t - s);
+      const off = x => Math.abs(dot(a, n) + (x - s) * slope);
+      if (off(start) <= reach && off(end) <= reach) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) kept.add(w);
+  }
+  return walls.filter(w => kept.has(w));
+}
+
+// Judge trim only at the chosen scale. A wrong trial scale can make
+// whole partitions look like trim and distort the scale comparison.
+// A solid piece that joins crossing walls at both ends is no trim.
+export function pruneFittings(plan) {
+  if (!plan.diagnostics.poche) return;
+  const k = plan.cmPerUnit, index = new Map();
+  const thin = w => w.thickness < (w.filled ? 6 : 7) && len(sub(w.b, w.a)) * k < 90;
+  const hosts = plan.walls.filter(w => !thin(w));
+  const meets = (p, w) => hosts.some(o => {
+    const d = sub(o.b, o.a), L = len(d) || 1;
+    if (Math.abs(dot(d, sub(w.b, w.a))) > 0.3 * L * len(sub(w.b, w.a))) return false;
+    const t = Math.max(0, Math.min(1, dot(sub(p, o.a), d) / (L * L)));
+    return Math.hypot(p.x - o.a.x - d.x * t, p.y - o.a.y - d.y * t) * k <= o.thickness / 2 + 4;
+  });
+  plan.walls = plan.walls.filter((w, i) => {
+    if (thin(w) && !(w.filled && meets(w.a, w) && meets(w.b, w))) return false;
+    index.set(i, index.size);
+    return true;
+  });
+  plan.openings = plan.openings.filter(o => index.has(o.wall));
+  for (const op of plan.openings) op.wall = index.get(op.wall);
+}

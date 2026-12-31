@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { roomMeasurements } from '../js/room_summary.js';
 import { roomDetailsCommand } from '../js/commands/room_details.js';
 import { executeCommand } from '../js/commands/executor.js';
+import {roomCyclesOf} from '../js/geometry.js';
+import {roomClearArea} from '../js/room_area.js';
 function fixture(){
  const nodes=[{x:0,z:0},{x:400,z:0},{x:400,z:300},{x:0,z:300}];
  const walls=nodes.map((_,i)=>({id:i+1,a:i,b:(i+1)%4,thickness:[10,20,30,40][i]}));
@@ -54,6 +56,28 @@ test('reversing wall endpoints preserves dimensions and material datums affect t
  assert.deepEqual(roomMeasurements(state,room),first);
  const original=fixture();original.state.walls[0].datum='interior';
  assert.equal(roomMeasurements(original.state,original.room).interior.depth,285);
+});
+test('room tracing and measurement agree on a layered face-located rectangle at thirty degrees',()=>{
+ const radians=Math.PI/6,c=Math.cos(radians),s=Math.sin(radians);
+ const source=[{x:0,z:0},{x:300,z:0},{x:300,z:400},{x:0,z:400}];
+ const walls=source.map((_,i)=>({id:i+1,a:i,b:(i+1)%4,height:270,thickness:10,loc:'face',dimSide:1,
+   layers:[{thickness:8,main:true},{thickness:2}],datum:'center'}));
+ for(const nodes of [source,source.map(({x,z})=>({x:200+x*c-z*s,z:-300+x*s+z*c}))]){
+   const [room]=roomCyclesOf(walls,nodes);
+   assert.equal(room.pts.length,4,'the wall centre lines cross once at each authored corner');
+   const state={nodes,walls};
+   const measure=roomMeasurements(state,room);
+   assert.ok(Math.abs(measure.interior.width-300)<1e-8);
+   assert.ok(Math.abs(measure.interior.depth-400)<1e-8);
+   assert.ok(Math.abs(roomClearArea(state,room).area-12)<1e-8);
+ }
+});
+test('an L-shaped room remains irregular when rotated with face-located walls',()=>{
+ const a=Math.PI/6,c=Math.cos(a),s=Math.sin(a);
+ const nodes=[[0,0],[400,0],[400,150],[200,150],[200,300],[0,300]].map(([x,z])=>({x:x*c-z*s,z:x*s+z*c}));
+ const walls=nodes.map((_,i)=>({id:i+1,a:i,b:(i+1)%nodes.length,thickness:10,loc:'face',dimSide:1,height:270}));
+ const [room]=roomCyclesOf(walls,nodes);
+ assert.equal(roomMeasurements({nodes,walls},room).interior,null);
 });
 test('layout requirements and item-specific access preferences are validated document metadata',()=>{
  const {state,room}=fixture(),env={state,services:{detectRooms:()=>[room]}};

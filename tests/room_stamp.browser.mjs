@@ -151,7 +151,7 @@ test("a room dragged near another one is pulled flush and joined to it", opts, a
   }
 });
 
-test("two rooms that each already have a door do not end up with two in the wall they share", opts, async () => {
+test("a dock that would overlap two doors is refused and keeps both rooms and doors", opts, async () => {
   const page = await openPage({ width: 1280, height: 900, mobile: false, touch: false });
   try {
     await planner(page);
@@ -164,14 +164,18 @@ test("two rooms that each already have a door do not end up with two in the wall
       const facing = (x) => S.walls.find((w) => S.nodes[w.a].x === x && S.nodes[w.b].x === x);
       rs.cutOpening(S, facing(180).id, { type: "door", width: 80 });
       rs.cutOpening(S, facing(775).id, { type: "door", width: 70 });
-      const before = S.openings.length;
-      await q.drag(900, 0, 180 + 125 + 15, 0);
-      return { before, after: q.report() };
+      const snapshot = () => structuredClone({
+        rooms: q.report(), corners: S.nodes.map(n => [n.x, n.z]),
+        walls: S.walls.map(w => [w.id, w.a, w.b]), doors: S.openings,
+      });
+      const before = snapshot();
+      const drag = await q.drag(900, 0, 180 + 125 + 15, 0, () => S.dragRoom?.dock?.mode);
+      return { before, after: snapshot(), drag };
     });
-    assert.equal(out.before, 2, "one door in each room's wall to start with");
-    assert.equal(out.after.shared, 1);
-    assert.equal(out.after.openings.length, 1,
-      "the two doors were in the same place; the survivor keeps one");
+    assert.deepEqual(out.before.rooms.openings, ["door:80", "door:70"]);
+    assert.equal(out.drag.action, "room");
+    assert.equal(out.drag.seen.at(-1), "abut", "the drop actually tries to dock");
+    assert.deepEqual(out.after, out.before);
   } finally {
     await page.close();
   }
@@ -383,7 +387,7 @@ test("a bite too short to be an opening is refused, and the wall is untouched", 
   }
 });
 
-test("dragging a room off its neighbour leaves the neighbour where it was", opts, async () => {
+test("dragging an attached room carries the shared wall and door without tearing the joint", opts, async () => {
   const page = await openPage({ width: 1280, height: 900, mobile: false, touch: false });
   try {
     await planner(page);
@@ -392,33 +396,24 @@ test("dragging a room off its neighbour leaves the neighbour where it was", opts
       q.blank();
       q.stamp("bedroom", 0, 0);
       q.stamp("bathroom", 180 + 125 + 5, 0);   // docks: they share a wall
-      const docked = q.report();
-      const bedBefore = q.box(q.roomNamed("Bedroom"));
-
-      /* Pull the bathroom clear. Its cycle INCLUDES the party wall, whose
-         corners are equally the bedroom's, so without a seam break this drags
-         the bedroom's side along and stretches it. */
+      const snapshot = () => ({
+        ...q.report(), bed: q.box(q.roomNamed("Bedroom")), bath: q.box(q.roomNamed("Bathroom")),
+        joint: q.partyWall()?.id, doors: structuredClone(q.S.openings),
+      });
+      const before = snapshot();
+      // Keep the pointer inside the viewport so edge scrolling cannot add to the move.
       const bath = q.roomNamed("Bathroom");
-      await q.drag(bath.cx, bath.cz, bath.cx + 400, bath.cz);
-      const apart = q.report();
-      const bedAfter = q.box(q.roomNamed("Bedroom"));
-
-      // and back again, stopping a few centimetres short so the magnet works
-      const moved = q.roomNamed("Bathroom");
-      await q.drag(moved.cx, moved.cz, moved.cx - 394, moved.cz);
-      return { docked, bedBefore, apart, bedAfter, rejoined: q.report() };
+      await q.drag(bath.cx, bath.cz, bath.cx + 100, bath.cz);
+      const moved = snapshot();
+      const undone = (await import("/js/history.js")).undo();
+      return { before, moved, undone, restored: snapshot() };
     });
-    assert.equal(out.docked.shared, 1, "they start out sharing a wall");
-    assert.deepEqual(out.bedAfter, out.bedBefore,
-      "the room that was not dragged is exactly where it was");
-    assert.equal(out.apart.rooms, 2, "both are still rooms");
-    assert.deepEqual(out.apart.names.sort(), ["Bathroom", "Bedroom"]);
-    assert.equal(out.apart.shared, 0, "and they no longer share anything");
-    assert.equal(out.apart.orphans, 0);
-
-    assert.equal(out.rejoined.rooms, 2, "putting it back gives two rooms again");
-    assert.equal(out.rejoined.shared, 1, "sharing one wall, not two lying on each other");
-    assert.deepEqual(out.rejoined.names.sort(), ["Bathroom", "Bedroom"]);
+    assert.equal(out.before.shared, 1);
+    assert.equal(out.before.doors.length, 1);
+    assert.equal(out.before.doors[0].wall, out.before.joint);
+    assert.deepEqual(out.moved, { ...out.before, bed: [-180, -155, 280, 155], bath: [280, -105, 530, 105] });
+    assert.equal(out.undone, true);
+    assert.deepEqual(out.restored, out.before);
   } finally {
     await page.close();
   }

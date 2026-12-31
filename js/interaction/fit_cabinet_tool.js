@@ -19,11 +19,11 @@
    it and owns the transient draft. The plan's pointer handlers call the four
    entry points below for S.tool === "fitcab" / S.action === "fitcab". */
 import { S, WALL_H, fin } from "../state.js";
-import { wallGeom, wallById } from "../geometry.js";
+import { wallGeom, wallById, wallProject } from "../geometry.js";
 import { ceilingHeight, wallElevationSpan } from "../elevation.js";
 import { findWallGap, fitCabinetBox, fitFootprint, gapCoord, FIT_DEFAULTS } from "../fit_cabinet.js";
 import { classifyFitPress, isRealDrag, spanStillHolds } from "../fit_cabinet_area.js";
-import { areaFlash, areaResult, moveArea, paintArea2D, paintArea3D, startArea } from "./fit_cabinet_area.js";
+import { areaFlash, areaHint, areaResult, moveArea, paintArea2D, paintArea3D, startArea } from "./fit_cabinet_area.js";
 import { fitCabinetFamily } from "./fit_cabinet_chooser.js";
 import { inputIs3D, inputScale, plannerInputView } from "../planner_input.js";
 import { holdToWall } from "../item_align.js";
@@ -68,6 +68,11 @@ function unitHeight(wallHeight) {
 function gapAt(px, pz) {
   if (!fin(px) || !fin(pz)) return null;
   var surf = planPickSurface({ x: px, z: pz }, px, pz), walls = plainWalls();
+  var target = surf && surf.wall != null ? wallById(surf.wall) : null;
+  if (target && wallGeom(target).kind === "arc" && (inputIs3D() ||
+    wallProject(target, px, pz)?.distance <= (Number(target.thickness) || 10) / 2)) {
+    return { ok: false, reason: "unsupported-wall" };
+  }
   var opts = { height: unitHeight(null) };
   if (surf && surf.wall != null) { opts.wallId = surf.wall; opts.side = { x: surf.nx, z: surf.nz }; }
   var gap = findWallGap({ x: px, z: pz }, walls, S.openings || [], opts);
@@ -129,7 +134,8 @@ export function fitCabDown(e, px, pz) {
   var gap = gapAt(px, pz), walls = plainWalls();
   var band = !in3D && gap && gap.ok ? { ok: true, q: faceQ(gap, { x: px, z: pz }), depth: FIT_DEFAULTS.depth } : null;
   var mode = classifyFitPress({ in3D: in3D, aim: view && view.drag && view.drag.aim, hit: view && view.hit, band: band });
-  var area = mode === "span" ? null : startArea(mode, walls, view, px, pz);
+  var area = mode === "span" || gap?.reason === "unsupported-wall" ? null : startArea(mode, walls, view, px, pz);
+  if (mode === "wall" && !area) gap = { ok: false, reason: "unsupported-wall" };
   var s = gap && gap.ok ? gapCoord(gap, { x: px, z: pz }) : NaN;
   draft = {
     gap: gap, from: s, to: s, box: boxFor(gap), dragging: true, at: { x: px, z: pz },
@@ -168,6 +174,7 @@ export function fitCabMove(px, pz) {
 }
 
 function clickFlash(gap) {
+  if (gap?.reason === "unsupported-wall") return flash(areaFlash(gap.reason), "error");
   flash(t(gap && gap.reason === "opening" ? "f_fitcab_opening" : gap && gap.reason === "too-narrow" ? "f_fitcab_narrow" : "f_fitcab_nowall"), "error");
 }
 
@@ -268,10 +275,10 @@ function paint2D() {
   if (!gap) return;
   if (!box) {
     // say why a click here would do nothing, right at the cursor
-    if (draft.at && HINT[gap.reason]) {
+    if (draft.at && (HINT[gap.reason] || gap.reason === "unsupported-wall")) {
       var q = P(draft.at);
       c.save();
-      pill(c, q.x, q.y - 26, t(HINT[gap.reason]), gap.reason === "no-wall" ? "rgba(16,33,45,.78)" : "rgba(196,72,52,.92)");
+      pill(c, q.x, q.y - 26, HINT[gap.reason] ? t(HINT[gap.reason]) : areaHint(gap.reason), gap.reason === "no-wall" ? "rgba(16,33,45,.78)" : "rgba(196,72,52,.92)");
       c.restore();
     }
     return;

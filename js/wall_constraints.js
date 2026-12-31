@@ -1,30 +1,16 @@
-/* Explicit wall constraints: distances and angles measured from OTHER points.
-   ---------------------------------------------------------------------------
-   constraint_engine.js already holds each wall's OWN length and angle. That is
-   a self-measurement, and it cannot express the dimensions a real drawing is
-   actually built from — "this corner is 240 from that one", "this joint opens
-   at 135°", "this partition runs parallel to the facade at 120". Those relate
-   two pieces of geometry, so they live here, in a list the user builds by hand.
-
-   Three rules shape everything below.
-
-   1. ANCHORS ARE NEVER NODE INDICES. S.nodes is an array whose slots welding
-      reuses, so a constraint keyed on index 7 silently jumps to an unrelated
-      corner the first time two corners merge. An anchor is (wall id + which
-      end) or (marker id) — both survive welds, splits and reorders.
-   2. THE SOLVER MOVES ONE SIDE ONLY. Every constraint names what it holds
-      still; the other side is what gets driven. Without that, two constraints
-      sharing a corner fight and the plan crawls across the screen.
-   3. NOTHING IS AUTO-REPAIRED WHEN IT CANNOT BE SATISFIED. A constraint whose
-      geometry is gone, or that the wall locks refuse to give way to, reports
-      itself in the inspector and stays visibly out — same bargain the rest of
-      the constraint engine strikes with the user. */
-import { S, fin, uid } from "./state.js";
-import { wallById, wallGeom, wallClearLength, wallCuts, openFaceDist, openNodeDist } from "./geometry.js";
+/* Explicit relations use persistent anchors because welding reuses node slots.
+   Each relation drives one side and reports unresolved geometry to the inspector. */
+import { fin } from "./state.js";
+import { S, uid } from "./wall_context.js";
+import { wallById, wallGeom, wallClearLength, wallCuts, openFaceDist, openNodeDist,
+  jointBearing, jointChordTarget } from "./geometry.js";
 import {
-  snapshotNodes, enforceLocks, relaxLocks, wouldReleaseJoint, settleWallDim, syncClears, syncLocks,
+  snapshotNodes, relaxLocks, wouldReleaseJoint, settleWallDim, syncClears, syncLocks, rememberHeldMeasures,
+  heldClearTarget,
 } from "./constraint_engine.js";
 import { getDomainUnit } from "./unit_settings.js";
+import { carryWallArcs, wallCurveGeom } from "./wall_curves.js";
+import { rememberRoomSolve } from "./room_cons.js";
 
 /* Satisfied to within this and the constraint is green. Well under what anyone
    draws by hand, well over what rounding a corner through a rotation costs. */
@@ -37,7 +23,6 @@ const PASSES = 12;
 
 export function wallCons() {
   if (!Array.isArray(S.wallCons)) S.wallCons = [];
-  prepareStableAnchors();
   return S.wallCons;
 }
 
@@ -49,10 +34,9 @@ export function wallCons() {
    Markers are DATUMS: the solver reads them and never moves them, which is the
    whole reason to measure from one. */
 export function anchorNode(an) {
-  if (!an) return null;
-  if (an.k === "marker") return null;
+  if (!an || an.k === "marker") return null;
   if (an.k === "node") {
-    ensureNodeIds();
+    if (typeof an.id !== "string" || !an.id.trim()) return null;
     for (var i = 0; i < S.nodes.length; i++)
       if (S.nodes[i] && S.nodes[i].vid === an.id) return i;
     return null;
@@ -103,8 +87,16 @@ export function anchorLabel(an) {
    imports and cleanup. Every structural point therefore receives a persistent
    vertex id. Old projects are upgraded lazily without changing coordinates. */
 export function ensureNodeIds() {
+  const reserved = new Set();
+  for (const n of S.nodes) {
+    if (!n) continue;
+    if (typeof n.vid !== "string" || !n.vid.trim() || reserved.has(n.vid)) delete n.vid;
+    else reserved.add(n.vid);
+  }
   S.nodes.forEach(function (n) {
-    if (n && n.vid == null) n.vid = "v" + uid();
+    if (!n || n.vid != null) return;
+    do { n.vid = "v" + uid(); } while (reserved.has(n.vid));
+    reserved.add(n.vid);
   });
 }
 
@@ -153,6 +145,7 @@ export function mergeAnchorNodes(keepIndex, fromIndex) {
   prepareStableAnchors();
   var keep = S.nodes[keepIndex], from = S.nodes[fromIndex];
   if (!keep || !from || keep.vid === from.vid) return;
+  for (const key of ["locked", "pinned", "fixed"]) if (from[key]) keep[key] = from[key];
   function rep(an) {
     if (an && an.k === "node" && an.id === from.vid) an.id = keep.vid;
   }
@@ -225,9 +218,11 @@ function relationKey(c) {
     return c.type + ":" + c.openings.slice().sort().join(",");
   return c.type + ":" + c.wall + ":" + (c.ref == null ? "" : c.ref);
 }
-function addUnique(c) {
+function addUnique(c, beforeAdd) {
   var key = relationKey(c);
   if (wallCons().some(function (old) { return relationKey(old) === key; })) return null;
+  if (beforeAdd) beforeAdd();
+  if (c.id == null) c.id = uid();
   wallCons().push(c); return c;
 }
 
@@ -260,7 +255,8 @@ export function addDistance(a, b, value, hold) {
 /* Angle at a joint, measured from `w1` to `w2` (both walls must touch the
    joint corner). `w1` is held; `w2` swings about the joint. Stored as the
    absolute opening in degrees, 0-360, so a reflex corner is expressible. */
-export function addJointAngle(jointAnchor, w1Id, w2Id, value) {
+export function addJointAngle(jointAnchor, w1Id, w2Id, value, options = {}) {
+  const report = options === true || options.report || options.reference;
   jointAnchor = stableAnchor(jointAnchor);
   var ni = anchorNode(jointAnchor);
   if (ni == null) return null;
@@ -275,7 +271,8 @@ export function addJointAngle(jointAnchor, w1Id, w2Id, value) {
     joint: jointAnchor,
     w1: w1Id,
     w2: w2Id,
-    value: fin(value) ? norm360(value) : cur,
+    value: !report && fin(value) ? norm360(value) : cur,
+    ...(report ? { report: true } : {}),
   };
   return addUnique(c);
 }
@@ -310,16 +307,8 @@ export function addOffset(wallId, refId, value) {
   if (!w || !r || w === r) return null;
   var cur = offsetNow(w, r);
   if (cur == null) return null;
-  var c = {
-    id: uid(),
-    type: "offset",
-    wall: wallId,
-    ref: refId,
-    value: fin(value) ? value : cur,
-    wallFace: 0,
-    refFace: 0,
-  };
-  return addUnique(c);
+  return addUnique({ type:"offset", wall:wallId, ref:refId, value:fin(value) ? value : cur,
+    wallFace:0, refFace:0 });
 }
 
 export function angleSector(ni, w1Id, w2Id) {
@@ -429,6 +418,7 @@ export function addFixed(anchor) {
    sweeps of the same solve, and a stale set would pin the wrong corner. */
 export function pinnedNodes() {
   var set = {};
+  S.nodes.forEach((node,i) => { if (node?.fixed || node?.pinned || node?.locked) set[i] = 1; });
   wallCons().forEach(function (c) {
     if (c.type !== "fixed" || c.off || c.report) return;
     var ni = anchorNode(c.a);
@@ -546,36 +536,32 @@ export function openingPos(o) {
   return { x: g.a.x + g.ux * o.s, z: g.a.z + g.uz * o.s, g: g, wall: w };
 }
 
-/* Centred in its wall. */
-export function addOpeningCentre(openingId) {
+export function addOpeningCentre(openingId, beforeAdd) {
   var o = openingById(openingId);
-  if (!o) return null;
-  return addUnique({ id: uid(), type: "openCentre", opening: o.id });
+  if (!openingPos(o)) return null;
+  return addUnique({ type: "openCentre", opening: o.id }, beforeAdd);
 }
 
 /* A fixed distance from one END of the wall, measured to the opening's centre.
-   `end` names WHICH corner, so the dimension survives the wall being redrawn
-   in the opposite direction — "900 from the left" is not the same statement as
-   "900 from wherever end a happens to be today". */
-export function addOpeningFromCorner(openingId, end, value) {
-  var o = openingById(openingId);
-  if (!o) return null;
-  var w = wallById(o.wall);
-  if (!w) return null;
+   Keep the named corner through future wall splits and reversals. */
+export function addOpeningFromCorner(openingId, end, value, beforeAdd) {
+  var o = openingById(openingId), pos = openingPos(o);
+  if (!pos) return null;
+  var w = pos.wall;
   var L = wallClearLength(w), e = end === "b" ? "b" : "a",
     s = openFaceDist(w, o.s);
   var cornerNode = e === "a" ? w.a : w.b,
-    corner = S.nodes[cornerNode], pos = openingPos(o),
+    corner = S.nodes[cornerNode],
     centreDistance = corner && pos ? Math.hypot(pos.x - corner.x, pos.z - corner.z) : (e === "a" ? o.s : wallGeom(w).L - o.s),
     dir = corner && pos && centreDistance > 1e-9
       ? { x: (pos.x - corner.x) / centreDistance, z: (pos.z - corner.z) / centreDistance }
       : { x: e === "a" ? wallGeom(w).ux : -wallGeom(w).ux, z: e === "a" ? wallGeom(w).uz : -wallGeom(w).uz };
   return addUnique({
-    id: uid(), type: "openDist", opening: o.id, end: e,
+    type: "openDist", opening: o.id, end: e,
     value: fin(value) ? value : (e === "a" ? s : L - s),
     cornerNode: cornerNode, cornerDir: dir,
     cornerOffset: (e === "a" ? s : L - s) - centreDistance,
-  });
+  }, beforeAdd);
 }
 
 export function stabilizeOpeningCornerRefs(wall) {
@@ -619,17 +605,17 @@ export function openingCornerCut(c) {
 /* Two openings lined up across DIFFERENT walls, on one world axis. The window
    in the bedroom and the window in the hall reading level with each other is a
    real drawing requirement and there was no way to say it. */
-export function addOpeningAlign(aId, bId, axis) {
+export function addOpeningAlign(aId, bId, axis, beforeAdd) {
   var a = openingById(aId), b = openingById(bId);
-  if (!a || !b || a === b || (axis !== "x" && axis !== "z")) return null;
-  return addUnique({ id: uid(), type: "openAlign", a: a.id, b: b.id, axis: axis, hold: "a" });
+  if (a === b || !openingPos(a) || !openingPos(b) || (axis !== "x" && axis !== "z")) return null;
+  return addUnique({ type: "openAlign", a: a.id, b: b.id, axis: axis, hold: "a" }, beforeAdd);
 }
 
 /* A run of openings on one wall, evenly spaced. */
-export function addOpeningSpacing(ids) {
-  var list = Array.from(new Set(ids || [])).filter(function (id) { return !!openingById(id); });
-  if (list.length < 3) return null;
-  return addUnique({ id: uid(), type: "openSpacing", openings: list });
+export function addOpeningSpacing(ids, beforeAdd) {
+  var list = Array.from(new Set(ids || []), openingById);
+  if (list.length < 3 || !openingPos(list[0]) || list.some(o => !o || o.wall !== list[0].wall)) return null;
+  return addUnique({ type: "openSpacing", openings: list.map(o => o.id) }, beforeAdd);
 }
 
 /* Slide an opening along its wall, keeping it inside the wall and clear of
@@ -638,7 +624,7 @@ export function addOpeningSpacing(ids) {
    actually moved so the sweep can tell whether it converged. */
 function moveOpening(o, s) {
   var w = wallById(o.wall);
-  if (!w || !fin(s)) return 0;
+  if (!w || !fin(s) || (solveScope && !solveScope.has(o.wall))) return 0;
   var L = wallGeom(w).L, half = (Number(o.width) || 0) / 2;
   var lo = Math.min(half, L / 2), hi = Math.max(L - half, L / 2);
   s = Math.max(lo, Math.min(hi, s));
@@ -715,14 +701,14 @@ export function isReport(c) {
 }
 /* Re-read every reference dimension from the drawing. Called at the end of a
    solve, so a report value is never one gesture stale. */
-export function refreshReports() {
+export function refreshReports(filter) {
   wallCons().forEach(function (c) {
     /* equalAngle is refreshed whether or not it reports: its target is the
        LIVE reference sector, so `value` is a display cache either way. Every
        other type only has its value rewritten when it is a reference
        dimension — rewriting a driving target would silently erase what the
        user typed. */
-    if (!c.report && c.type !== "equalAngle") return;
+    if ((!c.report && c.type !== "equalAngle") || (filter && !filter(c))) return;
     var v = c.type === "equalAngle" ? sectorAngle(c.referenceAngle) : conCurrent(c);
     if (fin(v)) c.value = v;
   });
@@ -737,7 +723,17 @@ export function setConFaces(id, wallFace, refFace) {
   }
   c.wallFace = wallFace === 1 || wallFace === -1 ? wallFace : 0;
   c.refFace = refFace === 1 || refFace === -1 ? refFace : 0;
+  readOffsetGap(c);
   return true;
+}
+
+// Keep the normal's direction separately from the displayed gap. Existing
+// signed offsets retain their original interpretation until edited.
+function readOffsetGap(c) {
+  const signed = offsetNow(wallById(c.wall), wallById(c.ref), c);
+  if (signed == null) return;
+  c.offsetSign = Math.sign(signed) || c.offsetSign || 1;
+  c.value = Math.abs(signed);
 }
 
 export function removeCon(id) {
@@ -787,13 +783,9 @@ export function flipConDirection(id) {
     c.type === "axisDistX" || c.type === "axisDistZ" ||
     c.type === "coincident" || c.type === "symmetric")
     return flipHold(id);
-  if (c.type === "wallAngle") {
-    var wid = c.wall; c.wall = c.ref; c.ref = wid;
-    c.value = norm360(360 - c.value);
-    return true;
-  }
-  if (c.type === "angle") {
-    var w = c.w1; c.w1 = c.w2; c.w2 = w;
+  if (c.type === "wallAngle" || c.type === "angle") {
+    if (c.type === "wallAngle") [c.wall, c.ref] = [c.ref, c.wall];
+    else [c.w1, c.w2] = [c.w2, c.w1];
     c.value = norm360(360 - c.value);
     return true;
   }
@@ -805,8 +797,12 @@ export function flipConDirection(id) {
   if (c.wall != null && c.ref != null && c.type !== "pointWallDist") {
     var id0 = c.wall; c.wall = c.ref; c.ref = id0;
     if (c.type === "offset") {
-      var f = c.wallFace; c.wallFace = c.refFace; c.refFace = f;
-      c.value = offsetNow(wallById(c.wall), wallById(c.ref), c);
+      const a = wallGeom(wallById(c.wall)), b = wallGeom(wallById(c.ref));
+      const sign = a.ux * b.ux + a.uz * b.uz < 0 ? -1 : 1;
+      const face = c.wallFace;
+      c.wallFace = sign * (c.refFace || 0);
+      c.refFace = sign * (face || 0);
+      readOffsetGap(c);
     }
     return true;
   }
@@ -822,8 +818,11 @@ export function setConSuppressed(id, off) {
 
 /* Every constraint that mentions this wall, either as a subject or as the
    reference something else is measured from. Drives the inspector list. */
-export function consForWall(w) {
+export function consForWall(w, ownersOnly = false) {
   if (!w) return [];
+  const touches = (anchor, wall) => ownersOnly
+    ? (anchor?.k === "wall" ? anchor.id : anchor?.wall ?? ownerWallOfAnchor(anchor)) === wall.id
+    : anchorTouchesWall(anchor, wall);
   return wallCons().filter(function (c) {
     if (c.type === "equalSpacing" || c.type === "equalLengthSet")
       return c.walls.indexOf(w.id) !== -1;
@@ -840,19 +839,18 @@ export function consForWall(w) {
         var oo = openingById(id);
         return !!oo && oo.wall === w.id;
       });
-    if (c.type === "fixed") return anchorTouchesWall(c.a, w);
+    if (c.type === "fixed") return touches(c.a, w);
     if (c.type === "symmetric")
-      return anchorTouchesWall(c.a, w) || anchorTouchesWall(c.b, w) || c.axis.id === w.id;
-  if (c.type === "dist" || c.type === "alignX" || c.type === "alignZ" || c.type === "axisDistX" || c.type === "axisDistZ" || c.type === "coincident")
-      return (
-        anchorTouchesWall(c.a, w) || anchorTouchesWall(c.b, w)
-      );
+      return touches(c.a, w) || touches(c.b, w) || c.axis.id === w.id;
+    if (c.type === "dist" || c.type === "alignX" || c.type === "alignZ" ||
+        c.type === "axisDistX" || c.type === "axisDistZ" || c.type === "coincident")
+      return touches(c.a, w) || touches(c.b, w);
     if (c.type === "angle")
-      return c.w1 === w.id || c.w2 === w.id || anchorTouchesWall(c.joint, w);
+      return c.w1 === w.id || c.w2 === w.id || (!ownersOnly && touches(c.joint, w));
     if (c.type === "equalAngle")
-      return sectorTouchesWall(c.referenceAngle, w) || sectorTouchesWall(c.drivenAngle, w);
+      return sectorTouchesWall(c.referenceAngle, w, ownersOnly) || sectorTouchesWall(c.drivenAngle, w, ownersOnly);
     if (c.type === "pointWallDist" || c.type === "midpoint" || c.type === "pointOnLine")
-      return c.ref === w.id || anchorTouchesWall(c.point, w);
+      return c.ref === w.id || touches(c.point, w);
     return c.wall === w.id || c.ref === w.id;
   });
 }
@@ -870,8 +868,8 @@ function anchorLive(an) {
   var ni = anchorNode(an);
   return ni != null && S.walls.some(function (w) { return w.a === ni || w.b === ni; });
 }
-function sectorTouchesWall(sec, w) {
-  return !!sec && (sec.w1 === w.id || sec.w2 === w.id || anchorTouchesWall(sec.joint, w));
+function sectorTouchesWall(sec, w, ownersOnly = false) {
+  return !!sec && (sec.w1 === w.id || sec.w2 === w.id || (!ownersOnly && anchorTouchesWall(sec.joint, w)));
 }
 
 /* Drop constraints whose geometry no longer exists. Called after any edit that
@@ -920,17 +918,9 @@ function norm360(d) {
   d = d % 360;
   return d < 0 ? d + 360 : d;
 }
-// bearing of `w` leaving the corner `ni`, in radians
-function bearingFrom(w, ni) {
-  var far = w.a === ni ? w.b : w.a;
-  var A = S.nodes[ni],
-    B = S.nodes[far];
-  if (!A || !B) return null;
-  return Math.atan2(B.z - A.z, B.x - A.x);
-}
 function jointAngleNow(ni, w1, w2) {
-  var b1 = bearingFrom(w1, ni),
-    b2 = bearingFrom(w2, ni);
+  var b1 = jointBearing(w1, ni),
+    b2 = jointBearing(w2, ni);
   if (b1 == null || b2 == null) return 0;
   return norm360(((b2 - b1) * 180) / Math.PI);
 }
@@ -1163,7 +1153,10 @@ export function conCurrent(c) {
     return Math.abs(absolute);
   }
   if (!w || !r) return null;
-  if (c.type === "offset") return offsetNow(w, r, c);
+  if (c.type === "offset") {
+    const signed = offsetNow(w, r, c);
+    return signed == null ? null : signed * (c.offsetSign || 1);
+  }
   if (c.type === "equalLength") return wallGeom(w).L;
   if (c.type === "parallel" || c.type === "collinear") return lineAngleError(w, r, false);
   if (c.type === "perpendicular") return lineAngleError(w, r, true);
@@ -1248,7 +1241,11 @@ export function conLabelText(c, tr) {
       return anchorLabel(c.a) + " ⇄ " + anchorLabel(c.b) +
         " · " + T(c.axis && c.axis.k === "perp" ? "wc_t_axisPerp" : "wc_t_axisWall") +
         " W" + (c.axis && c.axis.id);
-    case "dist": return anchorLabel(c.a) + " → " + anchorLabel(c.b);
+    case "dist": {
+      // from end to end of one straight wall it is that wall's length, whatever its corners are called
+      const ends = [anchorNode(c.a), anchorNode(c.b)], own = S.walls.find(w => ends.includes(w.a) && ends.includes(w.b) && wallCurveGeom(w, S.nodes)?.kind !== "arc");
+      return own ? T("len") + " · W" + own.id : anchorLabel(c.a) + " → " + anchorLabel(c.b);
+    }
     case "alignX": case "alignZ":
       return anchorLabel(c.a) + " / " + anchorLabel(c.b) +
         " · " + (c.type === "alignX" ? "X" : "Z");
@@ -1301,7 +1298,9 @@ function moveNode(ni, x, z, force) {
      the next sweep dragging it back — the plan would shiver instead of
      reporting, honestly, that the two cannot both hold. `force` is for the
      pin's own solver, which is the one thing allowed to write the position. */
-  if (!force && isPinned(ni)) return 0;
+  if (n.locked || n.pinned || n.fixed || (!force && isPinned(ni))) return 0;
+  if (allowedNodes && !allowedNodes.has(ni)) return 0;
+  if (solveScope && S.walls.some(w => (w.a === ni || w.b === ni) && !solveScope.has(w.id))) return 0;
   var d = Math.hypot(x - n.x, z - n.z);
   if (d < 1e-6) return 0;
   n.x = x;
@@ -1317,21 +1316,9 @@ function ownerWallOfAnchor(an) {
   return w ? w.id : null;
 }
 
-/* Putting a corner where a dimension says it goes is the same KIND of edit as
-   typing a length into the wall inspector, so it settles the same way: the rest
-   of the plan is relaxed back onto its own stated interior dimensions first, and
-   only a wall still in contradiction afterwards is handed a private corner.
-
-   Going straight to enforceLocks (which this used to do) tore closed rooms
-   apart. Every other wall standing on a moved corner reads as deformed, so it
-   got its old corner back and the room silently stopped being a room — floor,
-   name and area rule gone — while the solve still reported "0 unresolved". The
-   inspector never had that problem because settleWallDim() relaxes first, and
-   on a rectangle the wall opposite the dimensioned one yields instead. */
-/* While a solve is running this holds the union of the walls its constraints
-   are editing; enforcement is then done ONCE at the end, by settleAfterSolve().
-   Null outside a solve, where a solver called on its own still settles itself. */
-var solveActive = null;
+// Scoped solves may write only the requested nodes, including through a
+// shared corner. No solve may release a joint.
+var solveActive = null, solveScope = null, allowedNodes = null;
 
 function protectLocks(before, active, moved) {
   var ids = (active || []).filter(function (id) { return id != null; });
@@ -1344,26 +1331,11 @@ function protectLocks(before, active, moved) {
     });
     return 0; // the sweeps place the corners; settleAfterSolve() has the last word
   }
-  return settleLocks(before, ids);
+  return 0;
 }
 
-/* Put the plan back on its stated dimensions after an edit moved corners.
-
-   The relaxation is the repair, not the normal path: it is only reached when a
-   joint is genuinely about to come apart, so an ordinary settle still costs one
-   enforceLocks() and geometry the caller placed by hand is left alone.
-
-   Going straight to enforceLocks (which this used to do, after every single
-   constraint) tore closed rooms apart. Every other wall standing on a moved
-   corner reads as deformed, so it got its old corner back and the room silently
-   stopped being a room — floor, name and area rule gone — while the solve still
-   reported "0 unresolved". The inspector never had that problem because
-   settleWallDim() relaxes first, and on a rectangle the wall opposite the
-   dimensioned one yields instead. */
-function settleLocks(before, ids, repair) {
-  if (repair === false || !wouldReleaseJoint(before, ids)) return enforceLocks(before, ids);
-  var relaxed = relaxLocks(ids, Object.keys(pinnedNodes()).map(Number));
-  return enforceLocks(before, ids.concat(relaxed.yielded));
+function settleLocks(before, ids) {
+  if (wouldReleaseJoint(before, ids)) relaxLocks(ids, Object.keys(pinnedNodes()).map(Number));
 }
 
 function solveDist(c) {
@@ -1392,7 +1364,7 @@ function solveAngle(c) {
     w2 = wallById(c.w2);
   if (ni == null || !w1 || !w2 || !fin(c.value)) return 0;
   if (!touchesNode(w1, ni) || !touchesNode(w2, ni)) return 0;
-  var b1 = bearingFrom(w1, ni);
+  var b1 = jointBearing(w1, ni);
   if (b1 == null) return 0;
   var far = w2.a === ni ? w2.b : w2.a;
   var J = S.nodes[ni],
@@ -1407,25 +1379,22 @@ function solveAngle(c) {
   /* Capture the dimensions BEFORE the swing. Otherwise a project whose legacy
      walls have not yet received clearL/lockAng would accidentally capture the
      already-deformed downstream chain as its new truth during relaxation. */
-  if (c.keepConnected) { syncClears(); syncLocks(); }
-  var want = b1 + (c.value * Math.PI) / 180;
+  if (c.keepConnected && !allowedNodes) { syncClears(); syncLocks(); }
+  var want = jointChordTarget(w2, ni, b1 + (c.value * Math.PI) / 180);
   var before = snapshotNodes();
   var moved = moveNode(far, J.x + Math.cos(want) * L, J.z + Math.sin(want) * L);
-  if (c.keepConnected && moved) {
+  if (c.keepConnected && moved && !allowedNodes) {
+    if (!carryWallArcs(S.walls,S.nodes,before.arcs)) return moved;
     /* Direct numeric entry promises to keep the wall graph connected. Hold the
        driven arm exactly where the requested angle put it, then let the rest
        of its connected component follow. Without permission to change
        lengths, even derived walls remain hard dimensions; with permission the
        relaxation may yield them (including user-entered lengths) rather than
        opening a joint. */
-    var heldLength = fin(w2.clearL) ? w2.clearL : wallClearLength(w2),
+    var heldLength = heldClearTarget(w2),
       movedEnd = w2.a === far ? "a" : "b";
     w2.lockAng = (wallGeom(w2).ang * 180) / Math.PI;
-    var relaxed = settleWallDim(
-      w2, heldLength, movedEnd, [w2.id], !!c.allowLengthChange,
-      !c.allowLengthChange
-    );
-    enforceLocks(before, [w2.id].concat(relaxed.yielded));
+    settleWallDim(w2, heldLength, movedEnd, [w2.id], !!c.allowLengthChange, !c.allowLengthChange);
     return moved;
   }
   protectLocks(before, [w2.id], moved);
@@ -1445,7 +1414,7 @@ function solveOffset(c) {
   // 1. make it parallel — about its own midpoint, so it pivots in place
   var mx = (A.x + B.x) / 2,
     mz = (A.z + B.z) / 2,
-    half = gw.L / 2;
+    half = gw.chord / 2;
   // whichever of the reference's two directions this wall already points more
   // nearly along, or a corridor would spin end-for-end the moment it is added
   var dir = gw.ux * gr.ux + gw.uz * gr.uz >= 0 ? 1 : -1;
@@ -1459,7 +1428,7 @@ function solveOffset(c) {
   var nx = -gr.uz,
     nz = gr.ux;
   var cur = offsetNow(w, r, c);
-  var shift = c.value - cur;
+  var shift = c.value * (c.offsetSign || 1) - cur;
   var before = snapshotNodes();
   var moved = moveNode(w.a, ax + nx * shift, az + nz * shift);
   moved += moveNode(w.b, bx + nx * shift, bz + nz * shift);
@@ -1485,12 +1454,12 @@ function solveEqualAngle(c) {
   var want = sectorAngle(c.referenceAngle), sec = c.drivenAngle;
   if (want == null || !sectorValid(sec)) return 0;
   var ni = anchorNode(sec.joint), w1 = wallById(sec.w1), w2 = wallById(sec.w2),
-    base = bearingFrom(w1, ni), far = w2.a === ni ? w2.b : w2.a,
+    base = jointBearing(w1, ni), far = w2.a === ni ? w2.b : w2.a,
     J = S.nodes[ni], F = S.nodes[far];
   if (base == null || !J || !F) return 0;
   var L = Math.hypot(F.x - J.x, F.z - J.z);
   if (L < 1e-4) return 0;
-  var before = snapshotNodes(), ang = base + want * Math.PI / 180;
+  var before = snapshotNodes(), ang = jointChordTarget(w2, ni, base + want * Math.PI / 180);
   var moved = moveNode(far, J.x + Math.cos(ang) * L, J.z + Math.sin(ang) * L);
   protectLocks(before, [w2.id], moved);
   return moved;
@@ -1502,14 +1471,14 @@ function solveWallRelation(c) {
   var gw = wallGeom(w), A = S.nodes[w.a], B = S.nodes[w.b];
   if (!A || !B || gw.L < 1e-4) return 0;
   if (c.type === "horizontal" || c.type === "vertical") {
-    var beforeAxis = snapshotNodes(), axis = c.type === "horizontal" ? 0 : Math.PI / 2;
+    var axis = c.type === "horizontal" ? 0 : Math.PI / 2;
     if (Math.cos(gw.ang - axis) < 0) axis += Math.PI;
     var targetDeg = (axis * 180) / Math.PI;
-    w.lockAng = targetDeg;
-    var axisMoved = moveNode(w.b, A.x + Math.cos(axis) * gw.L, A.z + Math.sin(axis) * gw.L);
-    var targetL = fin(w.clearL) ? w.clearL : wallClearLength(w);
-    var relaxed = settleWallDim(w, targetL, "b", [w.id]);
-    enforceLocks(beforeAxis, [w.id].concat(relaxed.yielded));
+    const before = !allowedNodes && snapshotNodes();
+    var axisMoved = moveNode(w.b, A.x + Math.cos(axis) * gw.chord, A.z + Math.sin(axis) * gw.chord);
+    if (before && !carryWallArcs(S.walls,S.nodes,before.arcs)) return axisMoved;
+    if (axisMoved && !allowedNodes) w.lockAng = targetDeg;
+    if (axisMoved && !allowedNodes) settleWallDim(w, heldClearTarget(w), "b", [w.id]);
     return axisMoved;
   }
   if (!r) return 0;
@@ -1517,13 +1486,14 @@ function solveWallRelation(c) {
   if (gr.L < 1e-4) return 0;
   var before = snapshotNodes(), moved = 0;
   if (c.type === "equalLength") {
-    moved = moveNode(w.b, A.x + gw.ux * gr.L, A.z + gw.uz * gr.L);
+    const chord = gw.curve ? gr.L * gw.chord / gw.L : gr.L;
+    moved = moveNode(w.b, A.x + gw.ux * chord, A.z + gw.uz * chord);
   } else if (c.type === "wallAngle") {
     /* Swing the driven wall about its own `a` end to the requested opening
        from the reference direction. Same pivot as parallel/perpendicular
        below, of which this is the general case. */
     var wantAng = gr.ang + (c.value * Math.PI) / 180;
-    moved = moveNode(w.b, A.x + Math.cos(wantAng) * gw.L, A.z + Math.sin(wantAng) * gw.L);
+    moved = moveNode(w.b, A.x + Math.cos(wantAng) * gw.chord, A.z + Math.sin(wantAng) * gw.chord);
   } else {
     var target = gr.ang;
     if (c.type === "perpendicular") {
@@ -1537,7 +1507,7 @@ function solveWallRelation(c) {
       az = gr.a.z + gr.uz * along;
       moved += moveNode(w.a, ax, az);
     }
-    moved += moveNode(w.b, ax + Math.cos(target) * gw.L, az + Math.sin(target) * gw.L);
+    moved += moveNode(w.b, ax + Math.cos(target) * gw.chord, az + Math.sin(target) * gw.chord);
   }
   protectLocks(before, [w.id], moved);
   return moved;
@@ -1638,7 +1608,8 @@ function solveEqualLengthSet(c) {
     var w = walls[i], g = wallGeom(w), A = S.nodes[w.a];
     if (!A || g.L < 1e-4) continue;
     var before = snapshotNodes();
-    moved += moveNode(w.b, A.x + g.ux * want, A.z + g.uz * want);
+    const chord = g.curve ? want * g.chord / g.L : want;
+    moved += moveNode(w.b, A.x + g.ux * chord, A.z + g.uz * chord);
     protectLocks(before, [w.id], moved);
   }
   return moved;
@@ -1652,7 +1623,7 @@ function solveEqualSpacing(c) {
       before = snapshotNodes(), w = row.wall, g = wallGeom(w),
       dir = g.ux * l.rows[0].g.ux + g.uz * l.rows[0].g.uz >= 0 ? 1 : -1,
       ux = l.rows[0].g.ux * dir, uz = l.rows[0].g.uz * dir,
-      mx = row.mx + l.nx * shift, mz = row.mz + l.nz * shift, half = g.L / 2;
+      mx = row.mx + l.nx * shift, mz = row.mz + l.nz * shift, half = g.chord / 2;
     moved += moveNode(w.a, mx - ux * half, mz - uz * half);
     moved += moveNode(w.b, mx + ux * half, mz + uz * half);
     protectLocks(before, [w.id], moved);
@@ -1726,7 +1697,7 @@ function subsetTouching(list, nodeIds) {
 }
 
 /* Every node index a constraint reads or writes. */
-function conNodes(c) {
+export function conNodes(c) {
   var out = [];
   function push(an) {
     var ni = anchorNode(an);
@@ -1768,55 +1739,102 @@ export function onAfterSolve(fn) {
   if (typeof fn === "function") afterSolve.push(fn);
 }
 
-export function solveWallCons(opts) {
-  /* Named parameters resolve FIRST: a dimension written as an expression has
-     to know its number before the solver reads it, or the plan moves to last
-     edit's value and corrects itself one gesture later. */
-  beforeSolve.forEach(function (fn) { fn(opts); });
-  var list = wallCons();
-  if (!list.length) {
-    afterSolve.forEach(function (fn) { fn(opts); });
-    return { passes: 0, moved: 0, unresolved: 0 };
+// Compare rotations demanded of the same driven arm at opposite ends.
+export function angleConflicts(list = wallCons()) {
+  const groups = new Map(), conflicts = [];
+  for (const c of list) {
+    if (c.off || c.report || c.type !== "angle") continue;
+    const current = sectorAngle(c);
+    if (current == null || !fin(c.value)) continue;
+    const correction = c.value - current;
+    for (const other of groups.get(c.w2) || []) {
+      const error = norm360(correction - other.correction);
+      if (Math.min(error, 360 - error) > 2 * CON_TOL_A)
+        conflicts.push({ wall: c.w2, ids: [other.id, c.id] });
+    }
+    if (!groups.has(c.w2)) groups.set(c.w2, []);
+    groups.get(c.w2).push({ id: c.id, correction });
   }
-  var subset = opts && opts.nodes ? subsetTouching(list, opts.nodes) : null;
-  var run = subset || list;
-  if (!run.length) return { passes: 0, moved: 0, unresolved: conIssues().length };
-  /* Hold the lock rule until the sweeps have finished. Enforcing it after every
-     individual constraint meant a dimension that moved a shared corner tore the
-     room open before the next constraint had had its say — and the repair for
-     that (relaxLocks) is far too expensive to run per constraint per sweep: a
-     15-room terrace with eight dimensions took three minutes. One settle for
-     the whole solve fixes both. Re-entrant solves (the room rules run one from
-     the afterSolve hook) leave the outermost one in charge. */
-  var outermost = !solveActive,
-    entry = outermost ? snapshotNodes() : null;
-  if (outermost) solveActive = [];
-  var total = 0,
-    p = 0;
-  for (; p < PASSES; p++) {
-    var moved = 0;
-    run.forEach(function (c) {
-      // `off` is the user's suppress; `report` is a reference dimension, which
-      // measures the drawing and is never allowed to change it
-      if (c.off || c.report) return;
-      var fn = SOLVERS[c.type];
-      if (fn) moved += fn(c);
-    });
-    total += moved;
-    if (moved < 0.01) break; // converged
+  return conflicts;
+}
+
+// The legacy unscoped entry point is also called after drawing changes.
+// Only new, re-authored or previously met requirements may drive there.
+// A deliberate whole solve opts in to repairs. Memoize settled inputs so even a
+// contradictory set cannot creep one relaxation pass per redraw.
+const settled = new WeakMap();
+function solveInput(list) {
+  return JSON.stringify([list, S.nodes, S.walls, S.openings, S.markers, S.roomCons, S.interiorDims]);
+}
+
+// A committed preview or a restored scene is already the user's chosen
+// geometry. The next unscoped solve should only react to authored changes.
+export function rememberWallSolve(mode) {
+  const list = wallCons();
+  rememberRoomSolve();
+  rememberHeldMeasures();
+  settled.set(list, { input: solveInput(list), mode,
+    unmet: new Map(list.filter(c => !conSatisfied(c)).map(c => [c.id, drivingTarget(c)])) });
+}
+
+function drivingTarget(c) {
+  // Equal angle's value is a display cache for the live reference sector.
+  return JSON.stringify(c.type === "equalAngle" ? {...c,value:undefined} : c);
+}
+
+export function solveWallCons(opts = {}) {
+  if (S.restoringHistory) return { passes: 0, moved: 0, unresolved: 0 };
+  if (!opts.preview) beforeSolve.forEach(fn => fn(opts));
+  const list = wallCons();
+  const scoped = opts.preview || opts.nodes || opts.constraints;
+  const previousSolve = settled.get(list);
+  if (!scoped && previousSolve && previousSolve.input === solveInput(list) && previousSolve.mode === opts.mode)
+    return { passes: 0, moved: 0, unresolved: conIssues().length, conflicts: angleConflicts(list) };
+  const candidates = opts.constraints || subsetTouching(list, opts.nodes) || list;
+  const run = opts.preview || opts.mode === "whole" ? candidates :
+    candidates.filter(c => previousSolve?.unmet.get(c.id) !== drivingTarget(c));
+  const conflicts = angleConflicts(run);
+  const blocked = new Set(conflicts.flatMap(pair => pair.ids));
+  const previous = [solveActive, solveScope, allowedNodes];
+  const entry = snapshotNodes();
+  const arcs = entry.arcs;
+  const saved = arcs.size && structuredClone([S.walls,S.openings,S.wallCons]);
+  solveActive = [];
+  allowedNodes = opts.nodes ? new Set(opts.nodes) : null;
+  solveScope = opts.walls ? new Set(opts.walls) : null;
+  if (allowedNodes && !solveScope) {
+    solveScope = new Set(S.walls.filter(w => allowedNodes.has(w.a) && allowedNodes.has(w.b)).map(w => w.id));
+    if (!solveScope.size) for (const w of S.walls)
+      if (allowedNodes.has(w.a) || allowedNodes.has(w.b)) solveScope.add(w.id);
   }
-  if (outermost) {
-    var edited = solveActive;
-    solveActive = null;
-    /* The repair belongs to a settled edit, not to a frame of a drag. A drag
-       passes opts.nodes, and while a corner is under the pointer the old rule
-       is the right one: the walls the user is not dragging keep their length
-       and let go of the joint, visibly. The gesture ends with a full solve
-       (see the pointerup handler in interaction.js), which is where a plan that
-       can still be reconciled gets reconciled. */
-    if (total >= 0.01) settleLocks(entry, edited, !subset);
+  let total = 0, passes = 0;
+  try {
+    for (; passes < PASSES; passes++) {
+      let moved = 0;
+      for (const c of run) {
+        if (blocked.has(c.id) || conSatisfied(c)) continue;
+        const fn = SOLVERS[c.type];
+        if (fn) moved += fn(c);
+        if (!carryWallArcs(S.walls,S.nodes,arcs)) {
+          entry.forEach((n,i) => { if (n && S.nodes[i]) Object.assign(S.nodes[i],n); });
+          [S.walls,S.openings,S.wallCons].forEach((list,i) => {
+            list.forEach((item,j) => {
+              for (const key of Object.keys(item)) if (!Object.hasOwn(saved[i][j],key)) delete item[key];
+              Object.assign(item,saved[i][j]);
+            });
+          });
+          return {passes:passes+1,moved:0,reason:"squareBlocked",unresolved:conIssues().length};
+        }
+      }
+      total += moved;
+      if (moved < 0.01) break;
+    }
+    if (total >= 0.01 && !allowedNodes && !opts.preview) settleLocks(entry, solveActive);
+  } finally {
+    [solveActive, solveScope, allowedNodes] = previous;
   }
-  afterSolve.forEach(function (fn) { fn(opts); });
-  refreshReports(); // reference dimensions must never read one gesture stale
-  return { passes: p + 1, moved: total, unresolved: conIssues().length };
+  if (!opts.preview && total) afterSolve.forEach(fn => fn(opts));
+  if (!opts.preview) refreshReports();
+  if (!scoped) rememberWallSolve(opts.mode);
+  return { passes: Math.min(PASSES, passes + 1), moved: total, unresolved: conIssues().length, conflicts };
 }

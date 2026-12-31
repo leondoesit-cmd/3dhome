@@ -4,6 +4,7 @@
    deterministic and testable (and equally usable by blueprint recognition). */
 
 import { projectToWall, wallCurveGeom } from "./wall_curves.js";
+import { recognizedWallLayers } from "./wall_types.js";
 
 const EPS = 1e-6;
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -93,7 +94,7 @@ export function convertCadToWalls(source = {}, options = {}) {
     }
     if (best) {
       consumed.add(i); consumed.add(best.j);
-      segments.push({ ...best.pair, layer: lines[i].layer || "walls" });
+      segments.push({ ...best.pair, layer: lines[i].layer || "walls", recognized: lines[i].recognized });
     }
   }
   // A layer can explicitly contain wall centre lines; keep otherwise-unpaired
@@ -110,6 +111,7 @@ export function convertCadToWalls(source = {}, options = {}) {
         thickness: +(line.thickness || options.defaultThickness || 10),
         height: Number(line.height) > 0 ? +line.height : null,
         layer: line.layer || "walls",
+        recognized: line.recognized,
       });
     });
   }
@@ -124,15 +126,18 @@ export function convertCadToWalls(source = {}, options = {}) {
     return found;
   };
   let id = Number(options.firstId) || 1;
+  const allocate = options.allocate || (() => id++);
   segments.forEach((s) => {
     const map = options.wallTypeByLayer || {};
-    walls.push({
-      id: id++, a: node(s.a), b: node(s.b), thickness: s.thickness,
+    const wall = {
+      id: allocate(), a: node(s.a), b: node(s.b), thickness: s.thickness,
       height: Number(s.height) > 0 ? +s.height : +(options.height || 270),
       wallTypeId: map[s.layer] || options.wallTypeId || "generic",
       kind: s.kind || "normal", datum: options.datum || "center", flip: !!s.flip,
       phase: options.phase || "existing", sourceLayer: s.layer,
-    });
+    };
+    if (s.recognized) wall.layers = recognizedWallLayers(wall.wallTypeId);
+    walls.push(wall);
   });
 
   // CAD arcs are already centre lines. They retain the normal planner endpoints
@@ -144,7 +149,7 @@ export function convertCadToWalls(source = {}, options = {}) {
     const p0 = { x: +c.x + Math.cos(a0) * r, z: +c.z + Math.sin(a0) * r };
     const p1 = { x: +c.x + Math.cos(a1) * r, z: +c.z + Math.sin(a1) * r };
     walls.push({
-      id: id++, a: node(p0), b: node(p1), thickness: +(arc.thickness || options.defaultThickness || 10),
+      id: allocate(), a: node(p0), b: node(p1), thickness: +(arc.thickness || options.defaultThickness || 10),
       height: +(options.height || 270), wallTypeId: (options.wallTypeByLayer || {})[arc.layer] || options.wallTypeId || "generic",
       kind: arc.kind || "normal", datum: options.datum || "center", phase: options.phase || "existing",
       geometry: { type: "arc", center: { x: +c.x, z: +c.z }, radius: r, startAngle: a0, endAngle: a1, clockwise: !!arc.clockwise },
@@ -168,7 +173,7 @@ export function convertCadToWalls(source = {}, options = {}) {
     const width = +(o.width || (o.type === "window" ? 120 : 90));
     if(!Number.isFinite(width)||width<=0||width>wallCurveGeom(best.w,nodes).length){rejectedOpenings.push({id:o.id,type:o.type,reason:"opening-wider-than-wall",wall:best.w.id});return;}
     openings.push({
-      id: id++, type: o.type, wall: best.w.id,
+      id: allocate(), type: o.type, wall: best.w.id,
       s: Math.max(width / 2, Math.min(best.hit.s, wallCurveGeom(best.w,nodes).length - width / 2)),
       width, height: +(o.height || (o.type === "window" ? 120 : 205)),
       sill: +(o.sill != null ? o.sill : o.type === "window" ? 90 : 0),

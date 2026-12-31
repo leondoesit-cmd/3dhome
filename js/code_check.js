@@ -3,10 +3,11 @@
    it from js/code_check_plan.js.
 
    Input (model units: cm, m²):
-     rooms:  [{ key, type, area, width, ceiling, glazing, windows:[{id,width,height,sill}],
-                exteriorDoor, wallThickness }]
+     rooms:  [{ key, type, area, width, ceiling, glazing, windows:[{id,width,height,sill,exterior}],
+                exteriorDoor, wallThickness,
+                walls }]          safe rooms: see js/safe_room_rules.js
              `width` is the clear short side, `ceiling` the clear height,
-             `glazing` the rough window area serving the room.
+             `glazing` the total rough window area. Legacy inputs supplied exterior windows only.
      stairs: [{ id, riser, tread }]   tread null when the flight is not straight
      guards: [{ id, height }]         railing walls
    Output: { profile, findings:[{ rule, severity, roomKey?, itemId?, kind, actual,
@@ -19,6 +20,7 @@
    or a value the sources disagree on; "info" — passes on the rough opening
    but the net clear opening must be confirmed. */
 import { codeProfile } from "./code_profiles.js";
+import { safeRoomRules, safeRoomWallFindings } from "./safe_room_rules.js";
 
 export const HABITABLE_TYPES = new Set(["living", "livingKitchen", "kitchen", "dining", "bedroom", "masterBedroom", "kidsRoom", "office", "halfRoom", "safeRoom"]);
 export const SLEEPING_TYPES = new Set(["bedroom", "masterBedroom", "kidsRoom"]);
@@ -30,11 +32,24 @@ const SIZE_EXEMPT = new Set(["kitchen"]);
 const CORRIDOR_TYPES = new Set(["corridor", "entry", "hall", "landing"]);
 const TOL = { length: 0.5, area: 0.05, ratio: 1e-6, angle: 0.1 };
 
-export function checkCode(plan, profileId) {
-  const profile = codeProfile(profileId);
-  if (!profile) return { profile: null, findings: [], counts: { error: 0, warn: 0, info: 0 }, reason: "unknown-profile" };
+/* `safeRoomPeriod`: when the permit plans were approved, for the Israeli
+   safe-room rules (js/safe_room_rules.js); absent means today's. */
+export function checkCode(plan, profileId, { safeRoomPeriod } = {}) {
+  let profile = codeProfile(profileId);
+  if (profile?.country === "IL" && safeRoomPeriod) {
+    const rules = Object.fromEntries(Object.entries(profile.rules).filter(([key]) => !key.startsWith("safeRoom")));
+    profile = Object.freeze({ ...profile, rules: Object.freeze({ ...rules, ...safeRoomRules(safeRoomPeriod) }) });
+  }
+  // A labelled estimate is useful to the reader, but cannot establish a
+  // minimum, glazing ratio, bedroom classification or dwelling total.
+  const rooms = (plan?.rooms || []).map(room => room.areaEstimated ? { ...room, area: null } : room);
+  const coverage = rooms.map(({key, name, type}) => ({
+    key, name: name ?? null, type: type ?? null, checked: false, reason: "unknown-profile",
+  }));
+  for (const room of plan?.declinedRooms || [])
+    coverage.push({key:room.key, name:room.name ?? null, type:null, checked:false, reason:"declined"});
+  if (!profile) return { profile: null, findings: [], coverage, counts: { error: 0, warn: 0, info: 0 }, reason: "unknown-profile" };
   const R = profile.rules;
-  const rooms = (plan && plan.rooms) || [];
   const findings = [];
   const add = (key, severity, kind, actual, required, where) => {
     const r = R[key];
@@ -43,6 +58,7 @@ export function checkCode(plan, profileId) {
       clause: r ? r.clause : "", verified: r ? r.verified : false,
       ...(r && r.conflicting ? { conflicting: true } : {}),
       ...(r && r.conditional ? { conditional: true, condition: r.condition || null } : {}),
+      ...(r && r.exception ? { exception: r.exception } : {}),
       ...(where || {}),
     });
   };
@@ -57,38 +73,59 @@ export function checkCode(plan, profileId) {
   const habitable = rooms.filter((r) => HABITABLE_TYPES.has(r.type) && r.type !== "safeRoom" && !SIZE_EXEMPT.has(r.type));
   const escapeRooms = R.escapeMinArea && R.escapeMinArea.rooms === "habitable"
     ? (room) => habitable.includes(room) : (room) => SLEEPING_TYPES.has(room.type);
-  rooms.forEach((room) => {
+  rooms.forEach((room, index) => {
+    const entry = coverage[index];
+    entry.reason = !room.type ? "untyped" : OUTDOOR_TYPES.has(room.type) ? "outdoor" : "no-applicable-rule";
+    const check = () => { entry.checked = true; entry.reason = null; };
     const at = { roomKey: room.key };
+    if (room.area === null && !OUTDOOR_TYPES.has(room.type)) add("areaUnresolved", "warn", "area", null, null, at);
     const isHalf = room.type === "halfRoom" && R.halfRoomMinArea;
     if (HABITABLE_TYPES.has(room.type) && room.type !== "safeRoom") {
       const areaKey = isHalf ? "halfRoomMinArea" : "habitableMinArea";
       const widthKey = isHalf ? "halfRoomMinWidth" : "habitableMinWidth";
       const sized = !SIZE_EXEMPT.has(room.type);
+      if ((sized && (R[areaKey] || R[widthKey] || R.studioMinArea || R.largeRoomMinArea)) ||
+          R.ceilingHabitable || R.glazingRatio || (SLEEPING_TYPES.has(room.type) && R.singleBedroomMinArea)) check();
       if (sized && below(room.area, areaKey, "area")) fail(areaKey, "area", room.area, at);
       if (sized && below(room.width, widthKey, "length")) fail(widthKey, "length", room.width, at);
       if (below(room.ceiling, "ceilingHabitable", "length")) fail("ceilingHabitable", "length", room.ceiling, at);
-      if (R.glazingRatio && Number.isFinite(room.area) && room.area > 0) {
-        const ratio = (room.glazing || 0) / room.area;
-        if (ratio < R.glazingRatio.value - TOL.ratio) fail("glazingRatio", "ratio", ratio, at);
+      if (R.glazingRatio) {
+        const glazing = room.windows?.some(w => w.exterior === false)
+          ? exteriorWindows(room).reduce((sum,w) => sum + windowArea(w), 0)
+          : room.glazing ?? (room.windows?.length === 0 ? 0 : null);
+        if (Number.isFinite(glazing) && Number.isFinite(room.area) && room.area > 0) {
+          const ratio = glazing / room.area;
+          if (ratio < R.glazingRatio.value - TOL.ratio) fail("glazingRatio", "ratio", ratio, at);
+        } else if (!Number.isFinite(room.area) && glazing === 0 && !exteriorWindows(room).length &&
+                   (room.windows || room.glazing === 0)) {
+          fail("glazingRatio", "area", 0, { ...at, required: null, noExteriorWindow: true });
+        }
       }
     }
     if (CORRIDOR_TYPES.has(room.type)) {
+      if (R.ceilingCorridor || (room.type === "corridor" && R.corridorMinWidth)) check();
       if (below(room.ceiling, "ceilingCorridor", "length")) fail("ceilingCorridor", "length", room.ceiling, at);
       if (room.type === "corridor" && below(room.width, "corridorMinWidth", "length")) fail("corridorMinWidth", "length", room.width, at);
     }
-    if (R.escapeMinArea && escapeRooms(room)) escapeOpening(room, ctx);
-    if (room.type === "safeRoom" && R.safeRoomArea) safeRoom(room, R, add);
+    if (R.escapeMinArea && escapeRooms(room)) {
+      check();
+      escapeOpening(room, ctx);
+    }
+    if (room.type === "safeRoom" && R.safeRoomMinWidth) {
+      check();
+      safeRoom(room, R, add);
+    }
   });
 
-  if (R.largeRoomMinArea && habitable.length >= 2 && !habitable.some((r) => r.area >= R.largeRoomMinArea.value - TOL.area))
-    add("largeRoomMinArea", "error", "area", Math.max(...habitable.map((r) => r.area || 0)), R.largeRoomMinArea.value);
+  if (R.largeRoomMinArea && habitable.length >= 2 && habitable.every(r => Number.isFinite(r.area)) && !habitable.some((r) => r.area >= R.largeRoomMinArea.value - TOL.area))
+    add("largeRoomMinArea", "error", "area", Math.max(...habitable.map((r) => r.area)), R.largeRoomMinArea.value);
   if (R.studioMinArea && habitable.length === 1 && below(habitable[0].area, "studioMinArea", "area"))
     add("studioMinArea", "error", "area", habitable[0].area, R.studioMinArea.value, { roomKey: habitable[0].key });
   if (R.safeRoomRequired && R.safeRoomRequired.value && habitable.length && !rooms.some((r) => r.type === "safeRoom"))
     add("safeRoomRequired", "warn", "presence", 0, 1);
   if (R.singleBedroomMinArea) {
     const bedspaces = bedroomSpace(rooms, ctx);
-    if (R.dwellingMinArea && habitable.length) dwellingSpace(rooms, bedspaces, ctx);
+    if (R.dwellingMinArea && habitable.length && rooms.every(r => OUTDOOR_TYPES.has(r.type) || Number.isFinite(r.area))) dwellingSpace(rooms, bedspaces, ctx);
   }
 
   ((plan && plan.stairs) || []).forEach((s) => {
@@ -111,30 +148,39 @@ export function checkCode(plan, profileId) {
 
   const counts = { error: 0, warn: 0, info: 0 };
   findings.forEach((f) => { counts[f.severity]++; });
-  return { profile, findings, counts };
+  return { profile, findings, counts, coverage };
+}
+
+function exteriorWindows(room) {
+  return (room.windows || []).filter(w => w.exterior !== false);
+}
+
+export function windowArea(w) {
+  return Number.isFinite(w.width) && Number.isFinite(w.height) ? w.width * w.height / 10000 : NaN;
 }
 
 /* An escape room needs one window (or an exterior door) big enough to climb
    out of. The plan stores the rough opening, which is always larger than the
    net clear opening of the sash, so a window that fails on the rough opening
    certainly fails, and one that passes still needs its sash type checked. */
-function escapeOpening(room, { R, add, fail }) {
+function escapeOpening(room, { R, add, fail, below }) {
   const at = { roomKey: room.key };
   if (room.exteriorDoor) return;
-  const windows = room.windows || [];
-  const fits = (w) => w.width * w.height / 10000 >= R.escapeMinArea.value - TOL.area &&
+  const windows = exteriorWindows(room);
+  const fits = (w) => Number.isFinite(windowArea(w)) && windowArea(w) >= R.escapeMinArea.value - TOL.area &&
     w.height >= R.escapeMinHeight.value - TOL.length && w.width >= R.escapeMinWidth.value - TOL.length &&
     (w.sill || 0) <= R.escapeMaxSill.value + TOL.length;
   const ok = windows.find(fits);
-  if (ok) { add("escapeMinArea", "info", "area", ok.width * ok.height / 10000, R.escapeMinArea.value, { ...at, itemId: ok.id }); return; }
+  if (ok) { add("escapeMinArea", "info", "area", windowArea(ok), R.escapeMinArea.value, { ...at, itemId: ok.id }); return; }
   if (!windows.length) { fail("escapeMinArea", "area", 0, at); return; }
   // Report the window closest to qualifying, on the dimension it misses.
-  const best = windows.slice().sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  if (windows.length > 1 && windows.some(w => !Number.isFinite(windowArea(w)))) return;
+  const best = windows.slice().sort((a, b) => windowArea(b) - windowArea(a))[0];
   const where = { ...at, itemId: best.id };
   if ((best.sill || 0) > R.escapeMaxSill.value + TOL.length) fail("escapeMaxSill", "length", best.sill || 0, where);
-  if (best.height < R.escapeMinHeight.value - TOL.length) fail("escapeMinHeight", "length", best.height, where);
-  if (best.width < R.escapeMinWidth.value - TOL.length) fail("escapeMinWidth", "length", best.width, where);
-  if (best.width * best.height / 10000 < R.escapeMinArea.value - TOL.area) fail("escapeMinArea", "area", best.width * best.height / 10000, where);
+  if (below(best.height, "escapeMinHeight", "length")) fail("escapeMinHeight", "length", best.height, where);
+  if (below(best.width, "escapeMinWidth", "length")) fail("escapeMinWidth", "length", best.width, where);
+  if (below(windowArea(best), "escapeMinArea", "area")) fail("escapeMinArea", "area", windowArea(best), where);
 }
 
 /* Space-standard bedrooms (England's NDSS): a bedroom of the double area is
@@ -143,14 +189,20 @@ function escapeOpening(room, { R, add, fail }) {
    the wider minimum. Returns { bedrooms, bedspaces } for the dwelling-area
    table. */
 function bedroomSpace(rooms, { R, fail, below }) {
-  const beds = rooms.filter((r) => SLEEPING_TYPES.has(r.type) && Number.isFinite(r.area));
+  const bedrooms = rooms.filter(r => SLEEPING_TYPES.has(r.type));
+  const beds = bedrooms.filter(r => Number.isFinite(r.area));
   const doubleArea = R.doubleBedroomMinArea ? R.doubleBedroomMinArea.value - TOL.area : Infinity;
-  const isDouble = (r) => r.type === "masterBedroom" || r.area >= doubleArea;
+  const isDouble = (r) => r.type === "masterBedroom" || (Number.isFinite(r.area) && r.area >= doubleArea);
   const byArea = (a, b) => b.area - a.area;
-  const main = beds.filter((r) => r.type === "masterBedroom").sort(byArea)[0] || beds.filter(isDouble).sort(byArea)[0] || null;
-  beds.forEach((room) => {
+  const masters = bedrooms.filter(r => r.type === "masterBedroom");
+  const candidates = masters.length ? masters : bedrooms.filter(r => isDouble(r) || !Number.isFinite(r.area));
+  const main = candidates.length === 1 ? candidates[0] :
+    candidates.every(r => Number.isFinite(r.area)) ? candidates.sort(byArea)[0] : null;
+  bedrooms.forEach((room) => {
     const at = { roomKey: room.key };
-    if (room.type === "masterBedroom" && R.doubleBedroomMinArea && room.area < doubleArea)
+    // An unresolved bedroom may still be a named master. For other rooms
+    // of unknown size only the single-bedroom width is certain.
+    if (room.type === "masterBedroom" && below(room.area, "doubleBedroomMinArea", "area"))
       fail("doubleBedroomMinArea", "area", room.area, at);
     else if (below(room.area, "singleBedroomMinArea", "area")) fail("singleBedroomMinArea", "area", room.area, at);
     const widthKey = !isDouble(room) ? "singleBedroomMinWidth" : room === main ? "mainBedroomMinWidth" : "doubleBedroomMinWidth";
@@ -183,11 +235,14 @@ function dwellingSpace(rooms, { bedrooms, bedspaces }, { R, add }) {
 function safeRoom(room, R, add) {
   const at = { roomKey: room.key };
   if (Number.isFinite(room.area)) {
-    if (room.area < R.safeRoomAbsoluteMinArea.value - TOL.area) add("safeRoomAbsoluteMinArea", "error", "area", room.area, R.safeRoomAbsoluteMinArea.value, at);
-    else if (room.area < R.safeRoomArea.value - TOL.area) add("safeRoomArea", "warn", "area", room.area, R.safeRoomArea.value, at);
+    if (R.safeRoomAbsoluteMinArea && room.area < R.safeRoomAbsoluteMinArea.value - TOL.area) add("safeRoomAbsoluteMinArea", "error", "area", room.area, R.safeRoomAbsoluteMinArea.value, at);
+    else if (R.safeRoomArea && room.area < R.safeRoomArea.value - TOL.area) add("safeRoomArea", "warn", "area", room.area, R.safeRoomArea.value, at);
   }
   if (Number.isFinite(room.width) && room.width < R.safeRoomMinWidth.value - TOL.length) add("safeRoomMinWidth", "error", "length", room.width, R.safeRoomMinWidth.value, at);
   if (Number.isFinite(room.ceiling) && room.ceiling < R.safeRoomCeiling.value - TOL.length) add("safeRoomCeiling", "error", "length", room.ceiling, R.safeRoomCeiling.value, at);
-  if (Number.isFinite(room.wallThickness) && room.wallThickness < R.safeRoomWallThickness.value - TOL.length)
-    add("safeRoomWallThickness", R.safeRoomWallThickness.conflicting ? "warn" : "error", "length", room.wallThickness, R.safeRoomWallThickness.value, at);
+  for (const wall of room.halfWalls || [])
+    add("safeRoomHalfWall", "warn", "length", wall.height, null, { ...at, itemId:wall.id });
+  const walls = room.walls || [{ thickness: room.wallThickness, side: "inner" }];
+  for (const { rule, wall, severity } of safeRoomWallFindings(walls, R, TOL.length))
+    add(rule, severity, "length", wall.thickness, R[rule].value, { ...at, itemId: wall.id });
 }

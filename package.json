@@ -24,9 +24,11 @@
     "audit:overlaps": "node tools/deep_overlap_audit.mjs",
     "audit:contrast": "node tools/color_contrast_audit.mjs",
     "audit:all": "node tools/deep_overlap_audit.mjs && node tools/color_contrast_audit.mjs",
+    "dataset:commands": "node tools/export_command_map.mjs",
     "dataset:tutor": "node tools/generate_tutor_dataset.mjs",
     "eval:tutor": "node tools/evaluate_tutor_policy.mjs",
-    "mcp:agent": "node server/agent_mcp.mjs"
+    "mcp:agent": "node server/agent_mcp.mjs",
+    "agent": "node tools/agent.mjs"
   },
   "dependencies": {
     "opencascade.js": "2.0.0-beta.b5ff984"

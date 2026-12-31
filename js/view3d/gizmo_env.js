@@ -2,24 +2,28 @@
    site and street-view cube, and resizing, split out of js/view3d.js. It shares
    the editor's state through live imports from ../view3d.js. */
 import { contentBounds } from "../geometry.js";
+import { t } from "../i18n.js";
 import { backdropLook, backdropMode, daylightCalibration, plannerTracerSky, softLightOn, solarState, studioFloor } from "./backdrop.js";
 import { SITE, llToLocalCm } from "../site.js";
 import { prefilterInto, skyPixels } from "../sky_model.js";
 import { S, clamp } from "../state.js";
+import { placedSun } from "../sun_position.js";
 import { THREE, TSL } from "../three_lazy.js";
 import { fitBounceLights, fitPracticalLights } from "../view3d/lighting.js";
 import { frameView } from "../view3d/see_through.js";
+import { daylightOverviewActive, openTopLift } from "./site_cutaway.js";
+import { lensFov, setLens } from "./view_lens.js";
 import { mepXray } from "../view3d/walk_mode.js";
 import {
   AXIS_DEFS, GZ, SETTLE_FRAMES, SV_BLDG_DIST, SV_CAM_H, SV_RADIUS, camera,
-  dyn, envRT, envSrcCanvas, envSrcTex, gizmoAxes, gizmoEl, groundPlaneRef,
+  drawnShadows, dyn, envRT, envSrcCanvas, envSrcTex, gizmoAxes, gizmoEl, groundPlaneRef,
   gzCompass, gzTmpM, gzTmpV, hdrSkyTex, hemi, lastEnvKey, lastSkyKey,
   lastViewHeight, lastViewRatio, lastViewWidth, phi, pmrem, prewarmRun,
   ready3D, relightHooks, renderer, scene, set_envDeferred, set_envPT,
   set_envRT, set_framedInterior, set_gizmoAxes, set_gizmoEl, set_gzCompass,
   set_gzTmpM, set_gzTmpV, set_hdrSkyTex, set_lastEnvKey, set_lastSkyKey,
   set_lastViewHeight, set_lastViewRatio, set_lastViewWidth, set_needsRender,
-  set_settle, set_shadowsDirty, set_siteAerialMesh, set_siteAerialTex,
+  set_settle, set_siteAerialMesh, set_siteAerialTex,
   set_siteGroup, set_svBox, set_userMoved, set_viewTween, siteAerialMesh,
   siteAerialTex, siteDressRef, siteGroup, skyCanvas, skyDome, skyTex, stars,
   sun, svBox, theta, walk,
@@ -34,13 +38,13 @@ function buildViewGizmo() {
   set_gizmoEl(document.createElement("div"));
   gizmoEl.className = "view-gizmo";
   gizmoEl.setAttribute("data-i18n-title", "gizmoHint");
-  gizmoEl.title = "Click an axis to snap the view";
+  gizmoEl.title = t("gizmoHint");
   var svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", "0 0 " + GZ.size + " " + GZ.size);
 
   var compass = document.createElementNS(NS, "g");
   compass.setAttribute("class", "gz-compass");
-  compass.setAttribute("title", "North (click to face North)");
+  compass.setAttribute("title", t("north_face"));
 
   var ring = document.createElementNS(NS, "circle");
   ring.setAttribute("cx", GZ.cx); ring.setAttribute("cy", GZ.cy); ring.setAttribute("r", 35.5);
@@ -288,14 +292,16 @@ export function applyEnv() {
     prewarmRun.envPending = true;
     return;
   }
-  // the sun/lighting is about to move — the shadow map (and the frame) is stale
-  set_shadowsDirty(true);
+  // Only the sun moves with the hour. Geometry rebuilds request their own
+  // full refresh, and a change in sky colour cannot invalidate lamp depth.
+  drawnShadows.delete(sun.shadow);
   set_needsRender(true);
   var bb = contentBounds(),
     cx = bb.cx,
     cz = bb.cz,
     R = Math.max(Math.hypot(bb.w, bb.d), 300);
-  var solar = solarState(S.hour, S.northAngle);
+  const overview = daylightOverviewActive();
+  var solar = solarState(overview ? 10 : S.hour, S.northAngle, overview ? null : placedSun(S));
   var E = solar.elevation, Ap = solar.azimuth, on = E > 0;
   var ce = Math.cos(E),
     se = Math.sin(E);
@@ -319,7 +325,7 @@ export function applyEnv() {
   // Studio backdrop / soft light (./backdrop.js): scales of 1 in the default look
   var mode = backdropMode(S.workspace), soft = softLightOn(S.workspace);
   var look = backdropLook(mode, soft, true), nightLook = backdropLook(mode, soft, false);
-  sun.color.copy(lerpC(0xfff1db, 0xff7a36, lowK));
+  sun.color.copy(overview ? new THREE.Color(0xfffbf4) : lerpC(0xfff1db, 0xff7a36, lowK));
   sun.shadow.radius = 3 + 6 * lowK + look.shadowSoften;
   // A sun below the horizon keeps its sampler to preserve every lit shader's
   // key. syncShadowUpdates skips the 4096² pass at zero intensity.
@@ -331,16 +337,19 @@ export function applyEnv() {
   var zen = lerpC(nightLook.zenith ?? 0x070b14, look.zenith ?? lerpC(0x5f93c8, 0xb46a4a, lowK), solar.sky);
   var hor = lerpC(nightLook.horizon ?? 0x182233, look.horizon ?? lerpC(0xd8e6f2, 0xf0a35c, lowK), solar.sky);
   var ground = lerpC("#" + (nightLook.envGround || "0a0d14"), "#" + (look.envGround || "3a3d30"), solar.sky);
-  var photometry = daylightCalibration(solar, zen, hor, look);
+  var photometry = daylightCalibration(solar, zen, hor, look, overview);
   sun.intensity = photometry.direct;
   hemi.intensity = 0; // PMREM already supplies sky irradiance to exposed surfaces.
-  renderer.toneMappingExposure = photometry.exposure;
+  sun.userData.lightExposure = photometry.exposure;
+  sun.userData.daySky = solar.sky;
+  renderer.toneMappingExposure = photometry.exposure * openTopLift();
   scene.environmentIntensity = photometry.envStrength;
   var skyRGB = photometry.windowRGB;
   S.windowSkyK = Math.max(...skyRGB);
   sun.userData.windowSkyColor = new THREE.Color().setRGB(...skyRGB).multiplyScalar(1 / (S.windowSkyK || 1));
+  sun.userData.windowSkyRGB = skyRGB;
   sun.userData.toSun = new THREE.Vector3(dx, dy, dz).normalize();
-  set_envPT(plannerTracerSky(zen, hor, ground, photometry.envStrength, solar.sky));
+  set_envPT({ ...plannerTracerSky(zen, hor, ground, photometry.envStrength, solar.sky), skyGain: photometry.skyGain });
   var skyGround = hor.clone().multiplyScalar(0.75).getHexString();
   var skyKey = zen.getHexString() + hor.getHexString() + skyGround;
   // The visible sky and distance haze must follow the same exposure as the
@@ -503,7 +512,7 @@ export function applySite() {
   // The studio backdrop (./backdrop.js) swaps grass and sky for a plain floor.
   var studio = backdropMode(S.workspace) === "studio" && !showSV;
   if (groundPlaneRef) {
-    groundPlaneRef.visible = !studio && !showSV && !mepXray("floor") && !(showAerial && floorCm > 0);
+    groundPlaneRef.visible = !S.blueprintTrace?.imported && !studio && !showSV && !mepXray("floor") && !(showAerial && floorCm > 0);
     if (siteDressRef) siteDressRef.visible = groundPlaneRef.visible && !showAerial;
   }
   studioFloor(THREE, scene, studio && !mepXray("floor") && !(showAerial && floorCm > 0));
@@ -603,11 +612,21 @@ export function setSize(w, h) {
   set_needsRender(true);
   renderer.setSize(w, h);
   camera.aspect = w / h;
-  camera.fov = 45;
+  camera.fov = lensFov();
   camera.updateProjectionMatrix();
   // The node graph tracks the renderer's own size — no per-pass resize needed,
   // unlike the old EffectComposer which had to be sized pass by pass.
   set_settle(SETTLE_FRAMES); // a resize invalidates TRAA's history
+}
+
+/* Change the lens (field of view, aperture, focus) and show it at once. */
+export function applyLens(change) {
+  setLens(change);
+  if (!ready3D || camera.fov === lensFov()) return;
+  camera.fov = lensFov();
+  camera.updateProjectionMatrix();
+  set_needsRender(true);
+  set_settle(SETTLE_FRAMES);
 }
 
 export { buildViewGizmo, updateViewGizmo };

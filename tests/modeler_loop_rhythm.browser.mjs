@@ -102,10 +102,10 @@ test("a typed rectangle commits the number that was typed, not the one that was 
 
   assert.ok(run.dragging.previewRect, "no ghost while dragging: the rubber-band must be visible before any commit");
   // The whole point of typing: the drag was ~120x90 screen px, the document
-  // must carry 80 x 40, not whatever the pointer happened to be saying.
-  assert.ok(Math.abs(run.after.width - 80) < 0.5,
+  // must carry 80 x 40 mm (kept in centimetres), not whatever the pointer said.
+  assert.ok(Math.abs(run.after.width - 8) < 0.01,
     "typed width did not reach the sketch, got " + run.after.width);
-  assert.ok(Math.abs(run.after.height - 40) < 0.5,
+  assert.ok(Math.abs(run.after.height - 4) < 0.01,
     "typed height did not reach the sketch, got " + run.after.height);
   assert.ok(run.after.pointCount >= 4, "the rectangle did not commit four points");
 

@@ -15,7 +15,7 @@ import { isLamp, itemVSpan, knownVSpan, measureVSpanSoon } from "./furniture.js"
 import { clearanceBounds, clearanceBoxesApart, clearanceWallSegments, floorClearances, sideDirs, verticalClearances, wallPolygon } from "./clearance.js";
 import { isRoundItem, itemOutline, obstacleOutline } from "./item_outline.js";
 import { openingSideHits, openingSillHit } from "./opening_clearance.js";
-import { wallDatumOffset } from "./wall_types.js";
+import { wallReferenceOffset } from "./wall_types.js";
 
 // +x is east / +z is south in world cm (canvas x→right, z→down)
 export const DIRS4 = [
@@ -94,6 +94,14 @@ function boundsForObstacle(poly) {
   }
   return bounds;
 }
+/* A compass ray (DIRS4) that runs beside the footprint or away from it, so
+   none of its edges can answer: four edge tests saved per direction, and most
+   obstacles of a plan are beside most rays. The slack keeps grazing hits. */
+function rayMisses(poly, ox, oz, d) {
+  const b = boundsForObstacle(poly);
+  if (d.dx) return oz < b.z0 - 0.001 || oz > b.z1 + 0.001 || (d.dx > 0 ? b.x1 < ox : b.x0 > ox);
+  return ox < b.x0 - 0.001 || ox > b.x1 + 0.001 || (d.dz > 0 ? b.z1 < oz : b.z0 > oz);
+}
 function measureObstacles() {
   var c = obstacleCache;
   if (c && c.walls === S.walls && c.items === S.items) return c;
@@ -138,6 +146,7 @@ export function measure4(ox, oz, ownCs, skip, options) {
       if (target === "object") return;
       if (target === "manual" && (!wallIds || wallIds.indexOf(w.id) === -1)) return;
       for (const quad of wallFaceQuad(obs, w)) {
+        if (rayMisses(quad, ox, oz, d)) continue;
         const face = rayToCorners(ox, oz, d.dx, d.dz, quad);
         if (face !== null && face > ownT + 0.5 && (wallT === null || face < wallT)) wallT = face;
       }
@@ -146,7 +155,9 @@ export function measure4(ox, oz, ownCs, skip, options) {
     S.items.forEach(function (o) {
       if (target === "wall" || target === "manual") return;
       if (o === skip || isLamp(o)) return;
-      var tt = rayToCorners(ox, oz, d.dx, d.dz, itemCornersCached(obs, o));
+      const corners = itemCornersCached(obs, o);
+      if (rayMisses(corners, ox, oz, d)) return;
+      var tt = rayToCorners(ox, oz, d.dx, d.dz, corners);
       if (tt !== null && tt > ownT + 0.5 && (itemT === null || tt < itemT)) itemT = tt;
     });
 
@@ -221,7 +232,7 @@ export function measureSides(it, options) {
 
 /* Physical wall faces filtered by the current measurement target. */
 function physicalSegments(w) {
-  return clearanceWallSegments(w, wallGeom(w), w.datum && w.datum !== "center" ? wallDatumOffset(w, S) : 0);
+  return clearanceWallSegments(w, wallGeom(w), w.datum && w.datum !== "center" ? wallReferenceOffset(w, S) : 0);
 }
 function planWalls(target, wallIds) {
   var walls = [];

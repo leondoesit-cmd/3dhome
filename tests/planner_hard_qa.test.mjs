@@ -183,7 +183,7 @@ test("a corner dropped on a wall is committed once, at the end of the gesture", 
   const inits = sourceFunctionText(src, "wirePlanMove");
   const move = inits.slice(inits.indexOf('if (S.action === "node" && S.nodeDrag) {'));
   const live = move.slice(0, move.indexOf('S.action === "wall" && S.wallDrag'));
-  assert.doesNotMatch(live, /\b(?:splitWallAt|landNodeOnWall|finishCornerDrag)\b/, "the live drag does not commit the landing");
+  assert.doesNotMatch(live, /\b(?:splitWallAt|splitIntersectionWalls|landNodeOnWall|finishCornerDrag)\b/, "the live drag does not commit the landing");
   assert.match(live, /S\.nodeDrag\.landOn = p\.wall\.id/, "it remembers the host instead");
   const landing = sourceFunctionText(src, "finishCornerDrag");
   assert.match(landing, /if \(drag\.landOn != null\) \{[^}]*?interactionLocals\.landNodeOnWall\)\(index, host,/);
@@ -196,9 +196,11 @@ test("a corner dropped on a wall is committed once, at the end of the gesture", 
 test("one drawn partition owns one undo snapshot", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = moduleSource("js/interaction.js");
-  const wallPoint = sourceFunctionText(src, "wallPoint");
-  assert.match(wallPoint, /if \(!S\.drawing \|\| \(S\.drawWalls \|\| \[\]\)\.length\) pushHistory\(\);/,
-    "the initial host split and first visible segment share their snapshot");
+  const wallPoint = sourceFunctionText(src, "drawWallPoint");
+  assert.match(wallPoint, /if \(!S\.drawing\) return startWallDraft\([^;]*\);[\s\S]*pushHistory\(\);[\s\S]*getOrMakeNode\([\s\S]*executeCommand\(wallDrawCommand/,
+    "the first point stays in the draft and one snapshot precedes both the split and the segment");
+  assert.equal([...wallPoint.matchAll(/\bpushHistory\(\)/g)].length, 1);
+  assert.doesNotMatch(sourceFunctionText(src, "startWallDraft"), /pushHistory|getOrMakeNode|splitWallAt/);
   assert.doesNotMatch(wallPoint, /\n\s*pushHistory\(\);\s*\n\s*if \(!S\.drawing\)/,
     "the second endpoint cannot expose an intermediate host-only split");
 });
@@ -230,7 +232,7 @@ test("both model swaps cancel the same drafts, from one list", async () => {
     "the floor switch passes activation to the scene loader");
   const applying = code(sourceFunctionText(ui, "applyDataRequest"));
   const activating = applying.indexOf("floorSwitch?.activate();");
-  assert.ok(activating >= 0 && activating < applying.search(/\bS\.nodes\s*=/),
+  assert.ok(activating >= 0 && activating < applying.indexOf("loadPlanCatalogue(d)"),
     "the loader activates the floor before replacing its geometry");
   assert.match(code(sourceFunctionText(history, "apply")), /cancelDraftGestures\(\);/, "so does undo/redo");
 
@@ -287,7 +289,9 @@ test("every storey edit takes a snapshot first", async () => {
   const floors = ws.slice(ws.indexOf("function drawFloors()"), ws.indexOf("const reference ="));
   // deleting a storey is the destructive direction and was the one left out
   assert.match(floors, /beginHistory\(\);\s*\n\s*if \(removeFloor/, "deletion is undoable");
-  assert.match(floors, /elev\.onchange = \(\) => \{ pushHistory\(\);/, "so is re-levelling one");
+  assert.match(floors, /elevationField\(floor\)/);
+  // only a valid new height is an edit; what it does is in planner_batch2.test.mjs
+  assert.match(ws, /pushHistory\(\);\s*floor\.elevation = cm;/, "so is re-levelling one");
   assert.doesNotMatch(floors, /cannot be undone/, "and the warning no longer says otherwise");
 });
 

@@ -79,6 +79,10 @@ const resultGroup = (operation = true, choices = OPERATIONS) => ({
    modeler's TXT table yet and therefore fall back to English, the same
    deliberate fallback the "ABS" and metric-size choices use. */
 export const FEATURE_CATALOG = Object.freeze({
+  import: {
+    label: "Import STEP", labelKey: "stepImport", icon: "directbox",
+    selection: {}, defaults: {}, parameters: {}, editor: { groups: [] },
+  },
   box: {
     label: "Box",
     labelKey: "welcomeShapeBox",

@@ -1596,7 +1596,7 @@ export function resolveFeatureTopologyReferences(feature, registry, options = {}
       severity: "error", code: resolution.status === "ambiguous" ? "ambiguous-topology-reference" : "missing-topology-reference",
       featureId: feature.id, reference: resolution.reference.persistentId,
       candidates: resolution.candidates?.map((item) => item.persistentId) || [],
-      message: (feature.name || feature.id) + " has an " + resolution.status + " topology reference: " + resolution.reference.persistentId,
+      message: (feature.name || feature.id) + " has " + (resolution.status === "ambiguous" ? "an " : "a ") + resolution.status + " topology reference: " + resolution.reference.persistentId,
     });
   });
   return { resolutions, issues };

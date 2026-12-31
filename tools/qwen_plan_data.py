@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+ROOM_OUTPUT_TOKENS = 3072
 WORK = ROOT / "bench/out/qwen-plan"
 GOLD = ROOT / "bench/out/vlm_cmp"
 PREVIOUS = ROOT / "bench/out/inkling-rooms/final"
@@ -97,11 +98,16 @@ def score_rooms(answer, page, input_size, baseline):
             grid = input_size * 2
             limit = 4000
         else:
-            if not isinstance(room, list) or len(room) != 5 or not isinstance(room[0], str) or room[0] not in KINDS:
+            named = page.get('readNames', False)
+            if not isinstance(room, list) or len(room) != (6 if named else 5) or not isinstance(room[0], str) or room[0] not in KINDS:
                 continue
-            kind, box = KINDS[room[0]], room[1:]
+            kind, box = KINDS[room[0]], room[1:5]
             # The benchmark recognizes laundry, storage and office through the name field.
             name = kind if kind in ("laundry", "storage", "office") else ""
+            if named:
+                if not isinstance(room[5], str):
+                    continue
+                name = room[5]
             grid = [1000] * 4
             limit = 1000
         if not isinstance(box, list) or len(box) != 4 or not all(type(p) is int and 0 <= p <= limit for p in box):

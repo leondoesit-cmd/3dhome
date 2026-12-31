@@ -97,6 +97,11 @@ export function fitPlanTransform(bb, W, H, under, pad) {
   var u = Math.max(0, Math.min(H * 0.4, Number(under) || 0)), a = planRotRad();
   var minx = Number(bb.minx), minz = Number(bb.minz), maxx = Number(bb.maxx), maxz = Number(bb.maxz);
   if (![minx, minz, maxx, maxz].every(isFinite)) return null;
+  if (bb.emptyRecreation && W > 0 && H > 0) {
+    const sc = W / 1350;
+    const center = { x: W / 2 - u / 2 * Math.sin(a), y: H / 2 - u / 2 * Math.cos(a) };
+    return { sc, ox: center.x - (minx + maxx) / 2 * sc, oy: center.y - (minz + maxz) / 2 * sc };
+  }
   var c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a)),
     w = maxx - minx, d = maxz - minz, cx = (minx + maxx) / 2, cz = (minz + maxz) / 2,
     rw = w * c + d * s, rd = w * s + d * c;
@@ -107,6 +112,14 @@ export function fitPlanTransform(bb, W, H, under, pad) {
   tx.ox += -u / 2 * Math.sin(a);
   tx.oy += u / 2 - u / 2 * Math.cos(a);
   return tx;
+}
+/* Is the view still exactly what Fit left, with no pan or zoom since? Then a
+   resize refits it in both directions: going 3D → Split lays the plan pane out
+   small for a moment, and the plan fitted there stayed tiny once it grew. */
+var lastFit = null;
+export function rememberFit() { lastFit = { sc: S.SC, ox: S.OX, oy: S.OY }; }
+export function viewIsFitted() {
+  return !!lastFit && S.SC === lastFit.sc && S.OX === lastFit.ox && S.OY === lastFit.oy;
 }
 /* Is every corner of a world box inside a W×H canvas (default: the current
    one) under the current view transform? plan2d.js asks it of the plan's
@@ -126,6 +139,44 @@ export function boundsInCanvas(bb, W, H) {
     S.CW = cw; S.CH = ch;
   }
 }
+
+function clipPlanBounds(points, axis, edge, direction) {
+  const clipped = [];
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    const da = (a[axis] - edge) * direction, db = (b[axis] - edge) * direction;
+    if (da >= 0) clipped.push(a);
+    if ((da >= 0) !== (db >= 0)) {
+      const t = da / (da - db);
+      clipped.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+  }
+  return clipped;
+}
+
+/* Keep a view when the visible portion occupies a useful share of either
+   the drawing or the viewport. Clip the rotated box itself, including when
+   none of its corners are visible because it surrounds the viewport. */
+export function planBoundsHaveUsefulOverlap(bb, under = 0, angle = planRotRad()) {
+  const { CW, CH, SC } = S;
+  if (!(SC > 0) || !Number.isFinite(SC) || !(CW > 0) || !(CH > 0) ||
+      !bb || ![bb.minx, bb.minz, bb.maxx, bb.maxz].every(Number.isFinite)) return false;
+  const height = CH - Math.max(0, Math.min(CH * 0.4, under));
+  const planArea = (bb.maxx - bb.minx) * (bb.maxz - bb.minz) * SC * SC;
+  if (!(planArea > 0)) return false;
+  let points = [[bb.minx, bb.minz], [bb.maxx, bb.minz], [bb.maxx, bb.maxz], [bb.minx, bb.maxz]]
+    .map(([x, z]) => rotateAboutCanvas(sx(x), sz(z), angle));
+  points = clipPlanBounds(points, "x", 0, 1);
+  points = clipPlanBounds(points, "x", CW, -1);
+  points = clipPlanBounds(points, "y", 0, 1);
+  points = clipPlanBounds(points, "y", height, -1);
+  const area = Math.abs(points.reduce((sum, a, i) => {
+    const b = points[(i + 1) % points.length];
+    return sum + a.x * b.y - b.x * a.y;
+  }, 0)) / 2;
+  return area >= 0.25 * Math.min(planArea, CW * height);
+}
+
 export function isOnScreen(x, z, margin) {
   var m = margin == null ? 60 : margin;
   if (!(S.SC > 0) || !(S.CW > 0) || !(S.CH > 0)) return false;
@@ -141,9 +192,11 @@ export function isOnScreen(x, z, margin) {
    pane. Auto-pan follows the mouse, so a length typed while the cursor stays
    put can run hundreds of centimetres off-screen; this pans, and zooms out
    only when the span is wider than the current view. It never zooms in. */
-export function ensurePointsVisible(points, margin) {
+// `covered` is how much of the bottom a floating card hides.
+export function ensurePointsVisible(points, margin, covered = 0) {
   if (!(S.SC > 0) || !(S.CW > 0) || !(S.CH > 0)) return false;
   var m = margin == null || margin === "" ? 56 : Math.max(16, Number.isFinite(Number(margin)) ? Number(margin) : 56);
+  var bottom = S.CH - Math.min(Math.max(m, covered), S.CH / 2);
   var pts = [];
   (points || []).forEach(function (p) {
     if (p && isFinite(p.x) && isFinite(p.z)) pts.push(p);
@@ -163,7 +216,7 @@ export function ensurePointsVisible(points, margin) {
   }
 
   var box = screenBox();
-  if (box.minX >= m && box.minY >= m && box.maxX <= S.CW - m && box.maxY <= S.CH - m)
+  if (box.minX >= m && box.minY >= m && box.maxX <= S.CW - m && box.maxY <= bottom)
     return false;
 
   var minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
@@ -176,7 +229,7 @@ export function ensurePointsVisible(points, margin) {
   var worldW = Math.max(maxx - minx, 1e-6),
     worldD = Math.max(maxz - minz, 1e-6),
     availW = Math.max(1, S.CW - m * 2),
-    availH = Math.max(1, S.CH - m * 2),
+    availH = Math.max(1, bottom - m),
     fitSc = Math.min(availW / worldW, availH / worldD),
     cx = (minx + maxx) / 2,
     cz = (minz + maxz) / 2,
@@ -185,8 +238,9 @@ export function ensurePointsVisible(points, margin) {
   if (fitSc < S.SC) {
     S.SC = fitSc;
     S.OX = S.CW / 2 - cx * S.SC;
-    S.OY = S.CH / 2 - cz * S.SC;
-    return true;
+    S.OY = (m + bottom) / 2 - cz * S.SC;
+    if (!S.planRot) return true;
+    changed = true;
   }
 
   box = screenBox();
@@ -194,9 +248,9 @@ export function ensurePointsVisible(points, margin) {
   if (box.minX < m && box.maxX > S.CW - m) dx = S.CW / 2 - (box.minX + box.maxX) / 2;
   else if (box.minX < m) dx = m - box.minX;
   else if (box.maxX > S.CW - m) dx = S.CW - m - box.maxX;
-  if (box.minY < m && box.maxY > S.CH - m) dy = S.CH / 2 - (box.minY + box.maxY) / 2;
+  if (box.minY < m && box.maxY > bottom) dy = (m + bottom) / 2 - (box.minY + box.maxY) / 2;
   else if (box.minY < m) dy = m - box.minY;
-  else if (box.maxY > S.CH - m) dy = S.CH - m - box.maxY;
+  else if (box.maxY > bottom) dy = bottom - box.maxY;
   if (!dx && !dy) return changed;
 
   var pa = -planRotRad();

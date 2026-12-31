@@ -1,4 +1,3 @@
-import { pointFlux, spotFlux } from "./room_bounce.js";
 // Low-level THREE mesh helpers + procedural floor textures + flat polygon geometry.
 import { THREE, ADDONS } from "./three_lazy.js";
 import { S, fin, PHYSICS_MATS, MAT_PROPS, FABRIC, WOOD, TOP, BEDC, RUGC, STEEL, ISL, GREEN, CAB } from "./state.js";
@@ -6,6 +5,11 @@ import { pbrPixels } from "./pbr_textures.js";
 import { getTexturePresetBumpUrl } from "./textures.js";
 import { pbrEntryFor, pbrTextures, pbrDeferFallback, applyPbrMaps, legacyTextureUrl, sharedRepeat, trackPictureMaterialLoad, trackPictureMaterialFailure } from "./pbr_material.js";
 import { announceTextureReady, noteTextureMiss } from "./texture_dependencies.js";
+import {
+  apertureProfile, fixtureLamp, fixtureOptics, lampChromaticity,
+  photoLampPower,
+} from "./fixture_optics.js";
+export { apertureProfile, fixtureLamp, fixtureOptics, lampChromaticity, photoLampPower };
 
 // Classify a part's physical material from how it is actually rendered:
 // transmissive/transparent → glass, high metalness → metal, then the
@@ -60,7 +64,16 @@ var skin = null;
 export function setSkin(s) {
   skin = s && s.swap ? s : null;
 }
+/* The source colours a build paints with, in first-use order: what a finish
+   picker can offer to change on that piece (js/item_finishes.js). */
+let paintedWith = null;
+export function recordSourceColors(build) {
+  const outer = paintedWith, seen = (paintedWith = new Set());
+  try { build(); } finally { paintedWith = outer; }
+  return seen;
+}
 function reskin(color, opt) {
+  if (paintedWith && !(opt && (opt.trans || opt.transmission != null || opt.emis != null))) paintedWith.add(color);
   if (!skin) return { col: color, opt: opt };
   var to = skin.swap[color];
   if (to == null) return { col: color, opt: opt };
@@ -146,7 +159,7 @@ export function usePendingBitmap(texture) {
 // Shared loader/mapping path for boxes, cylinders, spheres and custom cabinet
 // polygons.  Keeping this in one place prevents a new primitive from losing
 // the selected texture and keeps UV density consistent in centimetres.
-export function applyTextureToMaterial(m, opt, width, height, depth) {
+export function applyTextureToMaterial(m, opt, width, height, depth, geo, place) {
   opt = withSkinTexture(opt);
   if (!m || !opt || !opt.tex) return;
   var texUrl = opt.tex;
@@ -154,9 +167,20 @@ export function applyTextureToMaterial(m, opt, width, height, depth) {
   var lib = pbrEntryFor(texUrl);
   if (lib) {
     var libScale = opt.texScale || lib.sizeCm;
-    var libDim = Math.max(Math.abs(width) || 0, Math.abs(depth) || 0) || 100;
-    if (applyPbrMaps(m, lib, Math.max(libDim / libScale, 0.001), Math.max((Math.abs(height) || 100) / libScale, 0.001),
-      { tint: opt.texColor })) return;
+    if (lib.base) paintDerived(m, lib, opt);
+    // Our own primitives take the finish at its real size on every face, with
+    // the grain along the part and one shared texture instead of one per size.
+    if (geo) {
+      if (pbrTextures(lib)) {
+        worldUVs(geo, libScale, grainPlace(place, lib.grain));
+        applyPbrMaps(m, lib, 1, 1, { tint: opt.texColor });
+        return;
+      }
+    } else {
+      var libDim = Math.max(Math.abs(width) || 0, Math.abs(depth) || 0) || 100;
+      if (applyPbrMaps(m, lib, Math.max(libDim / libScale, 0.001), Math.max((Math.abs(height) || 100) / libScale, 0.001),
+        { tint: opt.texColor })) return;
+    }
     texUrl = legacyTextureUrl(lib);
     if (!texUrl) return;
   }
@@ -218,6 +242,8 @@ COLOR_PBR[CAB] = "oak";
 COLOR_PBR[TOP] = "quartz";
 COLOR_PBR[STEEL] = "brushed";
 COLOR_PBR[GREEN] = "foliage";
+COLOR_PBR[0x6f5535] = "oak"; // the builders' darker solid wood: legs, frames, aprons
+COLOR_PBR[0xb4bdbd] = "linen"; // seat and back cushions on a FABRIC carcass
 var pbrCache = {};
 function pbrTex(name) {
   if (name in pbrCache) return pbrCache[name];
@@ -242,23 +268,80 @@ function pbrTex(name) {
 }
 /* Box-project UVs in centimetres (u,v = the two coordinates across the
    dominant normal axis, over tileCm), so a tiled detail keeps its real size
-   on a 2 m sofa and on a 20 cm cushion alike. */
-export function worldUVs(geo, tileCm) {
+   on a 2 m sofa and on a 20 cm cushion alike.
+   `place` (from box/cyl) adds what a joiner would do with a board:
+     dims  the part's size: the grain follows the part's long side, on every
+           face that contains it (a near-square front stands it upright)
+     round radius of an upright cylinder: the texture is wrapped round it
+     seed  where the part sits: each one is cut from its own spot of the
+           sheet, so four legs or five shelves are not the same piece of wood
+     swap  the image's grain runs along v instead of u */
+export function worldUVs(geo, tileCm, place) {
   var p = geo.attributes.position, n = geo.attributes.normal;
   if (!p || !n) return;
   var uv = new Float32Array(p.count * 2), k = 1 / (tileCm || 50);
+  var dims = place && place.dims, swap = !!(place && place.swap), round = place && place.round, ring = round && geo.attributes.uv;
+  var su = 0, sv = 0;
+  if (place && place.seed) {
+    var h = Math.sin(place.seed[0] * 12.9898 + place.seed[1] * 78.233 + place.seed[2] * 37.719) * 43758.5453;
+    su = h - Math.floor(h);
+    sv = (su * 137.31) % 1;
+  }
+  var long = 1;
+  if (dims) for (var a = 0; a < 3; a++) if (dims[a] > dims[long] * 1.15) long = a;
   for (var i = 0; i < p.count; i++) {
     var ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
     var u, v;
     // on upright faces the texture's v axis runs horizontally, so grain and
     // brushing (which run along u) stand vertical on doors, sides and legs
-    if (ay >= ax && ay >= az) { u = p.getX(i); v = p.getZ(i); }
-    else if (ax >= az) { u = p.getY(i); v = p.getZ(i); }
-    else { u = p.getY(i); v = p.getX(i); }
-    uv[i * 2] = u * k;
-    uv[i * 2 + 1] = v * k;
+    var flat = ay >= ax && ay >= az;
+    if (flat) {
+      u = p.getX(i); v = p.getZ(i);
+      if (dims && (long === 2 || (long === 1 && dims[2] > dims[0]))) { u = p.getZ(i); v = p.getX(i); }
+    } else if (ring) { u = p.getY(i); v = ring.getX(i) * Math.PI * 2 * round; }
+    else {
+      var side = ax >= az ? 2 : 0;
+      u = p.getY(i); v = side ? p.getZ(i) : p.getX(i);
+      // a rail, shelf edge or drawer front longer than it is tall
+      if (dims && dims[side] > dims[1] * 1.15 && (long === side || long !== 1)) { var t = u; u = v; v = t; }
+    }
+    uv[i * 2] = (swap ? v : u) * k + su;
+    uv[i * 2 + 1] = (swap ? u : v) * k + sv;
   }
   geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+}
+const GRAINED = { oak: 1, brushed: 1 };
+function grainPlace(place, grain) {
+  if (!place) return undefined;
+  return { dims: grain ? place.dims : null, round: place.round, seed: place.seed, swap: grain === "v" };
+}
+/* Pile and lacquer need a second lobe: velvet and boucle glow at grazing
+   angles, a lacquer coat reflects over its colour. Only a finish chosen for
+   its look pays for it; stock parts stay on the one plain program. */
+const PILE = { detail_velvet: 0.9, detail_boucle: 0.45 };
+function surfaceFor(opt, params) {
+  const entry = opt.tex && !opt.trans && THREE.MeshPhysicalMaterial ? pbrEntryFor(opt.tex) : null;
+  const pile = entry && PILE[entry.base], coat = entry && entry.base && entry.kind === "clearcoat";
+  if (!pile && !coat) return new THREE.MeshStandardMaterial(params);
+  const m = new THREE.MeshPhysicalMaterial(params);
+  if (pile) {
+    m.sheen = pile;
+    m.sheenRoughness = 0.45;
+    // the pile's own colour, lightened: a dark velvet still has a pale edge
+    m.sheenColor.setHex(entry.color).lerp(new THREE.Color(0xffffff), 0.35);
+  } else {
+    m.clearcoat = 0.45; // as pbr_material.js gives a glazed or lacquered set
+    m.clearcoatRoughness = 0.06;
+  }
+  return m;
+}
+/* A derived finish (material_finishes.js) before its maps arrive, or on a
+   device without the library: its own colour and gloss on the plain material,
+   so applyDetail can still give it the procedural weave or grain. */
+function paintDerived(m, entry, opt) {
+  m.color.setHex(opt.texColor != null ? opt.texColor : entry.color);
+  m.roughness = (entry.rough[0] + entry.rough[1]) / 2;
+  m.metalness = entry.metal;
 }
 /* A wood family on a finish a variant has painted (white gloss, graphite,
    navy…) is lacquer, not timber: grain showing through it would read as a
@@ -268,20 +351,22 @@ function paintedFinish(hex) {
   var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
   return mx - mn < 0.1 || (mx - mn) / (mx || 1) < 0.16;
 }
-function applyDetail(m, geo, srcColor, opt, finalColor) {
-  if (!m || m.map || opt.tex || opt.trans || opt.transmission != null || opt.emis != null || opt.noDetail) return;
-  var fam = opt.pbr || COLOR_PBR[srcColor];
+function applyDetail(m, geo, srcColor, opt, finalColor, place) {
+  var derived = opt.tex && !m.map ? pbrEntryFor(opt.tex) : null;
+  if (derived && !derived.base) derived = null;
+  if (!m || m.map || (opt.tex && !derived) || opt.trans || opt.transmission != null || opt.emis != null || opt.noDetail) return;
+  var fam = derived ? derived.base.replace("detail_", "") : opt.pbr || COLOR_PBR[srcColor];
   if (!fam) return;
-  var painted = fam === "oak" && finalColor != null && finalColor !== srcColor && paintedFinish(finalColor);
+  var painted = !derived && fam === "oak" && finalColor != null && finalColor !== srcColor && paintedFinish(finalColor);
   // Baked library detail (Codex source, Blender-derived normal + ORM) when
   // it has loaded; the procedural family below until then.
   var lib = pbrEntryFor("pbr:" + (painted ? "lacquer" : fam));
-  if (lib && pbrTextures(lib)) {
-    worldUVs(geo, lib.sizeCm);
-    // Keep the native, pale library finish on stock furniture. A reskinned
-    // part still needs its selected swatch on the tintable detail map.
+  if (lib && !derived && pbrTextures(lib)) {
+    worldUVs(geo, lib.sizeCm, grainPlace(place, !painted && GRAINED[fam] && "u"));
+    // The baked detail is a neutral grey: the part's own colour goes on it,
+    // scaled so the surface averages to exactly the swatch.
     var base = opt.rough != null ? opt.rough : m.roughness;
-    applyPbrMaps(m, lib, 1, 1, { normalScale: 0.7, tint: finalColor !== srcColor ? finalColor : undefined });
+    applyPbrMaps(m, lib, 1, 1, { normalScale: 0.7, tint: finalColor, matchTint: true });
     // the ORM map holds the catalogue's roughness; keep a part's own glossier
     // or rougher intent by scaling it rather than discarding it
     m.roughness = Math.min(1.6, Math.max(0.3, base / ((lib.rough[0] + lib.rough[1]) / 2 || 1)));
@@ -294,7 +379,7 @@ function applyDetail(m, geo, srcColor, opt, finalColor) {
   if (lib && !(fam in pbrCache) && pbrDeferFallback(lib)) return;
   var t = pbrTex(fam);
   if (!t || !t.map) return;
-  worldUVs(geo, t.tileCm);
+  worldUVs(geo, t.tileCm, grainPlace(place, GRAINED[fam] && "u"));
   m.map = t.map;
   if (t.normalMap) {
     m.normalMap = t.normalMap;
@@ -407,16 +492,17 @@ export function box(parent, x0, x1, y0, y1, z0, z1, color, opt) {
       thickness: Math.min(bw, bh, bd)
     });
   } else {
-    m = new THREE.MeshStandardMaterial({
+    m = surfaceFor(opt, {
       color: color,
-      metalness: opt.metal != null ? opt.metal : 0.08,
+      metalness: opt.metal != null ? opt.metal : 0,
       roughness: opt.rough != null ? opt.rough : 0.8,
       transparent: !!opt.trans,
       opacity: opt.opacity != null ? opt.opacity : 1,
     });
   }
-  applyTextureToMaterial(m, opt, Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0));
-  applyDetail(m, g, srcColor, opt, color);
+  var place = { dims: [bw, bh, bd], seed: [x0, y0, z0] };
+  applyTextureToMaterial(m, opt, bw, bh, bd, g, place);
+  applyDetail(m, g, srcColor, opt, color, place);
   if (opt.depthBias) {
     m.polygonOffset = true;
     m.polygonOffsetFactor = 1;
@@ -447,17 +533,18 @@ export function cyl(parent, x, y, z, r, h, color, opt) {
     1,
     !!opt.open, // openEnded: a real tube (basin walls, pipes seen from inside)
   );
-  var m = new THREE.MeshStandardMaterial({
+  var m = surfaceFor(opt, {
     color: color,
-    metalness: opt.metal != null ? opt.metal : 0.3,
+    metalness: opt.metal != null ? opt.metal : 0,
     roughness: opt.rough != null ? opt.rough : 0.55,
     transparent: !!opt.trans,
     opacity: opt.opacity != null ? opt.opacity : 1,
     // an open tube is seen from the inside too, so it must not be back-culled
     side: opt.open ? THREE.DoubleSide : THREE.FrontSide,
   });
-  applyTextureToMaterial(m, opt, r * 2, h, r * 2);
-  applyDetail(m, g, srcColor, opt, color);
+  var place = { dims: [r * 2, h, r * 2], round: r, seed: [x, y, z] };
+  applyTextureToMaterial(m, opt, r * 2, h, r * 2, g, place);
+  applyDetail(m, g, srcColor, opt, color, place);
   emis(m, opt);
   tuneEnv(m);
   var me = new THREE.Mesh(g, m);
@@ -481,15 +568,15 @@ export function sph(parent, x, y, z, r, color, opt) {
   // thetaLen < PI opens the sphere into a dome (a bowl, a lampshade); an
   // open dome is seen from inside too, so it is drawn double-sided
   var g = new THREE.SphereGeometry(r, opt.seg || 16, opt.segV || 12, 0, Math.PI * 2, 0, opt.thetaLen || Math.PI);
-  var m = new THREE.MeshStandardMaterial({
+  var m = surfaceFor(opt, {
     color: color,
     roughness: opt.rough != null ? opt.rough : 0.8,
-    metalness: opt.metal != null ? opt.metal : 0.05,
+    metalness: opt.metal != null ? opt.metal : 0,
     transparent: !!opt.trans,
     opacity: opt.opacity != null ? opt.opacity : 1,
     side: opt.thetaLen ? THREE.DoubleSide : THREE.FrontSide,
   });
-  applyTextureToMaterial(m, opt, r * 2, r * 2, r * 2);
+  applyTextureToMaterial(m, opt, r * 2, r * 2, r * 2, g);
   applyDetail(m, g, srcColor, opt, color);
   emis(m, opt);
   tuneEnv(m);
@@ -513,15 +600,15 @@ function solid(parent, g, color, opt, x, y, z, dims, open) {
     sk = reskin(color, opt || {});
   color = sk.col;
   opt = withSkinTexture(sk.opt);
-  var m = new THREE.MeshStandardMaterial({
+  var m = surfaceFor(opt, {
     color: color,
-    metalness: opt.metal != null ? opt.metal : 0.1,
+    metalness: opt.metal != null ? opt.metal : 0,
     roughness: opt.rough != null ? opt.rough : 0.6,
     transparent: !!opt.trans,
     opacity: opt.opacity != null ? opt.opacity : 1,
     side: open ? THREE.DoubleSide : THREE.FrontSide,
   });
-  applyTextureToMaterial(m, opt, dims[0], dims[1], dims[2]);
+  applyTextureToMaterial(m, opt, dims[0], dims[1], dims[2], g);
   applyDetail(m, g, srcColor, opt, color);
   emis(m, opt);
   tuneEnv(m);
@@ -1262,12 +1349,21 @@ export function polyMesh(pts, y, tile, mat, holes) {
   var i;
   for (i = 0; i < pts.length; i++)
     if (!fin(pts[i].x) || !fin(pts[i].z)) return null; // bail on any NaN vertex
+  if (holes?.cells) {
+    const points = [], triangles = [];
+    for (const cell of holes.cells) {
+      const start = points.length;
+      points.push(...cell);
+      for (let j = 2; j < cell.length; j++) triangles.push([start, start + j - 1, start + j]);
+    }
+    return triangles.length ? flatMesh(points, triangles, y, tile, mat) : null;
+  }
   var contour = pts.map(function (p) {
     return new THREE.Vector2(p.x, p.z);
   });
   var holeContours = [];
   var allPts = pts.slice();
-  (holes || []).forEach(function (hl) {
+  (holes?.holes || holes || []).forEach(function (hl) {
     if (!hl || hl.length < 3) return;
     for (i = 0; i < hl.length; i++)
       if (!fin(hl[i].x) || !fin(hl[i].z)) return;
@@ -1282,18 +1378,11 @@ export function polyMesh(pts, y, tile, mat, holes) {
   } catch (e) {
     tris = null;
   }
-  if (!tris || !tris.length) {
-    if (!holeContours.length) return null;
-    // a bad hole must not erase the floor — fall back to a solid slab
-    allPts = pts.slice();
-    try {
-      tris = THREE.ShapeUtils.triangulateShape(contour, []);
-    } catch (e2) {
-      return null;
-    }
-    if (!tris || !tris.length) return null;
-  }
-  var pos = [],
+  return tris?.length ? flatMesh(allPts, tris, y, tile, mat) : null;
+}
+
+function flatMesh(allPts, tris, y, tile, mat) {
+  var i, pos = [],
     uv = [];
   allPts.forEach(function (p) {
     pos.push(p.x, y, p.z);
@@ -1317,182 +1406,4 @@ export function polyMesh(pts, y, tile, mat, holes) {
   m.receiveShadow = true;
   m.castShadow = false;
   return m;
-}
-
-/* Catalogue luminaire far-field photometry. Length and area stay in cm and
-   cm²: integrating intensity over solid angle and dividing by pi * area
-   then gives a radiance in exactly the renderer's material-emission units. */
-
-// Single-pass design values, not measured IES data. Reflected intercepted
-// light is redistributed through the openings, in proportion to solid angle.
-const OPTICS = {
-  linen: { transmit: 0.28, reflect: 0.42 },
-  metal: { transmit: 0, reflect: 0.78 }, // painted white pendant interior
-  darkMetal: { transmit: 0, reflect: 0.20 },
-  opal: { transmit: 0.78 }, opalCap: { transmit: 0.78 },
-};
-
-// A cabinet or hood with an integral task light keeps its furniture plan
-// symbol and placement rules. Both descriptors drive the same luminaire.
-export function fixtureLamp(entry) {
-  return entry?.lamp || entry?.taskLamp;
-}
-
-export function apertureProfile(radius, depth, sourceRadius) {
-  const d = Math.max(0.1, depth);
-  const inner = Math.atan2(Math.max(0, radius - sourceRadius), d);
-  const outer = Math.atan2(radius + sourceRadius, d);
-  return { angle: outer, penumbra: 1 - inner / outer,
-    fraction: (1 - Math.cos(Math.atan2(radius, d))) / 2,
-    // Move the effective apex just far enough toward the opening for the
-    // marginal ray to clear the rim. Its shadow cannot cut off the penumbra.
-    shift: d - radius / Math.tan(outer) };
-}
-
-// Measure the built meshes, including scaled bulb ellipsoids and rotated
-// domes. The triangle integral excludes the fictitious caps on open linen.
-function lampGeometry(mesh, THREE) {
-  const g = mesh.geometry, p = g.attributes.position, index = g.index;
-  const v = new THREE.Vector3(), a = new THREE.Vector3(), b = a.clone(), c = a.clone();
-  mesh.updateMatrix();
-  const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(mesh.quaternion);
-  let faceArea = 0, area = 0, lo = Infinity, hi = -Infinity, rb = 0, rt = 0;
-  function vertex(i, dst) { return dst.fromBufferAttribute(p, i).applyMatrix4(mesh.matrix); }
-  for (let i = 0; i < p.count; i++) {
-    vertex(i, v);
-    const radius = Math.hypot(v.x - mesh.position.x, v.z - mesh.position.z);
-    if (v.y < lo - 0.001) { lo = v.y; rb = 0; }
-    if (v.y > hi + 0.001) { hi = v.y; rt = 0; }
-    if (v.y <= lo + 0.001) rb = Math.max(rb, radius);
-    if (v.y >= hi - 0.001) rt = Math.max(rt, radius);
-  }
-  for (let i = 0, n = index ? index.count : p.count; i + 2 < n; i += 3) {
-    vertex(index ? index.getX(i) : i, a);
-    vertex(index ? index.getX(i + 1) : i + 1, b);
-    vertex(index ? index.getX(i + 2) : i + 2, c);
-    const normal = b.sub(a).cross(c.sub(a));
-    area += normal.length() / 2;
-    // A backed LED lens radiates from its front face. Project the closed
-    // lens along its mounting axis; the opposite face covers the same area.
-    faceArea += Math.abs(normal.dot(axis)) / 4;
-  }
-  return { area: Math.max(0.1, area), faceArea: Math.max(0.1, faceArea), lo, hi, rb, rt };
-}
-
-function lampComponent(position, fraction, radius, sign, angle, penumbra, pitch = 0) {
-  return { position: position.clone(), fraction, radius, sign, angle, penumbra, pitch };
-}
-
-function shadeComponents(shade, panel, bulb, THREE, emit) {
-  const kind = shade.material.userData.lampShade, optics = OPTICS[kind];
-  const g = lampGeometry(shade, THREE), p = bulb.position, parts = [];
-  if (kind.startsWith("opal")) {
-    const cap = kind === "opalCap", centre = p.clone();
-    centre.y = cap ? g.lo - 0.3 : (g.hi + g.lo) / 2;
-    // Closed globe radiates in all directions. A backed dome emits into
-    // the lower hemisphere; a full-width smooth cone approximates its cosine.
-    parts.push(lampComponent(centre, optics.transmit, Math.sqrt(g.area / (4 * Math.PI)),
-      cap ? -1 : 0, Math.PI / 2, 1));
-    emit(shade, optics.transmit, g.area);
-    return parts;
-  }
-  const radius = Math.sqrt(lampGeometry(bulb, THREE).area / (4 * Math.PI));
-  const openings = [{ sign: -1, r: g.rb, d: p.y - g.lo }];
-  if (kind === "linen") openings.push({ sign: 1, r: g.rt, d: g.hi - p.y });
-  let open = 0;
-  for (const edge of openings) {
-    const a = apertureProfile(edge.r, edge.d, radius);
-    const part = lampComponent(p, a.fraction, radius, edge.sign, a.angle, a.penumbra);
-    part.position.y += edge.sign * a.shift;
-    open += a.fraction;
-    parts.push(part);
-  }
-  const struck = 1 - open;
-  for (const part of parts) part.fraction *= 1 + struck * optics.reflect / open;
-  if (panel) {
-    // A drum pendant has an additional opal disk across its lower mouth.
-    // The outward face scatters the lower opening flux over a hemisphere.
-    const lower = parts[0], disk = lampGeometry(panel, THREE);
-    lower.fraction *= OPTICS.opal.transmit;
-    lower.position.y = disk.lo - 0.1;
-    lower.angle = Math.PI / 2;
-    lower.penumbra = 1;
-    lower.radius = disk.rb;
-    emit(panel, lower.fraction, Math.PI * disk.rb ** 2);
-  }
-  if (optics.transmit) {
-    const centre = p.clone(); centre.y = (g.lo + g.hi) / 2;
-    const halo = lampComponent(centre, struck * optics.transmit, (g.rb + g.rt) / 2, 0);
-    halo.diffuseShade = true;
-    parts.push(halo);
-    emit(shade, halo.fraction, g.area);
-  }
-  return parts;
-}
-
-export function fixtureOptics(group, it, THREE, lamp) {
-  const bulbs = group.children.filter(o => o.material?.userData.glow);
-  const shade = group.children.find(o => o.material?.userData.lampShade);
-  const panel = group.children.find(o => o.material?.userData.lampShade === "opalPanel");
-  const surfaces = [];
-  function emit(mesh, fraction, area) { surfaces.push({ material: mesh.material, fraction, area }); }
-  const parts = [];
-  for (const bulb of bulbs) {
-    const g = lampGeometry(bulb, THREE);
-    if (shade) {
-      if (shade !== bulb) emit(bulb, 1 / bulbs.length, g.area);
-      continue;
-    }
-    const angle = Math.max(0.01, Math.min(Math.PI / 2, (it.cone ?? 45) * Math.PI / 180));
-    const strip = it.type === "lightStrip" || it.type === "upper", track = it.type === "trackLight";
-    const downward = ["aquarium", "hood", "upper", "led_grow_light"].includes(it.type);
-    const lens = strip || track || downward;
-    emit(bulb, 1 / bulbs.length, lens ? g.faceArea : g.area);
-    const sign = it.spot || track || downward ? -1 : strip ? 1 : 0;
-    const count = strip ? Math.max(1, Math.min(12, Math.ceil(it.w / 30))) : 1;
-    for (let i = 0; i < count; i++) {
-      const p = bulb.position.clone();
-      if (strip) p.x += it.w * ((i + 0.5) / count - 0.5);
-      if (downward || strip) p.y = sign > 0 ? g.hi + 0.1 : g.lo - 0.1;
-      parts.push(lampComponent(p, 1 / (count * bulbs.length), Math.sqrt((lens ? g.faceArea : g.area / 4) / (Math.PI * count)),
-        sign, it.spot ? angle : track ? Math.PI / 5 : Math.PI / 2, track || it.spot ? 0.5 : 1,
-        it.spot ? (it.pitch || 0) * Math.PI / 180 : track ? -bulb.rotation.x : 0));
-    }
-  }
-  if (shade && bulbs.length) parts.push(...shadeComponents(shade, panel, bulbs[0], THREE, emit));
-  // A user-fitted spotlight optic aims the lower beam. Keep its flux as
-  // the cone narrows; the fabric and the upper aperture still emit theirs.
-  if (shade && it.spot) {
-    const aimed = parts.find(part => part.sign === -1) || parts[0];
-    if (aimed) {
-      aimed.sign = -1;
-      aimed.angle = Math.max(0.01, Math.min(aimed.angle || Math.PI / 2, (it.cone ?? 45) * Math.PI / 180));
-      aimed.penumbra = Math.min(aimed.penumbra ?? 0.5, 0.5);
-      aimed.pitch = (it.pitch || 0) * Math.PI / 180;
-    }
-  }
-  if (!parts.length && lamp) {
-    // User catalogue descriptors can supply a mounting height without
-    // supplying a procedural bulb mesh.
-    const y = typeof lamp.y === "function" ? lamp.y(it) : lamp.y;
-    if (Number.isFinite(y)) parts.push(lampComponent(new THREE.Vector3(0, y, 0), 1, 1,
-      it.spot ? -1 : 0, (it.cone ?? 45) * Math.PI / 180, 0.5, (it.pitch || 0) * Math.PI / 180));
-  }
-  return { parts, surfaces };
-}
-
-// The separate photo worker samples spherical sources and multiplies their
-// power by 70000 before diffuse reflection. Match integrated flux even for
-// a directional fixture and pre-expose before its firefly clamp.
-export function photoLampPower(light, exposure) {
-  const flux = light.userData.hemisphereSign ? Math.PI * light.intensity : light.isSpotLight
-    ? spotFlux(light.intensity, light.angle, light.penumbra) : pointFlux(light.intensity);
-  return flux * exposure / (4 * Math.PI * Math.PI * 70000);
-}
-
-export function lampChromaticity(color, hex) {
-  color.set(hex);
-  const y = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
-  if (y > 0) color.multiplyScalar(1 / y);
-  return color;
 }

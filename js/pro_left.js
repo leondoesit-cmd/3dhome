@@ -239,6 +239,7 @@ function closeMenu() {
 export function showLeftTab(id) {
   if (!built || !document.body.classList.contains("pro-skin")) return false;
   show(id);
+  if (document.body.classList.contains("studio") && left().dataset.psLeft) window.dispatchEvent(new CustomEvent("studio-left", { detail: id }));
   return true;
 }
 

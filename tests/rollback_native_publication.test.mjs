@@ -12,7 +12,7 @@ import {shapeToMeshData,shapeSolidCount} from '../js/cad_kernel.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
 import {partSupportsExactMesh} from '../js/modeler_part_geometry.js';
 
-const modelerDeclarationNames = ["syncPreviewFromHistory", "cutTargetFeatureId", "exactDisplayBody", "queueExactMesh"];
+const modelerDeclarationNames = ["syncPreviewFromHistory", "carriesFusedCopies", "cutTargetFeatureId", "exactDisplayBody", "queueExactMesh"];
 const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
 const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
 const fixture=JSON.parse(fs.readFileSync(new URL('./fixtures/ch4_rollback_native_source.json',import.meta.url),'utf8')).document;
@@ -33,7 +33,7 @@ test('actual disk rollback native mesh, bounds and cold proof describe only the 
  const d=structuredClone(fixture),E={def:d,massEditRevision:0},compiled=compileKernelFeatureTree(d);
  assert.ok(compiled.ok);assert.deepEqual(compiled.features.filter(f=>f.type!=='sketch').map(f=>f.id),[d.features[0].id]);
  const head=fn('cutTargetFeatureId',{E,historyEntryRolled,leavesInputStanding});
- const display=fn('exactDisplayBody',{E,cutTargetFeatureId:head,compileKernelFeatureTree,currentHistoryNode:()=>1,
+ const display=fn('exactDisplayBody',{E,carriesFusedCopies:fn('carriesFusedCopies',{E,historyEntryRolled}),cutTargetFeatureId:head,compileKernelFeatureTree,currentHistoryNode:()=>1,
   regenerateFeatures,releaseRegeneration,captureExactTopology,captureExactDiagnostics:()=>null,exactBrepForPart:()=>assert.fail(),disposeBrep:()=>{}});
  const native=await display(d.parts[0],d,null,{});
  try{
@@ -55,7 +55,7 @@ test('actual disk rollback native mesh, bounds and cold proof describe only the 
 test('a requested-head result cannot publish proof into a changed history or owner',async()=>{
  for(const stale of ['history','owner','revision']){
   const d=structuredClone(fixture),E={def:d,massEditRevision:0};let node=1;
-  const display=fn('exactDisplayBody',{E,cutTargetFeatureId:()=>d.features[0].id,compileKernelFeatureTree,currentHistoryNode:()=>node,
+  const display=fn('exactDisplayBody',{E,carriesFusedCopies:()=>false,cutTargetFeatureId:()=>d.features[0].id,compileKernelFeatureTree,currentHistoryNode:()=>node,
    regenerateFeatures:async()=>{if(stale==='history')node++;if(stale==='owner')E.def=structuredClone(d);if(stale==='revision')E.massEditRevision++;return {ok:true,results:new Map([[d.features[0].id,{shape:{},topology:[{kind:'face'}]}]])};},
    releaseRegeneration(){},captureExactTopology:()=>({unsafe:true}),captureExactDiagnostics(){},exactBrepForPart(){},disposeBrep(){}});
   const r=await display(d.parts[0]);r.release();assert.equal(d.exactTopologyCache,undefined,stale);

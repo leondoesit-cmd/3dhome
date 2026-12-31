@@ -12,9 +12,11 @@ const url = new URL(page);
 const coord = 'C:/iron/lanes/coord-gpu.md';
 async function checkGPU() {
   const lines = (await readFile(coord, 'utf8')).split(/\r?\n/);
-  const lastResume = lines.findLastIndex(line => line.startsWith('RESUME OK'));
-  if (lines.slice(lastResume + 1).some(line => /^(?:STATUS:\s*)?PAUSE\b/i.test(line.trim()))) {
-    throw new Error('Shared GPU pause requested in ' + coord);
+  // The newest status line decides: another project's IN USE or PAUSE REQUESTED means wait; DONE / RESUME OK / our own lines mean free.
+  const status = lines.map(line => line.trim()).filter(line => /^(IN USE|DONE|PAUSE REQUESTED|PAUSED|RESUME OK)\b/.test(line));
+  const newest = status.at(-1) || '';
+  if (/^(IN USE|PAUSE REQUESTED)\b/.test(newest) && !/3dhome/.test(newest)) {
+    throw new Error('Shared GPU busy per ' + coord + ': ' + newest);
   }
 }
 await checkGPU();

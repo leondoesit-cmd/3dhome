@@ -31,7 +31,7 @@ function selActionList() {
   var propsBtn = { icon: "ph-sliders-horizontal", label: t("m_a_props"), run: function () { showSheet("props"); } };
   var delBtn = { icon: "ph-trash", label: t("m_a_del"), danger: true, run: function () { run("deleteSel"); } };
   var dupBtn = { icon: "ph-copy", label: t("m_a_dup"), run: function () { run("dupSel"); } };
-  var finishBtn = { icon: "ph-paint-brush-broad", label: t("m_a_finish"), run: function () { run("openTextureGallery"); } };
+  var finishBtn = { icon: "ph-paint-brush-broad", label: t("m_a_finish"), run: function () { run(kind === "item" ? "openFinishes" : "openTextureGallery"); } };
   var layerBtn = { icon: "ph-folder-simple", label: t("ul_assign"), run: function () { run("assignToLayer"); } };
 
   if (kind === "item") {
@@ -40,8 +40,8 @@ function selActionList() {
     return [
       { icon: "ph-arrow-clockwise", label: t("m_a_rot90"), run: function () { run("rotSel90"); } },
       finishBtn,
-      onWallVerb(S.sel.ref),
       propsBtn,
+      onWallVerb(S.sel.ref),
       layerBtn,
       dupBtn,
       delBtn,

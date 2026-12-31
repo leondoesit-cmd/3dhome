@@ -3,7 +3,9 @@
    js/ui/init_ui.js. It shares the editor's state through live imports from
    ../ui.js, and dispatches to the handlers in ./*_actions.js. */
 import "../blueprint_trace.js";
+import { cancelRoomPick } from "../room_pick.js";
 import { READ_ONLY_ACTIONS } from "./action_metadata.js";
+import { canRedo } from "../history.js";
 import "../commands/index.js";
 import "../constraint_engine.js";
 import "../core/project_store.js";
@@ -12,8 +14,7 @@ import "../display_units.js";
 import "../export_delivery.js";
 import "../floors.js";
 import "../geometry.js";
-import "../history.js";
-import "../i18n.js";
+import { t } from "../i18n.js";
 import "../interaction.js";
 import "../item_align.js";
 import { setRotStep } from "../item_orient.js";
@@ -26,7 +27,7 @@ import "../plan_style.js";
 import "../plan2d.js";
 import "../slab_openings.js";
 import "../stack.js";
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import "../survey.js";
 import "../ui_libpick.js";
 import "../ui_mep.js";
@@ -57,12 +58,13 @@ import { RUN_OPENING_ACTIONS, runOpeningAction } from "./opening_actions.js";
 
 // lifted out of initUI()
 async function runAction(act, ev) {
-  if (S.workspace && S.workspace.role === "viewer") {
-    if (READ_ONLY_ACTIONS.indexOf(act) < 0) {
-      flash("Viewer access is read-only", "error");
+  if (!canEditPlan()) {
+    if (READ_ONLY_ACTIONS.indexOf(act) < 0 && !(act === "redo" && canRedo())) {
+      flash(t("fl_viewer_ro"), "error");
       return;
     }
   }
+  if (act !== "lang") cancelRoomPick();
   try {
     return await dispatchAction(act, ev);
   } catch (error) {
@@ -80,7 +82,7 @@ function dispatchAction(act, ev) {
   if (RUN_HINT_ACTIONS.has(act)) return runHintAction(act, ev);
   if (RUN_MARKER_ACTIONS.has(act)) return runMarkerAction(act, ev);
   if (RUN_NODE_CONSTRAINT_ACTIONS.has(act)) return runNodeConstraintAction(act, ev, withWallActionCheckpoint);
-  if (RUN_OPENING_ACTIONS.has(act)) return runOpeningAction(act, ev);
+  if (RUN_OPENING_ACTIONS.has(act)) return runOpeningAction(act,ev);
   if (RUN_WALL_CONSTRAINT_ACTIONS.has(act)) return runWallConstraintAction(act, ev, withWallActionCheckpoint);
   if (act && act.indexOf("rotStep") === 0) {
     // rotStep15 / rotStep45 / rotStep90

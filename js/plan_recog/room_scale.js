@@ -201,3 +201,45 @@ export function runsRoomScale(texts, runs, axis = 0) {
   }
   return best;
 }
+
+// Bare inside sizes also work in rooms open to a corridor. Cast along the
+// label baseline to the nearest opposing band faces. Demand wall thickness
+// behind both faces, agreement across rooms and two measurement directions.
+export function bandLabelScale(texts, faces) {
+  if (!faces.length || texts.length < 5) return null;
+  const readings = [];
+  for (const t of texts) {
+    const cm = parseRoomDim(t.str);
+    if (!cm) continue;
+    const u = Math.cos(t.angle || 0), v = Math.sin(t.angle || 0);
+    const x = t.x + u * t.width / 2 + v * t.size * 0.35;
+    const y = t.y + v * t.width / 2 - u * t.size * 0.35;
+    const left = [], right = [];
+    for (const l of faces) {
+      const cos = u * l.n.x + v * l.n.y;
+      if (Math.abs(cos) < 0.999) continue;
+      const d = (l.c - x * l.n.x - y * l.n.y) / cos;
+      const along = (x + d * u) * l.u.x + (y + d * v) * l.u.y;
+      if (along >= l.t0 && along <= l.t1) (d < 0 ? left : right).push(Math.abs(d));
+    }
+    if (left.length < 2 || right.length < 2) continue;
+    left.sort((a, b) => a - b);
+    right.sort((a, b) => a - b);
+    const k = cm / (left[0] + right[0]);
+    // a face shared by two shapes, or painted twice, counts once
+    const wall = (ds) => {
+      const far = ds.find(d => (d - ds[0]) * k > 0.5);
+      return (far - ds[0]) * k >= 6 && (far - ds[0]) * k <= 60;
+    };
+    if (wall(left) && wall(right)) readings.push({ k, u, v, cm });
+  }
+  let best = [];
+  for (const r of readings) {
+    const group = readings.filter(p => Math.abs(p.k / r.k - 1) <= 0.04);
+    if (group.length <= best.length || !group.some(p => Math.abs(p.u * r.u + p.v * r.v) < 0.1)) continue;
+    if (new Set(group.map(p => p.cm)).size >= 3) best = group;
+  }
+  if (best.length < 5) return null;
+  best.sort((a, b) => a.k - b.k);
+  return { cmPerUnit: best[Math.floor(best.length / 2)].k, source: "room-labels", support: best.length, confidence: 0.9, sizesOnly: true };
+}

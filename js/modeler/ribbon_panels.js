@@ -2,6 +2,8 @@
    editor, pane tabs, guidance prefs, properties and panel resizing, lifted out
    of buildDOM, split out of js/modeler/build_dom.js. It shares the editor's
    state through live imports from ./build_dom.js. */
+import { pickModelFile } from "./open_file.js";
+import { hebrewText } from "./hebrew_texts.js";
 import { shortcutConflict } from "../core/command_shortcuts.js";
 import { documentDescription, setDocumentDescription } from "../core/custom_properties.js";
 import { temporaryAxes } from "../core/temporary_axes.js";
@@ -9,6 +11,7 @@ import { fromDisp, toDisp } from "../display_units.js";
 import { CURATED_SWATCHES, clearFacePaint, clearMarkupsFromDef, deleteNoteFromDef, updateNoteInDef } from "../modeler_notes_paint.js";
 import { t } from "../modeler_strings.js";
 import { E, H, decoGroups, histPanel, refreshAll, requestDocumentType, root, setHistPanel } from "../modeler.js";
+import { openModelEditPreview } from "./cad_edit_review.js";
 import { doRedo, doUndo, docPick, docScope, pushUndo, requestCloseModeler, syncUndoButtons } from "../modeler/document_history.js";
 import { exportDrawingSvg, printDrawingSheet } from "../modeler/document_io.js";
 import { newModel } from "../modeler/editor_forms.js";
@@ -24,6 +27,7 @@ import { focusTreeDiagnostics, refreshParts } from "./component_mates.js";
 import { wireSketch } from "./dimension_entry.js";
 import { closeEvalCard } from "./document_outputs.js";
 import { saveCurrentDocument, syncTools, syncViewButtons } from "./document_save.js";
+import { wireDrawingAnnotations } from "./drawing_annotation_ui.js";
 import { documentPresetAction } from "./drawing_sheet.js";
 import { drawSketch, drawingDocument, drawingSheet } from "./drawing_sheet_render.js";
 import { closeReport, flash } from "./drawing_sheet_touch.js";
@@ -40,7 +44,7 @@ import { initPreview, layout3DHost, setModelDisplay, setPanelCollapsed, setSecti
 import { closeNoteEditor } from "./viewport_input.js";
 import { closeWelcome, goTourStep, syncCoach } from "./welcome_coach.js";
 import { applyCommandHelp } from "../command_help.js";
-import { registerCadCommands, ribbonLocator } from "./cad_command_registry.js";
+import { registerCadCommands, taskLocator } from "./cad_command_registry.js";
 
 // lifted out of buildDOM()
 function wireRibbonToolsAndPanes() {
@@ -73,8 +77,8 @@ function wireRibbonToolsAndPanes() {
     b.addEventListener("click", function () { runPickedCommand(b.getAttribute("data-command")); });
   });
   root.querySelectorAll("[data-tool]").forEach(function (b) { applyCommandHelp(b, b.getAttribute("data-tool")); });
-  // every catalog command, with its ribbon place, in the capability registry
-  try { registerCadCommands(commandCatalog(), ribbonLocator(root)); } catch (error) { console.warn("CAD command registry", error); }
+  // every catalog command, with its place on the task rail, in the capability registry
+  try { registerCadCommands(commandCatalog(), taskLocator()); } catch (error) { console.warn("CAD command registry", error); }
   root.querySelectorAll("[data-view]").forEach(function (b) {
     b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
   });
@@ -321,9 +325,9 @@ function wireRibbonToolsAndPanes() {
   var shortcuts=el("details","md-feature-group"),shortcutBody=el("div","md-feature-group-body");
   shortcuts.appendChild(el("summary","","Custom command shortcuts"));
   var commandSelect=el("select"),keyInput=el("input"),message=el("div","md-note");
-  commandSelect.setAttribute("aria-label","Shortcut command");keyInput.setAttribute("aria-label","Shortcut key");keyInput.placeholder="Unused letter, e.g. U";keyInput.maxLength=1;
+  commandSelect.setAttribute("aria-label",hebrewText("Shortcut command"));keyInput.setAttribute("aria-label",hebrewText("Shortcut key"));keyInput.placeholder=hebrewText("Unused letter, e.g. U");keyInput.maxLength=1;
   commandCatalog().forEach(function(command){var option=el("option","",command.label);option.value=command.id;commandSelect.appendChild(option);});
-  var syncShortcut=function(){keyInput.value=(E.commandShortcuts || {})[commandSelect.value] || "";message.textContent="Single-letter shortcuts apply in model and sketch views. Built-in keys are reserved.";};
+  var syncShortcut=function(){keyInput.value=(E.commandShortcuts || {})[commandSelect.value] || "";message.textContent=hebrewText("Single-letter shortcuts apply in model and sketch views. Built-in keys are reserved.");};
   commandSelect.addEventListener("change",syncShortcut);
   shortcutBody.append(commandSelect,keyInput,message);
   shortcutBody.appendChild(btn("Assign shortcut",function(){
@@ -333,7 +337,7 @@ function wireRibbonToolsAndPanes() {
     if(key)E.commandShortcuts[id]=key;else delete E.commandShortcuts[id];
     saveModelerPrefs();message.textContent=key ? "Shortcut saved: "+key.toUpperCase() : "Custom shortcut removed";
   }));
-  shortcutBody.appendChild(btn("Remove shortcut",function(){keyInput.value="";if(E.commandShortcuts)delete E.commandShortcuts[commandSelect.value];saveModelerPrefs();message.textContent="Custom shortcut removed";}));
+  shortcutBody.appendChild(btn("Remove shortcut",function(){keyInput.value="";if(E.commandShortcuts)delete E.commandShortcuts[commandSelect.value];saveModelerPrefs();message.textContent=hebrewText("Custom shortcut removed");}));
   shortcuts.appendChild(shortcutBody);cons.appendChild(shortcuts);syncShortcut();
   cons.prepend(root.querySelector(".md-head-inputs"));
   var statusRow=el("div", "md-status-row");
@@ -405,6 +409,7 @@ function wireGuidancePropsAndPanels(autoDimBox, cons) {
   root.querySelector("#mdSheetFit").addEventListener("click", function () { drawingSheet().fit(); drawSketch(); syncStatus(); });
   root.querySelector("#mdSheetPrint").addEventListener("click", printDrawingSheet);
   root.querySelector("#mdSheetExport").addEventListener("click", exportDrawingSvg);
+  wireDrawingAnnotations(root);
   root.querySelector("#mdGuide").addEventListener("click", startTour);
   root.querySelector("#mdClose").addEventListener("click", requestCloseModeler);
   wireEditorSwitch(root);
@@ -465,12 +470,16 @@ function wireGuidancePropsAndPanels(autoDimBox, cons) {
   root.querySelector("#mdCoachDots").title = t("coachStages");
   root.querySelector("#mdEmptyStart").addEventListener("click", function(event){
     var button=event.target.closest("[data-origin-plane]");
-    if(button){var reference=(E.def.references || []).find(function(ref){return ref.id==="plane:"+button.dataset.originPlane;});if(reference)chooseSketchReference(reference);}
+    if(button){var reference=(E.def.references || []).find(function(ref){return ref.id==="plane:"+button.dataset.originPlane;});if(reference)chooseSketchReference(reference,"srect");}
+    if(event.target.closest("[data-first-part]"))requestDocumentType("part");
+    if(event.target.closest("[data-open-file]"))pickModelFile();
   });
   var diagJump = root.querySelector("#mdDiagJump");
   if (diagJump) diagJump.addEventListener("click", function () { focusTreeDiagnostics(); });
   var statusEl = root.querySelector("#mdStatus");
   if (statusEl) statusEl.addEventListener("click", function (event) {
+    if (event.target.closest("[data-sketch-mobility]")) { toggleSketchMobility(); return; }
+    if (event.target.closest("[data-sketch-conflict-open]")) { revealSketchConflict(); return; }
     if(event.target.closest(".md-cancel-exact")){cancelExactModelRebuild();flash("Exact computation cancelled");return;}
     if (event.target.closest(".md-st-rebuild")) focusTreeDiagnostics();
   });
@@ -522,6 +531,10 @@ function wireGuidancePropsAndPanels(autoDimBox, cons) {
   E.cv = root.querySelector("#mdCanvas");
   E.cx = E.cv.getContext("2d");
   var dimensionEditor = root.querySelector("#mdDimEditor");
+  dimensionEditor.querySelector('#mdPreviewDimension').addEventListener('click', function () {
+    var state = E.dimEditor;
+    if (state) openModelEditPreview({sketchId:state.sketch.id,constraintId:state.constraint.id},dimensionEditor.querySelector('#mdDimValue').value);
+  });
   dimensionEditor.addEventListener("pointerdown", function (event) { event.stopPropagation(); });
   dimensionEditor.addEventListener("submit", function (event) {
     event.preventDefault();
@@ -600,3 +613,5 @@ function wireViewFlyout() {
     if (!fly.hidden && !fly.contains(e.target) && !toggle.contains(e.target)) setOpen(false, false);
   }, true);
 }
+import { toggleSketchMobility } from "./sketch_mobility_overlay.js";
+import { revealSketchConflict } from "./sketch_conflict_review.js";

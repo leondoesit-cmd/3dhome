@@ -28,16 +28,24 @@ test("four measured component pairs stay readable and actionable in the report",
     await page.eval(() => document.querySelector('#mdDecision [data-decision="accept"]').click());
     await page.waitUntil(() => document.querySelector("#modeler")?.classList.contains("md-assembly"));
     await page.resize(1920, 1080);
-    const opener = '#modeler .pr-editor-ribbon [data-pro-bind="mcmd:interference"]';
-    await page.eval(() => [...document.querySelectorAll("#modeler .pr-editor-ribbon .pr-tab")]
-      .find(tab => tab.textContent === "Assembly").click());
+    const opener = '#modeler .st-dock [data-pro-bind="mcmd:interference"]';
+    // the task that holds the tool, pinned: its panel stays while the report is open
+    const openTask = () => page.eval(async () => {
+      const task = (await import("/js/studio_tasks.js")).taskForBinding("model", "mcmd:interference");
+      const button = document.querySelector(`#modeler .st-rail [data-task="${task}"]`);
+      if (button.getAttribute("aria-expanded") !== "true") button.click();
+      document.querySelector("#modeler .st-dock-head button[aria-pressed='false']")?.click();
+      const group = document.querySelector('#modeler .st-dock [data-pro-bind="mcmd:interference"]').closest("details");
+      if (group) group.open = true;
+    });
+    await openTask();
     const point = await page.eval(selector => {
       const button = document.querySelector(selector);
       button.scrollIntoView({ block: "nearest", inline: "nearest" });
       const r = button.getBoundingClientRect();
       const x = r.x + r.width / 2, y = r.y + r.height / 2;
       const hit = document.elementFromPoint(x, y);
-      if (!button.contains(hit)) throw new Error("Ribbon Interference command is unreachable");
+      if (!button.contains(hit)) throw new Error("Interference command is unreachable");
       return { x, y };
     }, opener);
     for (const type of ["mousePressed", "mouseReleased"])
@@ -114,9 +122,13 @@ test("four measured component pairs stay readable and actionable in the report",
     }
     for (const type of ["keyDown", "keyUp"])
       await page.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await assertRestored();
+    // the phone sizes above took the rail and its panel down, so the button that
+    // opened the report is gone: focus goes to a control that is there
+    assert.equal(await page.eval(() => document.querySelector("#mdReport").hidden && document.activeElement !== document.body && document.activeElement.checkVisibility()), true);
 
-    // Activate the restored command, then dismiss using its focused Close button.
+    // Open the report from its command again, then dismiss with the focused Close button.
+    await openTask();
+    await page.eval(selector => document.querySelector(selector).focus(), opener);
     for (const type of ["keyDown", "keyUp"])
       await page.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13,
         ...(type === "keyDown" ? { text: "\r" } : {}) });
@@ -127,6 +139,8 @@ test("four measured component pairs stay readable and actionable in the report",
 
     for (const state of ["compact", "hidden", "disabled", "inert", "removed"]) {
       await page.resize(1920, 1080);
+      await page.waitUntil(() => !!document.querySelector("#modeler .st-rail")?.offsetHeight, { what: "the desktop rail" });
+      await openTask();
       await page.eval(selector => {
         const button = document.querySelector(selector);
         button.focus();
@@ -135,7 +149,7 @@ test("four measured component pairs stay readable and actionable in the report",
       await waitForReport();
       if (state === "compact") {
         await page.resize(360, 640);
-        await page.waitUntil(() => !document.querySelector('#modeler .pr-editor-ribbon [data-pro-bind="mcmd:interference"]').getClientRects().length);
+        await page.waitUntil(() => !document.querySelector('#modeler .st-dock [data-pro-bind="mcmd:interference"]')?.getClientRects().length);
       } else {
         await page.eval(({ selector, state }) => {
           const button = document.querySelector(selector);
@@ -157,6 +171,7 @@ test("four measured component pairs stay readable and actionable in the report",
         reachable: true }, state + " opener should return focus to a reachable editor control");
       if (state !== "removed") await page.eval(selector => {
         const button = document.querySelector(selector);
+        if (!button) return; // the phone size took the panel down
         button.style.removeProperty("visibility");
         button.disabled = false;
         button.parentElement.inert = false;

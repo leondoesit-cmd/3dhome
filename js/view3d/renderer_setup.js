@@ -2,6 +2,8 @@
    lifted out of build3D, split out of js/view3d.js. It shares the editor's
    state through live imports from ../view3d.js. */
 import { configurePlannerOutput } from "./backdrop.js";
+import { surfaceBounceNode } from "./surface_bounce.js";
+import { daylightOverviewActive, openShadows } from "./site_cutaway.js";
 import { LUX, createRenderer } from "../gpu.js";
 import { createLightLoop } from "../light_loop.js";
 import { UNMASKED, createRoomBounce, roomInspectionFill } from "../room_bounce.js";
@@ -18,7 +20,7 @@ import {
   set_envSrcTex, set_hemi, set_lightLoop, set_pmrem, set_post,
   set_prewarmPass, set_ready3D, set_renderer, set_roomBounce, set_scene,
   set_sun, set_traaPass, set_usePost, set_velUniforms, sun, traaPass,
-  stopShadowSetPrewarm, velUniforms, walk,
+  requestRender, shadowRevision, stopShadowSetPrewarm, velUniforms, walk,
 } from "../view3d.js";
 
 export function failPlannerRendering(error) {
@@ -29,10 +31,69 @@ export function failPlannerRendering(error) {
   if (!plannerStartup.fail("prepare3dFailed")) showPlannerUnavailable("view3d_stopped");
 }
 
-// Three's disk PCF compares all five neighbours to the centre depth. On a
+export let finePlannerShadows = false;
+let changeIndirectQuality;
+export function setPlannerLightingQuality(high) {
+  finePlannerShadows = high;
+  if (sun) sun.shadow.plannerPCFSamples = high ? 24 : 5;
+  if (changeIndirectQuality) changeIndirectQuality(high);
+}
+
+// Contact occlusion, shared by both tiers. The radius is in WORLD units
+// (scene units are centimetres): wide enough to ground a sofa or a chair leg,
+// too narrow to grey out a whole wall beside a corner.
+export function tuneContactAO(pass) {
+  pass.radius.value = 40;
+  // r185 marches six times per side at 16 samples. The first step is
+  // at most 40 / 6^1.8 ≈ 1.6 cm, inside a thin leg instead of past it.
+  pass.distanceExponent.value = 1.8;
+  pass.thickness.value = 40; // view-depth rejection also needs to admit a low seat
+  pass.distanceFallOff.value = 1;
+  pass.scale.value = 1.5;
+  pass.samples.value = 16;
+  pass.useTemporalFiltering = true; // TRAA averages the rotated slices; fixed ones left a dotted band
+  return pass;
+}
+
+// Occlusion only blocks indirect light, which a post pass cannot separate.
+// Surfaces bright enough to be lit directly, and lamps themselves, fade it out.
+export function withContactAO(beauty, aoPass) {
+  // GTAO's target is single-channel: broadcast it, or green and blue go black.
+  const open = TSL.vec3(aoPass.getTextureNode().r).toVar();
+  // Light bouncing inside a corner refills it, more so between pale surfaces
+  // (Jimenez et al. 2016). The lit colour (rooted: most of a room is dim) stands in for the albedo: white
+  // plaster keeps clean corners while wood and fabric get a firm warm contact.
+  const albedo = beauty.rgb.max(0).sqrt().min(0.65);
+  const a = albedo.mul(2.0404).sub(0.3324), b = albedo.mul(-4.7951).add(0.6417), c = albedo.mul(2.7552).add(0.6903);
+  const occlusion = open.max(open.mul(a).add(b).mul(open).add(c).mul(open));
+  const direct = TSL.smoothstep(0.9, 2.8, TSL.luminance(beauty.rgb));
+  return beauty.mul(TSL.vec4(TSL.mix(occlusion, TSL.vec3(1), direct), 1));
+}
+
+// Shade the actual receiving face before transparent materials blend over
+// it. A hidden ceiling must not replace a visible wall's reflected light.
+function indirectPipeline(cameraVelocity) {
+  const root = scene, pass = TSL.pass(root, camera, { samples: 0 });
+  const bounce = surfaceBounceNode(scene, roomBounce, shadowRevision,
+    TSL.positionWorld, TSL.normalWorldGeometry, roomBounce.fragmentRoom(),
+    () => finePlannerShadows && scene === root && !gameRendererLock, requestRender);
+  pass.setMRT(TSL.mrt({ output: TSL.vec4(TSL.output.rgb.add(bounce.mul(TSL.diffuseColor.rgb)), TSL.output.a) }));
+  const beauty = pass.getTextureNode("output"), depth = pass.getTextureNode("depth");
+  const contact = tuneContactAO(ADDONS.ao(depth, null, camera));
+  const aa = ADDONS.traa(withContactAO(beauty, contact), depth, cameraVelocity(depth), camera);
+  const pipeline = new THREE.RenderPipeline(renderer);
+  pipeline.outputNode = openShadows(aa);
+  return { pass, pipeline, aa };
+}
+
+function shadowSampleCount(tsl, shadow) {
+  return shadow.plannerPCFSamples == null ? 5 :
+    tsl.reference("plannerPCFSamples", "int", shadow).setGroup(tsl.renderGroup);
+}
+
+// Three's disk PCF compares every neighbour to the centre depth. On a
 // long wall at a grazing angle the receiver itself changes depth across the
-// disk. Compare each tap at its point on that plane, keeping the Soft light
-// radius and the same number of depth samples.
+// disk. Compare each tap at its point on that plane.
 export function plannerPlanePCF(tsl) {
   return tsl.Fn(function ({ depthTexture, shadowCoord, shadow, depthLayer }) {
     var dx = shadowCoord.dFdx(), dy = shadowCoord.dFdy();
@@ -43,15 +104,16 @@ export function plannerPlanePCF(tsl) {
     var gradient = slope.mul(inverse).toVar();
     var radius = tsl.reference("radius", "float", shadow).setGroup(tsl.renderGroup);
     var size = tsl.reference("mapSize", "vec2", shadow).setGroup(tsl.renderGroup);
-    var phi = tsl.interleavedGradientNoise(tsl.screenCoordinate.xy).mul(2 * Math.PI).toVar();
+    const samples = shadowSampleCount(tsl, shadow);
     var sum = tsl.float(0).toVar();
-    tsl.Loop(5, ({ i }) => {
-      var offset = tsl.vogelDiskSample(i, 5, phi).mul(radius).div(size);
+    tsl.Loop(samples, ({ i }) => {
+      // Keep the disk fixed in the light's projection when the camera orbits.
+      var offset = tsl.vogelDiskSample(i, samples, tsl.float(0)).mul(radius).div(size);
       var sample = tsl.texture(depthTexture, shadowCoord.xy.add(offset));
       if (depthTexture.isArrayTexture) sample = sample.depth(depthLayer);
       sum.addAssign(sample.compare(shadowCoord.z.add(gradient.dot(offset))));
     });
-    return sum.mul(0.2);
+    return sum.div(tsl.float(samples));
   });
 }
 
@@ -72,17 +134,17 @@ export function plannerCubePCF(tsl) {
     const near = tsl.reference("near", "float", shadow.camera).setGroup(tsl.renderGroup);
     const far = tsl.reference("far", "float", shadow.camera).setGroup(tsl.renderGroup);
     const limit = (builder.renderer.reversedDepthBuffer ? near.negate() : far).div(far.sub(near)).toVar();
-    const phi = tsl.interleavedGradientNoise(tsl.screenCoordinate.xy).mul(2 * Math.PI).toVar();
+    const samples = shadowSampleCount(tsl, shadow);
     const sum = tsl.float(0).toVar();
-    tsl.Loop(5, ({ i }) => {
-      const offset = tsl.vogelDiskSample(i, 5, phi).mul(radius).div(size.x);
+    tsl.Loop(samples, ({ i }) => {
+      const offset = tsl.vogelDiskSample(i, samples, tsl.float(0)).mul(radius).div(size.x);
       const ray = bd3D.add(tangent.mul(offset.x)).add(bitangent.mul(offset.y));
       const invScale = normal.dot(ray).mul(faceExtent).mul(facing.sign())
         .div(facing.abs().max(1e-6).mul(major(ray)));
       const comparison = tsl.select(invScale.greaterThan(0), limit.add(dp.sub(limit).mul(invScale)), dp);
       sum.addAssign(tsl.cubeTexture(depthTexture, ray).compare(comparison));
     });
-    return sum.mul(0.2);
+    return sum.div(tsl.float(samples));
   });
 }
 
@@ -172,7 +234,7 @@ function setupRendererAndShadows() {
       return roomInspectionFill({
         walk, showCeiling: S.showCeiling, covered: !!S.roof && !S.invisibleRoof,
         daylight: S.dayK,
-        physicalMode: gameRendererLock || relightHooks.length > 0,
+        physicalMode: gameRendererLock || relightHooks.length > 0 || daylightOverviewActive(),
       });
     },
   }));
@@ -225,15 +287,17 @@ function setupRendererAndShadows() {
       world: TSL.uniform(new THREE.Matrix4()),
       primed: false,
     });
-    var cameraVelocity = TSL.Fn(function () {
-      var uvN = TSL.uv();
-      var depth = depthNode.load(uvN.mul(depthNode.size())).r;
-      var view = TSL.getViewPosition(uvN, depth, velUniforms.projInv);
-      var world = velUniforms.world.mul(TSL.vec4(view, 1));
-      var cur = velUniforms.curViewProj.mul(world), prev = velUniforms.prevViewProj.mul(world);
-      return TSL.vec4(cur.xy.div(cur.w).sub(prev.xy.div(prev.w)), 0, 1);
-    })();
-    var velocityNode = TSL.convertToTexture(cameraVelocity);
+    function cameraVelocity(depthTexture) {
+      return TSL.convertToTexture(TSL.Fn(function () {
+        var uvN = TSL.uv();
+        var depth = depthTexture.load(uvN.mul(depthTexture.size())).r;
+        var view = TSL.getViewPosition(uvN, depth, velUniforms.projInv);
+        var world = velUniforms.world.mul(TSL.vec4(view, 1));
+        var cur = velUniforms.curViewProj.mul(world), prev = velUniforms.prevViewProj.mul(world);
+        return TSL.vec4(cur.xy.div(cur.w).sub(prev.xy.div(prev.w)), 0, 1);
+      })());
+    }
+    var velocityNode = cameraVelocity(depthNode);
 
     /* Normals from depth, not from a normal target: the walls are flat-shaded
        and re-cut by the dollhouse, and their vertex normals disagreed with the
@@ -242,21 +306,10 @@ function setupRendererAndShadows() {
        measures against anyway, and dropping the normal target saves a
        full-screen write per frame. */
     set_aoPass(ADDONS.ao(depthNode, null, camera));
-    // GTAO's radius is in WORLD units, unlike the old SSAO kernelRadius which was
-    // in its own screen-ish space. Scene units are centimetres (room ~400–600cm),
-    // so contact occlusion wants tens of cm, not the 0.25 metre-scale default.
-    aoPass.radius.value = 18;
-    aoPass.distanceExponent.value = 1.2;
-    aoPass.thickness.value = 12;
-    aoPass.distanceFallOff.value = 1;
-    aoPass.scale.value = 1.1; // slightly over 1: interiors read better with firm contact shadows
-    aoPass.samples.value = 16;
+    tuneContactAO(aoPass);
 
     // AO multiplies the beauty pass, then TRAA resolves the result.
-    // GTAO renders into a single-channel RedFormat target, so the occlusion has
-    // to be broadcast to rgb before multiplying — multiplying the vec4 directly
-    // zeroes green and blue and the whole view comes out red.
-    var lit = colorNode.mul(TSL.vec4(TSL.vec3(aoPass.getTextureNode().r), 1));
+    var lit = withContactAO(colorNode, aoPass);
     set_traaPass(ADDONS.traa(lit, depthNode, velocityNode, camera));
     // ?post=raw|ao|traa (or localStorage home3d_post) bisects the graph when the
     // image comes out wrong — "raw" is the bare scene pass, "ao" adds GTAO.
@@ -267,7 +320,18 @@ function setupRendererAndShadows() {
     // "aoonly" the ambient occlusion alone
     post.outputNode = stage === "raw" ? colorNode : stage === "ao" ? lit
       : stage === "vel" ? TSL.vec4(velocityNode.sample(TSL.uv()).xy.abs().mul(20), 0, 1)
-      : stage === "aoonly" ? TSL.vec4(TSL.vec3(aoPass.getTextureNode().r), 1) : traaPass;
+      : stage === "aoonly" ? TSL.vec4(TSL.vec3(aoPass.getTextureNode().r), 1) : openShadows(traaPass);
+    const balanced = { pass: scenePass, pipeline: post, aa: traaPass };
+    let detailed;
+    changeIndirectQuality = high => {
+      if (stage !== "traa") return;
+      const next = high ? (detailed ??= indirectPipeline(cameraVelocity)) : balanced;
+      if (post === next.pipeline) return;
+      set_post(next.pipeline);
+      set_prewarmPass(next.pass);
+      set_traaPass(next.aa);
+      next.aa.setSize(1, 1); // discard history from the last visit to this tier
+    };
     set_usePost(true);
   } catch (e) {
     console.warn("post-processing unavailable, falling back to direct render:", e);

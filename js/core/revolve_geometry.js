@@ -38,6 +38,33 @@ export function axisMeridian(axis, point) {
   return {u:v*axis.du-u*axis.dv, v:u*axis.du+v*axis.dv};
 }
 
+/* A part turn about a world axis starts where the sketch is drawn, while the
+   plain radial profile always starts on one fixed side: a body rebuilt from
+   its projection (a patterned or mirrored copy) came out turned round. Says
+   the same turn as a placed axis with a signed meridian, or null when the
+   sketch plane does not hold the axis. */
+export function planeRevolveProjection(sketch, axisName, points) {
+  const axial = {x:0, y:0, z:0, [axisName]:1};
+  const origin = sketchWorldPoint(sketch, 0, 0);
+  const across = p => ({x:p.x, y:p.y, z:p.z, [axisName]:0});
+  const dot = (a, b) => a.x*b.x + a.y*b.y + a.z*b.z;
+  let radial = null;
+  for (const [u, v] of [[1, 0], [0, 1]]) {
+    const p = sketchWorldPoint(sketch, u, v);
+    const d = across({x:p.x-origin.x, y:p.y-origin.y, z:p.z-origin.z}), length = Math.hypot(d.x, d.y, d.z);
+    if (length > 1e-9) { radial = {x:d.x/length, y:d.y/length, z:d.z/length}; break; }
+  }
+  const off = across(origin), u = sketchWorldPoint(sketch, 1, 0), v = sketchWorldPoint(sketch, 0, 1);
+  const a = {x:u.x-origin.x, y:u.y-origin.y, z:u.z-origin.z}, b = {x:v.x-origin.x, y:v.y-origin.y, z:v.z-origin.z};
+  const normalAlongAxis = axisName === "x" ? a.y*b.z-a.z*b.y : axisName === "y" ? a.z*b.x-a.x*b.z : a.x*b.y-a.y*b.x;
+  if (!radial || Math.abs(normalAlongAxis) > 1e-6 || Math.hypot(off.x, off.y, off.z) - Math.abs(dot(off, radial)) > 1e-6) return null;
+  const tangent = {x:axial.y*radial.z-axial.z*radial.y, y:axial.z*radial.x-axial.x*radial.z, z:axial.x*radial.y-axial.y*radial.x};
+  return {
+    axisBasis:{origin:{x:0, y:0, z:0}, axial, radial, tangent},
+    points:points.map(q => { const p = sketchWorldPoint(sketch, q.u, q.v); return {u:dot(p, radial), v:p[axisName]}; }),
+  };
+}
+
 // The PropertyManager keeps a newly chosen axis in references until Finish;
 // params.axis can still contain the default Y axis while the preview is live.
 export function revolvePreviewAxis(params, references) {

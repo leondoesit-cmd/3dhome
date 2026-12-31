@@ -3,12 +3,13 @@
    the revision list. Saved in S.workspace.sheetInfo, so they undo, autosave
    and travel with the project like S.workspace.draftingStandard; read back
    by js/exports_pro.js sheetInfo() for js/drawing_sheet/sheet_frame.js. */
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { pushHistory } from "./history.js";
 import { draftText } from "./drafting_strings.js";
 import { SHEET_INFO_FIELDS, editSheetInfo } from "./drawing_sheet/sheet_frame.js";
 
 function commit(edit, rerender) {
+  if (!canEditPlan()) return;
   pushHistory(draftText("pro_drawing_info"));
   if (!S.workspace) S.workspace = {};
   S.workspace.sheetInfo = editSheetInfo(S.workspace.sheetInfo, edit);

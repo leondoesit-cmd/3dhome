@@ -6,11 +6,15 @@ import {featureField,featureControlValue} from '../js/modeler_feature_form.js';
 
 const [featureFieldSource, patternSelectionSource] = modelerFunctionTexts(["featureField", "patternSelection"]);
 
-function node(tag,_class,text){return {tag,textContent:text,children:[],dataset:{},classList:{add(){},remove(){}},value:'',appendChild(child){this.children.push(child);},addEventListener(){},setAttribute(){},removeAttribute(){},setCustomValidity(){}};}
+function node(tag,className,text){return {tag,className,textContent:text,children:[],dataset:{},classList:{add(){},remove(){}},value:'',appendChild(child){this.children.push(child);},addEventListener(){},setAttribute(){},removeAttribute(){},setCustomValidity(){}};}
+function captionUnit(host){
+  const caption=host.children[0].children.find(child=>child.className==='md-feature-field-label');
+  return caption.children.find(child=>child.className==='md-feature-unit').textContent;
+}
 for(const [unit,shown,step] of [['mm','100',1],['cm','10',.1],['in','3.93700787402',.1/2.54]])test('quick length field caption, initial value, step and parser agree in '+unit,()=>{
   const host=node('host'),field={key:'distance',type:'number',unit:'length',inputUnit:unit,step:.1,min:1,max:20};
   const input=featureField(host,field,10,{el:node,units:{length:'ft'}});
-  assert.equal(host.children[0].children[0].children[0].textContent,unit);
+  assert.equal(captionUnit(host),unit);
   assert.ok(Math.abs(Number(input.value)-Number(shown))<1e-10);
   assert.ok(Math.abs(Number(input.step)-step)<1e-12);
   assert.ok(Math.abs(featureControlValue({field,input})-10)<1e-10);
@@ -36,6 +40,6 @@ test('actual sketch pattern caption and mm pitch input agree while pattern geome
   open();const field={...form.fields.find(field=>field.key==='pitch'),inputUnit:'mm'};
   assert.equal(field.label,'Pitch (negative reverses it)');
   const host=node('host'),input=featureField(host,field,field.value,{el:node,units:{length:'cm'}});
-  assert.equal(input.value,'300');assert.equal(host.children[0].children[0].children[0].textContent,'mm');
+  assert.equal(input.value,'300');assert.equal(captionUnit(host),'mm');
   input.value='45';assert.equal(featureControlValue({field,input}),4.5,'45 mm remains4.5 cm in authored pattern geometry');
 });

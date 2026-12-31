@@ -7,9 +7,11 @@ import { box, cyl, sph, lathe, tube, torus, drape } from "./primitives.js";
 import { HumanFactory } from "./human.js";
 import {
   handleBar, upholstered, legsUnder, slabWithHoles, basin, gooseneck,
-  pull, front, toeKick, slab, leg, glassPanel, slats, METAL,
+  pull, front, toeKick, slab, leg, glassPanel, slats, METAL, poseItemPart,
 } from "./furniture_helpers.js";
 import { FURN, vspec, smartOn } from "./furniture_models.js";
+import { catalogEmbedding, TRACK_HEAD_PROFILE, trackHeadX } from "./item_embedding.js";
+import { partRotation, TRACK_HEADS, trackHeadAngles } from "./item_adjustments.js";
 
 // ================= COMPUTER MODELS =================
 Object.assign(FURN, {
@@ -57,7 +59,7 @@ Object.assign(FURN, {
       cyl(g, 0, bt + 0.4, -hd + 0.9, 0.75, it.w - 7, B, Object.assign({ rz: Math.PI / 2, seg: 12 }, al)); // hinge
       // the lid, pivoting on the hinge and leaning back by `a`: parts are placed
       // by (s along the lid from the hinge, n out of its face)
-      var a = 0.2, L = (it.h - bt - 0.4) / Math.cos(a), py = bt + 0.4, pz = -hd + 0.9;
+      var a = 0.2, L = (it.h - bt - 0.4) / Math.cos(a), py = bt + 0.4, pz = -hd + 0.9, lidStart = g.children.length;
       function lidPart(x0, x1, s0, s1, n0, n1, col, opt) {
         var m = box(g, x0, x1, -(s1 - s0) / 2, (s1 - s0) / 2, -(n1 - n0) / 2, (n1 - n0) / 2, col, opt);
         if (!m) return;
@@ -68,6 +70,7 @@ Object.assign(FURN, {
       lidPart(-hw, hw, 0, L, -0.35, 0.35, B, Object.assign({ radius: 0.3 }, al));
       lidPart(-hw + 0.6, hw - 0.6, 1.6, L - 0.6, 0.35, 0.42, 0x0e1012, { metal: 0.1, rough: 0.08, sharp: true });
       lidPart(-hw + 1.1, hw - 1.1, 2.4, L - 1.1, 0.42, 0.46, 0x223344, { metal: 0.1, rough: 0.12, emis: 0x1a2c3c, sharp: true, cast: false });
+      poseItemPart(g, lidStart, 0, py, pz, Math.PI / 2 + a - partRotation(it, "lid"));
     },
   },
   monitor: {
@@ -82,8 +85,10 @@ Object.assign(FURN, {
       var hw = it.w / 2, hd = it.d / 2, y0 = 11;
       box(g, -11, 11, 0, 1.2, -hd + 1, hd - 3, 0x2a2c2e, { metal: 0.4, rough: 0.35, radius: 0.5 });
       box(g, -2.5, 2.5, 1.2, y0 + (it.h - y0) * 0.4, -hd + 3, -hd + 6, 0x2a2c2e, { metal: 0.4, rough: 0.35, radius: 0.8 });
+      const screenStart = g.children.length;
       box(g, -hw, hw, y0, it.h, -hd + 5.5, -hd + 8, 0x1a1c1e, { rough: 0.45, radius: 0.5 });
       box(g, -hw + 0.8, hw - 0.8, y0 + 2, it.h - 0.8, -hd + 8, -hd + 8.2, 0x111111, { metal: 0.2, rough: 0.08, sharp: true });
+      poseItemPart(g, screenStart, 0, y0 + (it.h - y0) * 0.4, -hd + 6, partRotation(it, "screen"));
     }
   }
 });
@@ -332,7 +337,7 @@ Object.assign(FURN, {
         cyl(g, s * (hw - 2), ry, -hd + 0.4, 2.2, 0.8, HANDLE, Object.assign({ rx: Math.PI / 2 }, pole));
       });
       var pos = it.smart && typeof it.smart.position === "number" ? it.smart.position : 100;
-      var openFrac = 1 - Math.max(0, Math.min(100, pos)) / 100;
+      var openFrac = Math.max(0, Math.min(100, pos)) / 100; // a cover at 100 is open
       var gapW = it.w * (0.16 + 0.7 * openFrac), pw = (it.w - gapW) / 2;
       if (pw < 4) return;
       [-1, 1].forEach(function (s) {
@@ -812,20 +817,22 @@ Object.assign(FURN, {
       /* Track lighting: a three-circuit rail with end caps and a live feed,
          three adaptors each carrying a cylindrical spot on a stem, tilted to
          wash the room, with a glowing lens. */
-      var top = MOUNTH, hw = it.w / 2, heads = 3, a = 0.35;
+      var top = MOUNTH, hw = it.w / 2;
       box(g, -hw, hw, top - 3.4, top, -1.8, 1.8, 0x42474a, { rough: 0.45, metal: 0.4, radius: 0.5 });
       box(g, -hw + 0.6, hw - 0.6, top - 3.5, top - 3.3, -0.6, 0.6, 0x16181a, { sharp: true, cast: false });
       [-1, 1].forEach(function (s) {
         box(g, s * hw - (s > 0 ? 1 : 0), s * hw + (s < 0 ? 1 : 0), top - 3.6, top, -2, 2, 0x2b2f33, { rough: 0.5, radius: 0.4 });
       });
       box(g, -hw + 1, -hw + 7, top - 4.5, top, -2.4, 2.4, 0x2b2f33, { rough: 0.5, radius: 0.6 }); // feed
-      for (var i = 0; i < heads; i++) {
-        var hx = -hw + ((i + 0.5) * it.w) / heads;
+      for (var i = 0; i < TRACK_HEADS; i++) {
+        var hx = trackHeadX(it.w, i);
         box(g, hx - 2.4, hx + 2.4, top - 6, top - 3.4, -1.6, 1.6, 0x42474a, { rough: 0.45, metal: 0.4, radius: 0.5 }); // adaptor
         cyl(g, hx, top - 7.6, 0, 0.8, 3.2, 0x6e7478, { metal: 0.6, rough: 0.35, seg: 12 });
-        var py = top - 9.2;
-        lathe(g, hx, py, 0, [[0, 0], [2.4, 0], [3, -1], [3, -8], [3.3, -8.6], [2.6, -9], [0, -9]], 0x42474a, { metal: 0.5, rough: 0.4, seg: 24, rx: a });
-        cyl(g, hx, py - 8.9 * Math.cos(a), -8.9 * Math.sin(a), 2.5, 0.3, 0xfff2cc, { emis: 0xffe2a0, cast: false, seg: 20, rx: a });
+        var py = top - 9.2, start = g.children.length;
+        const [yaw, tilt] = trackHeadAngles(it, i);
+        lathe(g, hx, py, 0, TRACK_HEAD_PROFILE, 0x42474a, { metal: 0.5, rough: 0.4, seg: 24 });
+        cyl(g, hx, py - 8.9, 0, 2.5, 0.3, 0xfff2cc, { emis: 0xffe2a0, cast: false, seg: 20 });
+        poseItemPart(g, start, hx, py, 0, tilt, yaw);
       }
     },
   },
@@ -843,6 +850,7 @@ Object.assign(FURN, {
       lathe(g, 0, top - 6, 0, [[0, 0], [2.6, 0], [4.2, 4], [4.8, 6], [0, 6]], 0x42474a, { metal: 0.5, rough: 0.4, seg: 28 });
       cyl(g, 0, top - 11.5, 0, 1.1, 11, 0x42474a, { metal: 0.5, rough: 0.4, seg: 12 });
       lathe(g, 0, hy - 4.5, 0, [[0, 0], [6, 0], [8.6, 1.4], [9.4, 3.6], [9, 6.4], [6, 8.6], [2, 9.4], [0, 9.4]], 0x6e7478, { metal: 0.5, rough: 0.4, seg: 36 });
+      const bladeStart = g.children.length;
       for (var i = 0; i < blades; i++) {
         var an = (i / blades) * Math.PI * 2 + Math.PI / 4, c = Math.cos(an), s = Math.sin(an);
         var iron = box(g, -5, 5, -0.5, 0.5, -1.6, 1.6, 0x42474a, { metal: 0.6, rough: 0.35, radius: 0.4 });
@@ -858,6 +866,7 @@ Object.assign(FURN, {
           bl.rotation.set(0.14, -an, 0);
         }
       }
+      poseItemPart(g, bladeStart, 0, hy, 0, 0, partRotation(it, "blades"));
       lathe(g, 0, top - 30, 0, [[6.5, 4.6], [6.2, 2.4], [4.6, 0.6], [2, 0], [0, 0]], 0xf2eee4, { lampShade: "opalCap", rough: 0.35, trans: true, opacity: 0.93, seg: 32 });
       cyl(g, 0, top - 25.2, 0, 6.8, 0.8, 0x6e7478, { metal: 0.5, rough: 0.4, seg: 32 });
       sph(g, 0, top - 28, 0, 3.2, 0xfff2cc, { emis: 0xffe2a0, cast: false, seg: 16, segV: 12 });
@@ -1328,3 +1337,5 @@ Object.assign(FURN, {
     },
   },
 });
+
+for (const [type, definition] of Object.entries(FURN)) definition.embed ??= catalogEmbedding(type);

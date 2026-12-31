@@ -2,12 +2,14 @@
    of js/cad_sheet.js. It shares the editor's state through live imports from
    ../cad_sheet.js. */
 import { sheetTitleMeta } from "../core/custom_properties.js";
+import { assemblyDrawingText } from "../modeler/assembly_drawing_text.js";
 import { drawingImageItem } from "../core/drawing_image.js";
 import { ORTHO_VIEWS, isOrthoView } from "../core/hidden_line.js";
 import {
-  ANCHORS, LINE_STYLES, TEXT_SIZES, circle, clamp, createView, esc, line,
+  LINE_STYLES, TEXT_SIZES, circle, clamp, createView, esc, line,
   poly, rect, round3, scaleLabel, sheetFrame, text, titleBlockBox,
 } from "../cad_sheet.js";
+import { isRtlText, svgTextAnchor } from "./text_direction.js";
 
 /* Zone letters and numbers around the border: how a reader says "the boss in
    C3" over the phone. */
@@ -179,14 +181,26 @@ function bomCellLines(value, width, size, maxLines) {
    A maximum of three lines keeps the parts list inside the drawing area. */
 function layoutBomTable(doc, rows) {
   const box = titleBlockBox(doc);
-  const width = box.w, header = 6, lineHeight = 3.2;
   const frame = sheetFrame(doc);
+  const sizeRow = rows.find(row => row.size);
+  const width = sizeRow ? Math.min(frame.w - 12, box.w + 54) : box.w;
+  const header = 6, lineHeight = 3.2;
   const x = frame.x0 + 6, y = frame.y0 + 6;
   const available = Math.max(6, box.y - y - header - 12);
   const maxLines = clamp(Math.floor((available / rows.length - 2) / lineHeight), 1, 3);
-  const columns = [0.1, 0.25, 0.3, 0.25, 0.1];
+  const fields = [
+    ["ITEM", 10, (row, index) => String(row.item ?? index + 1)],
+    ["PART NUMBER", 25, row => row.partNumber],
+    ["DESCRIPTION", 30, row => row.description || row.name],
+    [assemblyDrawingText("size") + " (" + (sizeRow?.sizeUnit || doc.units) + ")", 40, row => row.size],
+    ["MATERIAL", 25, row => row.material],
+    ["QTY", 10, row => String(row.qty ?? row.quantity ?? 1)],
+  ].filter(([, , read]) => rows.some((row, index) => String(read(row, index) ?? "").trim()));
+  const total = fields.reduce((sum, field) => sum + field[1], 0);
+  const columns = fields.map(field => field[1] / total);
+  const captions = fields.map(field => field[0]);
   const measured = rows.map((row, index) => {
-    const values = [String(row.item ?? index + 1), row.partNumber || "", row.description || row.name || "", row.material || "", String(row.qty ?? row.quantity ?? 1)];
+    const values = fields.map(([, , read]) => read(row, index) || "");
     const cells = values.map((value, column) => {
       const cellWidth = columns[column] * width - 3;
       let size = TEXT_SIZES.meta, lines = bomCellLines(value, cellWidth, size, maxLines);
@@ -198,7 +212,7 @@ function layoutBomTable(doc, rows) {
     });
     return {cells, height: Math.max(6, 2 + Math.max(...cells.map(cell => cell.lines.length)) * lineHeight)};
   });
-  return {x, y, width, header, lineHeight, columns, rows: measured, height: header + measured.reduce((sum, row) => sum + row.height, 0)};
+  return {x, y, width, header, lineHeight, columns, captions, rows: measured, height: header + measured.reduce((sum, row) => sum + row.height, 0)};
 }
 
 /* Reserve a top band for the parts list so it cannot cover a view or caption. */
@@ -209,7 +223,7 @@ function bomTableItems(layout) {
   const edges = columns.map((fraction) => { cursor += fraction * width; return cursor; });
   edges.slice(0, -1).forEach((edge) => items.push(line(edge, y, edge, y + height, "frame")));
   items.push(line(x, y + header, x + width, y + header, "frame"));
-  const captions = ["ITEM", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY"];
+  const captions = layout.captions;
   let left = x;
   captions.forEach((caption, index) => {
     items.push(text(left + 1.5, y + header - 1.6, caption, { size: TEXT_SIZES.small, weight: "600", color: "#6b7280" }));
@@ -238,6 +252,15 @@ function strokeAttrs(styleName) {
 
 /* The same item list the canvas paints, as an SVG page in real millimetres —
    so an exported sheet prints at the size the title block claims. */
+/* The page a browser prints for one sheet. The paper size comes from the SVG's
+   own millimetre size: without it the browser prints on its default paper and
+   an A3 sheet loses its right half. */
+export function sheetPrintDocument(svg) {
+  const size = /<svg[^>]*?\swidth="([\d.]+)mm"[^>]*?\sheight="([\d.]+)mm"/.exec(svg);
+  return "<!doctype html><meta charset='utf-8'><style>@page{" + (size ? "size:" + size[1] + "mm " + size[2] + "mm;" : "") +
+    "margin:0}html,body{margin:0;padding:0;overflow:hidden}svg{display:block}</style>" + svg;
+}
+
 export function sceneToSvg(scene, options = {}) {
   const { paper } = scene;
   const parts = [];
@@ -279,7 +302,7 @@ export function sceneToSvg(scene, options = {}) {
     } else if (item.type === "text") {
       const transform = item.rotate ? ' transform="rotate(' + round3(item.rotate) + " " + round3(item.x) + " " + round3(item.y) + ')"' : "";
       parts.push('<text x="' + round3(item.x) + '" y="' + round3(item.y) + '" font-size="' + round3(item.size) +
-        '" text-anchor="' + (ANCHORS[item.anchor] || "start") + '" fill="' + (item.color || "#101418") + '"' +
+        '" text-anchor="' + svgTextAnchor(item.anchor, item.text) + (isRtlText(item.text) ? '" direction="rtl' : "") + '" fill="' + (item.color || "#101418") + '"' +
         (item.baseline==="top"?' dominant-baseline="text-before-edge"':item.baseline==="bottom"?' dominant-baseline="text-after-edge"':"") +
         (item.weight ? ' font-weight="' + item.weight + '"' : "") + transform + ">" +
         (item.fullText && item.fullText !== item.text ? "<title>" + esc(item.fullText) + "</title>" : "") + esc(item.text) + "</text>");
@@ -334,6 +357,7 @@ export function removeViewFromSheet(doc, id) {
   doc.views = doc.views.filter(view => !removedIds.has(view.id));
   doc.dims = (doc.dims || []).filter(dim => !removedIds.has(dim.viewId));
   doc.notes = (doc.notes || []).filter(note => !removedIds.has(note.leader?.viewId));
+  if (doc.annotations) doc.annotations = doc.annotations.filter(note => !removedIds.has(note.leader?.viewId) && !removedIds.has(note.viewId));
   const primary = doc.views.find(view => view.primary && independentBaseView(view))
     || doc.views.find(independentBaseView) || doc.views[0];
   for (const view of doc.views) view.primary = view === primary;
@@ -353,4 +377,4 @@ export function availableViewDirs(doc) {
   return [...ORTHO_VIEWS, "iso", "isoleft"].filter((dir) => !taken.has(dir));
 }
 
-export { bomTableItems, layoutBomTable, titleBlockItems, zoneMarks };
+export { bomTableItems, layoutBomTable, sheetTextWidth, titleBlockItems, zoneMarks };

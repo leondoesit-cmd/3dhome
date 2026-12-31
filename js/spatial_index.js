@@ -356,6 +356,7 @@ function queryPlanGrids(kinds, query) {
 }
 
 export const planIndex = {
+  revision: 0,
   setSource(source) {
     planRecords = source;
     this.invalidate();
@@ -367,10 +368,12 @@ export const planIndex = {
     return queryPlanGrids(kinds, grid => grid.queryBox(minx, minz, maxx, maxz, kinds));
   },
   invalidate() {
+    this.revision++;
     structureGrid.invalidate();
     objectGrid.invalidate();
   },
   invalidateObjects() {
+    this.revision++;
     objectGrid.invalidate();
   },
   isStale() {

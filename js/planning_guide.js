@@ -1,6 +1,8 @@
 // UI-independent project brief. Geometry remains in the wall graph; checklist
 // status is derived from the current faces, never cached as a second room list.
 import { roomPreset } from "./room_presets.js";
+import { setRoomName } from "./room_types.js";
+import { allocatePlanId } from "./state.js";
 import {PLANNING_UNITS} from './planning_units.js';
 import { normalizeStages } from "./planning_stages.js";
 
@@ -72,11 +74,11 @@ export function assignChecklistRoom(state, entryId, roomKey) {
   const floorId = state.workspace.activeFloor || "floor-1";
   if (meta.hid && guide.rooms.some((room) => room.id !== entryId && room.floorId === floorId && room.roomHid === meta.hid))
     return { ok: false, reason: "ROOM_ALREADY_ASSIGNED" };
-  if (!meta.hid) meta.hid = "r" + state.idc++;
+  if (!meta.hid) meta.hid = "r" + allocatePlanId(state);
   entry.roomHid = meta.hid;
   entry.floorId = floorId;
   entry.skipped = false;
-  meta.name = entry.name || roomPreset(entry.type).name;
+  setRoomName(meta, entry.name || roomPreset(entry.type).name);
   meta.roomType = entry.type;
   state.workspace.guidance = guide;
   return { ok: true };

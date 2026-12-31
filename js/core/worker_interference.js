@@ -9,7 +9,7 @@ import { detectInterference } from '../cad_interference.js';
 export function interferenceDocument(source) {
   if(!source)return null;
   const document={...source,parts:[]};
-  for(const key of ['exactTopologyCache','verifiedExactTopology','meshData','topology','diagnostics'])delete document[key];
+  for(const key of ['exactTopologyCache','verifiedExactTopology','meshData','topology','diagnostics','referenceMeshes'])delete document[key];
   return document;
 }
 

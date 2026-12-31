@@ -1,10 +1,11 @@
 /* The 3D view's focus, 3D edit mode, edit-target picking and edit drags, split
    out of js/view3d.js. It shares the editor's state through live imports from
    ../view3d.js. */
+import { beginPress, stillPressing } from "../interaction/press_slack.js";
 import { layerOf, layerRank } from "../layers.js";
 import { itemTransformHeld } from "../picture_idle.js";
 import { cancelPlannerGesture, inputIs3D } from "../planner_input.js";
-import { S, clamp, fin } from "../state.js";
+import { canEditPlan, S, clamp, fin } from "../state.js";
 import { THREE } from "../three_lazy.js";
 import { itemUserUnpickable } from "../user_layers.js";
 import { pickableRoots } from "../view3d/items_layers.js";
@@ -70,7 +71,7 @@ export function toggleEdit3D(on) {
       });
   } else {
     if (itemTransformHeld() && (editDrag || inputIs3D())) cancelPlannerGesture();
-    set_editDrag(null);
+    editUp();
   }
   updateSeeThrough(); // hide/restore the near-side walls for the new mode
   if (renderer) renderer.domElement.style.cursor = S.edit3D ? "move" : "";
@@ -166,6 +167,10 @@ function editDown(e) {
      dragging the camera is the more useful thing to do with a click on
      something you are not currently editing. The event is the same one the 2D
      hit chain fires so a single piece of UI can explain both refusals. */
+  if (!canEditPlan()) {
+    editMod.select3DTarget({ kind: hit.kind, ref: hit.ref });
+    return false;
+  }
   if (hit.rank !== 0) {
     /* Select it anyway. Refusing the DRAG is the rule; refusing to say what
        was clicked is not, and 2D has always filled the inspector from a
@@ -196,10 +201,10 @@ function editDown(e) {
   var gy = hit.point.y,
     g = rayAtHeight(e.clientX, e.clientY, gy);
   if (!g) return false;
+  beginPress(e);
   if (hit.kind === "opening") {
-    if (!editMod.begin3DOpeningDrag || !editMod.begin3DOpeningDrag(hit.ref)) return false;
     var s0 = editMod.opening3DPos(hit.ref, g.x, g.z);
-    if (s0 == null) return false;
+    if (s0 == null || !editMod.begin3DOpeningDrag?.(hit.ref)) return false;
     set_editDrag({ kind: "opening", ref: hit.ref, gy: gy, offS: hit.ref.s - s0 });
     set_needsRender(true);
     return true;
@@ -223,6 +228,7 @@ function editDown(e) {
 function editMove(e) {
   if (!editDrag) return;
   var d = editDrag;
+  if (stillPressing(d.kind, e)) return;
   if (d.kind === "opening") {
     var p = rayAtHeight(e.clientX, e.clientY, d.gy);
     if (!p) return;

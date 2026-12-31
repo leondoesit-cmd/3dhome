@@ -45,8 +45,8 @@ test("modeler: compact welcome has Touch CAD, blank part/assembly, and a disclos
   assert.match(md, /function layoutWelcomeCompact\(/);
   assert.match(md, /md-welcome-extra/);
   assert.match(css, /body\.compact-nav #modeler #mdWelcomeStart/);
-  // Touch CAD + Blank part + Blank assembly are primary; shapes and Open editor go in More
-  assert.match(md, /if \(id === "blank" \|\| id === "assembly"\) return;/);
+  // Touch CAD, Blank part, Blank assembly and Open a file are primary; shapes and Open editor go in More
+  assert.match(md, /if \(id === "blank" \|\| id === "assembly" \|\| id === "open"\) return;/);
 });
 
 test("cabinet: W/D/H live on the dock-rail size bar and phone ctx chips", () => {

@@ -10,6 +10,7 @@ import { ensureParametricProject, rebuildItem } from "./core/project.js";
 import { cabinetDefinitionFromItem } from "./core/cabinet_definition.js";
 export { cabinetDefinitionFromItem, captureCabinetAdvancedEdits, finalizeCabinetAdvancedDefinition } from "./core/cabinet_definition.js";
 import { getLang } from "./i18n.js";
+import { keepClientPage } from "./cabinet/client_page_owner.js";
 
 function he(a, b) {
   return getLang() === "en" ? b : a;
@@ -30,7 +31,10 @@ export function syncCabinetDefinition(state, item, options = {}) {
   if (options.scope === "instance" && (state.items || []).some(other => other !== item && other.definitionId === item.definitionId)) {
     previous = cloneDomain(previous);
     item.definitionId = "cabinet:" + item.id + ":" + Date.now().toString(36);
-    if (previous) { previous.id = item.definitionId; previous.key = "cm_" + item.definitionId.replace(/[^a-z0-9_]/gi, "_"); }
+    if (previous) {
+      previous.id = previous.definitionId = item.definitionId;
+      previous.key = "cm_" + item.definitionId.replace(/[^a-z0-9_]/gi, "_");
+    }
   }
   const definition = cabinetDefinitionFromItem(item, previous);
   item.definitionId = definition.id;
@@ -42,7 +46,7 @@ export function syncCabinetDefinition(state, item, options = {}) {
     (state.items || []).forEach((other) => {
       if (other === item || other.definitionId !== definition.id) return;
       var open = other.cab && other.cab.open;
-      other.cab = cloneDomain(item.cab);
+      other.cab = keepClientPage(other, cloneDomain(item.cab));
       other.cab.open = open || 0;
       other.cab.dim = { w: other.w, h: other.h, d: other.d };
       normalizeSpec(other.cab, other.w, other.h, other.d);

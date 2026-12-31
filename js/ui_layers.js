@@ -23,6 +23,7 @@
 
    The Inspector uses the same user-layer edits via ui_layers/user_rows.js.
    Those callbacks access the layer panel's state once the app is running. */
+import { readsRtl } from "./text_dir.js";
 import { S } from "./state.js";
 import {
   LAYER_IDS,
@@ -167,14 +168,17 @@ function setWorkSet(id, explicit) {
   }
   setWorkLayer(id); // shows the layer if it was hidden; faded stays faded
   commit(explicit);
-  if (explicit) flash(t("lay_ws_now", { name: labelOf(id) }));
+  if (explicit) showLayerNote(id);
 }
 
 function soloed(id) {
   return soloApplies() && S.layerSolo.target === id;
 }
 function solo(id, focus = false) {
-  const current = Object.fromEntries(LAYER_IDS.map(layer => [layer, layerState(layer).vis]));
+  const current = Object.fromEntries(LAYER_IDS.map(layer => {
+    const L = layerState(layer);
+    return [layer, L.beforeServices ?? L.vis];
+  }));
   // a solo record the visibility no longer matches is dropped, not restored
   const next = soloVis(current, id, soloApplies() ? S.layerSolo : null);
   const workChanged = focus && S.workSet !== id;
@@ -183,11 +187,12 @@ function solo(id, focus = false) {
     if (workChanged) setWorkLayer(id);
   }
   LAYER_IDS.forEach(function (o) {
+    delete layerState(o).beforeServices;
     layerState(o).vis = next.vis[o];
   });
   S.layerSolo = next.solo;
   commit(focus);
-  if (workChanged) flash(t("lay_ws_now", { name: labelOf(id) }));
+  if (workChanged) showLayerNote(id);
 }
 
 export function restoreSolo() {
@@ -252,6 +257,7 @@ function build() {
       if (e.shiftKey) return solo(id);
       var L = layerState(id);
       S.layerSolo = null;
+      delete L.beforeServices;
       L.vis = L.vis === "show" ? "hide" : "show";
       commit();
     });
@@ -323,7 +329,12 @@ function relabel() {
   sync();
 }
 
-function sync() {
+function sync(event) {
+  // Services, presets and restores can change the work set outside followSet.
+  if (layerNote && layerNote.id !== S.workSet) {
+    dismissLayerNote();
+    if (!event?.detail?.explicit) showLayerNote(S.workSet);
+  }
   if (!strip) return;
   LAYER_IDS.forEach(function (id) {
     var r = rows[id],
@@ -453,7 +464,7 @@ function positionLayerPopover(anchor) {
   var maxX = bounds && bounds.width >= pr.width + 12 ? bounds.right - pr.width - 6 : window.innerWidth - pr.width - 6;
   var minY = bounds && bounds.height >= pr.height + 12 ? bounds.top + 6 : 6;
   var maxY = bounds && bounds.height >= pr.height + 12 ? bounds.bottom - pr.height - 6 : window.innerHeight - pr.height - 6;
-  var x = Math.min(Math.max(minX, r.left), maxX);
+  var x = Math.min(Math.max(minX, readsRtl() ? r.right - pr.width : r.left), maxX);
   var preferredY = r.bottom + 6;
   if (owner?.id === 'view-3d') {
     /* The 3D Layers ribbon sits directly above its editing toolbar. A menu
@@ -647,6 +658,7 @@ function visibilityRow(layer, onChange, resolveLayer) {
       var L = resolveLayer ? resolveLayer() : layer;
       if (!L) return;
       S.layerSolo = null;
+      delete L.beforeServices;
       L.vis = v;
       (onChange || commit)();
     });
@@ -702,7 +714,9 @@ function applyPreset(id, phaseView) {
   var p = PRESETS[id];
   if (!p) return;
   S.layerSolo = null;
+  S.serviceViewActive = false;
   LAYER_IDS.forEach(function (l) {
+    delete layerState(l).beforeServices;
     layerState(l).vis = p.vis[l];
   });
   S.workSet = p.work;
@@ -712,7 +726,6 @@ function applyPreset(id, phaseView) {
   commit();
   flash(t("lay_preset_on", { name: t("lay_preset_" + id) }));
   // the planner ribbon may bring the preset's own tab forward (js/pro_ribbon.js)
-  window.dispatchEvent(new CustomEvent("layers:preset", { detail: { id: id } }));
 }
 export { applyPreset as applyLayerPreset };
 
@@ -743,15 +756,19 @@ function buildPhaseRow() {
     const button = document.createElement("button");
     button.type = "button";
     button.addEventListener("click", function () {
-      if (S.phaseView === id) return;
-      S.phaseView = id;
-      commit();
+      setPhaseView(id);
     });
     phaseButtons.set(id, button);
     segments.appendChild(button);
   }
   phaseRow.append(label, segments);
   return phaseRow;
+}
+
+export function setPhaseView(id) {
+  if (S.phaseView === id) return;
+  S.phaseView = id;
+  commit();
 }
 
 function syncPhaseRow() {
@@ -944,21 +961,39 @@ var TOOL_INFO = {
 
 /* ---- tool → work set ---- */
 
+var layerNote = null; // dismisses the "Now editing …" note on screen
+
+function dismissLayerNote() {
+  layerNote?.dismiss();
+  layerNote = null;
+}
+
+function showLayerNote(id, action) {
+  dismissLayerNote();
+  const message = t(action ? "lay_ws_auto" : "lay_ws_now", { name: labelOf(id) });
+  layerNote = { id, dismiss: flash(message, null, action) };
+}
+
 function followTool() {
-  if (S.workSetPinned) return;
   var tool = S.tool || "select";
   /* An armed furniture type outranks the tool: arming one leaves S.tool at
      "select" (js/ui.js sets S.placeType instead), so reading the tool alone
      would keep the work set wherever it was. */
   var id = S.placeType ? "furniture" : tool.indexOf("mep") === 0 ? "mep" : TOOL_SET[tool];
-  if (!id || id === S.workSet) return;
+  followSet(id);
+}
+
+function followSet(id, placed = false) {
+  if ((!placed && S.workSetPinned) || !id || id === S.workSet) return;
   /* Say it. The switch used to be silent, so the first sign of it was a sofa
      that suddenly would not drag. The toast offers the way back, which also
      pins the work set so the next tool does not undo the answer. */
   var prev = S.workSet;
+  dismissLayerNote();
   setWorkSet(id, false);
-  if (prev && prev !== "all")
-    flash(t("lay_ws_auto", { name: labelOf(id) }), null, {
+  // on a floor with nothing drawn yet there is nothing the switch could surprise
+  if (prev && prev !== "all" && (S.walls.length || S.items.length))
+    showLayerNote(id, {
       label: t("lay_ws_stay", { name: labelOf(prev) }),
       run: function () {
         S.workSetPinned = true;
@@ -1009,8 +1044,15 @@ export function initLayersUI() {
   }
   window.addEventListener("planner-tool", onPlannerToolEvent);
   window.addEventListener("planner-place", onPlannerToolEvent);
+  // pieces a dialog put in the plan: shown to be worked on, like an armed one
+  function followPlacement() {
+    if (S.workSet !== "all") followSet("furniture", true);
+  }
+  window.addEventListener("planner-items-placed", followPlacement);
+  window.addEventListener("planner-item-created", followPlacement);
   window.addEventListener("keydown", onKey, true);
   onLangChange(function () {
+    dismissLayerNote();
     relabel();
     syncToolStatus();
     if (pillDetail && pill && !pill.hidden) fillPill();

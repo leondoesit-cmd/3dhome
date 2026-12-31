@@ -9,6 +9,7 @@ import {solveTopologyMates} from '../js/cad_mates.js';
 import {assemblyMobilityReport} from '../js/core/assembly_mobility_status.js';
 import {bindMateNumericCommit} from '../js/modeler_mate_numeric_commit.js';
 import {sourceFunctionText, withSetters} from './helpers/source_function.mjs';
+import {hebrewText} from '../js/modeler/hebrew_texts.js';
 test('mate removal exposes its type and occurrence detail to accessibility and keeps callback intact',()=>{
   const source=modelerSource();
   const start=source.indexOf('function mateRow('),end=source.indexOf('\n}',start)+2;
@@ -29,7 +30,7 @@ function numericInspector(mate){
   const limitStart=source.indexOf('      if (mate.type === "limit")',screwEnd),limitEnd=source.indexOf('\n    });',limitStart);
   const el=tag=>{const node={tag,children:[],attributes:{},listeners:{},appendChild(child){this.children.push(child);},setAttribute(key,value){this.attributes[key]=value;},addEventListener(name,callback){this.listeners[name]=callback;}};nodes.push(node);return node;};
   let solves=0,refreshes=0;
-  const context={mate,E:{assembly:{topologyMates:[mate]}},el,bindMateNumericCommit,mateUiRow:el('div'),btn:()=>el('button'),t:key=>key,fin:Number.isFinite,
+  const context={mate,E:{assembly:{topologyMates:[mate]}},el,hebrewText,bindMateNumericCommit,mateUiRow:el('div'),btn:()=>el('button'),t:key=>key,fin:Number.isFinite,
     modelLengthUnit:()=> 'mm',lengthToDocument:value=>value*10,lengthFromDocument:value=>value/10,
     validLimitMateBounds,assemblyMobilityReport,flash:value=>messages.push(value),pushUndo:()=>undos.push(JSON.parse(JSON.stringify(mate))),
     solveAssembly:()=>solves++,refreshAll:()=>refreshes++,invalidateInterference:()=>{},updateAssemblyContexts:()=>({issues:[]}),

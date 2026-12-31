@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { evaluateMassProperties } from "../js/cad_mass_properties.js";
 import { FEATURE_CATALOG } from "../js/core/feature_catalog.js";
 import { checkExpectations, expectationIssues, parameterIssues, summarizeBodies } from "../js/core/param_check.js";
+import { bodyStep } from "../js/core/layout_copies.js";
 import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 
 const checkParameterSources = modelerFunctionTexts(["findFeature", "measure", "checkFeatureParameters"]);
@@ -18,7 +19,7 @@ function checkFixture(measureHeadsInCadWorker) {
     cadWorkerAvailable: () => true,
     exactDisplayBody: () => assert.fail('A parametric head should use the batch request'),
     checkExpectations, expectationIssues, parameterIssues, summarizeBodies,
-    cloneData: structuredClone, activeParts: doc => doc.parts, cutTargetFeatureId: part => part.featureId,
+    cloneData: structuredClone, activeParts: doc => doc.parts, cutTargetFeatureId: part => part.featureId, bodyStep,
   };
   const check = new Function(...Object.keys(deps), ["let parameterCheckRun = 0;", ...checkParameterSources, "return checkFeatureParameters;"].join("\n"))(...Object.values(deps));
   return { check, E };

@@ -116,7 +116,9 @@ export const AGENT_WORKFLOW = [
   "Commands (only if preview_item_snap does not apply):",
   "- item.move: only when the user supplied exact numeric x,z/delta values. Never use it to infer snap, beside, wall, or facing geometry.",
   "- item.place: type (catalog id), x, z, optional rot.",
+  "- item.replace: itemId, productId. First search_products with the piece's type and maxWidth/maxDepth, then preview.",
   "- item.duplicate: sourceIds. wall.draw / room.create / opening.place as listed in context.commands.",
+  "- To resize an existing room, use preview_model_command room.resize with roomKey from query_objects rooms. Use width or depth for clear cm, deltaWidth or deltaDepth for signed changes. Set side only if requested or accepting an offer. Use the room name and W-prefixed wall codes in replies. On RESIZE_HELD, name the blocker. Explain each offered change to a kept size with its walls and old and new values. Only with permission, repeat the request with that offer's side and holdUpdates copied from all its holds as [{kind,id,to}].",
 ].join("\n");
 
 export function buildAgentSystemPrompt(context) {

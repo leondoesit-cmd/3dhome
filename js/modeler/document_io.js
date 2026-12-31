@@ -2,18 +2,25 @@
    exploded/motion playback, assembly drawings, BOM, 3MF/SVG/print output and
    STEP import, split out of js/modeler.js. It shares the editor's state through
    live imports from ../modeler.js. */
+import { hebrewText } from "./hebrew_texts.js";
+import { cadflowText } from "../cadflow_strings.js";
+import { openExplodeVideo, poseExplodedView } from "./explode_video_ui.js";
 import { exportThreeMf } from "../cad_3mf.js";
 import { exportAmf } from "../cad_amf.js";
 import { pruneSketchMaterialFields, pruneSketchTargetedBodyAppearances } from "../cad_appearances.js";
 import { evaluateAssemblyMassProperties } from "../cad_assembly_mass_properties.js";
 import { buildDrawingScene } from "../cad_drawings.js";
-import { applyExplodedProgress, assemblyHasExplodedOffsets, explodedOccurrenceOffset } from "../cad_exploded_view.js";
+import { assemblyHasExplodedOffsets, explodedOccurrenceOffset } from "../cad_exploded_view.js";
 import { releaseRegeneration } from "../cad_feature_tree.js";
 import { generateBOM } from "../cad_interference.js";
+import { assemblyDrawingText } from "./assembly_drawing_text.js";
+import { documentLengthUnit } from "../core/document_length_units.js";
+import { attachMotionContact, clearMotionContact } from "./assembly_travel_ui.js";
 import { disposeBrep, extractBrepTopology, importStep, placedBrepBounds, serializeBrep, shapeToMeshData, transformBrep } from "../cad_kernel.js";
 import { centerOfMassInSystem, evaluateMassProperties } from "../cad_mass_properties.js";
+import { composeRigidTransforms, partPatternRotations, patternRotationTransform } from "../core/pattern_geometry.js";
 import { activeProjectDocument } from "../cad_project_bundle.js";
-import { SHEET_SIZES, sceneToSvg } from "../cad_sheet.js";
+import { sceneToSvg, sheetPrintDocument } from "../cad_sheet.js";
 import { nativeOccurrenceBalloonTarget } from "../core/assembly_balloon.js";
 import { assemblyDrawingBOM, occurrenceBOMKey } from "../core/assembly_drawing_bom.js";
 import { flattenAssembly } from "../core/assembly_structure.js";
@@ -21,15 +28,19 @@ import { externalizeAttachments } from "../core/attachment_store.js";
 import { inferAuthoringMode } from "../core/authoring_mode.js";
 import { encodeBinaryPayload } from "../core/binary_payload.js";
 import { cadWorkerAvailable, measureHeadsInCadWorker, regenerateInCadWorker as regenerateFeatures } from "../core/cad_worker_client.js";
-import { setDocumentDescription, setDocumentProperty } from "../core/custom_properties.js";
+import { setDocumentDescription } from "../core/custom_properties.js";
 import { documentDefaults } from "../core/document_presets.js";
 import { captureExactTopology } from "../core/exact_topology_cache.js";
-import { createImportedDefinition, detectStepLengthUnit, stepUnitCorrection } from "../core/import_normalization.js";
+import { synchronizeExtrusionProjections } from "../core/extrusion_projection.js";
+import { createImportedDefinition, detectStepLengthUnit, normalizeImportedGeometry, stepUnitCorrection } from "../core/import_normalization.js";
+import { sizeInMillimetres } from "../core/model_dimensions.js";
+import { ensureParametricDocument, insertHistoryEntry } from "../core/parametric_document.js";
 import { isKernelBody, meshDataBounds } from "../core/kernel_body.js";
 import { compileKernelFeatureTree } from "../core/kernel_feature_adapter.js";
 import { resolvedLibraryAssembly } from "../core/model_library_store.js";
 import { forkConflictingModel } from "../core/model_save_conflict.js";
 import { hasSaveableModelContent } from "../core/model_save_policy.js";
+import { draftHasContent } from "../modeler_draft.js";
 import { createMotionPlaybackExecutor } from "../core/motion_playback_executor.js";
 import { createMotionPlayback, motionPreviewDuration } from "../core/motion_playback.js";
 import { publishRebuildStatus, rebuildParametricDocument } from "../core/parametric_rebuild.js";
@@ -44,20 +55,20 @@ import { refreshCatalogSelect } from "../model_catalog.js";
 import { bomCsv, bomTableRows } from "../modeler_commands.js";
 import { askModelerDecision } from "../modeler_decision.js";
 import { clearTopologyCache } from "../modeler_mesh_geometry.js";
-import { cloneData, normalizeTransform } from "../modeler_part_geometry.js";
+import { cloneData } from "../modeler_part_geometry.js";
 import { t, tf } from "../modeler_strings.js";
 import { openQuickForm, syncExplodeCommandState } from "../modeler/command_manager.js";
 import { refreshParts, rejectFlexibleSpringPreview } from "../modeler/component_mates.js";
-import { assemblySaveSession, confirmDiscardDocument, currentHistoryNode, markDocumentClean, pushUndo, reconcileModelerDraft, scheduleModelerDraft, syncDirty } from "../modeler/document_history.js";
+import { assemblySaveSession, confirmDiscardDocument, currentHistoryNode, documentDirty, markDocumentClean, pushUndo, reconcileModelerDraft, scheduleModelerDraft, syncDirty } from "../modeler/document_history.js";
 import { closeEvalCard, createEmptyExplodedView, documentOwnership, documentStillOwned, evalRow, massEvaluationChanged, occurrenceWorldBounds, standardsGate, syncMassPropertiesEvaluation } from "../modeler/document_outputs.js";
 import { saveCurrentDocument, saveProgress, setDocumentType } from "../modeler/document_save.js";
-import { sheetForm, sheetRow, sheetSelect } from "./drawing_sheet_forms.js";
+import { sheetForm } from "./drawing_sheet_forms.js";
 import { drawingSheet } from "./drawing_sheet_render.js";
 import { flash, report } from "./drawing_sheet_touch.js";
 import { prepareConfiguredDrawingExport } from "../modeler/drawing_sheet.js";
 import { btn, el } from "../modeler/editor_dom.js";
 import { abandonDocumentExactWork, downloadBytes, evalCardActions, exactRunIsCurrent, exactRunStamp, openEvalCard, rebuildFailureMessage, rebuildFeatureTreeFromDocument, regenerateExactModel, releaseExactRun } from "../modeler/export_measure.js";
-import { cutTargetFeatureId, publishExactBodies } from "../modeler/feature_create.js";
+import { cutTargetFeatureId, massBodyKey, publishExactBodies } from "../modeler/feature_create.js";
 import { refreshModelHistoryPane } from "../modeler/feature_tree.js";
 import { modelParameterOverrides } from "../modeler/inspector.js";
 import { invalidateInterference, saveAssemblies, saveLib } from "../modeler/library_assembly_state.js";
@@ -67,15 +78,17 @@ import { activeParts, componentDef, normalizeDef } from "../modeler/library_stor
 import { exactDisplayBody } from "../modeler/prefs_snap.js";
 import { syncSketchDrivenParts } from "../modeler/sketch_entities.js";
 import { closeFeaturePanel, isCanonicalAuthoring } from "../modeler/sketch_workflow.js";
-import { finishContextPart } from "../modeler/tree_assembly.js";
-import { fitPreview } from "../modeler/view_modes.js";
+import { finishContextPart, insertAssemblyComponent } from "../modeler/tree_assembly.js";
+import { fitPreview, setPanelCollapsed } from "../modeler/view_modes.js";
 import { registerCustomModel } from "../modeler/viewport_decorations.js";
 import { syncCoach } from "../modeler/welcome_coach.js";
 import { finalizeCabinetAdvancedDefinition } from "../parametric_cabinet.js";
 import { markDirty as markPlannerDirty } from "../persist.js";
 import { render2D } from "../plan2d.js";
 import { ensureSketchDoc, pruneAbandonedSketches } from "../sketch_solver.js";
+import { treeIssueText } from "../tree_issue_strings.js";
 import { S, fin, uid } from "../state.js";
+import { keepClientPage } from "../cabinet/client_page_owner.js";
 import {
   E, H, assemblyBalloonCache, documentSaveTasks, exactBuildTimers,
   exactSaveCache, explodedPlaybackStop, lastLibrarySaveConflict,
@@ -134,6 +147,7 @@ async function showMassProperties() {
   if(!documentAtStart)return;
   if(documentAtStart.documentProperties)set_massDisplayUnits(documentDefaults(documentAtStart).massUnit==='lb'?'ips':documentDefaults(documentAtStart).massUnit==='g'?'mmg':'si');
   var snapshot=E.docType==="assembly"?cloneData(E.assembly):cloneData({...E.def,parts:activeParts(E.def)});
+  var overrides=E.docType==="part"?{...snapshot.parameterOverrides,...(E.srcItem && modelParameterOverrides())}:undefined;
   var body = openEvalCard("mass", t("cmdEvaluate"), t("massProps"));
   if (!body) return;
   var evaluation={type:E.docType,document:documentAtStart,node:currentHistoryNode(),editRevision:E.massEditRevision || 0};
@@ -147,7 +161,7 @@ async function showMassProperties() {
       var measuredSolids=new Map(),sourceReleases=new Map();
       var measured;
       try{measured=await evaluateMassProperties(source,{
-        bodyKey:function(part){return source.metadata?.authoringSystem==="parametric-v1" && (source.features || []).some(function(feature){return feature.id===part.featureId;}) ? cutTargetFeatureId(part,source) : part;},
+        bodyKey:function(part){return massBodyKey(part,source);},
         buildSolid:async function(part){var display=await exactDisplayBody(part,source,null,{massProperties:true});measuredSolids.set(part.id,display.brep);sourceReleases.set(display.brep,display.release);return display.brep;},
         releaseSolid:function(){},
       });}catch(error){sourceReleases.forEach(function(release){release();});throw error;}
@@ -155,15 +169,18 @@ async function showMassProperties() {
         boundsAtPlacement:async function(row,placement){
           var solid=measuredSolids.get(row.partId);
           if(row.accuracy!=="exact" || !solid)return null;
-          return placedBrepBounds(solid,{matrix:[placement.x.x,placement.y.x,placement.z.x,placement.x.y,placement.y.y,placement.z.y,placement.x.z,placement.y.z,placement.z.z],translation:placement.origin});
+          var placed={matrix:[placement.x.x,placement.y.x,placement.z.x,placement.x.y,placement.y.y,placement.z.y,placement.x.z,placement.y.z,placement.z.z],translation:placement.origin};
+          var turns=partPatternRotations(source.parts.find(function(part){return part.id===row.partId;}) || {});
+          return placedBrepBounds(solid,turns.length ? composeRigidTransforms(placed,patternRotationTransform(turns)) : placed);
         },
         release:function(){sourceReleases.forEach(function(release){release();});sourceReleases.clear();},
       };
     },
   }) : await evaluateMassProperties(snapshot,{
-    bodyKey:function(part){return snapshot.metadata?.authoringSystem==="parametric-v1" && (snapshot.features || []).some(function(feature){return feature.id===part.featureId;}) ? cutTargetFeatureId(part,snapshot) : part;},
+    parameterOverrides:overrides,
+    bodyKey:function(part){return massBodyKey(part,snapshot);},
     measureHeads:snapshot.metadata?.authoringSystem==="parametric-v1" && cadWorkerAvailable() ? measureHeadsInCadWorker : undefined,
-    buildSolid:async function(part){var display=await exactDisplayBody(part,snapshot,null,{massProperties:true,restoreMode:'mesh'});releases.set(display.brep,display.release);return display.brep;},
+    buildSolid:async function(part){var display=await exactDisplayBody(part,snapshot,null,{massProperties:true,restoreMode:'mesh',parameterOverrides:overrides});releases.set(display.brep,display.release);return display.brep;},
     releaseSolid:function(solid){releases.get(solid)?.();releases.delete(solid);},
   });
   if(E.evalCard!=="mass" || E.massEvaluation!==evaluation || !body.isConnected)return;
@@ -209,8 +226,8 @@ async function showMassProperties() {
       var label=(row.componentName?row.componentName+" · ":"")+(row.materialName || t("massNoMaterial"));
       evalRow(body, t("massBodyRow")+" "+(index+1)+" · "+label, quantity(row.volume,"volume",6)+" · "+quantity(row.massKg||0,"mass",6)+" · "+quantity(row.density,"density",6));
       if(row.error) body.appendChild(el("div", "md-note", t("massBodyRow")+" "+(index+1)+": "+row.error));
-      if(Number.isInteger(row.solidCount))evalRow(body,"Native solids · "+(row.componentName || t("massBodyRow")+" "+(index+1)),String(row.solidCount));
-      if(row.solidCount>1)body.appendChild(el("div","md-note","Disconnected solids · "+row.solidCount+" in "+(row.componentName || t("massBodyRow")+" "+(index+1))));
+      if(Number.isInteger(row.solidCount))evalRow(body,treeIssueText("stSolids")+" · "+(row.componentName || t("massBodyRow")+" "+(index+1)),String(row.solidCount));
+      if(row.solidCount>1)body.appendChild(el("div","md-note",treeIssueText("stDisconnected")+" · "+row.solidCount+" · "+(row.componentName || t("massBodyRow")+" "+(index+1))));
     });
     if(mass.inertiaKgM2){
       evalRow(body,t("massInertia"),system.inertiaUnit);
@@ -235,6 +252,7 @@ async function openImportedBundle(bundle) {
       }
       abandonDocumentExactWork();
       var active=activeProjectDocument(bundle);
+      for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
       if(E.contextEdit){E.def=E.contextEdit.previousDef;E.contextEdit=null;}
       E.srcItem=null; E.sel=null; E.ssel=[]; E.topologySelection=[]; E.componentSel=[];
       if(active.type==="assembly") {
@@ -263,17 +281,12 @@ function openExplodedPlayback() {
   const stop=()=>{if(frame)cancelAnimationFrame(frame);frame=0;lastTime=0;};
   const update=()=>{
     if(!isCurrent()){stop();return;}
-    applyExplodedProgress(assembly,view.id,progress);
-    E.pv?.grp?.traverse(object=>{
-      const component=object._cadExplodeComponent;
-      if(component){const tr=normalizeTransform(component),off=component.explodedOffset;object.position.set(tr.x+(off?.x||0),tr.y+(off?.y||0),tr.z+(off?.z||0));}
-      if(object.userData.cadExplodeLine || object.userData.cadInterference !== undefined)object.visible=false;
-    });
+    poseExplodedView(assembly,view.id,progress);
     E.pv?.render();
     syncExplodeCommandState();
-    status.textContent=t(assemblyHasExplodedOffsets(assembly)?'assemblyExploded':'assemblyAssembled')+" · "+Math.round(progress*100)+"% · "+view.steps.length+" steps";
+    status.textContent=t(assemblyHasExplodedOffsets(assembly)?'assemblyExploded':'assemblyAssembled')+" · "+Math.round(progress*100)+"% · "+cadflowText("animSteps",{n:view.steps.length});
   };
-  const inputs=openQuickForm({action:"explodeplay",presentationOnly:true,title:"Exploded animation",hint:"Play the saved steps in order. Stop pauses; Reset returns to the assembled position.",fields:[{key:"view",label:"Exploded view",type:"select",value:view.id,choices:assembly.explodedViews.map(item=>({value:item.id,label:item.name || item.id}))},{key:"duration",label:"Duration (seconds)",type:"number",value:view.animationDurationSeconds || Math.max(4,view.steps.length),step:1}],onApply:()=>true,onCancel:stop,onDismiss:()=>{stop();set_explodedPlaybackStop(null);}});
+  const inputs=openQuickForm({action:"explodeplay",presentationOnly:true,title:cadflowText("animTitle"),hint:cadflowText("animHint"),fields:[{key:"view",label:cadflowText("animView"),type:"select",value:view.id,choices:assembly.explodedViews.map(item=>({value:item.id,label:item.name || item.id}))},{key:"duration",label:cadflowText("animDuration"),type:"number",value:view.animationDurationSeconds || Math.max(4,view.steps.length),step:1}],onApply:()=>true,onCancel:stop,onDismiss:()=>{stop();set_explodedPlaybackStop(null);}});
   const host=root.querySelector("#mdQuickSettings");
   if(!inputs || !host)return;
   set_explodedPlaybackStop(stop);
@@ -281,12 +294,12 @@ function openExplodedPlayback() {
   const isCurrent=()=>E.quickFormInstance===instance && E.docType==="assembly" && E.assembly===assembly && !host.hidden;
   const duration=inputs.duration,actions=host.querySelector('.md-feature-actions');
   actions.innerHTML="";
-  duration.addEventListener("change",()=>{if(!isCurrent())return;const seconds=Number(duration.value);if(Number.isFinite(seconds) && seconds>0 && seconds<=3600){pushUndo("Animation duration");view.animationDurationSeconds=seconds;instance?.rememberInputs();syncHead();}});
-  const status=el("div","md-note",t(assemblyHasExplodedOffsets(assembly)?'assemblyExploded':'assemblyAssembled')+" · "+view.steps.length+" steps");host.appendChild(status);
+  duration.addEventListener("change",()=>{if(!isCurrent())return;const seconds=Number(duration.value);if(Number.isFinite(seconds) && seconds>0 && seconds<=3600){pushUndo(cadflowText("animUndoDuration"));view.animationDurationSeconds=seconds;instance?.rememberInputs();syncHead();}});
+  const status=el("div","md-note",t(assemblyHasExplodedOffsets(assembly)?'assemblyExploded':'assemblyAssembled')+" · "+cadflowText("animSteps",{n:view.steps.length}));host.appendChild(status);
   if(inputs.view)inputs.view.addEventListener("change",()=>{
     const selected=assembly.explodedViews.find(item=>item.id===inputs.view.value);
     if(!isCurrent() || !selected || selected===view)return;
-    stop();pushUndo("Select exploded view");view=selected;assembly.activeExplodedView=view.id;
+    stop();pushUndo(cadflowText("animUndoSelect"));view=selected;assembly.activeExplodedView=view.id;
     duration.value=String(view.animationDurationSeconds || Math.max(4,view.steps.length));
     instance?.rememberInputs();progress=1;update();refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true});fitPreview();syncHead();
   });
@@ -294,20 +307,21 @@ function openExplodedPlayback() {
     if(!host.isConnected || !isCurrent()){stop();return;}
     if(lastTime)progress=Math.min(1,progress+(time-lastTime)/(Math.max(.1,Number(duration.value)||7)*1000));
     lastTime=time;update();
-    if(progress<1)frame=requestAnimationFrame(tick);else{stop();status.textContent="Complete · "+view.steps.length+" steps";}
+    if(progress<1)frame=requestAnimationFrame(tick);else{stop();status.textContent=cadflowText("animDone")+" · "+cadflowText("animSteps",{n:view.steps.length});}
   };
-  actions.appendChild(btn("Play",()=>{if(!isCurrent())return;stop();if(progress>=1)progress=0;update();frame=requestAnimationFrame(tick);},"md-quick-apply"));
-  actions.appendChild(btn("Stop",()=>{if(!isCurrent())return;stop();status.textContent="Paused · "+Math.round(progress*100)+"%";}));
-  actions.appendChild(btn("Reset",()=>{if(!isCurrent())return;stop();progress=0;update();}));
-  actions.appendChild(btn("Close",()=>{if(!isCurrent())return;closeFeaturePanel({assemblyPoseOnly:true});refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true});}));
-  actions.appendChild(btn("New exploded view",()=>{if(isCurrent())createEmptyExplodedView();}));
+  actions.appendChild(btn(cadflowText("animPlay"),()=>{if(!isCurrent())return;stop();if(progress>=1)progress=0;update();frame=requestAnimationFrame(tick);},"md-quick-apply"));
+  actions.appendChild(btn(cadflowText("animStop"),()=>{if(!isCurrent())return;stop();status.textContent=cadflowText("animPaused")+" · "+Math.round(progress*100)+"%";}));
+  actions.appendChild(btn(cadflowText("animReset"),()=>{if(!isCurrent())return;stop();progress=0;update();}));
+  actions.appendChild(btn(cadflowText("animClose"),()=>{if(!isCurrent())return;closeFeaturePanel({assemblyPoseOnly:true});refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true});}));
+  actions.appendChild(btn(cadflowText("videoCommand"),()=>{if(isCurrent())openExplodeVideo();}));
+  actions.appendChild(btn(cadflowText("animNewView"),()=>{if(isCurrent())createEmptyExplodedView();}));
 }
 
 function openMotionPlayback(studyId) {
   const assembly=E.assembly,study=assembly?.motionStudies?.find(item=>item.id===studyId);
   if(E.docType!=="assembly" || !study)return;
   let playback,executor;const controls={};
-  const cancel=()=>{playback?.cancel();if(motionPlaybackCancel===cancel)set_motionPlaybackCancel(null);};
+  const cancel=()=>{clearMotionContact(assembly);playback?.cancel();if(motionPlaybackCancel===cancel)set_motionPlaybackCancel(null);};
   const inputs=openQuickForm({action:"motionplay",presentationOnly:true,title:"Motion playback · "+study.name,
     hint:"Preview the assembled mechanism using the saved motor and mates. Reset seeks time zero. Cancel restores the opening pose; Keep current pose commits it. The opening exploded view returns when this preview closes.",
     fields:[{key:"duration",label:"Preview duration (seconds)",type:"number",value:motionPreviewDuration(study),min:.1,step:.1}],onApply:()=>false,onCancel:cancel,onDismiss:cancel});
@@ -315,10 +329,11 @@ function openMotionPlayback(studyId) {
   const instance=E.quickFormInstance;
   const isCurrent=()=>E.quickFormInstance===instance && E.docType==="assembly" && E.assembly===assembly && !host.hidden;
   const status=el("div","md-note","Ready"),timeRow=el("label","md-row md-row-wide"),scrub=el("input");
-  scrub.type="range";scrub.min="0";scrub.step=".01";scrub.setAttribute("aria-label","Motion time (seconds)");
+  scrub.type="range";scrub.min="0";scrub.step=".01";scrub.setAttribute("aria-label",hebrewText("Motion time (seconds)"));
   timeRow.appendChild(el("span","t","Time (seconds)"));timeRow.appendChild(scrub);host.append(timeRow,status);
   const showPose=()=>{
     if(!isCurrent())return;
+    clearMotionContact(assembly);
     invalidateInterference();if(!refreshAssemblyPosePreview())updatePreview();
     renderPreview();syncDirty();
   };
@@ -343,11 +358,12 @@ function openMotionPlayback(studyId) {
   };
   inputs.duration.addEventListener("change",commitDuration);
   inputs.duration.addEventListener("keydown",event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();commitDuration();}});
-  scrub.addEventListener("input",()=>{if(!isCurrent())return;const time=Number(scrub.value);playback.pause();scrub.value=String(time);status.textContent="Time "+time.toFixed(2)+" s · release to solve";});
+  scrub.addEventListener("input",()=>{if(!isCurrent())return;const time=Number(scrub.value);playback.pause();scrub.value=String(time);status.textContent=hebrewText("Motion time")+" "+time.toFixed(2)+" s · "+hebrewText("release to solve");});
   scrub.addEventListener("change",()=>{if(!isCurrent())return;const time=Number(scrub.value);playback.pause();playback.seek(time);});
   const actions=host.querySelector('.md-feature-actions');actions.innerHTML="";
   controls.play=btn("Play",()=>{if(commitDuration())return playback.play();},"md-quick-apply");actions.appendChild(controls.play);actions.appendChild(btn("Pause",()=>playback.pause()));
   controls.reset=btn("Reset",()=>{if(commitDuration())return playback.reset();});actions.appendChild(controls.reset);
+  attachMotionContact(actions,assembly,study,playback,commitDuration,status);
   controls.keep=btn("Keep current pose",()=>{if(!commitDuration() || !playback.keep())return;closeFeaturePanel({assemblyPoseOnly:true});refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true});});actions.appendChild(controls.keep);
   actions.appendChild(btn("Cancel preview",()=>{if(!isCurrent())return;closeFeaturePanel({assemblyPoseOnly:true});refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true});}));
 }
@@ -357,12 +373,14 @@ function openMotionPlayback(studyId) {
    any part it has no mesh for as its view rectangle, so an envelope per
    component is the fidelity a part sheet gets too, not a shortcut past it. */
 function assemblyDrawingBOMRows() {
-  return assemblyDrawingBOM(E.assembly,E.assembly?.drawingSettings?.bomScope).rows;
+  return assemblyDrawingBOM(E.assembly,E.assembly?.drawingSettings?.bomScope, {
+    resolveDef: componentDef, partsOf: activeParts,
+  }).rows;
 }
 
 function assemblyDrawingBalloonTargets(owner = E.assembly) {
   if(!owner)return [];
-  var bom=assemblyDrawingBOM(owner,owner.drawingSettings?.bomScope);
+  var bom=assemblyDrawingBOM(owner,owner.drawingSettings?.bomScope, {resolveDef:componentDef, partsOf:activeParts});
   var stamp=JSON.stringify(bom.rows),cached=assemblyBalloonCache.get(owner);
   if(cached?.token===E.sheetToken&&cached.stamp===stamp)return cached.targets;
   var targets=flattenAssembly(owner,{visibleOnly:true}).map(function(occurrence){
@@ -375,7 +393,7 @@ function assemblyDrawingBalloonTargets(owner = E.assembly) {
 function assemblyDrawingDocument() {
   var occurrences = flattenAssembly(E.assembly, { visibleOnly: true });
   /* One chosen numbering scope supplies both the table and leaf balloons. */
-  var bom = assemblyDrawingBOM(E.assembly,E.assembly?.drawingSettings?.bomScope),rows=bom.rows;
+  var bom = assemblyDrawingBOM(E.assembly,E.assembly?.drawingSettings?.bomScope, {resolveDef:componentDef, partsOf:activeParts}),rows=bom.rows;
   var parts = [], targets = [];
   /* The sheet shows the real bodies where the mates put them, moved by the
      active exploded view, not an envelope per component. */
@@ -414,93 +432,23 @@ function assemblyDrawingDocument() {
     def: { kind: "assembly", name: E.assembly.name || t("docAssembly"), parts: parts },
     targets: targets,
     balloons: rows.map(function (row) {
-      return { item: row.item, name: row.name, description: row.description, partNumber: row.partNumber, material: row.material || "", qty: row.quantity };
+      return { ...row, qty: row.quantity };
     }),
   };
 }
 
-/* Export what Drawing mode shows. An unopened document has no sheet yet, so it
-   gets the standard three-view one the exporter builds — the same engine, so
-   the file and the screen can never drift apart. */
 function showAssemblyDrawingSettings(focusNotes) {
   if (!E.assembly) return;
-  root.querySelector("#mdAssemblySheetDialog")?.remove();
-  var dialog = document.createElement("dialog");
-  dialog.id = "mdAssemblySheetDialog";
-  dialog.style.cssText = "max-width:min(34rem,90vw);max-height:85vh;overflow:auto;border-radius:12px;padding:1.2rem";
-  dialog.appendChild(el("h2", "", "Assembly drawing"));
-  var settings = E.assembly.drawingSettings || {};
-  var fields = {};
-  function textField(label, value) {
-    var field = document.createElement("input");
-    field.value = value || "";
-    field.setAttribute("aria-label", label);
-    fields[label] = sheetRow(dialog, label, field);
+  setMode("drawing");
+  if (!focusNotes || E.mode !== "drawing") return;
+  setPanelCollapsed("right", false);
+  const notes = root.querySelector("#mdSheetNotes");
+  if (notes) {
+    const group = notes.closest("details");
+    if (group) group.open = true;
+    notes.focus();
+    notes.scrollIntoView({block: "nearest"});
   }
-  fields.size = sheetRow(dialog, "Sheet size", sheetSelect(Object.keys(SHEET_SIZES).map(function(key) {
-    return { value: key, label: key === "Letter" ? "A (ANSI) Landscape / Letter" : key === "ANSI_C" ? "C (ANSI) / 22 × 17 in" : key };
-  }), settings.size || "A3", function() {}));
-  fields.size.setAttribute("aria-label", "Sheet size");
-  fields.units = sheetRow(dialog, "Drawing units", sheetSelect(["mm", "cm", "in"].map(function(unit) {
-    return { value: unit, label: unit };
-  }), settings.units || "in", function() {}));
-  fields.units.setAttribute("aria-label", "Drawing units");
-  fields.scale = sheetRow(dialog, "Sheet scale", sheetSelect([
-    { value:"fit", label:"Fit to sheet" }, { value:"1:1", label:"1:1" },
-    { value:"2:1", label:"2:1" }, { value:"1:2", label:"1:2" }, { value:"1:4", label:"1:4" }
-  ], Array.isArray(settings.scale) ? settings.scale.join(":") : "fit", function() {}));
-  fields.scale.setAttribute("aria-label", "Sheet scale");
-  fields.projection = sheetRow(dialog, "Projection", sheetSelect([
-    { value:"third", label:"Third angle" }, { value:"first", label:"First angle" }
-  ], settings.projection || "third", function() {}));
-  fields.projection.setAttribute("aria-label", "Projection");
-  fields.bomScope=sheetRow(dialog,t('drawingBOMScope'),sheetSelect([{value:'partsOnly',label:t('drawingBOMPartsOnly')},{value:'indented',label:t('drawingBOMIndented')}],settings.bomScope==='indented'?'indented':'partsOnly',function(){}));
-  fields.bomScope.setAttribute('aria-label',t('drawingBOMScope'));
-  ["Title", "Number", "Revision", "Drawn by", "Company", "Date", "Material", "Finish", "Mass"].forEach(function(label, index) {
-    var key = ["title", "number", "revision", "author", "company", "date", "material", "finish", "mass"][index];
-    textField(label, settings[key] || (key === "title" ? E.assembly.name : key === "revision" ? "A" : ""));
-  });
-  var notes=document.createElement("textarea");
-  notes.value=settings.notes || "";notes.rows=5;notes.setAttribute("aria-label","Drawing notes");
-  notes.style.cssText="width:100%;min-height:6rem;resize:vertical";
-  fields.notes=sheetRow(dialog,"Drawing notes",notes);
-  function apply() {
-    var next = { size: fields.size.value, units: fields.units.value, scale: fields.scale.value === "fit" ? "fit" : fields.scale.value.split(":").map(Number), projection: fields.projection.value, bomScope:fields.bomScope.value==='indented'?'indented':'partsOnly', orientation:"landscape", draftingStandard:"ANSI", notes:fields.notes.value.trim() };
-    ["Title", "Number", "Revision", "Drawn by", "Company", "Date", "Material", "Finish", "Mass"].forEach(function(label, index) {
-      next[["title", "number", "revision", "author", "company", "date", "material", "finish", "mass"][index]] = fields[label].value.trim();
-    });
-    var properties = {customProperties: {...(E.assembly.customProperties || {})}};
-    ["Number", "Revision", "DrawnBy", "CompanyName", "DrawnDate", "Description"].forEach(function(key, index) {
-      setDocumentProperty(properties, key, next[["number", "revision", "author", "company", "date", "title"][index]]);
-    });
-    if (JSON.stringify(E.assembly.drawingSettings || {}) === JSON.stringify(next)
-      && JSON.stringify(E.assembly.customProperties || {}) === JSON.stringify(properties.customProperties || {})) return;
-    pushUndo("Assembly drawing settings");
-    E.assembly.drawingSettings = next;
-    if (properties.customProperties) E.assembly.customProperties = properties.customProperties;
-    else delete E.assembly.customProperties;
-    syncHead();refreshAll();
-  }
-  var save = el("button", "", "Apply drawing settings");
-  save.type = "button";
-  save.onclick = function() { apply(); dialog.close(); };
-  var output = el("button", "", "Export drawing SVG");
-  output.type = "button";
-  output.onclick = function() { apply(); exportDrawingSvg(); dialog.close(); };
-  var preview = el("button", "", "Preview drawing");
-  preview.type = "button";
-  preview.onclick = async function() { apply(); if(await showDrawingPreview())dialog.close(); };
-  var edit = el("button", "", "Open native Drawing");
-  edit.type = "button";
-  edit.onclick = function() { apply(); dialog.close(); setMode("drawing"); };
-  var cancel = el("button", "", "Cancel");
-  cancel.type = "button";
-  cancel.onclick = function() { dialog.close(); };
-  dialog.append(save, edit, preview, output, cancel);
-  dialog.addEventListener("close", function() { dialog.remove(); }, { once:true });
-  root.appendChild(dialog);
-  dialog.showModal();
-  if(focusNotes)notes.focus();
 }
 
 async function exportThreeMfDocument(settings,format,unqualifiedDraft) {
@@ -540,19 +488,19 @@ async function showDrawingPreview() {
   root.querySelector("#mdDrawingPreviewDialog")?.remove();
   var dialog=document.createElement("dialog");
   dialog.id="mdDrawingPreviewDialog";
-  dialog.setAttribute("aria-label","Drawing preview");
+  dialog.setAttribute("aria-label",hebrewText("Drawing preview"));
   dialog.style.cssText="width:min(94vw,110rem);max-width:94vw;max-height:92vh;overflow:auto;border-radius:12px;padding:1rem";
-  dialog.appendChild(el("h2","","Drawing preview"));
+  dialog.appendChild(el("h2","",hebrewText("Drawing preview")));
   var sheet=el("div","md-drawing-preview");
   // Only the app's SVG writer supplies this markup. This is the exact exported
   // sheet, including its paper dimensions, title block, BOM and notes.
   sheet.innerHTML=svg;
   var rendered=sheet.querySelector("svg");
-  if(rendered){rendered.style.width="100%";rendered.style.height="auto";rendered.setAttribute("aria-label","Drawing sheet");}
+  if(rendered){rendered.style.width="100%";rendered.style.height="auto";rendered.setAttribute("aria-label",hebrewText("Drawing sheet"));}
   var url=URL.createObjectURL(new Blob([svg],{type:"image/svg+xml"}));
-  var download=el("a","btn","Download SVG");
+  var download=el("a","btn",hebrewText("Download SVG"));
   download.href=url;download.download=drawingSvgFilename();
-  var close=el("button","","Close preview");close.type="button";close.onclick=function(){dialog.close();};
+  var close=el("button","",hebrewText("Close preview"));close.type="button";close.onclick=function(){dialog.close();};
   dialog.append(download,close,sheet);
   dialog.addEventListener("close",function(){URL.revokeObjectURL(url);dialog.remove();},{once:true});
   root.appendChild(dialog);dialog.showModal();
@@ -584,7 +532,7 @@ async function printDrawingSheet() {
   var doc = frame.contentDocument;
   if (!doc || !frame.contentWindow) { flash(t("drawPrintFailed")); frame.remove(); return; }
   doc.open();
-  doc.write("<!doctype html><meta charset='utf-8'><style>@page{margin:0}html,body{margin:0;padding:0}svg{display:block}</style>" + svg);
+  doc.write(sheetPrintDocument(svg));
   doc.close();
   var done = function () {
     try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (error) { flash(t("drawPrintFailed")); }
@@ -598,15 +546,18 @@ async function printDrawingSheet() {
    as rows you can read, copy and export. */
 function showAssemblyBOM() {
   if (E.docType !== "assembly" || !E.assembly) return;
-  var rows = bomTableRows(generateBOM(E.assembly), E.assembly.components || []);
+  var rows = bomTableRows(generateBOM(E.assembly, {resolveDef:componentDef, partsOf:activeParts}), E.assembly.components || []);
   var body = openEvalCard("bom", t("cmdAssembly"), t("billOfMaterials"));
   if (!body) return;
   if (!rows.length) { body.appendChild(el("div", "md-note", t("bomEmpty"))); return; }
   var withMaterial = rows.some(function (row) { return !!row.material; });
-  var headers = [t("bomItem"), t("bomQty"), t("bomName"), t("material")];
+  var withSize = rows.some(row => row.size);
+  var headers = [t("bomItem"), t("bomQty"), t("bomName")];
+  if (withSize) headers.push(assemblyDrawingText("size") + " (" + documentLengthUnit(rows.find(row => row.size).sizeUnit) + ")");
+  if (withMaterial) headers.push(t("material"));
   var table = el("table", "md-bom");
   var head = el("tr", "");
-  headers.slice(0, withMaterial ? 4 : 3).forEach(function (caption) { head.appendChild(el("th", "", caption)); });
+  headers.forEach(function (caption) { head.appendChild(el("th", "", caption)); });
   var thead = el("thead", "");
   thead.appendChild(head);
   table.appendChild(thead);
@@ -618,6 +569,12 @@ function showAssemblyBOM() {
     var name = el("td", "");
     name.textContent = row.name;
     tr.appendChild(name);
+    if (withSize) {
+      const size = el("td", "md-bom-size");
+      size.dir = "ltr";
+      size.textContent = row.size || "";
+      tr.appendChild(size);
+    }
     if (withMaterial) {
       var material = el("td", "");
       material.textContent = row.material;
@@ -642,11 +599,16 @@ function showAssemblyBOM() {
   }));
 }
 
-function importStepDocument() {
-  if (E.docType !== "part") return;
+function importStepDocument(given) {
   var input = document.createElement("input"); input.type = "file"; input.accept = ".step,.stp,model/step";
-  input.addEventListener("change", async function () {
-    var file = input.files && input.files[0]; if (!file) return;
+  input.addEventListener("change", function () { return read(input.files && input.files[0]); });
+  async function read(file) {
+    if (!file) return;
+    const assembly = E.docType === "assembly" && E.assembly;
+    if (!assembly && E.docType !== "part") {
+      flash(t("errStep"),5000,{severity:"error"});
+      return;
+    }
     var owner=documentOwnership();
     flash(t("kernelBusy"));
     try {
@@ -658,9 +620,16 @@ function importStepDocument() {
       extractBrepTopology(shape, {ownerFeatureId:"feature:import:" + file.name.replace(/[^a-z0-9_-]+/gi,"_")});
       var meshData=await shapeToMeshData(shape,{deflection:.22,angle:.16});
       meshData.topology=cloneData(shape.topology || []);
-      var imported=createImportedDefinition({
-        name:file.name.replace(/\.(step|stp)$/i,""),sourceName:file.name,format:"step",size:file.size,importedAt:Date.now(),sourceUnit:unitOverride === "auto" ? declaredUnit : unitOverride,declaredUnit:declaredUnit,unitOverride:unitOverride,unitScale:unitScale,meshData:meshData,topology:shape.topology || [],
-      });
+      const merge = !assembly && draftHasContent({def:E.def, dirty:{part:documentDirty()}});
+      const source = {
+        workingDocument:E.def,name:file.name.replace(/\.(step|stp)$/i,""),sourceName:file.name,format:"step",size:file.size,importedAt:Date.now(),sourceUnit:unitOverride === "auto" ? declaredUnit : unitOverride,declaredUnit:declaredUnit,unitOverride:unitOverride,unitScale:unitScale,meshData:meshData,topology:shape.topology || [],
+      };
+      // A recognized standalone recipe owns its own parameters. Append the exact
+      // body instead when merging into an existing feature tree.
+      const appendBody = merge && (E.def.metadata?.authoringSystem === "parametric-v1" || !activeParts(E.def).length);
+      var imported = createImportedDefinition(appendBody
+        ? {...normalizeImportedGeometry(source), workingDocument:E.def, recognition:null}
+        : source);
       var canonicalShape=await transformBrep(shape,imported.metadata.import.sourceTransform);
       disposeBrep(shape); shape=null;
       extractBrepTopology(canonicalShape,{ownerFeatureId:imported.features[imported.features.length-1].id,expectedTopology:imported.parts[0].meshData && imported.parts[0].meshData.topology || []});
@@ -670,45 +639,80 @@ function importStepDocument() {
         imported.parts[0].importSource=cloneData(imported.metadata.import);
         imported.features[0].params.sourcePayload=cloneData(exactPayload);
         imported.metadata.import.exactSource={format:"brep",byteLength:exactPayload.byteLength,checksum:exactPayload.checksum};
+        imported=ensureParametricDocument(imported);
       }
       var candidate=imported;
-      if (!activeParts(E.def).length) {
+      if (!assembly && !merge) {
         imported.key=E.def.key; imported.id=E.def.id || E.def.definitionId || E.def.key; imported.definitionId=imported.id;
         imported.price=E.def.price || 0;
-      } else {
+      } else if (!assembly) {
         candidate=cloneData(E.def);
         var suffix=uid(),importedParts=cloneData(imported.parts || []);
         importedParts.forEach(function(importedPart){importedPart.id+="-"+suffix;importedPart.featureId+="-"+suffix;delete importedPart.parametricEnvelope;if(importedPart.meshData&&Array.isArray(importedPart.meshData.topology))importedPart.meshData.topology.forEach(function(entry){entry.ownerFeatureId=importedPart.featureId;entry.persistentId=importedPart.featureId+":"+entry.kind+":"+uid();});candidate.parts.push(importedPart);});
         candidate.sketches=(candidate.sketches || []).concat(cloneData(imported.sketches || []));
         candidate.metadata=candidate.metadata || {}; candidate.metadata.imports=(candidate.metadata.imports || []).concat([imported.metadata.import]);
         candidate.authoringMode=inferAuthoringMode(Object.assign({},candidate,{authoringMode:null}));
-        normalizeDef(candidate); rebuildFeatureTreeFromDocument(candidate);
+        if(appendBody){
+          var base=imported.features[0],added=importedParts[0];
+          base.id=added.featureId;
+          base.params.topology=cloneData(added.meshData.topology);
+          (candidate.features ||= []).push(base);
+          insertHistoryEntry(candidate,{id:"history:feature:"+base.id,kind:"feature",targetId:base.id,name:base.name});
+        }else{
+          normalizeDef(candidate); rebuildFeatureTreeFromDocument(candidate);
+        }
       }
       disposeBrep(canonicalShape); canonicalShape=null;
-      var candidateRun=await regenerateFeatures(candidate);
-      if (!candidateRun.ok || !candidateRun.finalShape) throw new Error(rebuildFailureMessage(candidateRun.issues, "Imported exact body could not rebuild"));
+      // Keep the authored history for Undo and editing. Only the kernel sees
+      // the lowered tools and booleans, with the same overrides as Rebuild.
+      var executionDocument=candidate;
+      if(candidate.metadata?.authoringSystem==="parametric-v1"){
+        var compiled=compileKernelFeatureTree(candidate);
+        if(!compiled.ok)throw new Error(rebuildFailureMessage(compiled.issues,"Invalid parametric history"));
+        executionDocument={...compiled.document,features:compiled.features};
+      }
+      var parameterOverrides={...executionDocument.parameterOverrides,...(merge && modelParameterOverrides())};
+      var candidateRun=await regenerateFeatures(executionDocument,{parameterOverrides});
+      if (!candidateRun.ok || !candidateRun.finalShape || (appendBody && !candidateRun.results.has(base.id))) throw new Error(rebuildFailureMessage(candidateRun.issues, "Imported exact body could not rebuild"));
+      if(compiled && !assembly){
+        // The import's original mesh predates the suffixed feature id. Publish
+        // the rebuilt heads on the candidate before replacing the live part.
+        synchronizeExtrusionProjections(candidate,compiled.features,candidateRun);
+        candidate.exactTopologyCache=captureExactTopology(candidate,compiled.features,candidateRun);
+        await publishExactBodies(activeParts(candidate),candidateRun,candidate,async function(body){
+          var mesh=body.verifiedSerializedExact===true ? cloneData(body.workerMeshData) : await shapeToMeshData(body,{deflection:.28,angle:.18});
+          mesh.topology=cloneData(body.topology || []);
+          delete mesh.normals;delete mesh.colors;
+          return mesh;
+        });
+      }
       if (!documentStillOwned(owner)) throw new Error("The open document changed during STEP import");
+      if (assembly) {
+        releaseRegeneration(candidateRun); candidateRun=null;
+        insertAssemblyComponent(imported.key, imported);
+        flash(t("addComponent") + " · " + imported.name);
+        return;
+      }
+      var opened=tf("stepOpened",{file:file.name,size:sizeInMillimetres(imported.w,imported.h,imported.d)});
+      pushUndo(opened);
       releaseExactRun();
       E.def=candidate; E.brepRun=candidateRun; candidateRun=null;
       E.def.importedStep = cloneData(imported.metadata.import);
       E.sel=E.def.parts[E.def.parts.length-1]; E.ssel=[]; E.topologySelection=[];
-      H.clear().seed(); partHistoryMarker.savedEdit=null; scheduleModelerDraft();
+      scheduleModelerDraft();
       syncHead(); refreshAll(); setMode("3d"); fitPreview();
-      // Stamped after the history is reseeded, so the run matches the revision
-      // the freshly imported document actually starts on.
+      // Stamp the run against the installed document's history revision.
       E.brepStamp = exactRunStamp();
-      flash("✓ " + tf("stepImported", {
-        file: file.name,
-        recognition: imported.metadata.import.recognition === "none" ? t("stepDirectOnly") : tf("stepRecognized", {mode: imported.metadata.import.recognition}),
-        units: unitOverride === "auto" ? tf("stepUnitsDeclared", {unit: declaredUnit}) : tf("stepUnitsOverride", {unit: unitOverride}),
-      }));
+      if(declaredUnit!=="unknown" && declaredUnit!=="mm")opened+=" "+tf("stepFileUnit",{unit:declaredUnit});
+      flash(opened,5500,{severity:"success"});
     } catch (error) {
       if (candidateRun) releaseRegeneration(candidateRun);
       if (shape) disposeBrep(shape);
       if (canonicalShape) disposeBrep(canonicalShape);
-      flash(t("errStep") + ": " + String(error.message || error));
+      flash(t("errStep") + ": " + String(error.message || error),5000,{severity:"error"});
     }
-  });
+  }
+  if (given) return read(given);
   input.click();
 }
 
@@ -790,7 +794,7 @@ async function saveModel() {
   def.authoringMode=inferAuthoringMode(Object.assign({},def,{authoringMode:null}));
   def.definitionId = E.def.definitionId || E.def.id || def.key;
   def.id = def.definitionId;
-  const savingOverrides = modelParameterOverrides();
+  const savingOverrides = { ...def.parameterOverrides, ...modelParameterOverrides() };
   if(canonical){
     var saveCompiled=compileKernelFeatureTree(def),saveRun,saveGeometryReused=false;
     showSaveProgress("saveRebuilding");
@@ -801,10 +805,10 @@ async function saveModel() {
         if(heads.length && heads.every(Boolean))return [...new Set(heads)];
       };
       let saveParts=activeParts(def),meshHeads=publicationHeads(saveParts);
-      saveRun=exactSaveCache.get(savingDoc,saveCompiled,meshHeads);
+      saveRun=exactSaveCache.get(savingDoc,saveCompiled,meshHeads,savingOverrides);
       saveGeometryReused=!!saveRun;
       if(saveGeometryReused)showSaveProgress("saveReusingGeometry");
-      saveRun=saveRun || await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{restoreMode:'mesh',...(meshHeads && {meshHeads}),onProgress:function(progress){if(ownsSaveEdit())flash(t("saveRebuilding")+" · "+(progress.name || progress.stage));}});
+      saveRun=saveRun || await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{parameterOverrides:savingOverrides,restoreMode:'mesh',...(meshHeads && {meshHeads}),onProgress:function(progress){if(ownsSaveEdit())flash(t("saveRebuilding")+" · "+(progress.name || progress.stage));}});
       if(!saveRun.ok)throw new Error(saveRun.issues.find(function(issue){return issue.code==='regeneration-failed' || issue.severity==='error';})?.message || "The model could not rebuild");
       def.exactTopologyCache=captureExactTopology(def,saveCompiled.features,saveRun);
       var savedReferenceRepairs=applyDocumentTopologyRebindings(def,saveRun.topologyBindings);
@@ -815,7 +819,7 @@ async function saveModel() {
         saveCompiled=compileKernelFeatureTree(def);
         if(!saveCompiled.ok)throw new Error(saveCompiled.issues[0]?.message || "Invalid repaired feature history");
         saveParts=activeParts(def);meshHeads=meshHeads && publicationHeads(saveParts);
-        saveRun=await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{restoreMode:'mesh',...(meshHeads && {meshHeads})});
+        saveRun=await regenerateFeatures({...saveCompiled.document,features:saveCompiled.features},{parameterOverrides:savingOverrides,restoreMode:'mesh',...(meshHeads && {meshHeads})});
         if(!saveRun.ok)throw new Error(saveRun.issues.find(function(issue){return issue.severity==='error';})?.message || "Repaired model could not rebuild");
         def.exactTopologyCache=captureExactTopology(def,saveCompiled.features,saveRun);
       }
@@ -838,7 +842,7 @@ async function saveModel() {
         delete mesh.normals;delete mesh.colors;
         return mesh;
       });
-      exactSaveCache.put(savingDoc,saveCompiled,saveRun,meshHeads);
+      exactSaveCache.put(savingDoc,saveCompiled,saveRun,meshHeads,savingOverrides);
     }catch(error){reportSaveFailure("saveRebuildFailed",String(error.message || error));return;}
     finally{if(saveRun)releaseRegeneration(saveRun);}
   }
@@ -921,7 +925,7 @@ async function saveModel() {
   // A copy leaves placed instances linked to the original definition.
   if (!savedAsCopy && def.metadata && def.metadata.adapter === "cabinet" && savingItem) {
     savingItem.w = def.w; savingItem.d = def.d; savingItem.h = def.h;
-    savingItem.cab = cloneDomain(def.metadata.cabSpec);
+    savingItem.cab = keepClientPage(savingItem, cloneDomain(def.metadata.cabSpec));
     savingItem.parameterOverrides = Object.assign({}, savingItem.parameterOverrides, { width: def.w, depth: def.d, height: def.h });
   }
   var committed = commitDefinition(S, def);
@@ -935,7 +939,7 @@ async function saveModel() {
   committed.affected.forEach(function (item) {
     if (def.metadata && def.metadata.adapter === "cabinet") {
       var open = item.cab && item.cab.open || 0;
-      item.cab = cloneDomain(def.metadata.cabSpec); item.cab.open = open;
+      item.cab = keepClientPage(item, cloneDomain(def.metadata.cabSpec)); item.cab.open = open;
     }
     item.type = def.key;
     item.w = item.parameterOverrides && fin(item.parameterOverrides.width) ? item.parameterOverrides.width : def.w;
@@ -999,6 +1003,6 @@ export {
   assemblyDrawingBOMRows, assemblyDrawingBalloonTargets, exportDrawingSvg,
   exportThreeMfDocument, forceRebuildDocument, importStepDocument,
   openExplodedPlayback, openImportedBundle, openMotionPlayback,
-  printDrawingSheet, saveModel, showAssemblyBOM, showAssemblyDrawingSettings,
+  printDrawingSheet, saveModel, showAssemblyBOM, showAssemblyDrawingSettings, showDrawingPreview,
   showMassProperties,
 };

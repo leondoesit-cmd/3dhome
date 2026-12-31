@@ -8,7 +8,7 @@ import { hideGripChipFor } from "./helpers/grip_chip.mjs";
 import { createContext, runInContext } from "node:vm";
 import { parse } from "../vendor/acorn/acorn.mjs";
 import { readFileSync } from "node:fs";
-import { S, cancelDraftGestures } from "../js/state.js";
+import { S, cancelDraftGestures, canEditPlan } from "../js/state.js";
 import { createHistory } from "../js/edit_history.js";
 import { cancelPlannerGesture, registerPlannerController } from "../js/planner_input.js";
 import { matchesTextureRefresh } from "../js/texture_dependencies.js";
@@ -88,7 +88,7 @@ test("the render loop settles the final drag pose and defers background work dur
     schedulePrewarm: noop, rebuild3D() { rebuilds++; },
     viewTween: null, tgtTween: null, walk: false, windowLights: null, extTick: null, seeFading: new Set(),
     navTick: noop, syncPhysicsToThree: noop, syncDoorDaylight: noop, fitBounceLights: noop, settlePracticalLights: noop,
-    isPhysicsBusy: () => false,
+    isPhysicsBusy: () => false, watchPlannerPicture: () => ({ shown: noop, hidden: noop, frame: noop }),
   });
   window.closest = () => onPlan;
   const source = moduleSource("js/view3d.js");
@@ -152,6 +152,7 @@ test("the render loop settles the final drag pose and defers background work dur
     gameRendererLock: false, shadowDirtyBox: region, regionShadowT: 1000,
     shadowsDirty: false, shadowsFromRebuild: false, retired: [],
     THREE: { RendererUtils: {} }, renderWithoutPost: assert.fail, failPlannerRendering: assert.fail,
+    followOpenTop() {},
     renderPlannerFrame(_renderer, _scene, _camera, _utils, _post, draw) { draw(); return true; },
     renderScene() { renders++; }, trackPlannerFrame: noop,
     syncShadowUpdates(all, box, _hold, paced) {
@@ -204,14 +205,14 @@ function plannerCancellation(context, document, noop) {
     cancelPlannerGesture, cancelDraftGestures, CustomEvent, createHistory,
     interactionLocals: { pointers: {}, cancelLongPress: noop, stopAutoPan: noop },
     plan, hideGripChip: hideGripChipFor(plan), throttledPlanMove: { cancel: noop },
-    dragId: null, dragGrab: null, activeTransaction: null, sharedHistoryHooks: null,
-    texUnpack: (key, value) => value, blueprintUnpack: noop, afterRestore: [], FURN: {},
+    dragId: null, dragGrab: null, activeTransaction: null, sharedHistoryHooks: null, cancelPendingPoint: undefined,
+    canEditPlan, planDocumentChanged: noop, texUnpack: (key, value) => value, blueprintUnpack: noop, afterRestore: [], FURN: {},
     ensureMEP: () => ({}), withoutRoomPrompts: call => call(),
     ...Object.fromEntries([
       "cancelTouchPrecisionTrial", "releaseTouchPrecisionTrial", "dropDragProxy", "endSnapSession",
-      "disarmHistoryGesture", "finishGestureSave", "render2D", "fillProps", "refreshTree", "refreshMEPPanel",
+      "rememberWallSolve", "cancelPending", "disarmHistoryGesture", "finishGestureSave", "render2D", "fillProps", "refreshTree", "refreshMEPPanel",
       "syncBlueprintTraceControls", "importParametricProject", "rebuildProject", "loadSmart",
-      "cancelVertex", "wallsButton", "initBuild3DUI", "onLangChange", "labels", "onAfterRender",
+      "cancelVertex", "wallsButton", "initBuild3DUI", "initCameraViews", "onLangChange", "labels", "onAfterRender",
       "setPlannerRenderHook", "paintPlanner3D", "setLegacyTouchEdit", "set3DChrome", "movePlanToolsTo",
       "setPlannerInputView", "requestRender",
     ].map(name => [name, noop])),
@@ -222,8 +223,9 @@ function plannerCancellation(context, document, noop) {
     "var pane, canvas, hud, modeButton, lookButton, personButton, roofButton;",
     fn(viewport, "initPlanner3D"), fn(viewport, "syncPlannerViewport"),
     fn(pointer, "endAction"), fn(pointer, "cancelAction"),
-    fn(history, "apply"), fn(history, "requireNoCommandTransaction"), fn(history, "undo"),
-    'var snapshot = JSON.stringify({ idc: 1 });',
+    fn(history, "apply"), fn(history, "requireNoCommandTransaction"), fn(history, "undo"), fn(history, "navigate"),
+    'var lastUndo, skippedStep, navigationApplied, navigationOperation, snapshot = JSON.stringify({ idc: 1 });',
+    'function snap() { return snapshot; }',
     'var H = createHistory({get: () => snapshot, set: apply});',
     'H.push("move"); snapshot = JSON.stringify({ idc: 2 });',
     "initPlanner3D();",

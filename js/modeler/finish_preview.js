@@ -1,10 +1,13 @@
+import { editorCount } from "./editor_counts.js";
 /* The CAD editor's fillet/finish targets, live feature previews and feature
    form controls, split out of js/modeler.js. It shares the editor's state
    through live imports from ../modeler.js. */
+import { hebrewText } from "./hebrew_texts.js";
 import { booleanBrep, boundsMayOverlap, brepConnectedGroups, chamferBrep, disposeBrep, domeBrep, draftBrep, filletBrep, placeBrep, shapeToMeshData, shellBrep, unifyBrepFaces } from "../cad_kernel.js";
 import { planarMateFaceChoices } from "../cad_mate_reference_choices.js";
 import { cadWorkerAvailable, finishInCadWorker, topologyInCadWorker } from "../core/cad_worker_client.js";
 import { lengthFromDocument, lengthToDocument } from "../core/document_length_units.js";
+import { sketchGeometryBounds } from "../core/sketch_view_fit.js";
 import { parallelStraightEdges } from "../core/edge_selection.js";
 import { verifiedExactTopology } from "../core/exact_topology_cache.js";
 import { isUpToFace } from "../core/extrude_extent.js";
@@ -21,8 +24,8 @@ import { growSelection, invertSelection, selectConnected, selectLoop, selectTang
 import { getLang } from "../i18n.js";
 import { createTopologyRegistry, edgeLiesOnFace, edgesBoundingFace, resolveFinishTargetIds, resolveTopologyReference } from "../core/topology.js";
 import { selectionFilterAllows } from "../modeler_chrome.js";
-import { featureControlValue } from "../modeler_feature_form.js";
-import { approximateFinishPreviewShapes, chamferVertex, filletVertex } from "../modeler_finish_preview.js";
+import { featureControlValue, holePlacementStatus } from "../modeler_feature_form.js";
+import { approximateFinishPreviewShapes, chamferVertex, filletVertex, finishTarget, initialFinishAmount } from "../modeler_finish_preview.js";
 import { maxFinishAmount } from "../modeler_instant3d.js";
 import { edgePoints } from "../modeler_mesh_geometry.js";
 import { FACE_DRIVEN_OPERATIONS, cloneData, exactBrepForPart, mirrorProjectionPart, partBounds, partNeedsExactMesh, partSupportsExactMesh, patternMergeSource, placePatternCopy, resetClonedPartIdentity } from "../modeler_part_geometry.js";
@@ -58,6 +61,9 @@ import {
   PATTERN_MERGE_PREVIEW_DELAY, REPEATABLE_AMOUNT, refreshAll,
   refreshSelection, root,
 } from "../modeler.js";
+import {
+  addFinishBodyTargetControl, rememberFinishAmount, trackFinishAmount,
+} from "./finish_targets.js";
 
 function finishCommandActive() {
   return !!(E.authoring && ["fillet", "chamfer"].includes(E.authoring.featureType));
@@ -744,7 +750,7 @@ function queueExactFeaturePreview(preview,type,liveBadge,previous) {
     try{
       brep=await buildBody(preview,type,function(progress){
         if(latestRequest()!==request || E._featurePreviewFrame || !liveBadge || liveBadge.getAttribute("data-preview-state")==="catching-up")return;
-        liveBadge.textContent="Computing exact "+type+" · "+(progress.name || progress.stage);
+        liveBadge.textContent=hebrewText("Computing exact "+type+" · "+(progress.name || progress.stage));
       });
       if(brep.approximate || brep.invalid)throw new Error(brep.approximate || "The exact finish is invalid");
       if(!latestRequest() || session.publishedToken>=token)return;
@@ -986,7 +992,8 @@ function syncNewFeaturePreview(type,state,liveBadge) {
       liveBadge.textContent=movable?finishPreviewCaption("moveTranslation"):t(moveSource?"moveBodyFail":"quickNeedPart");
     }
   } else if(type==="hole"){
-    var holeTarget=selectedSolid(),holeSketch=ensureSketch(E.def),holeProfile=closedSketchProfile(),holePreviewParams={...state.params};
+    var placement=state.params.layout==="sketch" && state.holePlacement;
+    var holeTarget=selectedSolid(),holeSketch=placement?.sketch || ensureSketch(E.def),holeProfile=closedSketchProfile(),holePreviewParams={...state.params};
     if(!holePreviewParams.layout || holePreviewParams.layout==="sketch"){
       var previewPositionIds=holePositionPointIds(holeSketch);
       if(previewPositionIds.length){holePreviewParams.holePositionPointIds=previewPositionIds;holeProfile={entityIds:[]};}
@@ -995,7 +1002,7 @@ function syncNewFeaturePreview(type,state,liveBadge) {
       try{
         var holeBounds=partBounds(holeTarget),holeRecords=holeCutRecords(holePreviewParams,holeSketch,holeProfile.entityIds,E.def);
         previews=holePreviewParts(holeRecords,{min:{x:holeBounds.x0,y:holeBounds.y0,z:holeBounds.z0},max:{x:holeBounds.x1,y:holeBounds.y1,z:holeBounds.z1}}).map(function(part,i){return {...part,id:"preview:hole:"+i,previewOnly:true,color:"#d75a4a",opacity:.42,metal:.04,rough:.68,name:"Hole cutter"};});
-      }catch(error){if(liveBadge)liveBadge.textContent=String(error.message || error);}
+      }catch(error){if(liveBadge)liveBadge.textContent=holePlacementStatus(error, t);}
     }
   } else if(type==="extrude"||type==="extrudeCut"){
     previews.push.apply(previews,extrudePreviewParts(type,state.params));
@@ -1125,7 +1132,9 @@ function syncActiveFeatureSelectionFeedback() {
   note.textContent=FINISH_FEATURES.includes(type)?finishSelectionMessage(type)
     :type==="thread"?(selectedThreadStart()?"✓ "+t("selectedLabel")+" · "+t("opThread"):t("threadNeed"))
     :collectingEndFace()?(((E.topologySelection||[]).some(function(item){return item.kind==="face";})?"✓ ":"")+t("upToFacePick"))
-    :["extrude","extrudeCut","revolve","revolveCut","sweep","sweepCut","loft","hole"].includes(type)?selectedSketchIds().length+" "+t("sketchesSelected"):selectedFeatureIds().length+" "+t("featuresSelected")+" · "+(E.topologySelection || []).length+" "+t("topologyRefs");
+    :type==="hole" && E.authoring.featurePreviewState?.holePlacement && E.authoring.featurePreviewState.params.layout==="sketch"?tf("holePositions",{count:E.authoring.featurePreviewState.holePlacement.sketch.entities.length})
+    :type==="hole" && E.authoring.featurePreviewState?.params.layout==="sketch" ? t("holeNeed")
+    :["extrude","extrudeCut","revolve","revolveCut","sweep","sweepCut","loft","hole"].includes(type)?editorCount(selectedSketchIds().length, "sketchesSelected"):editorCount(selectedFeatureIds().length, "featuresSelected")+" · "+editorCount((E.topologySelection || []).length, "topologyRefs");
   note.classList.toggle("ready",note.textContent.indexOf("✓")===0);
   if(type==="thread" && E.authoring.featurePreviewBadge){E.authoring.featurePreviewBadge.textContent=note.textContent;E.authoring.featurePreviewBadge.classList.toggle("on",!!selectedThreadStart());}
   /* Shell has no edge list to render, but it is just as much a collector — and
@@ -1135,6 +1144,7 @@ function syncActiveFeatureSelectionFeedback() {
      all; this says which kind the command is waiting for. */
   note.classList.toggle("is-collecting",FINISH_FEATURES.includes(type)||collectingEndFace());
   note.setAttribute("data-collector-kind",(FACE_DRIVEN_OPERATIONS.has(type)||collectingEndFace())?"face":"edge");
+  E.authoring.featurePreviewState?.seedFinishAmount?.();
   renderFinishEdgeList();
   if(type==="moveBody"){
     var moveState=E.authoring.featurePreviewState,moveSource=selectedSolid();
@@ -1154,11 +1164,13 @@ function addFinishScrubber(host,type,controls) {
   if(!key)return;
   var control=controls.find(function(item){return item.field.key===key;}),part=selectedSolid();
   if(!control || !part)return;
-  var b=partBounds(part),limit=Math.max(featureControlValue(control)||1,maxFinishAmount(b));
+  var b=partBounds(part),unit=modelLengthUnit(),limit=lengthToDocument(maxFinishAmount(b),unit);
   var wrap=el("label","md-feature-scrubber");wrap.appendChild(el("span","",'<i class="ph ph-arrows-left-right"></i> '+t("dragForLive")));
-  var range=el("input"),step=Number(control.field.step)||.1;range.type="range";range.min=String(Math.max(Number(control.field.min)||step,step));range.max=String(Math.max(limit,featureControlValue(control)||1));range.step=String(step);range.value=control.input.value;wrap.appendChild(range);
+  var range=el("input"),step=Math.min(Number(control.field.step)||.1,Number(control.input.value)/10);
+  range.type="range";range.min=String(step);range.max=String(Math.max(limit,Number(control.input.value)));
+  range.step=String(step);range.value=control.input.value;wrap.appendChild(range);
   range.addEventListener("input",function(){control.input.value=range.value;control.input.dispatchEvent(new Event("input",{bubbles:true}));});
-  control.input.addEventListener("input",function(){var value=featureControlValue(control);if(Number.isFinite(value)){if(value>Number(range.max))range.max=String(value);range.value=String(value);}});
+  control.input.addEventListener("input",function(){var value=Number(control.input.value);if(value>0){if(value>Number(range.max))range.max=String(value);range.value=String(value);}});
   var note=host.querySelector(".md-feature-selection-note");host.insertBefore(wrap,note || null);
 }
 
@@ -1198,11 +1210,23 @@ function addBossContourChoices(host,state,liveBadge) {
   host.insertBefore(picker,host.querySelector(".md-feature-group") || host.querySelector(".md-feature-selection-note") || null);
 }
 
-function rememberFinishAmount(type, params) {
-  var key = REPEATABLE_AMOUNT[type];
-  if (!key || !params || !fin(Number(params[key]))) return;
-  E.lastFinishAmount = Object.assign({}, E.lastFinishAmount);
-  E.lastFinishAmount[type] = Number(params[key]);
+const acceptedExtrusions = new WeakMap();
+function initialExtrusionDepth(sketch, unit, previous, fallback) {
+  const bounds = sketchGeometryBounds(sketch);
+  if (!bounds) return {depth:fallback};
+  const width = bounds.u1 - bounds.u0, height = bounds.v1 - bounds.v0;
+  const span = Math.min(width, height) || Math.max(width, height);
+  if (!span) return {depth:fallback};
+  if (previous && span >= previous.span / 2 && span <= previous.span * 2)
+    return {span, depth:previous.depth};
+  const value = lengthToDocument(span / 4, unit);
+  const step = 10 ** (Math.floor(Math.log10(value)) - 1);
+  return {span, depth:Math.max(1e-6, lengthFromDocument(Math.round(value / step) * step, unit))};
+}
+function seedExtrusion(state, sketch) {
+  const seed = initialExtrusionDepth(sketch, modelLengthUnit(), acceptedExtrusions.get(E.def), state.params.depth);
+  state.params.depth = seed.depth;
+  if (seed.span) state.rememberDepth = depth => acceptedExtrusions.set(E.def, {span:seed.span, depth});
 }
 
 function addTerminatingFaceChoices(host,type,state,liveBadge,controls) {
@@ -1319,58 +1343,19 @@ function addThinExtrudeChainChoices(host,type,state,liveBadge,controls) {
   host.appendChild(picker);render();
 }
 
-function finishBodyTargetChoices() {
-  return activeParts(E.def).filter(partSupportsExactMesh).map(function(part){
-    var head=cutTargetFeatureId(part),feature=(E.def.features || []).find(function(item){return item.id===head;});
-    return {part:part,value:part.id,head:head,label:(part.name || part.id)+(feature?" · "+feature.name:"")};
-  }).filter(function(choice){return !!choice.head;});
-}
-
-function finishBodyForTreeSelection(choices,selectedIds) {
-  if(selectedIds.length!==1)return null;
-  var features=new Map((E.def.features || []).map(function(feature){return [feature.id,feature];}));
-  var reaches=function(id,wanted,seen){
-    if(id===wanted)return true;if(seen.has(id))return false;seen.add(id);
-    return (features.get(id)?.inputs || []).some(function(input){return reaches(dependencyReferenceId(input),wanted,seen);});
-  };
-  var matches=choices.filter(function(choice){return reaches(choice.head,selectedIds[0],new Set());});
-  return matches.length===1 ? matches[0].part : null;
-}
-
-function addFinishBodyTargetControl(host,type,state) {
-  if(!FINISH_FEATURES.includes(type))return null;
-  var choices=finishBodyTargetChoices(),selected=selectedSolid();
-  if(!selected){
-    selected=finishBodyForTreeSelection(choices,selectedFeatureIds());
-    if(selected){E.sel=selected;E.ssel=[];E.topologySelection=[];E.authoring.finishEdgePool=[];}
-  }
-  var picker=featureField(host,{key:"$finishTargetBody",label:t("finishTargetBody"),type:"select",choices:[{value:"",label:t("finishChooseBody")}].concat(choices)},selected?.id || "");
-  var hint=el("p","md-field-hint",t("finishTargetBodyHint"));host.appendChild(hint);
-  picker.value=selected?.id || "";
-  picker.addEventListener("change",function(){
-    var chosen=finishBodyTargetChoices().find(function(choice){return String(choice.value)===picker.value;});
-    E.sel=chosen?.part || null;E.ssel=[];E.topologySelection=[];E.authoring.finishEdgePool=[];
-    E.authoring.featureSelection=[];
-    syncActiveFeatureSelectionFeedback();
-    queueNewFeaturePreview(type,state,E.authoring.featurePreviewBadge);refreshLivePreview();
-  });
-  state.syncFinishBodyTarget=function(){
-    if(!selectedSolid()){
-      var treeBody=finishBodyForTreeSelection(finishBodyTargetChoices(),selectedFeatureIds());
-      if(treeBody){
-        E.sel=treeBody;E.ssel=[];E.topologySelection=[];E.authoring.finishEdgePool=[];
-        queueNewFeaturePreview(type,state,E.authoring.featurePreviewBadge);
-      }
-    }
-    picker.value=selectedSolid()?.id || "";
-  };
-  return picker;
+function acceptNumericFeatureInput(event, content) {
+  if (event.key !== "Enter" || event.isComposing || event.defaultPrevented ||
+      event.target.tagName !== "INPUT" || event.target.dataset.parameterType !== "number" ||
+      event.target.list || event.target.closest('[role="combobox"]')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) content.querySelector(".md-quick-apply")?.click();
 }
 
 function registerFeatureForm(panel, action) {
   var authoring = E.authoring;
-  var form = registerQuickForm(E, panel, action, function (leaving) {
-    if (!leaving || authoring !== E.authoring) return;
+  var form = registerQuickForm(E, panel, action, function () {
+    if (authoring !== E.authoring) return;
     if (form.ownsDocument() && authoring.featureEdit) cancelFeatureParameterEdit(true);
     clearFeaturePreview(false);
     clearLiveDownstream(null);
@@ -1378,6 +1363,7 @@ function registerFeatureForm(panel, action) {
     authoring.editFeatureId = null;
     authoring.featureEdit = null;
     E.collectingFeature = false;
+    syncContextActions();
   });
   // The detached subtree can still receive queued events, including events
   // on auxiliary pickers that have their own listeners.
@@ -1389,6 +1375,7 @@ function registerFeatureForm(panel, action) {
       if (!form.isCurrent()) e.stopImmediatePropagation();
     }, true);
   }
+  content.addEventListener("keydown", event => acceptNumericFeatureInput(event, content));
   return {form, content};
 }
 
@@ -1458,9 +1445,9 @@ export {
   filletReferenceEndpoints, finishCommandActive, finishFeatureTargets,
   finishSelectionMessage, fullRoundActive, growSelectionFromDoubleClick,
   namedSelections, patternMergePreviewBadge, queueNewFeaturePreview,
-  readyShellPreviewMatches, registerFeatureForm, rememberFinishAmount,
+  readyShellPreviewMatches, registerFeatureForm, trackFinishAmount, rememberFinishAmount,
   renderFinishEdgeList, restoreNamedSelection, runSelectionOperation,
-  saveNamedSelection, segmentLengthForm, selectAllTopology, setFinishEdges,
+  saveNamedSelection, seedExtrusion, segmentLengthForm, selectAllTopology, setFinishEdges,
   showNamedSelections, syncActiveFeatureSelectionFeedback,
   syncNewFeaturePreview, toggleFinishEdges, toggleFullRoundFace,
 };

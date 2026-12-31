@@ -4,7 +4,8 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {parse} from '../vendor/acorn/acorn.mjs';
 import {moduleSource as moduleText} from './helpers/module_source.mjs';
-import {S} from '../js/state.js';
+import {S,canEditPlan} from '../js/state.js';
+import {captureWallArcs,carryWallArcs} from '../js/wall_curves.js';
 import {refLocked} from '../js/user_layers.js';
 import {releaseLockedRiders} from '../js/stack.js';
 import {prepareItemDuplicate,applyItemDuplicate} from '../js/commands/item_duplicate.js';
@@ -15,7 +16,10 @@ import {dockFaces} from '../js/room_dock.js';
 import {resolveNode} from '../js/room_graph.js';
 import {roomSplitCommand} from '../js/commands/room_split.js';
 import {roomMergeCommand} from '../js/commands/room_merge.js';
-import {applyPlanOp} from '../js/plan_sync.js';
+import { diffStates } from "../js/plan_sync/changes.js";
+import { applyBatch } from "../js/plan_sync/batches.js";
+import { readPlan } from "../js/plan_sync/changes.js";
+import { writePlan } from "../js/plan_sync/scene.js";
 import {patternFill} from '../js/plan_patterns.js';
 import {shapePoints} from '../js/room_shapes.js';
 import {holesForRoom} from '../js/slab_openings.js';
@@ -69,7 +73,7 @@ test('Bug 1: bulk delete preserves individually pinned and user-layer locked ite
   S.items=[layerLocked,pinned,free,unselected];
   const messages=[];
   const remove=loadFunction('js/interaction.js','applyRemove',{
-    S,refLocked,releaseLockedRiders,orphanChildren:()=>{},removeStairVoids:()=>false,leaveEditorsOf:()=>{},flash:message=>messages.push(message),t:(_key,params)=>params.n,
+    S,canEditPlan,refLocked,releaseLockedRiders,orphanChildren:()=>{},removeStairVoids:()=>false,leaveEditorsOf:()=>{},flash:message=>messages.push(message),t:(_key,params)=>params.n,
   });
   assert.equal(remove({kind:'items',refs:[layerLocked,pinned,free]}),true);
   assert.deepEqual(ids(S.items),[1,2,4]);
@@ -174,8 +178,11 @@ test('Bug 9: structure sync preserves curve, bulge, radius and corner treatment 
   const {state}=fixture();
   const wall={...state.walls[0],curve:{type:'arc',bulge:.2},bulge:.2,radius:200,
     cornerTreatment:{type:'fillet',radius:30}};
-  const op={type:'structSet',nodes:state.nodes,walls:[wall],openings:[]};
-  assert.equal(applyPlanOp(op,state),true);
+  state.workspace={activeFloor:"g",floors:[{id:"g"}]};
+  state.nodes.forEach((n,i)=>n.vid="v"+i);
+  const result=applyBatch(readPlan(state),diffStates(state,{...state,walls:[wall]}));
+  assert.ok(!result.reason,result.reason);
+  writePlan(state,result.plan,result.changes);
   for(const field of ['curve','bulge','radius','cornerTreatment'])assert.deepEqual(state.walls[0][field],wall[field]);
   wall.curve.bulge=.9;wall.cornerTreatment.radius=999;
   assert.equal(state.walls[0].curve.bulge,.2);assert.equal(state.walls[0].cornerTreatment.radius,30);
@@ -199,6 +206,7 @@ test('Bug 10: canvas contexts own separate cached patterns and transforms',t=>{
 test('Bug 11: PBR map application resets tint deterministically for both material kinds',()=>{
   const apply=loadFunction('js/pbr_material.js','applyPbrMaps',{
     pbrTextures:()=>({map:{},normalMap:{},ormMap:{}}),repeated:tx=>tx,
+    finishAdjust:()=>({color:null,keep:1,rough:1}),
   });
   for(const tintable of [false,true])for(const tint of [undefined,0x123456,0]){
     let color=0xabcd12;
@@ -210,13 +218,15 @@ test('Bug 11: PBR map application resets tint deterministically for both materia
 
 test('Bug 12: dielectric node materials use zero metalness while metal retains the ORM blue channel',()=>{
   const zero={value:0},blue={channel:'blue'};
-  const sample={rgb:{mul:()=>({})},r:{},g:{},b:blue};
+  const node=new Proxy({},{get:()=>()=>node}); // any node maths gives a node
+  const sample={rgb:node,r:{},g:node,b:blue};
   class Material {constructor(){this.userData={};}}
   const surface=loadFunction('js/pbr_material.js','pbrSurfaceMaterial',{
     photoSurfaces: new WeakMap(),
+    finishAdjust:()=>({color:null,keep:1,rough:1}),laidPattern:()=>({}),laidSampler:()=>({sample:()=>sample,tone:node}),
     pbrTextures:()=>({map:{},normalMap:{},ormMap:{}}),
     THREE:{MeshStandardNodeMaterial:Material,Vector2:class {},Color:class {}},
-    TSL:{uv:()=>({mul:()=>({})}),uniform:v=>v,texture:()=>sample,normalMap:v=>v,float:n=>{assert.equal(n,0);return zero;}},
+    TSL:{uv:()=>({mul:()=>({})}),uniform:v=>v,texture:()=>sample,normalMap:v=>v,mix:()=>node,dot:()=>node,vec3:()=>node,vec4:()=>sample,float:n=>{assert.equal(n,0);return zero;}},
   });
   for(const metal of [undefined,0,-1,.8]){
     const mat=surface({id:'test',metal},{antiTile:false});
@@ -344,8 +354,8 @@ test('Bug 20: rectangle solving preserves pinned nodes and cyclic corner order f
       x:p.x*Math.cos(angle)-p.z*Math.sin(angle),z:p.x*Math.sin(angle)+p.z*Math.cos(angle),
     }));
     const nodes=cycle.slice(start).concat(cycle.slice(0,start));
-    const fakeRoom={pts:structuredClone(nodes),nidx:[0,1,2,3]},state={nodes};
-    const solve=loadFunction('js/room_cons.js','solveRoomRect',{S:state,roomByKeyLive:()=>fakeRoom});
+    const fakeRoom={pts:structuredClone(nodes),nidx:[0,1,2,3]},state={nodes,walls:[]};
+    const solve=loadFunction('js/room_cons.js','solveRoomRect',{S:state,captureWallArcs,carryWallArcs,roomByKeyLive:()=>fakeRoom});
     assert.ok(solve({room:'quad'})>0);
     assert.equal(new Set(nodes.map(p=>`${p.x},${p.z}`)).size,4);
     assert.ok(signedArea(nodes)*signedArea(fakeRoom.pts)>0,'winding retained');
@@ -357,7 +367,7 @@ test('Bug 20: rectangle solving preserves pinned nodes and cyclic corner order f
   }
   const sparseRoom={pts:skew,nidx:[0,1,2,3]};
   const solveSparse=loadFunction('js/room_cons.js','solveRoomRect',{
-    S:{nodes:[null,{...skew[1]},{...skew[2]},{...skew[3]}]},roomByKeyLive:()=>sparseRoom,
+    captureWallArcs,carryWallArcs,S:{walls:[],nodes:[null,{...skew[1]},{...skew[2]},{...skew[3]}]},roomByKeyLive:()=>sparseRoom,
   });
   assert.doesNotThrow(()=>solveSparse({room:'sparse'}));
 });

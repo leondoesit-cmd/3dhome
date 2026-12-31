@@ -1,3 +1,4 @@
+import { controlTakesKey } from "../js/core/native_keys.js";
 import { stylesSource } from "./helpers/styles_source.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { modelerSource as readModelerSource } from "./helpers/modeler_source.mjs";
@@ -326,7 +327,7 @@ test("Escape cancels tools and selection without closing the document", () => {
   const referencePicker={hidden:true};let refreshes=0,cancelledReferences=0;
   const key=loadModelerFunction('onKey',{
     E,root:{querySelector:selector=>selector==='#mdReferencePicker'?referencePicker:null},document:{activeElement:null},
-    modelerDecisionOpen:()=>false,reportOpen:()=>false,handleSelectionFilterChord:()=>false,dynKey:()=>false,dynHasEntry:()=>false,
+    modelerDecisionOpen:()=>false,reportOpen:()=>false,controlTakesKey,handleSelectionFilterChord:()=>false,dynKey:()=>false,dynHasEntry:()=>false,
     hidePickCycle(){},dismissProfileOffer(){},setTool:tool=>{E.tool=tool;},syncTools(){},syncHint(){},
     refreshAll:()=>refreshes++,cancelReferenceSelection:()=>{cancelledReferences++;referencePicker.hidden=true;},
     finishModelPlane:()=>assert.fail('Escape must keep the sketch surface active'),

@@ -1,23 +1,27 @@
 /* The planner's new-dimension far-side picking and structural wall edits, split
    out of js/interaction.js. It shares the editor's state through live imports
    from ../interaction.js. */
+import { applyDefaultLayers } from "../wall_limits.js";
 import { executeCommand, executeCommandBatch, itemDuplicateCommand, plannerCommand, prepareCommand, previewPrepared } from "../commands/index.js";
+import { applyPreset } from "../catalog/app_preset.js";
+import { reseatHeldItems } from "../item_align.js";
 import { captureClear, captureLock } from "../constraint_engine.js";
 import { FURN, itemVSpan, mkItem } from "../furniture.js";
-import { detectRooms, hiddenSets, nearestWallLanding, openingAtWallPosition, wallById, wallClearLength, wallGeom, wallPointAt, wallProject } from "../geometry.js";
-import { currentHistoryId, pushHistory } from "../history.js";
+import { detectRooms, hiddenSets, nearestWallLanding, openingAtWallPosition, wallById, wallClearLength, wallGeom, wallNodeGeom, wallNodeFromAxis, wallOutline, wallPointAt, wallProject, wallTangentAt } from "../geometry.js";
+import { captureHistorySession, gestureSelection, prepareHistoryGesture, currentHistoryId, pushHistory, restoreHistorySession } from "../history.js";
 import { t } from "../i18n.js";
 import { hitItem, hitNode, hitOpening, hitRoom, hitWall } from "../interaction/hit_test.js";
 import { afterPlacementCommandBatch, beforePlacementCommandBatch, cleanupPlacementCommandBatch, commitItemPlacement, deleteRoom, normalizedRotation, ownedNodeAnchor, validatePlacementRelations, weldNodes } from "../interaction/layout_drag.js";
-import { setTool } from "../interaction/mep_tools.js";
+import { cancelFirstLanding, setTool } from "../interaction/mep_tools.js";
 import { wallJoinTolerance } from "../interaction/wall_snap.js";
 import { itemCategory, itemCategoryLocked } from "../item_categories.js";
 import { applyAutoFace } from "../item_orient.js";
 import { aiCanMove, canDrag, isLayerLocked, layerOf, layerRank } from "../layers.js";
+import { afterWallEdit, beginPointerEdit, captureWallLocks, guardWallEdit, preserveWallLandings, pointerEdit, refuseWallEdit, splitDependencies } from "../wall_protection.js";
 import { deleteMarker, hitMarker } from "../markers.js";
 import { deleteMEP, detachNodesFromWalls, hitMEP } from "../mep.js";
+import { newPiecesFit } from "./placement_preview.js";
 import { canonicalPlacementItem, canonicalPlacementWall, placementWallFingerprint } from "../placement_resolver.js";
-import { broadcastPlanOp, itemMovePlanOp } from "../plan_sync.js";
 import { pruneKeptRefs } from "../item_keep_edit.js";
 import { leaveEditorsOf } from "../pro_shell.js";
 import { render2D } from "../plan2d.js";
@@ -26,13 +30,21 @@ import { captureProtectedStructure, generatedChangePermission, validateProtected
 import { hitSlabOpening, removeSlabOpening } from "../slab_openings.js";
 import { findSupport, orphanChildren, releaseLockedRiders } from "../stack.js";
 import { removeStairVoids } from "../stair_floors.js";
-import { S, clamp, fin, uid } from "../state.js";
+import { S, uid, previewingWalls } from "../wall_context.js";
+import { canEditPlan, validateDraftTargets, rememberDraftHost, fin } from "../state.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { fillProps, flash, refreshTree, select } from "../ui.js";
 import { itemUserUnpickable, refLocked, userLayerOf } from "../user_layers.js";
-import { addDistance, addJointAngle, addMidpoint, addOffset, addOpeningAlign, addPointOnLine, addPointWallDistance, addSymmetric, addWallAngle, addWallRelation, conCurrent, nodeAnchor, prepareStableAnchors, pruneCons, rehomeAnchorOwner, removeCon, setConReport, solveWallCons, stabilizeOpeningCornerRefs } from "../wall_constraints.js";
-import { normalizeWallKind } from "../wall_curves.js";
+import { settleRelation } from "../ui/wall_edit_actions.js";
+import { afterPress } from "./after_press.js";
+import { offerWallDistance } from "../ui/wall_distance_dialog.js";
+import { addDistance, addJointAngle, addMidpoint, addOpeningAlign, addPointOnLine, addPointWallDistance, addSymmetric, addWallAngle, addWallRelation, conCurrent, nodeAnchor, prepareStableAnchors, pruneCons, rehomeAnchorOwner, removeCon, setConReport, stabilizeOpeningCornerRefs } from "../wall_constraints.js";
+import { normalizeWallKind, openingAtLanding, wallIntersections, projectToWall, splitWallCurve, wallHeights, wallSplitEndpoint } from "../wall_curves.js";
+import { wallPhase, setWallDatum } from "../wall_types.js";
+import { fusedWallZones } from "../wall_face_finish.js";
+import { WALL_LOOK_FIELDS } from "../zone_spans.js";
 import { PLANNER_COMMAND_HISTORY, pickCon } from "../interaction.js";
+import { conLabelText } from "../wall_constraints.js";
 
 /* ---- picking the far side of a new dimension ----------------------------
    startConPick() is called by the wall inspector with the wall the dimension
@@ -83,6 +95,7 @@ export function conPickActive() {
 }
 
 function finishConPick(px, pz) {
+  if (!canEditPlan() || !validateDraftTargets(() => flash(t("draft_removed"), "error"))) return;
   var pick = S.conPick;
 
   /* An opening-alignment pick resolves against another OPENING, not a wall or
@@ -90,11 +103,10 @@ function finishConPick(px, pz) {
   if (pick.kind === "openAlign") {
     var other = hitOpening(px, pz);
     if (!other || other.id === pick.opening) return endConPick(t("wc_needOpening"));
-    pushHistory();
-    var alignMade = addOpeningAlign(pick.opening, other.id, pick.axis);
+    var alignMade = addOpeningAlign(pick.opening, other.id, pick.axis, pushHistory);
     if (!alignMade) return endConPick(t("wc_failed"));
     S.conPick = null;
-    var openResult = solveWallCons();
+    var openResult = settleRelation(alignMade.id);
     S.dirty3D = true;
     render2D();
     fillProps();
@@ -121,7 +133,7 @@ function finishConPick(px, pz) {
       });
     if (!symMade) return endConPick(t("wc_failed"));
     S.conPick = null;
-    var symResult = solveWallCons();
+    var symResult = settleRelation(symMade.id);
     S.dirty3D = true;
     render2D();
     fillProps();
@@ -135,7 +147,7 @@ function finishConPick(px, pz) {
 
   var w = wallById(pick.wall);
   if (!w) return endConPick(null);
-  pushHistory();
+  if (pick.kind !== "offset") pushHistory();
   var made = null;
 
   if (pick.kind === "dist") {
@@ -172,11 +184,12 @@ function finishConPick(px, pz) {
     if (shared == null) return endConPick(t("wc_needJoint"));
     var jointAn = { k: "wall", id: w.id, end: w.a === shared ? "a" : "b" };
     // the wall that was clicked is held; the selected one swings
-    made = addJointAngle(jointAn, other.id, w.id, null);
+    made = addJointAngle(jointAn, other.id, w.id, null, { report: pick.report });
   } else if (pick.kind === "offset") {
     var ref = hitWall(px, pz);
     if (!ref || ref.id === w.id) return endConPick(t("wc_needWall"));
-    made = addOffset(w.id, ref.id, null);
+    afterPress(() => { const said = offerWallDistance(w.id, ref.id); if (said !== true) flash(said || t("wc_failed"), "error"); });
+    return endConPick(null);
   } else if (pick.kind === "pointWall") {
     var distRef = hitWall(px, pz);
     if (!distRef || distRef.id === w.id) return endConPick(t("wc_needWall"));
@@ -204,7 +217,8 @@ function finishConPick(px, pz) {
   /* Numeric dimensions are seeded from the geometry as drawn. Geometric
      relations (parallel/perpendicular/etc.) still need a solve here; without
      it they were created red and inert until some unrelated later edit. */
-  var madeResult = solveWallCons();
+  var madeResult = made.report || made.type === "offset" || made.type === "dist"
+    ? { unresolved: 0 } : settleRelation(made.id);
   S.dirty3D = true;
   render2D();
   fillProps();
@@ -227,11 +241,19 @@ export function wallHalfAt(w, px, pz) {
    keep their position by moving to whichever half now contains them, and MEP
    devices do the same (they resolve through `wall`+`s`, so leaving them on the
    shortened wall would slide them along it). */
-function splitWallAt(w, s) {
+function splitWallAt(w, s, shared) {
+  const result = guardWallEdit(S,()=>splitPlannerWall(w,s,shared),"HOST_WALL_LOCKED",{keepsLocks:true});
+  if (result?.relation && !previewingWalls()) return saySplitRelation(result.relation);
+  return result?.ok === false ? null : result;
+}
+
+function splitPlannerWall(w, s, shared) {
+  const g = wallGeom(w), rehome = splitDependencies(S,w,s,g.L);
+  if (!rehome) return null;
   stabilizeOpeningCornerRefs(w);
   prepareStableAnchors();
-  var g = wallGeom(w), splitPoint = wallPointAt(w, s), original = JSON.parse(JSON.stringify(w));
-  var ni = S.nodes.push({ x: splitPoint.x, z: splitPoint.z }) - 1;
+  var splitPoint = wallNodeFromAxis(w, wallPointAt(w, s)), original = JSON.parse(JSON.stringify(w));
+  var ni = shared ?? S.nodes.push({ x: splitPoint.x, z: splitPoint.z }) - 1;
   var oldB = w.b;
   w.b = ni;
   var w2 = {
@@ -239,21 +261,19 @@ function splitWallAt(w, s) {
     a: ni,
     b: oldB,
     thickness: w.thickness,
-    height: w.height,
-    tex: w.tex,
+    ...wallHeights(w),
   };
-  ["wallTypeId", "layers", "layersReversed", "datum", "kind", "phase",
-   "upperWallTypeId", "splitHeight", "profile", "railing", "join",
-   "layerOverrides", "dimSide", "loc"].forEach(function (key) {
+  [...WALL_LOOK_FIELDS, "wallTypeId", "layers", "layersReversed", "datum", "coreFace", "kind", "phase",
+   "railing", "join",
+   "layerOverrides", "locked", "lock", "dimUser", "ulayer", "dimSide", "loc"].forEach(function (key) {
     if (original[key] !== undefined) w2[key] = JSON.parse(JSON.stringify(original[key]));
   });
-  if (g.kind === "arc" && g.curve) {
-    var fraction = clamp(s / g.L, 0, 1), sweepA = g.curve.sweep * fraction,
-      sweepB = g.curve.sweep - sweepA;
-    w.geometry = { type: "arc", bulge: Math.tan(sweepA / 4) };
-    w2.geometry = { type: "arc", bulge: Math.tan(sweepB / 4) };
-  }
+  splitWallCurve(g, s, w, w2);
   S.walls.push(w2);
+  rehome(w2);
+  if (typeof window !== "undefined") {
+    afterWallEdit(S,()=>window.dispatchEvent(new CustomEvent("wall-split", { detail: { from: w.id, to: w2.id } })));
+  }
   rehomeAnchorOwner(oldB, w.id, w2.id, "b");
   // both halves are new dimensions the user asked for, so they hold THOSE —
   // leaving w's old full length recorded would make the next unrelated edit
@@ -263,141 +283,312 @@ function splitWallAt(w, s) {
   // ...and neither half is holding the parent's interior span any more
   captureClear(w);
   captureClear(w2);
-  S.openings.forEach(function (o) {
-    if (o.wall !== w.id) return;
-    if (o.s > s) {
-      o.wall = w2.id;
-      o.s -= s;
-    }
-  });
-  S.openings.forEach(function (o) {
-    var host = o.wall === w.id ? w : o.wall === w2.id ? w2 : null;
-    if (!host) return;
-    var length = wallGeom(host).L;
-    var width = Math.max(0, Number(o.width) || 0);
-    if (width > length) { width = length; o.width = width; }
-    var half = width / 2;
-    o.s = Math.max(half, Math.min(Math.max(half, length - half), Number(o.s) || 0));
-  });
-  if (S.mep && S.mep.nodes)
-    S.mep.nodes.forEach(function (n) {
-      if (n.wall !== w.id || !fin(n.s)) return;
-      if (n.s > s) {
-        n.wall = w2.id;
-        n.s -= s;
-      }
-    });
   return ni;
 }
 
-/* A landing point resolved against reality BEFORE anything is built.
+// A visible crossing picks the two walls. Their reference lines determine
+// the one point at which both can be split without bending either wall.
+function referenceCrossing(refs) {
+  if (refs.length !== 2) return null;
+  const walls = refs.map(ref=>wallById(ref.id));
+  if (!walls.every(Boolean)) return null;
+  const [a,b] = walls.map(wallNodeGeom);
+  const hits = wallIntersections(a,b).filter(p=>p.ta>=-1e-9 && p.ta<=1+1e-9 && p.tb>=-1e-9 && p.tb<=1+1e-9);
+  const distance = p=>Math.abs(p.ta*a.L-refs[0].s)+Math.abs(p.tb*b.L-refs[1].s);
+  hits.sort((p,q)=>distance(p)-distance(q));
+  const hit = hits[0];
+  if (!hit) return null;
+  return [hit.ta*a.L,hit.tb*b.L];
+}
 
-   Landing ON a wall splits it — but a split a few centimetres from that wall's
-   own corner leaves a stub shorter than the wall is thick: a "wall" with no
-   interior length at all, a junction that cannot be drawn, and (because the
-   parent wall is now two walls with no stated dimension between them) a plan
-   whose numbers quietly change. Anything closer to an end than the wall's own
-   thickness is therefore the CORNER, not a split — which is what the user was
-   aiming at anyway. */
+// Snap candidates describe intent. Resolve the whole set against current
+// geometry, retaining the axis point for dimensions and the node-line point
+// for topology. A pending target can outlive a split of any of its hosts.
 export function resolveLanding(p, options) {
   if (!p || p.node != null) return p;
-  var autoJoin = typeof options === "object" ? options.autoJoin !== false : !!options;
-  var exclude = typeof options === "object" && Array.isArray(options.exclude)
-    ? options.exclude.slice()
-    : S.drawing && S.drawFrom != null ? [S.drawFrom] : [];
-  /* Chief-style wall intersection: a click visibly beside a wall still joins
-     the wall when it lands within a small screen-aware capture band. This is
-     intentionally a COMMIT rule, not only a cursor snap—the cursor may have
-     preferred a nearby cabinet corner, grid point or angle alignment, but a
-     wall endpoint touching an existing wall must become shared topology rather
-     than a coincident-looking loose end. */
-  if (autoJoin && !p.wall && !(p.walls && p.walls.length)) {
-    var joinTol = wallJoinTolerance(),
-      near = nearestWallLanding(
-        p.x,
-        p.z,
-        joinTol,
-        exclude,
-      );
-    if (near) {
-      var blocked = openingAtWallPosition(near.wall, near.s, 0.05);
-      p = {
-        x: near.x,
-        z: near.z,
-        node: null,
-        wall: near.wall,
-        s: near.s,
-        blockedOpening: blocked ? blocked.id : null,
-      };
+  const autoJoin = typeof options === "object" ? options.autoJoin !== false : !!options;
+  const exclude = options?.exclude ?? (S.drawing ? [S.drawFrom] : []);
+  let refs = p.walls?.slice() || [];
+  if (p.wall && !refs.some(ref=>ref.id === p.wall.id)) refs.push({id:p.wall.id,s:p.s});
+  let automatic = p.automatic;
+  if (!refs.length && autoJoin && S.osnap !== false) {
+    const tol = wallJoinTolerance();
+    const origin = p;
+    let near = nearestWallLanding(p.x,p.z,tol,exclude);
+    // The angle snap can put the second point just off the start host.
+    // Resolve that contact before the first split, not by moving an end later.
+    if (!near && S.drawing && exclude.includes(S.drawFrom)) {
+      const contact = nearestWallLanding(p.x,p.z,tol,[]);
+      const endpoint = contact && wallSplitEndpoint(contact.wall,contact.s,wallGeom(contact.wall).L);
+      if (contact && (!p.typedLength || endpoint != null || contact.d <= contact.wall.thickness/2 + 1e-6) &&
+          (S.drawLanding || contact.wall.a === S.drawFrom || contact.wall.b === S.drawFrom))
+        near = contact;
+    }
+    if (!near) return p;
+    automatic = true;
+    p = {...p,x:near.x,z:near.z};
+    refs = [{id:near.wall.id,s:near.s}];
+    // A typed point has no pointer snap metadata. Prefer the intersection
+    // when both axes are under the target, including an arc's actual sweep.
+    let best = tol;
+    const a = wallGeom(near.wall);
+    for (const other of S.walls) {
+      if (other === near.wall || wallPhase(other) === "demolition") continue;
+      const b = wallGeom(other);
+      for (const hit of wallIntersections(a,b)) {
+        if (hit.ta < 0 || hit.ta > 1 || hit.tb < 0 || hit.tb > 1) continue;
+        // A finished corner already has its own node and measuring point.
+        if (wallSplitEndpoint(near.wall,hit.ta*a.L,a.L) != null &&
+            wallSplitEndpoint(other,hit.tb*b.L,b.L) != null) continue;
+        const distance = Math.hypot(origin.x-hit.x,origin.z-hit.z);
+        if (distance > best) continue;
+        best = distance;
+        refs = [{id:near.wall.id,s:hit.ta*a.L},{id:other.id,s:hit.tb*b.L}];
+        p = {...p,x:hit.x,z:hit.z};
+      }
     }
   }
-  if (!p.wall) return p;
-  var g = wallGeom(p.wall),
-    s = fin(p.s) ? p.s : (p.x - g.a.x) * g.ux + (p.z - g.a.z) * g.uz,
-    tol = Math.max(p.wall.thickness || 0, 6);
-  if (s <= tol || s >= g.L - tol) {
-    var end = s <= tol ? p.wall.a : p.wall.b,
-      n = S.nodes[end];
-    return { x: n.x, z: n.z, node: end, wall: null };
+  if (!refs.length) return p;
+  const crossing = referenceCrossing(refs);
+  if (refs.length === 2 && !crossing) return {...p,missing:true};
+  const hosts = [];
+  let blockedOpening = p.blockedOpening;
+  for (const ref of refs) {
+    const wall = wallById(ref.id);
+    if (!wall) return {...p,missing:true};
+    const g = wallGeom(wall);
+    const s = crossing ? crossing[hosts.length] : fin(ref.s) ? ref.s : wallProject(wall,p.x,p.z).s;
+    const end = crossing && s > 1e-6 && s < g.L-1e-6 ? null : wallSplitEndpoint(wall,s,g.L);
+    const opening = automatic ? openingAtWallPosition(wall,s,0.05) : openingAtLanding(S.openings,wall,s);
+    if (opening) blockedOpening = opening.id;
+    const station = end === wall.a ? 0 : end === wall.b ? g.L : s;
+    const axis = wallPointAt(wall,station);
+    const anchor = end == null ? wallNodeFromAxis(wall,axis) : S.nodes[end];
+    hosts.push({id:wall.id,s,end,anchor,station});
+    if (end != null && openingAtLanding(S.openings,wall,station)) blockedOpening = true;
   }
-  return p;
+  if (crossing) hosts.sort((a,b)=>Number(b.end != null)-Number(a.end != null));
+  const first = hosts[0], wall = wallById(first.id);
+  const anchor = first.anchor;
+  const resolved = {...p,automatic,anchor,blockedOpening,hosts};
+  if (hosts.length > 1) return {...resolved,walls:hosts,wall:null};
+  if (first.end != null) return {...resolved,x:anchor.x,z:anchor.z,node:first.end,wall:null,walls:undefined};
+  return {...resolved,wall,s:first.s,walls:undefined};
 }
-function splitIntersectionWalls(p) {
-  if (!p || !p.walls || !p.walls.length) return null;
-  var base = null;
-  p.walls.forEach(function (entry) {
-    var w = wallById(entry.id), ni = null;
-    if (!w) return;
-    var g = wallGeom(w), s = (p.x - g.a.x) * g.ux + (p.z - g.a.z) * g.uz,
-      tol = Math.max(w.thickness || 0, 6);
-    if (s <= tol) ni = w.a;
-    else if (s >= g.L - tol) ni = w.b;
-    else ni = splitWallAt(w, s);
-    if (base == null) base = ni;
-    else if (ni !== base) weldNodes(base, ni);
+
+export function draftLanding(p) {
+  const point = p.anchor || p;
+  const draft = {x:point.x,z:point.z,automatic:p.automatic};
+  const refs = p.hosts?.map(ref => rememberDraftHost(wallById(ref.id),ref));
+  if (refs?.length > 1) draft.walls = refs;
+  else if (refs?.length) Object.assign(draft,{host:refs[0],wallId:refs[0].id,s:refs[0].s});
+  return draft;
+}
+
+// Record the opening in the host's local coordinates before splitting.
+export function landingClearance(p, typed = false) {
+  if (!p?.hosts || (!p.automatic && !typed)) return [];
+  return p.hosts.flatMap(ref => {
+    const wall = wallById(ref.id);
+    const tangent = wallTangentAt(wall,ref.station);
+    return S.openings.filter(o => o.wall === wall.id).map(o => ({
+      tangent, anchor:wallPointAt(wall,ref.station), depth:wall.thickness/2,
+      delta:o.s-ref.station, half:o.width/2
+    }));
   });
+}
+
+// Free strokes and existing corners have no automatic landing metadata.
+export function openingClearance() {
+  return S.openings.flatMap(o => {
+    const wall = wallById(o.wall);
+    if (!wall) return [];
+    return [{tangent:wallTangentAt(wall,o.s), anchor:wallPointAt(wall,o.s),
+      depth:wall.thickness/2, delta:0, half:o.width/2}];
+  });
+}
+
+// Clip the finished outline to the host strip. At an oblique join the
+// intersection with the face can extend beyond the projected end cap.
+function hitsOpening(outline, {tangent,anchor,depth,delta,half}) {
+  const points = outline.map(p=>{
+    const x = p.x-anchor.x, z = p.z-anchor.z;
+    return {s:x*tangent.x+z*tangent.z, d:z*tangent.x-x*tangent.z};
+  });
+  let lo = Infinity, hi = -Infinity;
+  function include(s) {
+    lo = Math.min(lo,s);
+    hi = Math.max(hi,s);
+  }
+  for (const [i,p] of points.entries()) {
+    const q = points[(i+1)%points.length];
+    if (Math.abs(p.d) <= depth+1e-6) include(p.s);
+    for (const face of [-depth,depth]) {
+      if ((p.d-face)*(q.d-face) < 0) include(p.s+(q.s-p.s)*(face-p.d)/(q.d-p.d));
+    }
+  }
+  return lo < delta+half-1e-6 && hi > delta-half+1e-6;
+}
+
+export function blockedWallBody(made, start, end) {
+  if (!start.length && !end.length) return false;
+  const outline = wallOutline(made);
+  if (!outline || ![...start,...end].some(ref=>hitsOpening(outline,ref))) return false;
+  refuseWallEdit(S,"wall_end_in_opening");
+  return true;
+}
+
+export function guardedWallTool(edit, drawing = false) {
+  const result = guardWallEdit(S,drawing ? () => preserveWallLandings(S,edit) : edit,"HOST_WALL_LOCKED",{
+    checkpoint:PLANNER_COMMAND_HISTORY.checkpoint, force:drawing, preview:previewingWalls(), detached:previewingWalls()
+  });
+  if (previewingWalls()) return result;
+  if (result?.relation) return saySplitRelation(result.relation);
+  if (result?.reason === "OPENING_BLOCKED" && !pointerEdit(S)) {
+    if (S.drawing && !S.drawWalls.length) cancelFirstLanding();
+    flash(t("wall_end_in_opening"), "error");
+  }
+  if (result?.reason === "LANDING_CHANGED" && !pointerEdit(S)) {
+    flash(t("wall_opening_blocked"), "error");
+    render2D();
+  }
+  if (result?.reason === "LENGTH_BLOCKED" && !pointerEdit(S)) {
+    cancelFirstLanding();
+    flash(t("wall_edit_blocked"),"error");
+  }
+  if (["HOST_WALL_LOCKED","ROOM_LOCKED","wallLocked","layerLocked","lockedOpening"].includes(result?.reason)) {
+    render2D();
+    return sayWallLocked();
+  }
+  return result;
+}
+
+// A pointer gesture can contain several commands, including a split on
+// press and a second landing on release. Keep one pre-press history session.
+export function startWallGesture(e,cancel) {
+  const gesture = beginPointerEdit(S,{
+    pointerId:e.pointerId, press:{x:e.clientX,y:e.clientY}, cancel,
+    prepare:prepareHistoryGesture, running:true, selection:gestureSelection()
+  });
+  gesture.save = selection=>{
+    gesture.capture(captureWallLocks(S),()=>{
+      gesture.saved = captureHistorySession(false,selection);
+      return ()=>restoreHistorySession(gesture.saved,true);
+    });
+    return gesture.saved;
+  };
+  return gesture;
+}
+
+/* A new wall would cut a locked one: nothing is drawn, and the reason is said. */
+export function sayWallLocked() {
+  if (refuseWallEdit(S, "wall_cut_locked")) return null;
+  flash(t("wall_cut_locked"), "error");
+  return null;
+}
+
+export function saySplitRelation(relation) {
+  flash(t("split_relation",{relation:conLabelText(relation,t)}),"error");
+  return null;
+}
+
+function splitIntersectionWalls(p, pending) {
+  const landing = p.hosts ? p : resolveLanding(p);
+  let base = null;
+  for (const ref of landing.hosts || []) {
+    const wall = wallById(ref.id);
+    const node = ref.end ?? splitWallAt(wall,ref.s,base);
+    if (ref.end == null && pending) {
+      const tail = S.walls.at(-1);
+      for (const next of pending.hosts || []) {
+        if (next.id !== ref.id || next.s <= ref.s) continue;
+        next.id = tail.id;
+        next.s -= ref.s;
+      }
+    }
+    if (base == null) base = node;
+    else if (base !== node) weldNodes(base,node);
+  }
   return base;
 }
-function getOrMakeNode(p) {
+
+function getOrMakeNode(p, pending) {
   if (p.node != null) return p.node;
-  if (p.walls && p.walls.length) {
-    var cross = splitIntersectionWalls(p);
-    if (cross != null) return cross;
-  }
-  if (p.wall) return splitWallAt(p.wall, p.s); // landing on a wall splits it
+  if (p.hosts?.length || p.wall || p.walls?.length) return splitIntersectionWalls(p,pending);
   S.nodes.push({ x: p.x, z: p.z });
   return S.nodes.length - 1;
+}
+
+export function resolveAfterSplit(p) {
+  if (!p.hosts) return p;
+  const refs = p.hosts.map(({id,s})=>({id,s}));
+  return resolveLanding({...p,node:null,walls:refs,wall:null});
+}
+
+/* A corner whose place is already decided (room.create): it joins the node or
+   the wall it stands on and nothing further away, so a rectangle stays one. */
+function exactLanding(p, exclude) {
+  var near = 0.5, found = null;
+  S.nodes.some(function (n, i) {
+    if (!n || exclude.indexOf(i) >= 0 || Math.hypot(n.x - p.x, n.z - p.z) > near) return false;
+    if (!S.walls.some(function (w) { return w.a === i || w.b === i; })) return false;
+    found = { x: n.x, z: n.z, node: i, wall: null };
+    return true;
+  });
+  if (found) return found;
+  S.walls.some(function (w) {
+    if (wallPhase(w) === "demolition" || exclude.indexOf(w.a) >= 0 || exclude.indexOf(w.b) >= 0) return false;
+    var hit = projectToWall(w, p.x, p.z, S.nodes); // the reference line: rooms close on nodes
+    if (!hit || hit.distance > near || hit.s <= near || hit.s >= wallGeom(w).L - near) return false;
+    // A room corner is already fixed. A short tail is still a real split.
+    found = { x: hit.x, z: hit.z, node: null, wall: w, s: hit.s, hosts:[{id:w.id,s:hit.s,end:null}] };
+    return true;
+  });
+  return found || p;
+}
+
+// After both landings a split may already have supplied the requested span.
+export function straightSpan(a,b,spec) {
+  return S.walls.find(w=>w !== spec && ((w.a===a && w.b===b) || (w.b===a && w.a===b)) &&
+    wallGeom(w).kind === "line" && wallPhase(w) !== "demolition");
 }
 
 /* Planner adapter for wall.draw. The command owns validation/default values;
    this adapter exposes the existing split/weld landing machinery instead of
    duplicating topology rules in the command core. */
 function materializePlannerWall(params, env, context) {
+  return guardWallEdit(S,()=>buildPlannerWall(params,env,context),"HOST_WALL_LOCKED");
+}
+
+function buildPlannerWall(params, env, context) {
   context = context || {};
   var oldNodeCount = S.nodes.length;
+  function land(p, exclude) {
+    return env && env.exactCorners ? exactLanding(p, exclude) : resolveLanding(p, { autoJoin: true, exclude: exclude });
+  }
   var a = context.fromNodeId != null ? context.fromNodeId
-    : getOrMakeNode(resolveLanding({ x: params.from.x, z: params.from.z }, {
-        autoJoin: true,
-        exclude: [],
-      }));
+    : getOrMakeNode(land({ x: params.from.x, z: params.from.z }, []));
   var b = context.toLanding
     ? getOrMakeNode(context.toLanding)
-    : getOrMakeNode(resolveLanding({ x: params.to.x, z: params.to.z }, {
-        autoJoin: true,
-        exclude: [a],
-      }));
+    : getOrMakeNode(land({ x: params.to.x, z: params.to.z }, [a]));
   if (a === b) return { ok: false, reason: "ZERO_LENGTH_WALL" };
   var wall = {
-    id: uid(), a: a, b: b,
+    id: null, a: a, b: b,
     thickness: params.thickness,
-    height: params.height,
+    ...wallHeights(params),
     wallTypeId: params.type,
     kind: params.kind,
     loc: params.loc,
     dimSide: params.dimSide,
   };
-  if (params.datum) wall.datum = params.datum;
+  if (params.datum) setWallDatum(wall, params.datum);
+  if (params.layersReversed === true) wall.layersReversed = true;
+  if (params.ulayer != null) wall.ulayer = params.ulayer;
   if (params.phase) wall.phase = params.phase;
+  applyDefaultLayers(wall, S, params.thicknessGiven);
+  const existing = straightSpan(a,b,wall);
+  if (existing) return {ok:true,wall:existing,reused:true,end:b};
+  wall.id = uid();
   S.walls.push(wall);
   var clear = wallClearLength(wall);
   if (clear > 0) wall.clearL = clear;
@@ -419,6 +610,7 @@ function agentCommandEnvironment(options) {
   return {
     domain: "planner",
     state: S,
+    movingItemIds: options && options.movingItemIds || [],
     history: PLANNER_COMMAND_HISTORY,
     version: { current: currentHistoryId },
     itemCatalog: FURN,
@@ -433,7 +625,9 @@ function agentCommandEnvironment(options) {
       cleanupCommandBatchApply: cleanupPlacementCommandBatch,
       postValidateCommands: validatePlacementRelations,
       materializeWall: materializePlannerWall,
+      splitRoomHost: splitWallAt,
       createItem: mkItem,
+      replaceItem: function (item, preset) { const done = applyPreset(item, preset); if (done) reseatHeldItems(); return done; },
       applyAutoFace: function (item, x, z) {
         applyAutoFace(item, x, z, { host: findSupport(item, x, z) });
       },
@@ -448,14 +642,10 @@ function agentCommandEnvironment(options) {
         }
         if (presentation && presentation.switchToolTo) setTool(presentation.switchToolTo);
         render2D();
-        if (result.effects && result.effects.refreshTree) refreshTree();
+        if (result.effects && result.effects.refreshTree) refreshTree({ created: (result.effects.events || []).map(e => e.roomKey) });
         if (result.effects && result.effects.refreshInspector) fillProps();
         (result.effects && result.effects.events || []).forEach(function (event) {
-          if (event.type === "planner-item-moved") {
-            var moved = (S.items || []).find(function(item) { return String(item.id) === String(event.entityId); });
-            if (moved) broadcastPlanOp(itemMovePlanOp(moved));
-          }
-          window.dispatchEvent(new CustomEvent(event.type, { detail: event }));
+          afterWallEdit(S,()=>window.dispatchEvent(new CustomEvent(event.type, { detail: event })));
         });
       },
     },
@@ -516,6 +706,10 @@ export function previewPlannerCommand(commandId, params, options) {
   if (!command) return { ok: false, reason: "INVALID_COMMAND" };
   var prepared = prepareCommand(command, params || {}, env);
   if (!prepared.ok) return prepared;
+  if (options?.ai && command.id === "item.place") {
+    const { ok, ...why } = newPiecesFit([{ commandId: command.id, plan: prepared.plan }], currentPlacementScene(), options.movingItemIds);
+    if (!ok) return { ok, reason: "INVALID_ITEM_POSITION", ...why };
+  }
   var preview = previewPrepared(prepared, env);
   if (!preview.ok) return preview;
   var result = {
@@ -536,12 +730,13 @@ export function previewPlannerCommand(commandId, params, options) {
   return result;
 }
 
+const movedItemIds = (entries) => entries.filter(entry => entry?.commandId === "item.move").map(entry => entry.params?.itemId ?? entry.plan?.params?.itemId);
 export function executePlannerProposal(proposal, options = {}) {
-  if (S.workspace && S.workspace.role === "viewer")
+  if (!canEditPlan())
     return { ok: false, reason: "PERMISSION_DENIED" };
   var proposals = proposal && Array.isArray(proposal.commands) ? proposal.commands : [proposal];
   if (!proposals.length) return { ok: false, reason: "INVALID_PLAN" };
-  var env = agentCommandEnvironment(options), requests = [];
+  var env = agentCommandEnvironment({ ...options, movingItemIds: movedItemIds(proposals) }), requests = [];
   for (var i = 0; i < proposals.length; i++) {
     var entry = proposals[i];
     if (!entry || !entry.commandId || !entry.plan) return { ok: false, reason: "INVALID_PLAN" };
@@ -565,6 +760,17 @@ export function executePlannerProposal(proposal, options = {}) {
     label: proposals.length > 1 ? "AI: batch change" : "AI: " + requests[0].command.id,
     presentation: { selectCreated: true, switchToolTo: "select" },
   });
+}
+
+const typedEnds = new WeakSet();
+
+export function copyTypedEnds(nodes) {
+  for (const [i,node] of S.nodes.entries()) if (typedEnds.has(node)) typedEnds.add(nodes[i]);
+}
+
+export function keepTypedEnds(wall) {
+  typedEnds.add(S.nodes[wall.a]);
+  typedEnds.add(S.nodes[wall.b]);
 }
 
 /* Final connection repair for the walls committed in THIS run only. A wall
@@ -597,16 +803,37 @@ function healDrawnWallEnds() {
       if (w.a === ni || w.b === ni) degree++;
     });
     if (degree !== 1) return; // already a real joint
+    if (typedEnds.has(n) || S.openings.some(o=>o.wall === e.wall.id)) return;
     var near = nearestWallLanding(n.x, n.z, joinTol, [ni]);
     if (!near || openingAtWallPosition(near.wall, near.s, 0.05)) return;
     var land = resolveLanding({
       x: near.x, z: near.z, node: null, wall: near.wall, s: near.s,
     });
+    // An already committed end cannot be moved by finishing the run.
+    const anchor = land.anchor || land;
+    if (land.blockedOpening != null || Math.hypot(anchor.x-n.x,anchor.z-n.z) > 1e-6) return;
     var target = getOrMakeNode(land);
     if (target == null || target === ni) return;
     weldNodes(target, ni);
     healed++;
   });
+  // Angle snapping can leave the end just off a host until healing splits it.
+  // Keep the host segment (and its openings) when both landings now coincide.
+  for (const id of ids) {
+    const wall = wallById(id);
+    if (!wall || wallGeom(wall).kind !== "line") continue;
+    const existing = straightSpan(wall.a,wall.b,wall);
+    if (!existing) continue;
+    const finish = fusedWallZones(existing,wall,wallGeom(wall).L,{drawn:true});
+    if (!finish) {
+      if (!refuseWallEdit(S,"wall_join_finishes")) flash(t("wall_join_finishes"),"error");
+      continue;
+    }
+    if (finish.zones?.length) existing.finishZones = finish.zones;
+    S.walls.splice(S.walls.indexOf(wall),1);
+    S.drawWalls = S.drawWalls.filter(value=>value !== id);
+    pruneCons();
+  }
   if (healed) S.dirty3D = true;
   return healed;
 }
@@ -706,7 +933,7 @@ function targetLocked(sel) {
      "category" — its Interior group is locked (`category` is the group id)
    `layer` is the layer id, or null for a kind that belongs to no layer. */
 function blockedDrag(sel) {
-  if (!sel || typeof window === "undefined" || !window.dispatchEvent) return;
+  if (!canEditPlan() || !sel || typeof window === "undefined" || !window.dispatchEvent) return;
   var id = layerOf(sel.kind),
     reason = "object",
     ul = null,
@@ -733,21 +960,17 @@ function blockedDrag(sel) {
 }
 
 function applyRemove(sel) {
-  if (!sel) return false;
+  if (!sel || !canEditPlan()) return false;
   // an editor open on a piece being deleted (the cabinet designer) closes first
-  if (sel.kind === "item") {
-    if (refLocked(sel.ref)) return false;
-    leaveEditorsOf([sel.ref]);
-    releaseLockedRiders(sel.ref);
-    S.items = S.items.filter(function (i) { return i !== sel.ref; });
-    removeStairVoids([sel.ref]); // a deleted flight takes its stairwell with it
-    orphanChildren(null);
-  } else if (sel.kind === "items") {
-    var removed = sel.refs.filter(function (i) { return !refLocked(i); });
-    var lockedSkipped = sel.refs.length - removed.length;
+  if (sel.kind === "item" || sel.kind === "items") {
+    var targets = sel.kind === "item" ? [sel.ref] : sel.refs;
+    var removed = targets.filter(function (i) { return !refLocked(i); });
+    if (!removed.length) return false;
+    var lockedSkipped = targets.length - removed.length;
     leaveEditorsOf(removed);
     releaseLockedRiders(removed);
-    S.items = S.items.filter(function (i) { return !removed.includes(i); });
+    var dead = new Set(removed);
+    S.items = S.items.filter(function (i) { return !dead.has(i); });
     if (lockedSkipped) flash(t("f_someLockedSkipped", { n: lockedSkipped }));
     removeStairVoids(removed);
     orphanChildren(null);
@@ -774,7 +997,6 @@ function applyRemove(sel) {
   } else if (sel.kind === "marker") {
     deleteMarker(sel.ref);
   } else if (sel.kind === "slabvoid") {
-    broadcastPlanOp({ type: "slabRemove", id: sel.ref.id });
     removeSlabOpening(sel.ref);
   } else if (sel.kind === "mepNode" || sel.kind === "mepRun") {
     deleteMEP(sel);
@@ -787,6 +1009,7 @@ function applyRemove(sel) {
 }
 
 function finishRemove() {
+  validateDraftTargets();
   pruneCons();
   pruneKeptRefs(); // kept distances to what was removed go with it
   select(null);
@@ -823,7 +1046,7 @@ function eraseKey(hit) {
 }
 
 export function deleteSel() {
-  if (!S.sel) return;
+  if (!S.sel || !canEditPlan()) return;
   // Lock has to be honoured BEFORE pushHistory, or refusing to delete still
   // leaves a no-op entry on the undo stack that swallows the next Ctrl+Z.
   if (targetLocked(S.sel)) {
@@ -834,9 +1057,13 @@ export function deleteSel() {
     deleteRoom(S.sel.ref); // pushes its own history entry
     return;
   }
-  pushHistory();
-  applyRemove(S.sel);
-  finishRemove();
+  function remove() {
+    pushHistory();
+    applyRemove(S.sel);
+    finishRemove();
+  }
+  if (["wall","walls","node","opening"].includes(S.sel.kind)) return guardedWallTool(remove);
+  remove();
 }
 export function dupSel() {
   if (S.sel && S.sel.kind === "item") {

@@ -249,3 +249,26 @@ test("history generation distinguishes replacement trees that reuse node numbers
   assert.equal(node(),edited);
   assert.notEqual(history.generation,reseeded);
 });
+
+for (const fork of [false,true]) {
+  test(`cancelled provisional step preserves redo ${fork ? "selection" : "at capacity"}`, () => {
+    let value = "start";
+    const h = createHistory({get:()=>value, set:s=>{value=s;}, cap:80}).seed();
+    for (let i=1; i<= (fork ? 1 : 80); i++) {
+      h.push("A");
+      value = String(i);
+    }
+    h.undo();
+    if (fork) {
+      h.push("B");
+      value = "B";
+      h.undo();
+      assert.ok(h.jump(h.tree().find(n => n.label === "A").i));
+      h.undo();
+    }
+    h.begin("refused");
+    h.cancel();
+    h.redo();
+    assert.equal(value, fork ? "1" : "80");
+  });
+}

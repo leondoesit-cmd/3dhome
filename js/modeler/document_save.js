@@ -23,6 +23,7 @@ import { sketchProfileAnalysis, sketchRegionAnalysis } from "./drawing_sheet_pro
 import { drawingDocument } from "./drawing_sheet_render.js";
 import { flash, report } from "./drawing_sheet_touch.js";
 import { saveAssemblyDocument } from "../modeler/editor_forms.js";
+import { nameThenSave, unnamed } from "./document_menu.js";
 import { abandonDocumentExactWork } from "../modeler/export_measure.js";
 import { cutTargetFeatureId } from "../modeler/feature_create.js";
 import { applyAssemblyMates, invalidateInterference, saveLib } from "../modeler/library_assembly_state.js";
@@ -60,6 +61,7 @@ function setDocumentType(type) {
   E.topologySelection = [];
   E.facePick = null;
   E.sketchCameraReturnPose = null;
+  for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
   E.arcPts = null;
   E.componentSel = [];
   invalidateInterference();
@@ -158,6 +160,9 @@ function saveCurrentDocument() {
   if(motionPlaybackCancel){flash("Keep current pose or cancel the motion preview before saving.");return Promise.resolve();}
   var document=E.docType === "assembly" ? E.assembly : E.def;
   if(!document)return Promise.resolve();
+  if(document.name && !E.contextEdit && typeof window !== "undefined" && window.document.body.matches(".studio, .st-phone") && unnamed(document.name)){
+    nameThenSave(saveCurrentDocument);return Promise.resolve();
+  }
   var activeOwner=function(){return E.docType==="assembly" ? assemblySaveSession(E.assembly) : E.contextEdit ? E.def : partHistoryMarker;};
   var taskOwner=activeOwner();
   var pending=documentSaveTasks.get(taskOwner);

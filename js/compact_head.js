@@ -27,7 +27,7 @@ export function knobOffset(face, current) {
 export function pickTitle(o) {
   o = o || {};
   if (o.selName) {
-    return { kind: "sel", main: o.selName, code: o.selCode || "", sub: o.selSub || "" };
+    return { kind: "sel", main: o.selName, code: o.selCode || "", sub: o.selSub || "", ...(o.selBrief ? { brief: o.selBrief } : {}) };
   }
   if (o.toolName) return { kind: "tool", main: o.toolName, code: "", sub: o.toolSub || "" };
   return { kind: "project", main: o.project || "", code: "", sub: o.place || "" };

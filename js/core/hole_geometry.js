@@ -28,7 +28,11 @@ export function holeCutRecords(params, sketch, entityIds, document) {
     if(params.holePositionPointIds?.length)centres=holeLayoutPoints(params,sketch);
     else {
     const circles=(sketch?.entities || []).filter(e=>e.type==='circle' && !e.construction && (!entityIds?.length || entityIds.includes(e.id)));
-    if (!circles.length) throw new Error('Hole placement requires a circular sketch');
+    if (!circles.length) {
+      const error = new Error("Click a flat face to place a hole, or sketch a point or circle");
+      error.code = "holeNeed";
+      throw error;
+    }
     centres=circles.map(circle=>{
       const point=sketch.points.find(p=>p.id===circle.c);
       if(!point)throw new Error('Hole centre is missing');

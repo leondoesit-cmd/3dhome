@@ -36,7 +36,7 @@ import { render2D } from "./plan2d.js";
 import { VIEW_MODES, currentViewMode, viewModeSelect } from "./view_modes.js";
 
 var MSG = {
-  plan: ["Plan", "תוכנית"],
+  plan: ["Planner", "מתכנן"],
   model: ["Model", "מודל"],
   cab: ["Cabinet", "ארון"],
   editor: ["Editor · swipe to switch", "עורך · החליקו כדי להחליף"],
@@ -141,6 +141,11 @@ var EDITORS = {
   },
 };
 
+export function openToolsSheet(editor) {
+  const spec = EDITORS[editor];
+  spec.press(spec.keys.grid);
+}
+
 /* ---- the knob ------------------------------------------------------------ */
 var lastKnob = null; // the editor the last knob showed, so a new one turns from there
 var knobMenu = null;
@@ -229,6 +234,7 @@ function openKnobMenu(k) {
   closeKnobMenu();
   var menu = document.createElement("div");
   menu.className = "ps-edknob-menu";
+  menu.dir = he() ? "rtl" : "ltr"; // its start side is where the button stands
   menu.setAttribute("role", "menu");
   var cur = activeEditor();
   KNOB_ORDER.forEach(function (ed) {
@@ -289,7 +295,7 @@ function buildTitle(ed) {
   var b = document.createElement("button");
   b.type = "button";
   b.className = "ps-title";
-  b.innerHTML = '<span class="ps-title-main"><span class="ps-ph-name"></span><em class="ps-title-code"></em></span><span class="ps-title-sub"></span>';
+  b.innerHTML = '<span class="ps-title-main"><span class="ps-ph-name"></span><em class="ps-title-code"></em></span><bdi class="ps-title-sub"></bdi>';
   b.addEventListener("click", function (e) {
     // the title names the selection: tapping it opens its properties (after
     // this tap is over, or the drawers' "tap outside" rule shuts it again)
@@ -304,7 +310,14 @@ function fillTitle(b, title) {
   if (main.textContent !== title.main) main.textContent = title.main;
   if (code.textContent !== (title.code || "")) code.textContent = title.code || "";
   code.hidden = !title.code;
-  if (sub.textContent !== (title.sub || "")) sub.textContent = title.sub || "";
+  var brief = title.brief || title.sub || "";
+  if (sub.textContent !== brief) {
+    sub.replaceChildren(...brief.split(" · ").flatMap((part, i) => {
+      const segment = document.createElement("bdi");
+      segment.textContent = part;
+      return i ? [" · ", segment] : [segment];
+    }));
+  }
   sub.hidden = !title.sub;
   b.dataset.kind = title.kind;
   var label = [title.main, title.code, title.sub].filter(Boolean).join(" · ");
@@ -363,7 +376,11 @@ function syncPlanView(g) {
     var on = !!(src && src.classList.contains("on"));
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", on ? "true" : "false");
-    if (src) { var label = src.getAttribute("aria-label"); if (label && b.getAttribute("aria-label") !== label) b.setAttribute("aria-label", label); }
+    // the strip's own label wins; icon-only views fall back to the view's name
+    var vm = VIEW_MODES.filter(function (v) { return v.id === b.dataset.view; })[0];
+    var label = (src && src.getAttribute("aria-label")) || (vm && vm.label()) || "";
+    if (label && b.getAttribute("aria-label") !== label) b.setAttribute("aria-label", label);
+    if (label && b.title !== label) b.title = label;
   });
   var sel = g.querySelector("select.view-mode-select");
   if (sel) sel.value = currentViewMode();
@@ -389,6 +406,7 @@ function planHead() {
     more.dataset.ph = "more";
     head.append(undo, redo, more);
     top.appendChild(head);
+    window.dispatchEvent(new Event("planner-phone-head"));
   }
   return head;
 }
@@ -617,7 +635,7 @@ function openDockMenu(button, row) {
 
 /* ---- the ask panel ------------------------------------------------------- */
 var askPanel = null, askBar = null;
-function openAsk(ed, voice) {
+export function openAsk(ed, voice) {
   closeAsk();
   var spec = EDITORS[ed], host = spec.host(), bar = spec.bar();
   if (!host || !bar) return;
@@ -664,11 +682,12 @@ function openAsk(ed, voice) {
 }
 function askOutside(e) {
   if (!askPanel || askPanel.contains(e.target)) return;
-  if (e.target.closest(".ps-dock-ask, .ps-suggest, .agent-dock")) return;
+  if (e.target.closest(".ps-dock-ask, .ps-suggest, .st-find-list, .agent-dock")) return;
   closeAsk();
 }
 export function closeAsk() {
   document.removeEventListener("pointerdown", askOutside, true);
+  askBar?.querySelector(".st-find")?.dispatchEvent(new Event("close-find"));
   if (askBar) relocate(askBar, null);
   if (askPanel) askPanel.remove();
   askPanel = null;
@@ -714,10 +733,10 @@ export function placeLayersChip() {
     chip.type = "button";
     chip.id = "psLayersChip";
     chip.className = "ps-layers-chip";
-    chip.innerHTML = '<i class="ph ph-stack" aria-hidden="true"></i><span></span><i class="ph ph-caret-down ps-layers-caret" aria-hidden="true"></i>';
+    chip.innerHTML = '<i class="ph ph-stack" aria-hidden="true"></i><span></span><i class="ph ph-lock-simple-open ps-walls-open" aria-hidden="true"></i><i class="ph ph-caret-down ps-layers-caret" aria-hidden="true"></i>';
     chip.addEventListener("click", function () {
       // the desktop's layers are a tab of the left panel (js/pro_left.js)
-      if (body().contains("pro-skin") && window.__proShowLeftTab && window.__proShowLeftTab("layers")) return;
+      if (!body().contains("pro-compact") && body().contains("pro-skin") && window.__proShowLeftTab && window.__proShowLeftTab("layers")) return;
       body().toggle("ps-layers-open");
       chip.setAttribute("aria-expanded", body().contains("ps-layers-open") ? "true" : "false");
     });
@@ -728,7 +747,8 @@ export function placeLayersChip() {
     if (plan) plan.addEventListener("pointerdown", function () { if (body().contains("ps-layers-open")) { body().remove("ps-layers-open"); chip.setAttribute("aria-expanded", "false"); } }, true);
   }
   var w = workLayer();
-  var live = warnHost.classList.contains("structure-live");
+  // walls that a drag can move matter once there is something to protect
+  var live = warnHost.classList.contains("structure-live") && S.items.length > 0;
   if (chip.classList.contains("ps-warn") !== live) chip.classList.toggle("ps-warn", live);
   var label = M("layers") + (w ? " · " + w.name : "") + (live ? " · " + M("wallsLive") : "");
   var span = chip.querySelector("span");

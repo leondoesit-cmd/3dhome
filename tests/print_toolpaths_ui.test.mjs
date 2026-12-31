@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +21,7 @@ function harness(change){
     exactRunIsCurrent:()=>true,validateBrepForExport:async()=>{},shapeToMeshData:async()=>{change?.(E);return {positions:triangles.flatMap(t=>t.flatMap(i=>vertices[i]))};},
     el:()=>({textContent:'',innerHTML:'',appendChild(){},querySelector:()=>({style:{}})}),btn:(name,click)=>{buttons.push({name,click});return {};},root:{querySelector:()=>({before(){}})},flash:m=>messages.push(m),pushUndo:m=>undo.push(m),downloadBytes:(bytes,name,type)=>downloads.push({bytes,name,type}),
     openQuickForm:s=>{spec=s;E.quickAction=s.action;inputs=Object.fromEntries(s.fields.map(f=>[f.key,{value:f.value}]));return inputs;}};
-  vm.runInNewContext(handler+'; globalThis.open = openFffSlicePreview;',context);
+  context.hebrewText=(text)=>text;vm.runInNewContext(handler+'; globalThis.open = openFffSlicePreview;',context);
   return {E,doc,buttons,downloads,messages,undo,open:context.open,get spec(){return spec;},get inputs(){return inputs;},values(){return Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.value]));}};
 }
 test('FFF slice command is visible independently of unchanged geometric layer analysis',()=>{

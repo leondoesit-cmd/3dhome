@@ -98,6 +98,7 @@ async function freshDocument(type, ask) {
     E.sel = null; E.ssel = []; E.topologySelection = [];
     E.authoring = { phase:"model", referenceId:null, sketchId:null, featureType:null, sketchSelection:[], featureSelection:[], workflowFocus:"context" };
   }
+  for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
   setTab("parts"); setMode("3d"); refreshAll();
   return true;
 }

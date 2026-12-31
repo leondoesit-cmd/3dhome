@@ -25,6 +25,53 @@ globalThis.document = {
 const { S } = await import("../js/state.js");
 const { executeAgentTool, installAgentBridge, runAgentTurn } = await import("../js/agent_runtime.js");
 
+test("a snapshot joins projected room, wall and item pages without copying unrelated geometry", async () => {
+  const saved = { nodes: S.nodes, walls: S.walls, items: S.items, roomMeta: S.roomMeta, sel: S.sel, openings: S.openings };
+  let copies = 0;
+  try {
+    S.nodes = [{ x: 0, z: 0 }, { x: 400, z: 0 }, { x: 400, z: 300 }, { x: 0, z: 300 }];
+    S.walls = S.nodes.map((_, a) => ({ id: 21 + a, a, b: (a + 1) % 4, thickness: 10 }));
+    S.openings = [{ id: 30, wall: 22, type: "door" }];
+    S.roomMeta = { "21,22,23,24": { name: "Kitchen" } };
+    S.items = [4, 5, 6].map((id) => ({ id, type: "chair", x: 50 * id, z: 50, w: 40, d: 40,
+      custom: { toJSON() { copies++; return { data: id }; } } }));
+    S.sel = { kind: "item", ref: S.items[0] };
+    const queries = [
+      { kind: "rooms" }, { kind: "walls", ids: ["22"], fields: ["id", "code", "from"] },
+      { kind: "items", ids: [4, "6"], limit: 1, fields: ["id", "code", "missing"] },
+      { kind: "nodes", offset: 3, fields: ["id", "x"] },
+      { kind: "openings", fields: ["wallId", "code"] },
+    ];
+    const snapshot = executeAgentTool("get_plan_snapshot", { queries });
+    assert.deepEqual(snapshot.selection, { kind: "item", id: 4 });
+    assert.equal(snapshot.counts.rooms, 1);
+    const [rooms, walls, items, nodes, openings] = snapshot.results;
+    assert.ok(snapshot.results.every((r) => r.documentVersion === snapshot.documentVersion));
+    const room = rooms.objects[0];
+    assert.deepEqual([room.name, room.type, room.areaCm2, room.wallIds], ["Kitchen", "kitchen", 120000, [21, 22, 23, 24]]);
+    room.pts[0].x = 999;
+    assert.notEqual(executeAgentTool("query_objects", { kind: "rooms", ids: [room.id] }).objects[0].pts[0].x, 999);
+    assert.deepEqual(walls.objects, [{ id: 22, code: "W22", from: { x: 400, z: 0 } }]);
+    assert.deepEqual(nodes.objects, [{ id: 3, x: 0 }]);
+    assert.deepEqual(openings.objects, [{ wallId: 22, code: "D30" }]);
+    assert.deepEqual(items.objects, [{ id: 4, code: "F4" }]);
+    assert.deepEqual([items.total, items.nextOffset, items.truncated], [2, 1, true]);
+    const next = executeAgentTool("query_objects", { ...queries[2], offset: items.nextOffset });
+    assert.deepEqual([next.objects, next.nextOffset], [[{ id: 6, code: "F6" }], null]);
+    const program = await executeAgentTool("run_program", {
+      code: "const s = await tools.get_plan_snapshot(args); return s.results.map(r => r.total)", args: { queries },
+    });
+    assert.deepEqual(program.value, [1, 1, 2, 4, 1]);
+    assert.equal(copies, 0);
+    const full = executeAgentTool("query_objects", { kind: "items", ids: [5] });
+    assert.deepEqual(full.objects[0].custom, { data: 5 });
+    assert.equal(copies, 1);
+    assert.equal(executeAgentTool("get_plan_snapshot", { queries: [...queries, null] }).queryIndex, 5);
+    assert.equal(executeAgentTool("get_plan_snapshot", { queries: Array(9).fill(queries[0]) }).ok, false);
+    assert.equal(executeAgentTool("query_objects", { kind: "items", fields: [] }).reason, "INVALID_FIELDS");
+  } finally { Object.assign(S, saved); }
+});
+
 test("AI cannot commit a new floor item inside another piece; a batch with a late collision rolls back", async () => {
   const { executePlannerProposal } = await import("../js/interaction/wall_edit.js");
   const before = structuredClone(S.items);
@@ -101,7 +148,8 @@ test("preview_item_snap resolves late live items and returns one normalized prop
       registerTool(definition, callback) { registered.set(definition.name, callback); },
     };
     installAgentBridge();
-    const webMcp = registered.get("modelforge_preview_item_snap")(args);
+    const { proposalId, ...webMcp } = await registered.get("modelforge_preview_item_snap")(args);
+    assert.match(proposalId, /^proposal-/, "an outside caller can wait for the answer");
     assert.deepEqual(webMcp, direct, "in-app and WebMCP callers receive the same proposal envelope");
 
     let modelCall = 0;

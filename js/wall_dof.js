@@ -188,7 +188,7 @@ export function conResiduals(c, findWall = wallById) {
       return [
         gw.ux * gr.uz - gw.uz * gr.ux,
         (mx - gr.a.x) * -gr.uz + (mz - gr.a.z) * gr.ux +
-          wf * (Number(w.thickness) || 0) / 2 - rf * (Number(r.thickness) || 0) / 2 - c.value,
+          wf * (Number(w.thickness) || 0) / 2 - rf * (Number(r.thickness) || 0) / 2 - c.value * (c.offsetSign || 1),
       ];
     }
     case "equalSpacing": {

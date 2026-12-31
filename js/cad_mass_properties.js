@@ -1,5 +1,6 @@
 import { exactBrepForPart } from './modeler_part_geometry.js';
-import { disposeBrep, shapeMassProperties } from './cad_kernel.js';
+import { disposeBrep, placeBrep, shapeMassProperties } from './cad_kernel.js';
+import { partPatternRotations, patternRotationTransform } from './core/pattern_geometry.js';
 import { computeMassProperties } from './cad_interference.js';
 import { DEFAULT_MASS_DENSITY, partMaterialDensity, stockMaterialForPart } from './cad_appearances.js';
 
@@ -46,7 +47,7 @@ export async function evaluateMassProperties(def, options = {}) {
     const part = projections.find(item => item.materialQualificationId)
       || projections.find(item => String(item.materialCatalogId || '').startsWith('stock:')) || projections[0];
     const density = partMaterialDensity(part, fallbackDensity);
-    let solid;
+    let solid, turned;
     try {
       if (headMass?.has(key)) {
         const measured = headMass.get(key);
@@ -55,7 +56,10 @@ export async function evaluateMassProperties(def, options = {}) {
       } else {
         solid = await (options.buildSolid || exactBrepForPart)(part);
       }
-      const props = solid.workerMassProperties || await shapeMassProperties(solid);
+      // A circular or curve copy is built where its original stands: its turn is drawn, not baked.
+      const turns = solid.workerMassProperties ? [] : partPatternRotations(part);
+      if (turns.length) turned = await placeBrep(solid, patternRotationTransform(turns));
+      const props = solid.workerMassProperties || await shapeMassProperties(turned || solid);
       rows.push({partId:part.id, sourcePartIds:projections.map(item=>item.id), accuracy:'exact', ...props, density, massKg:props.volume*density/1000,
         materialName:part.materialName || stockMaterialForPart(part)?.name || null,
         materialCatalogId:part.materialCatalogId || null});
@@ -63,7 +67,10 @@ export async function evaluateMassProperties(def, options = {}) {
       // An imported mesh can be approximated. A failed modified primitive
       // cannot be replaced by its pre-cut analytic volume.
       rows.push(fallbackRow(part, density, error));
-    } finally { if (solid) (options.releaseSolid || disposeBrep)(solid); }
+    } finally {
+      if (turned) disposeBrep(turned);
+      if (solid) (options.releaseSolid || disposeBrep)(solid);
+    }
   }
   const measured = rows.filter(row=>row.volume>0), volumeCm3 = measured.reduce((sum,row)=>sum+row.volume,0);
   const massKg = measured.reduce((sum,row)=>sum+(row.massKg || 0),0);

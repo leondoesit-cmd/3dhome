@@ -10,6 +10,7 @@
 // rides the wall when the wall moves; free nodes keep raw x/z. Runs are simple
 // polylines; endpoints may reference node ids (a/b) for future connectivity.
 import { S, uid, clamp, fin } from "./state.js";
+import { sceneDefaults } from "./core/spatial_project.js";
 import { wallGeom, distSeg, detectRooms, pointInPoly, roomName } from "./geometry.js";
 import { makeRouter } from "./mep_route.js";
 import { layerRank } from "./layers.js";
@@ -324,6 +325,10 @@ function mepVisDefault() {
   return { power: true, water: true, drain: true, comms: true, hvac: true, gas: true };
 }
 // Older saved scenes have no `mep` block — create a valid empty one on demand.
+export function floorRouteCount(mep) {
+  return mep?.runs?.filter(r => r.layer === "floor" && r.pts?.length > 1).length || 0;
+}
+
 export function ensureMEP() {
   if (!S.mep) {
     S.mep = {
@@ -397,6 +402,7 @@ function uniqueId(seen, id) {
   return id;
 }
 export function loadMEP(d) {
+  const {device,run} = sceneDefaults;
   ensureMEP();
   var m = S.mep;
   var seenN = Object.create(null), seenR = Object.create(null);
@@ -416,18 +422,18 @@ export function loadMEP(d) {
         layer: layer,
         x: fin(n.x) ? n.x : 0,
         z: fin(n.z) ? n.z : 0,
-        wall: onWall ? n.wall : null,
-        s: onWall ? n.s : null,
+        wall: onWall ? n.wall : device.wall,
+        s: onWall ? n.s : device.s,
         elev: fin(n.elev) ? n.elev : def.elev != null ? def.elev : 100,
-        label: typeof n.label === "string" ? n.label.slice(0, 80) : "",
-        sourceId: n.sourceId ?? null,
-        circuitId: n.circuitId ?? null,
-        branchId: n.branchId ?? null,
+        label: typeof n.label === "string" ? n.label.slice(0, 80) : device.label,
+        sourceId: n.sourceId ?? device.sourceId,
+        circuitId: n.circuitId ?? device.circuitId,
+        branchId: n.branchId ?? device.branchId,
         branchIds: Array.isArray(n.branchIds) ? n.branchIds.filter(function(id) { return id != null; }) : n.branchId != null ? [n.branchId] : [],
-        itemId: n.itemId ?? null,
-        switchId: n.switchId ?? null,
-        roomKey: n.roomKey ?? null,
-        generated: !!n.generated,
+        itemId: n.itemId ?? device.itemId,
+        switchId: n.switchId ?? device.switchId,
+        roomKey: n.roomKey ?? device.roomKey,
+        generated: n.generated == null ? device.generated : !!n.generated,
       };
     });
   m.runs = ((d && d.runs) || [])
@@ -444,16 +450,16 @@ export function loadMEP(d) {
         pts: r.pts.filter(function (p) { return p && fin(p.x) && fin(p.z); })
           .map(function (p) { return { x: p.x, z: p.z }; }),
         dia: fin(r.dia) && r.dia > 0 ? r.dia : (kind.dia || 2),
-        elev: fin(r.elev) ? r.elev : null,
-        color: r.color || null,
-        fall: fin(r.fall) && r.fall > 0 ? r.fall : 0, // gravity fall along the run (cm)
+        elev: fin(r.elev) ? r.elev : run.elev,
+        color: r.color || run.color,
+        fall: fin(r.fall) && r.fall > 0 ? r.fall : run.fall,
         exposed: r.exposed != null ? !!r.exposed : !!kind.exposed,
-        a: r.a ?? null,
-        b: r.b ?? null,
-        circuitId: r.circuitId ?? null,
-        explicit: !!r.explicit,
-        branchId: r.branchId ?? null,
-        generated: !!r.generated,
+        a: r.a ?? run.a,
+        b: r.b ?? run.b,
+        circuitId: r.circuitId ?? run.circuitId,
+        explicit: r.explicit == null ? run.explicit : !!r.explicit,
+        branchId: r.branchId ?? run.branchId,
+        generated: r.generated == null ? run.generated : !!r.generated,
       };
     })
     .filter(function (r) { return r.pts.length >= 2; });

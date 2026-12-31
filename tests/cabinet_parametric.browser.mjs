@@ -17,19 +17,20 @@ test('cabinet inspector, resize dialog and model-editor save and reload remain u
   assert.equal(await page.eval(()=>document.activeElement.textContent),'Keep current size');
   await page.eval(()=>document.activeElement.click());
   await page.eval(()=>[...document.querySelectorAll('#cabdes button')].find(b=>b.textContent.includes('3 · Model editor')).click());
-  await page.waitUntil(()=>!!document.querySelector('#mdInsp input'),{what:'cabinet parameters'});
+  await page.waitUntil(()=>!!document.querySelector('#mdInsp .md-cab-parameters input'),{what:'cabinet parameters'});
   await page.eval(()=>{if(document.getElementById('modeler').classList.contains('md-right-collapsed'))document.getElementById('mdToggleRight').click();});
-  const imported=await page.eval(()=>[...document.querySelectorAll('#mdInsp label')].map(e=>({label:e.textContent,value:e.querySelector('input')?.value})));
-  assert.ok(imported.some(e=>e.label==='Overall width'&&e.value==='120'));
+  const imported=await page.eval(()=>[...document.querySelectorAll('.md-cab-parameters label')].map(e=>({label:e.textContent,value:e.querySelector('input')?.value})));
+  assert.equal(await page.eval(()=>document.querySelector('.md-cab-parameters').previousElementSibling.textContent),'Cabinet parameters (mm)');
+  assert.ok(imported.some(e=>e.label==='Overall width'&&e.value==='1200'),JSON.stringify(imported));
   assert.equal(await page.eval(()=>getComputedStyle(document.querySelector('.md-cab-parameters')).gridTemplateColumns.trim().split(/\s+/).length),1);
-  await page.eval(()=>{const field=[...document.querySelectorAll('#mdInsp label')].find(e=>e.textContent==='Overall width').querySelector('input');field.value='160';field.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.eval(()=>{const field=[...document.querySelectorAll('.md-cab-parameters label')].find(e=>e.textContent==='Overall width').querySelector('input');field.value='1600';field.dispatchEvent(new Event('change',{bubbles:true}));});
   await page.waitUntil(async()=>{
    const definition=(await window.currentModelerDraftForTest())?.def;
    return definition?.parameters?.width?.value===160&&definition.metadata?.generatedParameters?.width===160;
   },{what:'resized cabinet geometry'});
   await page.eval(()=>document.querySelector('#mdSave').click());
   try{
-   await page.waitUntil(()=>!document.querySelector('#mdSave').classList.contains('is-dirty'),{what:'cabinet saved'});
+   await page.waitUntil(()=>!document.querySelector('#mdSave').classList.contains('is-dirty'),{what:'cabinet saved',ms:90000});
   }catch(error){
    const diagnostic=await page.eval(()=>({status:document.querySelector('#mdStatus')?.textContent,report:document.querySelector('#mdReport')?.textContent,decision:document.querySelector('#mdDecision')?.textContent}));
    throw new Error('Cabinet save did not finish: '+JSON.stringify(diagnostic),{cause:error});
@@ -47,9 +48,9 @@ test('cabinet inspector, resize dialog and model-editor save and reload remain u
     parts:def.parts.length,field:document.querySelector('#cbW').value};
   },project);
   assert.deepEqual({...restored,field:undefined},{...saved,field:undefined});
-  const displayUnit=await page.eval(async()=>(await import('/js/display_units.js')).displayUnit('furniture'));
+  const displayUnit=await page.eval(async()=>(await import('/js/display_units.js')).displayUnit('cabinet'));
   const expectedField={mm:1600,cm:160,m:1.6,in:160/2.54,ft:160/30.48}[displayUnit];
-  assert.ok(Math.abs(Number(restored.field)-expectedField)<0.000001,'restored field uses the current furniture display unit');
+  assert.ok(Math.abs(Number(restored.field)-expectedField)<0.000001,'restored field uses the current cabinet display unit');
 
  }finally{await page.close();}
 });

@@ -182,12 +182,27 @@ function pointSegmentDistance(x, y, a, b) {
    linear ones answered here, so HOUSING step 331 ("double-click the .100
    fillet dimension") did nothing. An angle's "line" is its 12 px ring, not the
    line midpoint, so double-clicking a line to set its length still works. */
-function dimensionHitShape(sketch, c, toPx, points, entities, unit) {
+// Keep the label outside the strip between the two extension lines.
+function placeDistanceLabel(layout, width, occupied) {
+  const {a,b,nx,ny,offset} = layout;
+  const side = offset < 0 ? -1 : 1;
+  const clearance = Math.abs(nx) * (width / 2 + 5) + Math.abs(ny) * 12;
+  const x = (a.x + b.x) / 2 + side * nx * clearance - width / 2;
+  let y = (a.y + b.y) / 2 + side * ny * clearance + 4;
+  const overlaps = box => x < box.x1 + 8 && x + width + 8 > box.x0 && y - 16 < box.y1 && y + 6 > box.y0;
+  while (occupied.some(overlaps)) y += side * ny < 0 ? -24 : 24;
+  occupied.push({x0:x, x1:x + width, y0:y - 12, y1:y + 4});
+  return {x,y};
+}
+
+function dimensionHitShape(sketch, c, toPx, points, entities, unit, occupied) {
   const labelBox = (lx, ly, text) => ({ x0: lx - 6, x1: lx + Math.max(42, text.length * 7 + 12), y0: ly - 17, y1: ly + 7 });
   if (["distance","offset","pointLineDistance"].includes(c.type)) {
     const layout = distanceDimensionLayout(sketch, c, toPx);
     if (!layout) return null;
-    return { box: labelBox(layout.label.x, layout.label.y, dimText(c.value, unit)), a: layout.a, b: layout.b };
+    const text = dimText(c.value, unit);
+    placeDistanceLabel(layout, text.length * 7, occupied);
+    return { box: {...occupied.at(-1)}, a: layout.a, b: layout.b };
   }
   if (c.type === "radius" || c.type === "diameter") {
     const circ = circleData(entities.get(c.entity), points);
@@ -215,11 +230,12 @@ function dimensionHitShape(sketch, c, toPx, points, entities, unit) {
 
 export function hitSketchDimensionHit(sketch, x, y, toPx, tolerance = 9, unit = 'cm') {
   let best = null, bestDistance = Infinity, bestKind = "line";
+  const occupied = [];
   const points = new Map((sketch && sketch.points || []).map((p) => [p.id, p]));
   const entities = new Map((sketch && sketch.entities || []).map((e) => [e.id, e]));
   for (const constraint of sketch && sketch.constraints || []) {
     if (constraint.suppressed || constraint.value == null) continue;
-    const shape = dimensionHitShape(sketch, constraint, toPx, points, entities, unit);
+    const shape = dimensionHitShape(sketch, constraint, toPx, points, entities, unit, occupied);
     if (!shape) continue;
     const box = shape.box;
     const inLabel = box ? x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1 : false;
@@ -258,6 +274,7 @@ export function drawSketchDimensions(ctx, sketch, scale, toPx, conflicts = [], o
 
   ctx.save();
   ctx.font = "12px sans-serif";
+  const occupied = [];
 
   for (const c of sketch.constraints) {
     if (c.suppressed) continue;
@@ -282,6 +299,7 @@ export function drawSketchDimensions(ctx, sketch, scale, toPx, conflicts = [], o
       const pad = 4;
       const boxW = textWidth + pad * 2;
       const boxH = 16;
+      layout.label = placeDistanceLabel(layout, textWidth, occupied);
       const boxX = layout.label.x - pad;
       const boxY = layout.label.y - 12;
 

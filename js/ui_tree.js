@@ -1,26 +1,30 @@
-import { S } from "./state.js";
+import { floorById, pendingRoomPrompts } from "./floors.js";
+import { canEditPlan, S } from "./state.js";
+import { setRoomName } from "./room_types.js";
 import {
   roomName,
   roomHidden,
   reconcileRoomMeta,
   normalizeStructure,
   detectRoomCycles,
+  roomsTopologyKey,
   roomDeclined,
   itemsInRoom,
 } from "./geometry.js";
 import { openModal, flash } from "./ui.js";
-import { csvCell } from "./wall_schedule.js";
+import { downloadEstimateCSV, estimateItemLabel } from "./quant/report.js";
+import { quantText } from "./quant_strings.js";
 import { weldCoincidentNodes } from "./interaction.js";
 import { deleteRoom } from "./interaction.js";
-import { PRICE, itemPrice, flabel } from "./furniture.js";
+import { itemPrice, flabel } from "./furniture.js";
 import { t } from "./i18n.js";
 import { voidDisplayName } from "./stair_strings.js";
 import { partCode } from "./part_codes.js";
-import { fmtLen, fmtAreaM2 } from "./display_units.js";
+import { fmtLen, roomAreaLabel } from "./display_units.js";
 import { render2D, frameBounds } from "./plan2d.js";
 import { select, fillProps } from "./ui_props.js";
 import { pushHistory } from "./history.js";
-import { orphanChildren, releaseLockedRiders } from "./stack.js";
+import { applyRemove } from "./interaction/wall_edit.js";
 import {
   ensureMEP, MEP_SYS, MEP_SYS_ORDER, sysLabel, nodeLabel, runLabel,
   getMEPState, mepBOM, runLength, deleteMEP,
@@ -31,6 +35,7 @@ import { broadcastPlanOp } from "./plan_sync.js";
 import { syncLocks, syncClears, pruneIgnored } from "./constraint_engine.js";
 import { renderWarnPanel, syncConstraintHighlight, syncWarnHighlight } from "./ui_warn.js";
 import { roomAreaPass, roomClearArea } from "./room_area.js";
+import { matchRoomBoundaries } from "./room_identity.js";
 import { refLocked } from "./user_layers.js";
 
 function treeRow(label, locked, isSel, onSel, onLock, onDelete, onFrame, code) {
@@ -100,13 +105,9 @@ function frameTreeTarget(sel, bounds) {
 
 // remove a single item (shared by every item row's ✕ button)
 function deleteItem(it) {
-  if (refLocked(it)) return;
+  if (!canEditPlan() || refLocked(it)) return;
   pushHistory();
-  releaseLockedRiders(it);
-  S.items = S.items.filter(function (x) {
-    return x !== it;
-  });
-  orphanChildren(null);
+  applyRemove({ kind: "item", ref: it });
   if (S.sel && S.sel.kind === "item" && S.sel.ref === it) select(null);
   S.dirty3D = true;
   refreshTree();
@@ -146,6 +147,7 @@ function itemTreeRow(it) {
       render2D();
     },
     function () {
+      if (!canEditPlan()) return;
       pushHistory();
       it.locked = !it.locked;
       refreshTree();
@@ -178,12 +180,14 @@ export function updateCost() {
   var groups = {},
     order = [];
   S.items.forEach(function (it) {
-    if (!PRICE[it.type]) return;
+    var unit = itemPrice(it);
+    if (!unit) return;
     // Modular cabinets are priced per piece, so two of them only share a line
     // when they cost the same — a plain type key would price them all alike.
-    var key = it.cab ? it.type + "@" + itemPrice(it) : it.type;
+    var key = it.product ? it.product.id + "@" + unit : it.cab ? it.type + "@" + unit : it.type;
+    if (it.cab) key += "@cab";
     if (!groups[key]) {
-      groups[key] = { type: it.type, qty: 0, unit: itemPrice(it) };
+      groups[key] = { name: estimateItemLabel(it), qty: 0, unit };
       order.push(key);
     }
     groups[key].qty++;
@@ -196,11 +200,16 @@ export function updateCost() {
   total += bom.total;
   totEl.textContent = fmtILS(total);
   listEl.innerHTML = "";
+  var full = document.createElement("button");
+  full.type = "button";
+  full.className = "qt-open";
+  full.textContent = quantText("openReport");
+  full.onclick = () => import("./quant/ui_report.js").then((m) => m.openProjectReport("Cost"));
   if (!order.length && !bom.total) {
     var e = document.createElement("div");
     e.className = "cost-empty";
     e.textContent = t("cost_empty");
-    listEl.appendChild(e);
+    listEl.append(e, full);
     return;
   }
   function costRow(nameTxt, valNum, cls) {
@@ -220,7 +229,7 @@ export function updateCost() {
     .map(function (ty) { return groups[ty]; })
     .sort(function (a, b) { return b.qty * b.unit - a.qty * a.unit; })
     .forEach(function (g) {
-      costRow(flabel(g.type) + (g.qty > 1 ? " ×" + g.qty : ""), g.qty * g.unit);
+      costRow(g.name + (g.qty > 1 ? " ×" + g.qty : ""), g.qty * g.unit);
     });
   // Infrastructure (MEP) materials — devices then runs (by length)
   if (bom.total) {
@@ -239,74 +248,40 @@ export function updateCost() {
         costRow(sysLabel(g.sys) + " · " + runLabel(g.sys, g.k) + " · " + g.meters.toFixed(1) + t("m"), g.cost);
       });
   }
+  listEl.appendChild(full);
 }
 
 export function exportCostCSV() {
-  var groups = {},
-    order = [];
-  S.items.forEach(function (it) {
-    if (!PRICE[it.type]) return;
-    var key = it.cab ? it.type + "@" + itemPrice(it) : it.type;
-    if (!groups[key]) {
-      groups[key] = { type: it.type, qty: 0, unit: itemPrice(it) };
-      order.push(key);
-    }
-    groups[key].qty++;
-  });
-  var rows = [["Item", "Qty", "Unit (ILS)", "Total (ILS)"]],
-    total = 0;
-  order.forEach(function (ty) {
-    var g = groups[ty],
-      line = g.qty * g.unit;
-    total += line;
-    rows.push([flabel(g.type), g.qty, g.unit, line]);
-  });
-  // Infrastructure (MEP) materials
-  var bom = mepBOM();
-  bom.devices.forEach(function (g) {
-    total += g.cost;
-    rows.push([sysLabel(g.sys) + " · " + nodeLabel(g.sys, g.k), g.qty, g.price, g.cost]);
-  });
-  bom.runs.forEach(function (g) {
-    total += g.cost;
-    rows.push([sysLabel(g.sys) + " · " + runLabel(g.sys, g.k) + " (" + g.meters.toFixed(1) + "m)", g.meters.toFixed(1), g.ppm, Math.round(g.cost)]);
-  });
-  rows.push(["", "", t("cost_total"), Math.round(total)]);
-  var csv = rows
-    .map(function (r) {
-      // csvCell: a custom piece's name starting = + - @ must not run as a formula
-      return r.map(csvCell).join(",");
-    })
-    .join("\r\n");
-  var blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8;" });
-  var url = URL.createObjectURL(blob);
-  var a = document.createElement("a");
-  a.href = url;
-  a.download = "shopping-list.csv";
-  a.click();
-  setTimeout(function () {
-    URL.revokeObjectURL(url);
-  }, 1000);
+  downloadEstimateCSV();
 }
 
 /* ---- auto-detected rooms --------------------------------------------------
-   A space becomes a room the moment walls close around it. Enclosures are
-   tracked by CENTROID rather than by room key: the key is the sorted list of
-   bounding wall ids, so it changes on any wall edit, and keying off it would
-   re-announce the same room every time the user touched one of its walls.
-
    `roomsKnown` is the set of enclosures we have already seen (and therefore
    already asked about, or inherited from a loaded file). */
 var roomsKnown = null; // null = not yet seeded
 var promptsOn = true;
+const undecidedRooms = new WeakMap();
+
+function deferRooms(floor, rooms) {
+  if (!floor) return;
+  const keys = undecidedRooms.get(floor)?.keys || new Set();
+  for (const room of rooms) keys.add(room.key);
+  undecidedRooms.set(floor, { keys, topology: roomsTopologyKey() });
+}
+
+function revisitRooms(known) {
+  const floor = floorById(S.workspace?.activeFloor);
+  const deferred = undecidedRooms.get(floor);
+  if (!deferred) return;
+  const topology = roomsTopologyKey();
+  if (!promptsOn) { deferred.topology = topology; return; }
+  if (topology === deferred.topology) return;
+  for (const [key, previous] of known) if (deferred.keys.has(previous)) known.delete(key);
+  undecidedRooms.delete(floor);
+}
 function seedKnownRooms(cycles) {
   roomsKnown = (cycles || detectRoomCycles()).map(function (r) {
-    return { cx: r.cx, cz: r.cz };
-  });
-}
-function wasKnown(r) {
-  return roomsKnown.some(function (k) {
-    return Math.hypot(k.cx - r.cx, k.cz - r.cz) < 40; // same space, maybe resized
+    return { key: r.key, cx: r.cx, cz: r.cz, hid: S.roomMeta[r.key]?.hid || r.key };
   });
 }
 /* Load / undo / reset / auto-generate legitimately materialise many rooms at
@@ -327,7 +302,7 @@ export function withoutRoomPrompts(fn) {
 function autoRoomName() {
   var taken = {};
   Object.keys(S.roomMeta).forEach(function (k) {
-    var nm = S.roomMeta[k] && S.roomMeta[k].name;
+    var nm = roomName(k);
     if (nm) taken[nm] = 1;
   });
   var base = t("room_auto_name");
@@ -338,17 +313,26 @@ function autoRoomName() {
 /* Ask about each new enclosure, one at a time. The room already exists as far
    as the geometry is concerned — this decides whether it is *treated* as one,
    and under what name. */
-function offerNewRooms(list) {
+function offerNewRooms(list, pending, defer) {
   if (!list.length) return;
   var r = list[0],
     rest = list.slice(1);
   var suggested = autoRoomName();
   var decided = false;
 
+  const workspace = S.workspace, floor = workspace?.activeFloor;
+  const current = () => canEditPlan() && S.workspace === workspace && workspace?.activeFloor === floor;
   var m = openModal(t("room_new_title"));
+  function cancel() {
+    decided = true;
+    defer?.(workspace?.floors?.find(f => f.id === floor), list);
+    rest.length = 0;
+    m.close();
+  }
+  pending?.add(cancel);
   var p = document.createElement("p");
   var clear = roomClearArea(S, r);
-  p.textContent = t("room_new_body", { area: fmtAreaM2(clear.area == null ? r.area / 10000 : clear.area) });
+  p.textContent = t("room_new_body", { area: roomAreaLabel(r, clear) });
   m.body.appendChild(p);
 
   var input = document.createElement("input");
@@ -361,15 +345,16 @@ function offerNewRooms(list) {
      field and select the suggestion — typing replaces it, Enter accepts it.
      Focus has to wait a frame: the overlay is appended in the same tick. */
   requestAnimationFrame(function () {
+    if (decided || !current()) return;
     try { input.focus(); input.select(); } catch (e) {}
   });
 
   function accept() {
-    if (decided) return;
+    if (decided || !current()) return;
     decided = true;
     var nm = input.value.trim() || suggested;
     var mm = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
-    mm.name = nm;
+    setRoomName(mm, nm);
     // give the room a concrete floor of its own rather than only inheriting
     // the global default, so it can be restyled independently right away
     if (!mm.floor) mm.floor = S.floorTex;
@@ -381,7 +366,7 @@ function offerNewRooms(list) {
     finish();
   }
   function decline() {
-    if (decided) return;
+    if (decided || !current()) return;
     decided = true;
     var mm = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
     mm.noRoom = true; // drops out of detectRooms() → no floor, no label, no cost
@@ -389,13 +374,15 @@ function offerNewRooms(list) {
     mm.cz = r.cz;
     S.dirty3D = true;
     m.close();
+    window.dispatchEvent(new CustomEvent("planner-room-declined"));
     flash(t("f_roomDeclined"));
     finish();
   }
   function finish() {
+    if (!current()) return;
     render2D();
     refreshTree();
-    if (rest.length) offerNewRooms(rest);
+    if (current() && rest.length) offerNewRooms(rest, pending, defer);
   }
 
   var no = document.createElement("button");
@@ -422,13 +409,15 @@ function offerNewRooms(list) {
      what offers the next enclosure, so dismissing the first prompt of several
      silently dropped the rest. */
   m.onClose(function () {
-    if (decided) return;
+    pending?.delete(cancel);
+    if (decided || !current()) return;
     decided = true;
     var mm = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
     mm.noRoom = true;
     mm.cx = r.cx;
     mm.cz = r.cz;
     S.dirty3D = true;
+    window.dispatchEvent(new CustomEvent("planner-room-declined"));
     flash(t("f_roomDeclined"));
     finish();
   });
@@ -436,7 +425,16 @@ function offerNewRooms(list) {
   input.select();
 }
 
-export function refreshTree() {
+/* created: the keys of rooms just made on purpose, by a room tool or the
+   assistant. Only other spaces their walls closed are asked about. */
+export function refreshTree({ displayOnly = false, created = [] } = {}) {
+  if (displayOnly || !canEditPlan()) {
+    updateCost();
+    return renderTreeRows();
+  }
+
+  const readOnly = S.restoringHistory || S.wallEditReadOnly;
+  if (!readOnly) {
   // A structural edit can change a room's key, so hand metadata over to the
   // room that inherited the space BEFORE anything reads it (cost totals, floor
   // lookups, the rows below).
@@ -450,23 +448,31 @@ export function refreshTree() {
   syncLocks();
   syncClears(); // ...including the interior span each wall now holds
   pruneIgnored();
+  }
   renderWarnPanel();
-  var cycles = reconcileRoomMeta();
+  var cycles = readOnly ? detectRoomCycles() : reconcileRoomMeta();
   if (roomsKnown === null) seedKnownRooms(cycles);
   else {
-    // Anything already named or already declined is not a new enclosure — that
-    // covers rooms whose metadata reconcileRoomMeta just carried across.
+    const known = matchRoomBoundaries(roomsKnown, cycles, (room) => S.roomMeta[room.key]?.hid);
+    revisitRooms(known);
+    // room.create writes a name even when it is empty. The name follows the
+    // room through boundary changes, sync and history. Simply closing a
+    // loop with drawn walls leaves the name absent.
     var fresh = cycles.filter(function (r) {
       var mm = S.roomMeta[r.key];
-      return !wasKnown(r) && !(mm && (mm.name || mm.noRoom));
+      return !created.includes(r.key) && !known.has(r.key) && !(mm && (mm.name != null || mm.noRoom));
     });
     seedKnownRooms(cycles);
-    if (promptsOn && fresh.length && !S.workspace?.guidance?.enabled) offerNewRooms(fresh);
+    if (promptsOn && fresh.length && canEditPlan() && !S.workspace?.guidance?.enabled) offerNewRooms(fresh, pendingRoomPrompts, deferRooms);
   }
+  updateCost();
+  renderTreeRows(cycles);
+}
+
+export function renderTreeRows(cycles = detectRoomCycles()) {
   var rs = cycles.filter(function (r) {
     return !roomDeclined(r.key);
   });
-  updateCost();
   var body = document.getElementById("treeBody");
   itemDeleteControls.clear();
   if (!body) return;
@@ -488,6 +494,7 @@ export function refreshTree() {
     lk.title = t("tr_lockRoom");
     lk.onclick = function (ev) {
       ev.stopPropagation();
+      if (!canEditPlan()) return;
       pushHistory();
       var m = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
       m.locked = !m.locked;
@@ -509,13 +516,16 @@ export function refreshTree() {
         e.stopPropagation();
       };
       var done = false;
+      var edited = false;
+      inp.oninput = function () { edited = true; };
       function commit(save) {
         if (done) return;
         done = true;
-        if (save && inp.value.trim() !== roomName(r.key)) {
+        const changed = inp.value.trim() !== roomName(r.key);
+        if (save && edited && canEditPlan() && (changed || S.roomMeta[r.key]?.sampleName)) {
           pushHistory();
           var m = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
-          m.name = inp.value.trim();
+          setRoomName(m, inp.value.trim());
         }
         refreshTree();
         fillProps();
@@ -541,9 +551,7 @@ export function refreshTree() {
     var meta = document.createElement("span");
     meta.className = "trMeta";
     var displayArea = readRoomArea(r);
-    meta.textContent = (displayArea.area == null
-      ? t("room_area_reference_short", { area: fmtAreaM2(r.area / 10000) })
-      : t("room_area_usable_short", { area: fmtAreaM2(displayArea.area) })) + " · " + inR.length;
+    meta.textContent = roomAreaLabel(r, displayArea) + " · " + inR.length;
     meta.title = inR.length + " " + t("tr_items");
     head.appendChild(meta);
     // hide: drop the room out of both views (its own walls, floor, contents)
@@ -554,6 +562,7 @@ export function refreshTree() {
     eye.title = t(hiddenR ? "tr_showRoom" : "tr_hideRoom");
     eye.onclick = function (ev) {
       ev.stopPropagation();
+      if (!canEditPlan()) return;
       pushHistory();
       var m = (S.roomMeta[r.key] = S.roomMeta[r.key] || {});
       m.hidden = !m.hidden;
@@ -643,6 +652,7 @@ function appendPointsGroup(body) {
     del.title = t("tr_del");
     del.onclick = function (ev) {
       ev.stopPropagation();
+      if (!canEditPlan()) return;
       pushHistory();
       deleteMarker(m);
       if (S.sel && S.sel.kind === "marker" && S.sel.ref === m) select(null);
@@ -687,6 +697,7 @@ function appendVoidsGroup(body) {
     del.title = t("tr_del");
     del.onclick = function (ev) {
       ev.stopPropagation();
+      if (!canEditPlan()) return;
       pushHistory();
       broadcastPlanOp({ type: "slabRemove", id: o.id });
       removeSlabOpening(o);
@@ -807,6 +818,7 @@ function mepRow(label, color, issue, isSel, onSel, onDelete) {
 }
 
 function delMEPRow(sel) {
+  if (!canEditPlan()) return;
   pushHistory();
   deleteMEP(sel);
   if (S.sel && S.sel.kind === sel.kind && S.sel.ref === sel.ref) select(null);

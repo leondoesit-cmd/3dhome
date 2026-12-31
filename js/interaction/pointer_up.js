@@ -2,45 +2,52 @@
    remaining plan listeners, lifted out of initInteraction, split out of
    js/interaction.js. It shares the editor's state through live imports from
    ../interaction.js. */
-import { hudKeydown } from "../cad_hud.js";
+import { finishTypedRectangle, hudKeydown, openEntry } from "../cad_hud.js";
+import { canTranslateAssembly } from "../item_surface_limits.js";
 import { executeCommand, openingPlaceCommand } from "../commands/index.js";
 import { captureClear, captureLock } from "../constraint_engine.js";
 import { elevNudge, elevNudgeItem, elevNudgeOpening } from "../elevation.js";
 import { distSeg, wallById, wallGeom } from "../geometry.js";
-import { cancelPending, disarmHistoryGesture, pushHistory, redo, restoreHistorySession, undo } from "../history.js";
+import { cancelPending, canRedo, disarmHistoryGesture, gestureSpatial, pushHistory, redo, restoreHistorySession, undo } from "../history.js";
 import { t } from "../i18n.js";
+import { isDirty, markDirty } from "../persist.js";
 import { hitItem, hitOpening, hitRoom } from "../interaction/hit_test.js";
+import { trackMouseRelease } from "../interaction/lost_release.js";
 import { finalizeItemPlacement, rotateRoom } from "../interaction/layout_drag.js";
 import { itemRotateUp } from "../interaction/item_rotate.js";
-import { commitRoute, commitWallBite, finishDraw, setTool, syncElevationTools, wallPoint } from "../interaction/mep_tools.js";
-import { arcWallPoint, armRoomStamp, buildDragCorridor, connectFusedWalls, cycleRoomStampConnMode, disarmRoomStamp, flipRoomStampDoorWall, fuseDroppedRoom, rehomeDraggedRoom, resizeRoomStamp, rotateRoomStamp } from "../interaction/room_tools.js";
-import { broadcastItemDrag, rotateItems } from "../interaction/view3d_edit.js";
-import { agentCommandEnvironment, deleteSel, endConPick } from "../interaction/wall_edit.js";
-import { snapWallPoint } from "../interaction/wall_snap.js";
-import { reseatHeldItems } from "../item_align.js";
-import { reseatKeptItems, settleGroupKeeps } from "../item_keep_edit.js";
+import { cancelFirstLanding, commitRectFromTo, commitRoute, commitWallBite, finishDraw, setTool, syncElevationTools, wallPoint } from "../interaction/mep_tools.js";
+import { arcWallPoint, armRoomStamp, buildDragCorridor, commitSlabFromTo, connectFusedWalls, cycleRoomStampConnMode, disarmRoomStamp, flipRoomStampDoorWall, fuseDroppedRoom, rehomeDraggedRoom, resizeRoomStamp, rotateRoomStamp } from "../interaction/room_tools.js";
+import { rotateItems } from "../interaction/view3d_edit.js";
+import { agentCommandEnvironment, deleteSel, endConPick, guardedWallTool, sayWallLocked, saySplitRelation } from "../interaction/wall_edit.js";
+import { snapPoint, snapWallPoint } from "../interaction/wall_snap.js";
+import { settleGroupKeeps } from "../item_keep_edit.js";
 import { rotStep } from "../item_orient.js";
 import { markerItem, moveMarker, releaseIfMoved } from "../markers.js";
 import { cancelRoute, ensureMEP } from "../mep.js";
-import { broadcastPlanOp, syncStructureIfChanged } from "../plan_sync.js";
+import { syncStructureIfChanged } from "../plan_sync.js";
 import { finishGestureSave } from "../persist.js";
-import { finishGripDrag, gripModeKey, hideGripChip, publishGripNodes } from "../interaction/grip_modes.js";
+import { finishGripDrag, gripModeKey, hideGripChip } from "../interaction/grip_modes.js";
 import { plan, render2D, render2DViewport } from "../plan2d.js";
 import { render2DItemSelection } from "../plan2d/paint_requests.js";
 import { inputBounds, inputIs3D, inputScale, registerPlannerController, setPlannerInputView, toBasePx, wx, wz } from "../planner_input.js";
 import { carryChildren, descendantsOf, detach as detachRider, inLockedStack, refreshSupport, releaseLockedRiders, reseat, selectedStackRoots, withStackIndex } from "../stack.js";
-import { S, clamp, throttle, touchItem3D } from "../state.js";
+import { cancelDraftGestures, canEditPlan, S, clamp, throttle, touchItem3D } from "../state.js";
 import { canDrag } from "../layers.js";
+import { afterWallEdit, captureWallLocks, refuseWallEdit, wallLocksIntact } from "../wall_protection.js";
 import { cancelTouchPrecisionTrial, releaseTouchPrecisionTrial, touchPrecisionTrialOwns } from "../touch_precision_ui.js";
 import { setConstraintHover, syncWarnHighlight } from "../ui_warn.js";
+import { plannerOwnsShortcut, plannerShortcutKey } from "../ui/keyboard_input.js";
 import { fillProps, flash, placeFurnAt, refreshTree, select, setLockStruct, syncStairVoids, turnItem } from "../ui.js";
 import { refLocked } from "../user_layers.js";
 import { isWalk } from "../view3d.js";
 import { finishItemDrop3D } from "../view3d/items_layers.js";
 import { cancelFitCab, fitCabUp } from "../interaction/fit_cabinet_tool.js";
-import { solveWallCons } from "../wall_constraints.js";
+import { settleWallGesture } from "../wall_edit_proposal.js";
+import { refreshWallEdit, previewLockedMove } from "../ui/wall_edit_actions.js";
+import { wallCardOpen } from "../studio_shell/wall_card.js";
 import {
   dropDragProxy, endSnapSession, interactionLocals, isElevation,
+ setPickSlop,
 } from "../interaction.js";
 
 /* What Escape does to the plan: end or drop the draft in hand, else put the
@@ -50,8 +57,15 @@ export function escapePlanDraft() {
   /* Esc in the middle of a drag that has already changed the plan puts it all
      back, the same rollback a cancelled pointer gets (endAction): the piece
      returns and anything it carried or left behind is re-linked as before. */
-  if (S.action && S.action !== "pan" && (interactionLocals.gestureSession || (S.action === "node" && S.nodeDrag))) {
+  if (interactionLocals.wallGesture || (S.action && S.action !== "pan")) {
     window.dispatchEvent(new CustomEvent("planner-cancel-gesture"));
+    return;
+  }
+  if (!canEditPlan()) {
+    cancelDraftGestures();
+    S.placeType = S.roomStamp = null;
+    setTool("select");
+    render2D();
     return;
   }
   // Esc during a live drag abandons the gesture's selection while the
@@ -85,6 +99,44 @@ export function escapePlanDraft() {
   if (cancelledTutorDraft) window.dispatchEvent(new CustomEvent("planner-draft-cancel"));
 }
 
+function refuseDrop(saved) {
+  if (saved && !interactionLocals.wallGesture) restoreHistorySession(saved);
+  S.dragRoom = S.wallDrag = S.nodeDrag = null;
+  S.alignX = S.alignZ = null;
+  refreshWallEdit();
+  sayWallLocked();
+}
+
+/* A rectangle (a room, a slab opening) can be dragged out in one press, like a
+   wall: the release sets the opposite corner. A click, or a few pixels of
+   jitter, stays the first half of click-click placement. */
+function finishRectPress(e) {
+  const press = S.rectPress;
+  if (!press || (e && e.pointerId !== press.pointerId)) return;
+  S.rectPress = null;
+  if (!e || e.type !== "pointerup" || !S.rectDraft || (S.tool !== "rect" && S.tool !== "slabvoid")) return;
+  const bounds = inputBounds(plan), ox = e.clientX - bounds.left, oy = e.clientY - bounds.top;
+  if (Math.hypot(ox - press.x, oy - press.y) <= 12) {
+    // Discard the jitter sample before the size card can borrow its depth.
+    S.previewPt = { x: S.rectDraft.x, z: S.rectDraft.z };
+    if (S.tool === "rect") openEntry();
+    render2D();
+    return;
+  }
+  const at = (0, interactionLocals.planPrecisionPoint)(e, ox, oy, bounds, false);
+  const corner = snapPoint(wx(at.x, at.y), wz(at.x, at.y), null);
+  if (finishTypedRectangle()) return;
+  const commit = S.tool === "rect" ? commitRectFromTo : commitSlabFromTo;
+  if (!commit(S.rectDraft, corner)) return; // too small: keep the first corner and wait for a click
+  // The gesture is complete. Switching tools while it is still active
+  // cancels it and restores the snapshot taken before the rectangle.
+  S.action = null;
+  setTool("select");
+  S.rectDraft = null;
+  S.previewPt = null;
+  render2D();
+}
+
 function finishPlanItemDrag(sel, released) {
   const roots = sel.kind === "item" ? [sel.ref] : sel.refs.filter(it => !inLockedStack(it, released));
   const heldWall = sel.kind === "item" && S.itemSnapWall != null ? wallById(S.itemSnapWall) : null;
@@ -101,7 +153,6 @@ function finishPlanItemDrag(sel, released) {
     if (syncStairVoids(item)) cutChanged = true;
   }
   if (cutChanged) render2D();
-  broadcastItemDrag(roots, released);
   fillProps();
   // The group inspector returns without refreshing the tree.
   if (sel.kind === "items") refreshTree();
@@ -113,23 +164,75 @@ function finishCornerDrag() {
   const drag = S.nodeDrag;
   // The corner was left resting on a wall: make that a real joint, once.
   if (drag.landOn != null) {
-    const host = wallById(drag.landOn), index = drag.node, count = S.nodes.length;
+    const crossing = typeof drag.landOn === "object" ? drag.landOn : null;
+    const host = crossing ? null : wallById(drag.landOn), index = drag.node, count = S.nodes.length;
     const active = S.walls.filter((w) => (w.a === index || w.b === index) && (!drag.wall || drag.wall === w.id));
-    drag.node = (0, interactionLocals.landNodeOnWall)(index, host, active.map((w) => w.id));
+    drag.node = (0, interactionLocals.landNodeOnWall)(index, host, active.map((w) => w.id), crossing);
     drag.topologyChanged ||= drag.node !== index || S.nodes.length !== count;
     drag.landOn = null;
     if (!drag.wall) select({ kind: "node", ref: drag.node });
   }
-  // Hold the dimensions of the walls this gesture deliberately reshaped.
-  S.walls.forEach(function (w) {
-    if ((w.a === drag.node || w.b === drag.node) && (!drag.wall || drag.wall === w.id)) {
-      captureLock(w);
-      captureClear(w);
+  // A landing can change the host's endpoints before the move is measured.
+  if (drag.topologyChanged) {
+    for (const w of S.walls) {
+      if (w.id === drag.wall && (w.a === drag.node || w.b === drag.node)) {
+        captureLock(w);
+        captureClear(w);
+      }
     }
-  });
-  const far = finishGripDrag();
+  }
+  finishGripDrag();
   fillProps();
-  return far;
+}
+
+export function endIdlePress(e) {
+  finishWallGesture(e, () => {
+    endSnapSession();
+    disarmHistoryGesture();
+    interactionLocals.gestureSession = null;
+  });
+}
+
+function finishWallGesture(e,finishAction) {
+  const gesture = interactionLocals.wallGesture;
+  if (gesture && e?.pointerId != null && e.pointerId !== gesture.pointerId) return;
+  if (gesture?.ending) return;
+  if (!gesture && e?.type === "pointerup" && !S.navigation && !S.action && !interactionLocals.pointers[e.pointerId]) {
+    // A click between draft points can finish its edit on pointerdown. Its
+    // release still ends edge scrolling before the next point is picked.
+    (0, interactionLocals.stopAutoPan)();
+    return;
+  }
+  if (gesture) {
+    gesture.ending = true;
+    gesture.running = true;
+  }
+  let completed = false;
+  try {
+    if (gesture?.blocked && !gesture.refused && e?.type === "pointerup" &&
+        Math.hypot(e.clientX-gesture.press.x,e.clientY-gesture.press.y)>3) sayWallLocked();
+    finishAction(e);
+    completed = true;
+  } finally {
+    const accept = completed && e?.type !== "pointercancel" && canEditPlan();
+    if (gesture && !gesture.finish(accept)) {
+      if (!(accept && S.tool === "wall" && cancelFirstLanding())) Object.assign(S,gesture.selection);
+      S.action = S.navigation = S.drag = S.dragRoom = S.wallDrag = S.nodeDrag = null;
+      S.mepDrag = S.elevGrab = S.stackHost = S.alignX = S.alignZ = S.panStart = null;
+      S.wallPress = S.rectPress = S.touchContact = null;
+      S.touchDrag = false;
+      interactionLocals.eraseSeen = null;
+      interactionLocals.erasePushed = false;
+      refreshWallEdit();
+      if (accept && gesture.relation) saySplitRelation(gesture.relation);
+      else if (accept && gesture.refusal) flash(t(gesture.refusal), "error");
+      else if (accept && !gesture.refused) sayWallLocked();
+    }
+    if (gesture) {
+      finishGestureSave();
+      syncStructureIfChanged();
+    }
+  }
 }
 
 function wireLongPressAndPointerUp() {
@@ -146,23 +249,29 @@ function wireLongPressAndPointerUp() {
     (0, interactionLocals.autoPanFrom)(move);
     (0, interactionLocals.planMove)(move);
   });
+  const release = trackMouseRelease();
+  plan.addEventListener('pointerdown', release.down, true);
   plan.addEventListener('pointermove', function (e) {
+    if (release.lost(e) && (interactionLocals.wallGesture || S.action || S.navigation || S.wallPress || S.rectPress)) { throttledPlanMove.flush(); endWallAction(e); }
+    if (!S.action) setPickSlop(e.pointerType); // hover reaches as far as a click by this pointer will
     // Native offsets are relative to the target during event dispatch.
     const point = e.target === plan && Number.isFinite(e.offsetX) && Number.isFinite(e.offsetY)
       ? { x: e.offsetX, y: e.offsetY } : null;
     throttledPlanMove(e, point);
   });
-
+  function endWallAction(e) {
+    return finishWallGesture(e,endAction);
+  }
   function endAction(e) {
     try {
-    if (e?.type === "pointercancel") {
+    if (e?.type === "pointercancel" || (!canEditPlan() && (interactionLocals.wallGesture || S.action))) {
       const active = S.action;
       if (active === "fitcab") cancelFitCab();
       (0, interactionLocals.cancelLongPress)(); (0, interactionLocals.stopAutoPan)(); dropDragProxy(); endSnapSession();
-      S.wallPress = null;
-      disarmHistoryGesture();
-      if (active && active !== "pan" && interactionLocals.gestureSession) restoreHistorySession(interactionLocals.gestureSession);
-      interactionLocals.gestureSession = null;
+      S.wallPress = S.rectPress = null;
+      S.biteDraft = null;
+      cancelPending();
+      if (!interactionLocals.wallGesture && active && active !== "pan" && interactionLocals.gestureSession) restoreHistorySession(interactionLocals.gestureSession);
       S.action = null; S.drag = null; S.dragRoom = null; S.touchContact = null;
       render2D(); return;
     }
@@ -180,7 +289,7 @@ function wireLongPressAndPointerUp() {
       render2D();
       return;
     }
-    if (interactionLocals.touchHostPlacement && (!e || e.pointerId === interactionLocals.touchHostPlacement.pointerId)) {
+    if (canEditPlan() && interactionLocals.touchHostPlacement && (!e || e.pointerId === interactionLocals.touchHostPlacement.pointerId)) {
       var pendingHost = interactionLocals.touchHostPlacement;
       interactionLocals.touchHostPlacement = null;
       if (e && e.type === "pointerup") {
@@ -208,7 +317,10 @@ function wireLongPressAndPointerUp() {
         var releasePoint = (0, interactionLocals.planPrecisionPoint)(e, wox, woy, wr, false);
         if (Math.hypot(wox - wp.x, woy - wp.y) > 5)
           {
-            wallPoint(snapWallPoint(wx(releasePoint.x, releasePoint.y), wz(releasePoint.x, releasePoint.y), S.drawFrom));
+            const result = wallPoint(snapWallPoint(wx(releasePoint.x, releasePoint.y), wz(releasePoint.x, releasePoint.y), S.drawFrom));
+            if (result?.ok === false) return;
+            const session = interactionLocals.wallGesture?.saved ?? interactionLocals.gestureSession;
+            if (result?.reused && session) restoreHistorySession(session,true);
             /* A drag is Chief Architect's normal one-wall gesture: release
                commits that wall and ends its rubber band. The Wall tool stays
                armed, so the next wall starts with another independent drag.
@@ -218,6 +330,7 @@ function wireLongPressAndPointerUp() {
           }
       }
     }
+    if (S.rectPress) finishRectPress(e);
     // the next drag starts with a clean slate, so re-snapping to the same wall
     // flashes again rather than staying silent
     S.snapFlashKey = null;
@@ -240,17 +353,25 @@ function wireLongPressAndPointerUp() {
        the pre-drop pair of overlapping walls and cut a passage through each of
        them. Re-homing runs here too, so the corridor pass looks the room up by
        a key that still exists. */
+    if (!canEditPlan()) return;
     if (S.action === "room" && S.dragRoom && !S.dragRoom.started) {
       cancelPending(); S.action = null; S.dragRoom = null;
       render2D(); return;
     }
+    const saved = interactionLocals.wallGesture?.saved ?? interactionLocals.gestureSession;
+    const wallGesture = S.action === "node" || S.action === "wall" || S.action === "room";
+    const original = wallGesture && saved ? gestureSpatial(saved) : null;
+    const protectedWalls = interactionLocals.wallGesture?.before ?? (original && captureWallLocks({...original, workspace:S.workspace, layers:S.layers,
+      structLocked:S.structLocked}));
     if (S.action === "room" && S.dragRoom) {
       if (S.dragRoom.itemsMoving) S.dragRoom.items.forEach(function (o) { releaseIfMoved(o.it); syncStairVoids(o.it); });
       var draggedKey = S.sel && S.sel.kind === "room" ? S.sel.ref : null;
       var fusedWalls = fuseDroppedRoom(S.dragRoom);
+      if (["room_dock_openings","wall_join_finishes"].includes(fusedWalls?.reason)) return;
+      if (fusedWalls?.ok === false) return refuseDrop(saved);
       rehomeDraggedRoom(S.dragRoom, draggedKey);
       connectFusedWalls(fusedWalls);
-      buildDragCorridor(S.dragRoom);
+      if (buildDragCorridor(S.dragRoom)?.ok === false) return refuseDrop(saved);
     }
     if (S.action === "room" && S.sel && S.sel.kind === "room") {
       var rKey = S.sel.ref;
@@ -333,7 +454,7 @@ function wireLongPressAndPointerUp() {
           var oids = newOpenings.map(function(o) { return o.id; });
           newOpenings.forEach(function(o) { o.paired = oids; });
           rMeta.autoOpenings = oids;
-          flash(t("Auto-created opening. Check right panel to manage."));
+          afterWallEdit(S,()=>flash(t("Auto-created opening. Check right panel to manage.")));
           S.dirty3D = true;
           render2D();
           fillProps();
@@ -365,55 +486,28 @@ function wireLongPressAndPointerUp() {
     if (S.action === "wall" && S.wallDrag && S.wallDrag.edge) {
       var edgeKey = S.wallDrag.edge.room;
       var edgeFused = fuseDroppedRoom(S.wallDrag);
+      if (["room_dock_openings","wall_join_finishes"].includes(edgeFused?.reason)) return;
+      if (edgeFused?.ok === false) return refuseDrop(saved);
       rehomeDraggedRoom(S.wallDrag, edgeKey);
       connectFusedWalls(edgeFused);
     }
-    const farGripNode = finishCornerDrag();
-    /* Same rule one step out for a wall that was dragged bodily: the walls it
-       stretched on the way now hold what the user just drew, and so does the
-       wall itself (its own numbers did not change, but re-reading them costs
-       nothing and keeps the pair in step). */
-    if (S.action === "wall" && S.wallDrag) {
-      var ends = {};
-      S.wallDrag.orig.forEach(function (o) {
-        ends[o.i] = 1;
-      });
-      S.walls.forEach(function (w) {
-        if (!ends[w.a] && !ends[w.b]) return;
-        captureLock(w);
-        captureClear(w);
-      });
-      fillProps();
-    }
-    if (S.action === "itemElev" && (S.elevGrab?.moved || released.size) && S.sel?.kind === "item") {
-      broadcastItemDrag([S.sel.ref], released);
-    } else if (S.action === "room" && (S.dragRoom?.itemsMoving || released.size)) {
-      broadcastItemDrag(S.dragRoom?.itemsMoving ? S.dragRoom.items.map(o => o.it) : [], released);
-    } else if (S.action === "opening" && S.sel?.kind === "opening" && S.sel.ref.s !== S.dragOff.startStation) {
-      broadcastPlanOp({ type: "openingSet", id: S.sel.ref.id, fields: { s: S.sel.ref.s } });
-    } else if (S.action === "slabvoid" && S.sel && S.sel.kind === "slabvoid") {
-      broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
-      fillProps();
-    }
-    /* The gesture is over, so the sub-graph shortcut and the Alt override both
-       expire here and the WHOLE dimension set gets the last word. A drag that
-       suppressed the solver therefore ends with the plan obeying its
-       dimensions again — the override buys a gesture, never a drawing that
-       silently disagrees with what it says. */
-    const nodeCountBeforeSettle = S.nodes.length;
-    if (S.action === "node" || S.action === "wall" || S.action === "room") {
-      S.conOverride = false;
-      var settle = solveWallCons();
-      /* Held pieces follow the walls they are held against, and they follow
-         AFTER the dimensions have settled — re-seating against a wall that is
-         still about to move would just have to be redone. */
-      if (reseatHeldItems() + reseatKeptItems().length) S.dirty3D = true; // held, then kept (js/item_keep_edit.js)
-      if (settle.unresolved) flash(t("wc_unresolved", { n: settle.unresolved }), "error");
-    }
-    const nodeDrag = S.action === "node" ? S.nodeDrag : null;
-    const syncNodeStructure = nodeDrag && (S.jointsReleased > 0 || nodeDrag.topologyChanged || S.nodes.length !== nodeCountBeforeSettle);
-    if (nodeDrag && !syncNodeStructure) publishGripNodes(nodeDrag, farGripNode);
+    finishCornerDrag();
     S.conOverride = false;
+    if (wallGesture && saved) {
+      if (!wallLocksIntact(protectedWalls,S)) return refuseDrop(saved);
+      const result = settleWallGesture(S, original, {
+        cancel: () => { if (!interactionLocals.wallGesture) restoreHistorySession(saved); },
+        refresh: refreshWallEdit,
+        previewLocked: (edit, options) => queueMicrotask(() => previewLockedMove(edit, options)),
+      });
+      if (result && !result.ok) {
+        if (interactionLocals.wallGesture) refuseWallEdit(S);
+        if (["wallLocked","layerLocked","lockedOpening"].includes(result.reason)) sayWallLocked();
+        return;
+      }
+      if (!wallLocksIntact(protectedWalls,S)) return refuseDrop(saved);
+      if (result?.unresolved.after.length && !wallCardOpen()) flash(t("wc_unresolved", { n: result.unresolved.after.length }), "error");
+    }
     if (S.jointsReleased) {
       flash(t("f_jointReleased", { n: S.jointsReleased }));
       S.jointsReleased = 0;
@@ -423,7 +517,7 @@ function wireLongPressAndPointerUp() {
     if (S.action === "room" || S.action === "node" ||
         S.action === "wall" || S.action === "marker" || S.action === "markerElev" ||
         S.action === "itemElev" || S.action === "openingElev" || S.action === "slabvoid")
-      refreshTree();
+      wallGesture ? refreshWallEdit() : refreshTree();
     if (S.action === "item" && itemMoved) finishItemDrop3D();
     else if (S.action === "marker" || S.action === "markerElev" ||
         S.action === "itemElev" || S.action === "openingElev" || S.action === "slabvoid")
@@ -436,8 +530,7 @@ function wireLongPressAndPointerUp() {
     cancelPending();
     S.action = null;
     if (itemClick) render2DItemSelection(S.sel);
-    if (syncNodeStructure) syncStructureIfChanged();
-    plan.classList.remove("is-panning");
+    if (!interactionLocals.wallGesture) syncStructureIfChanged();
     interactionLocals.eraseSeen = null;
     interactionLocals.erasePushed = false;
     S.dragRoom = null;
@@ -458,31 +551,47 @@ function wireLongPressAndPointerUp() {
       render2D();
     }
     } finally {
+      S.action = S.navigation = null;
+      S.panStart = null;
+      plan.classList.remove("is-panning");
       hideGripChip();
       disarmHistoryGesture();
       interactionLocals.gestureSession = null;
-      finishGestureSave();
+      if (!interactionLocals.wallGesture) finishGestureSave();
     }
   }
   function cancelAction(e) {
-    throttledPlanMove.cancel();
-    if (e.pointerId == null) {
-      interactionLocals.pointers = {};
-      cancelTouchPrecisionTrial();
-    } else {
-      delete interactionLocals.pointers[e.pointerId];
-      releaseTouchPrecisionTrial(e.pointerId, true);
+    const gesture = interactionLocals.wallGesture;
+    if (gesture && e.pointerId != null && e.pointerId !== gesture.pointerId) return;
+    try {
+      throttledPlanMove.cancel();
+      if (e.pointerId == null) {
+        interactionLocals.pointers = {};
+        cancelTouchPrecisionTrial();
+      } else {
+        delete interactionLocals.pointers[e.pointerId];
+        releaseTouchPrecisionTrial(e.pointerId, true);
+      }
+      interactionLocals.touchHostPlacement = interactionLocals.twoTap = interactionLocals.pinch = null;
+      S.touchDrag = false;
+      S.wallDrag = S.nodeDrag = S.mepDrag = S.elevGrab = S.stackHost = S.alignX = S.alignZ = null;
+      } finally {
+      if (gesture) endWallAction(e); else endAction(e);
     }
-    interactionLocals.touchHostPlacement = interactionLocals.twoTap = interactionLocals.pinch = null;
-    S.touchDrag = false;
-    S.wallDrag = S.nodeDrag = S.mepDrag = S.elevGrab = S.stackHost = S.alignX = S.alignZ = null;
-    plan.classList.remove("is-panning");
-    endAction(e);
   }
-  registerPlannerController({down:interactionLocals.pointerDown, move:interactionLocals.planMove, up:endAction, cancel:cancelAction, double:doubleClick});
+  interactionLocals.cancelAction = cancelAction;
+  registerPlannerController({setPickSlop, down:interactionLocals.pointerDown, move:interactionLocals.planMove, up:endWallAction, cancel:cancelAction, double:doubleClick});
   window.addEventListener("planner-cancel-gesture", () => cancelAction({type:"pointercancel"}));
-  plan.addEventListener("pointerup", e => { setPlannerInputView(null); try { throttledPlanMove.flush(); } finally { endAction(e); } });
-  plan.addEventListener("pointercancel", cancelAction);
+  plan.addEventListener("pointerup", e => { release.ended(); setPlannerInputView(null); throttledPlanMove.flush(); endWallAction(e); });
+  plan.addEventListener("pointercancel", e => { release.ended(); cancelAction(e); });
+  const cancelActive = e => {
+    if (interactionLocals.wallGesture || S.action || S.navigation || S.wallPress || S.rectPress || interactionLocals.touchHostPlacement)
+      cancelAction({type:"pointercancel",pointerId:e?.pointerId});
+  };
+  plan.addEventListener("lostpointercapture", cancelActive);
+  window.addEventListener("blur", cancelActive);
+  window.addEventListener("pagehide", cancelActive);
+  window.addEventListener("plan:view-axis", cancelActive);
   if (typeof window !== "undefined")
     window.addEventListener("plan:view-axis", syncElevationTools);
   plan.addEventListener("pointerleave", function () {
@@ -495,7 +604,7 @@ function wireLongPressAndPointerUp() {
       !S.drawing &&
       !S.arcDraft &&
       !S.rectDraft &&
-      (S.tool === "wall" || S.tool === "arcwall" || S.tool === "rect" || S.tool === "slabvoid");
+      (S.placeType || ["wall", "arcwall", "rect", "slabvoid", "door", "window", "passage"].includes(S.tool));
     if (S.hoverItem || S.hoverPt || S.markerPreview || S.wallHoverHalf ||
         S.warnHover || S.conHover || S.wallProbe || S.hoverMarker || S.hoverNode != null || S.hoverWall ||
         S.eraseHover || draftHover) {
@@ -523,12 +632,12 @@ function wireLongPressAndPointerUp() {
     }
   });
   function doubleClick(e) {
+    if (!canEditPlan()) return;
     if (S.tool === "wall") return void finishDraw();
     if (S.tool === "arcwall" && S.arcDraft && S.arcDraft.through && S.previewPt)
       return void arcWallPoint(S.previewPt);
     if (S.tool === "mepRoute") return void commitRoute();
     if (S.tool && S.tool !== "select") return;
-    if (S.workspace && S.workspace.role === "viewer") return;
     if (isElevation()) return; // the elevation pane draws a side view, not a plan
     /* Direct manipulation for the verb each object is asked for most. Both are
        the same edit the contextual row offers, one tap cheaper, and both are
@@ -573,6 +682,9 @@ function wireLongPressAndPointerUp() {
 
 // lifted out of initInteraction()
 function wirePlanListeners() {
+  document.addEventListener("visibilitychange",()=>{
+    if (document.hidden || document.visibilityState === "hidden") interactionLocals.wallGesture?.cancel();
+  });
   plan.addEventListener(
     "wheel",
     function (e) {
@@ -599,23 +711,26 @@ function wirePlanListeners() {
     // Lock), and the planner listener is registered first, so stopping the
     // event inside the modeler is already too late. Leave every key to the
     // visible modeler before the planner mutates hidden state behind it.
-    if ((0, interactionLocals.modelerKeyboardOwnsInput)()) return;
-    if (S.workspace && S.workspace.role === "viewer") return;
-    // Browser extensions and other integrations can dispatch a keydown-like
-    // event without KeyboardEvent.key. There is no planner shortcut to run.
+    if ((0, interactionLocals.modelerKeyboardOwnsInput)() || !plannerOwnsShortcut(e, document.activeElement)) return;
+    // Browser extensions may dispatch a keydown-like event without a key.
     if (typeof e.key !== "string" || !e.key) return;
-    if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {
-      e.preventDefault();
-      if (e.shiftKey) redo();
-      else undo();
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) {
+    const key = plannerShortcutKey(e).toLowerCase();
+    const redoKey = key === "y" || (key === "z" && e.shiftKey);
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && redoKey && (canEditPlan() || canRedo())) {
       e.preventDefault();
       redo();
       return;
     }
-    if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if (!canEditPlan()) {
+      if (e.key === "Escape") escapePlanDraft();
+      else if (e.key === "1" && !e.ctrlKey && !e.metaKey && !e.altKey) setTool("select");
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && key === "z") {
+      e.preventDefault();
+      undo();
+      return;
+    }
     if (gripModeKey(e)) return; // Tab cycles a wall-end drag's grip mode
     // Walk/drive modes own the keyboard (WASD, V, G, T…). Without this, keys
     // like Delete or 1-5 kept editing the plan behind the first-person view.
@@ -632,10 +747,10 @@ function wirePlanListeners() {
     } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       deleteSel();
-    } else if (S.tool === "roomstamp" && S.roomStamp && (e.key === "m" || e.key === "M")) {
+    } else if (S.tool === "roomstamp" && S.roomStamp && key === "m") {
       cycleRoomStampConnMode();
       return;
-    } else if (S.tool === "roomstamp" && S.roomStamp && (e.key === "d" || e.key === "D" || e.key === "Tab")) {
+    } else if (S.tool === "roomstamp" && S.roomStamp && (key === "d" || e.key === "Tab")) {
       e.preventDefault();
       flipRoomStampDoorWall();
       return;
@@ -647,7 +762,7 @@ function wirePlanListeners() {
       e.preventDefault();
       resizeRoomStamp(0, e.key === "{" ? -10 : 10);
       return;
-    } else if (e.key === "r" || e.key === "R") {
+    } else if (key === "r") {
       // while a preset room is armed R turns the RECTANGLE, not the selection:
       // that is the only thing on screen the user is steering
       if (S.tool === "roomstamp" && S.roomStamp) { rotateRoomStamp(); return; }
@@ -670,7 +785,6 @@ function wirePlanListeners() {
         S.dirty3D = true;
         fillProps();
         render2D();
-        broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
       }
     } else if (e.key === "1") setTool("select");
     else if (e.key === "2") setTool("wall");
@@ -682,13 +796,14 @@ function wirePlanListeners() {
     else if (e.key === "8") setTool("rect");
     else if (e.key === "9") setTool("slabvoid");
     else if (e.key === "0") armRoomStamp(S.roomStamp ? S.roomStamp.id : "bedroom");
-    else if (e.key === "e" || e.key === "E") setTool("erase");
+    else if (key === "e") setTool("erase");
     // L toggles the structure lock — the same button the plan toolbar shows
-    else if (e.key === "l" || e.key === "L") setLockStruct(!S.lockStruct);
+    else if (key === "l") setLockStruct(!S.lockStruct);
     else if (e.key.indexOf("Arrow") === 0 && S.sel && S.sel.kind === "marker") {
       e.preventDefault();
       var nowM = Date.now();
       if (!interactionLocals.nudgeT || nowM - interactionLocals.nudgeT > 800) pushHistory();
+      else if (!isDirty()) markDirty();
       interactionLocals.nudgeT = nowM;
       var stM = e.shiftKey ? 10 : 2,
         mk = S.sel.ref;
@@ -714,11 +829,15 @@ function wirePlanListeners() {
       var it = S.sel.kind === "item" ? S.sel.ref : null;
       var nudged = (it ? [it] : S.sel.refs).filter(r => canDrag({kind:"item",ref:r}) && !inLockedStack(r));
       if (!nudged.length) return;
+      var st = e.shiftKey ? 10 : 2;
+      var ndx = e.key === "ArrowLeft" ? -st : e.key === "ArrowRight" ? st : 0,
+        ndz = e.key === "ArrowUp" ? -st : e.key === "ArrowDown" ? st : 0;
+      if (!isElevation() && !canTranslateAssembly(nudged, ndx, ndz)) return;
       var now = Date.now();
       if (!interactionLocals.nudgeT || now - interactionLocals.nudgeT > 800) pushHistory();
+      else if (!isDirty()) markDirty();
       interactionLocals.nudgeT = now;
-      const releasedRoots = new Set(releaseLockedRiders(nudged));
-      var st = e.shiftKey ? 10 : 2;
+      releaseLockedRiders(nudged);
       if (isElevation()) {
         var dUe = e.key === "ArrowLeft" ? -st : e.key === "ArrowRight" ? st : 0,
           dVe = e.key === "ArrowUp" ? st : e.key === "ArrowDown" ? -st : 0;
@@ -737,13 +856,10 @@ function wirePlanListeners() {
           reseat(root); touchItem3D(root, "move"); syncStairVoids(root);
           for (const child of descendantsOf(root)) touchItem3D(child, "move");
         }
-        broadcastItemDrag(nudged, releasedRoots);
         fillProps();
         render2D();
         return;
       }
-      var ndx = e.key === "ArrowLeft" ? -st : e.key === "ArrowRight" ? st : 0,
-        ndz = e.key === "ArrowUp" ? -st : e.key === "ArrowDown" ? st : 0;
       var nSet = new Set(S.items.filter(refLocked));
       nudged.forEach(function (r) { r.x += ndx; r.z += ndz; nSet.add(r); });
       // whatever stands on a nudged piece is nudged with it
@@ -755,7 +871,6 @@ function wirePlanListeners() {
       // nudged off its placeholder point -> that point is free again
       nudged.forEach(releaseIfMoved);
       for (const piece of [...nudged, ...riders]) { touchItem3D(piece, "move"); syncStairVoids(piece); }
-      broadcastItemDrag(nudged, releasedRoots);
       fillProps();
       render2D();
     } else if (
@@ -765,16 +880,19 @@ function wirePlanListeners() {
       S.sel.kind === "opening"
     ) {
       e.preventDefault();
-      var nowO = Date.now();
-      if (!interactionLocals.nudgeT || nowO - interactionLocals.nudgeT > 800) pushHistory();
-      interactionLocals.nudgeT = nowO;
-      var stO = e.shiftKey ? 10 : 2,
-        dUo = e.key === "ArrowLeft" ? -stO : e.key === "ArrowRight" ? stO : 0,
-        dVo = e.key === "ArrowUp" ? stO : e.key === "ArrowDown" ? -stO : 0;
-      elevNudgeOpening(S.sel.ref, dUo, dVo);
-      S.dirty3D = true;
-      fillProps();
-      render2D();
+      guardedWallTool(()=>{
+        var nowO = Date.now();
+        if (!interactionLocals.nudgeT || nowO - interactionLocals.nudgeT > 800) pushHistory();
+        else if (!isDirty()) markDirty();
+        afterWallEdit(S,()=>{ interactionLocals.nudgeT = nowO; });
+        var stO = e.shiftKey ? 10 : 2,
+          dUo = e.key === "ArrowLeft" ? -stO : e.key === "ArrowRight" ? stO : 0,
+          dVo = e.key === "ArrowUp" ? stO : e.key === "ArrowDown" ? -stO : 0;
+        elevNudgeOpening(S.sel.ref, dUo, dVo);
+        S.dirty3D = true;
+        fillProps();
+        render2D();
+      });
     }
   });
 }

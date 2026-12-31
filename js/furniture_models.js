@@ -7,9 +7,11 @@ import { box, cyl, sph, lathe, tube, torus, drape } from "./primitives.js";
 import { buildCab } from "./cabinet_mesh.js";
 import { buildStairs } from "./stair_model.js";
 import { getLang } from "./i18n.js";
+import { partRotation } from "./item_adjustments.js";
+import { countertopSideOverhang } from "./item_embedding.js";
 import {
   handleBar, upholstered, legsUnder, slabWithHoles, basin, gooseneck,
-  pull, front, toeKick, slab, leg, glassPanel, slats, METAL,
+  pull, front, toeKick, slab, leg, glassPanel, slats, METAL, poseItemPart,
 } from "./furniture_helpers.js";
 
 function smartOn(it, fallback) {
@@ -70,7 +72,8 @@ export const FURN = {
         front(g, -hw + (j * it.w) / doors, -hw + ((j + 1) * it.w) / doors, toe, cy1 - dH, zf, CAB, {
           kind: "door", hinge: doors === 2 ? (j ? 1 : -1) : -1, handle: hs, handleAt: "top", shaker: V.shaker,
         });
-      slab(g, -hw - 0.5, hw + 0.5, cy1, it.h, -hd, hd + 2, TOP);
+      const topHW = hw + countertopSideOverhang(it);
+      slab(g, -topHW, topHW, cy1, it.h, -hd, hd + 2, TOP);
     },
   },
   tall: {
@@ -142,6 +145,7 @@ export const FURN = {
         bmat = { metal: V.bowlMetal != null ? V.bowlMetal : 0.65, rough: V.bowlRough != null ? V.bowlRough : 0.26 },
         hw = it.w / 2,
         hd = it.d / 2,
+        topHW = hw + countertopSideOverhang(it),
         topT = 4,
         cy0 = it.h - topT, // underside of the worktop
         toe = 8,
@@ -161,14 +165,14 @@ export const FURN = {
         box(g, -hw, hw, toe, cy0, -hd, zf, CAB, { rough: 0.72, sharp: true });
         front(g, -hw, hw, cy0 - 16, cy0, zf, CAB, { kind: "drawer", handle: hs, shaker: V.shaker });
         doors(toe, cy0 - 16);
-        slab(g, -hw - 1.5, hw + 1.5, cy0, it.h, -hd - 1.5, hd + 1.5, TOP, { rough: 0.35 });
+        slab(g, -topHW, topHW, cy0, it.h, -hd - 1.5, hd + 1.5, TOP, { rough: 0.35 });
         var br = Math.min(hw - 6, hd - 6, 20),
           bh = V.depth || 13;
         // a turned bowl: rolled rim, curved wall, flat foot — seen from inside too
         lathe(g, 0, it.h, 2, [[br * 0.42, 0], [br * 0.7, bh * 0.2], [br * 0.93, bh * 0.62], [br, bh - 0.8], [br - 0.4, bh], [br - 1.3, bh - 0.4], [br * 0.86, bh * 0.6], [br * 0.6, 1.4], [0, 1.2]],
           bcol, { metal: 0.03, rough: 0.2, seg: 40 });
         cyl(g, 0, it.h + 1.5, 2, 2.6, 0.7, 0xc6cccf, { metal: 0.9, rough: 0.14, seg: 20 });
-        gooseneck(g, 0, it.h, -hd + 8, Math.max(12, hd - 6), 20, 0xc9cfd2, 1.5);
+        gooseneck(g, 0, it.h, -hd + 8, Math.max(12, hd - 6), 20, 0xc9cfd2, 1.5, partRotation(it, "spout"));
         return;
       }
 
@@ -203,7 +207,7 @@ export const FURN = {
       }
 
       // worktop, punched for the bowls
-      slabWithHoles(g, -hw - 1.5, hw + 1.5, cy0, it.h, -hd - 1.5, hd + 1.5, holes, TOP, {
+      slabWithHoles(g, -topHW, topHW, cy0, it.h, -hd - 1.5, hd + 1.5, holes, TOP, {
         metal: 0.05,
         rough: 0.35,
         skipFront: apron,
@@ -223,7 +227,7 @@ export const FURN = {
       // mixer tap behind the bowl(s), arcing out to the bowl centre
       var fz = bz0 - 5.5,
         reach = Math.max(12, (bz0 + bz1) / 2 - fz);
-      gooseneck(g, bowls > 1 ? 0 : (holes[0].x0 + holes[0].x1) / 2, it.h, fz, reach, 16);
+      gooseneck(g, bowls > 1 ? 0 : (holes[0].x0 + holes[0].x1) / 2, it.h, fz, reach, 16, undefined, undefined, partRotation(it, "spout"));
     },
   },
   cooktop: {
@@ -241,7 +245,8 @@ export const FURN = {
       var mid = toe + (cy1 - toe) * 0.46;
       front(g, -hw, hw, mid, cy1, zf, CAB, { kind: "drawer", handle: hs });
       front(g, -hw, hw, toe, mid, zf, CAB, { kind: "drawer", handle: hs });
-      slab(g, -hw - 0.5, hw + 0.5, cy1, it.h, -hd, hd + 2, TOP);
+      const topHW = hw + countertopSideOverhang(it);
+      slab(g, -topHW, topHW, cy1, it.h, -hd, hd + 2, TOP);
       var px = Math.min(hw - 3, 29), pz = Math.min(hd - 5, 26);
       box(g, -px, px, it.h, it.h + 0.6, -pz, pz, DARK, { metal: 0.3, rough: 0.06, radius: 0.3 });
       [[-1, -1, 9.5], [1, -1, 7], [-1, 1, 7], [1, 1, 9.5]].forEach(function (z) {
@@ -278,7 +283,8 @@ export const FURN = {
       glassPanel(g, -hw + 4, hw - 4, oy0 + 3, oy1 - 13, zf + 1.4);
       box(g, -hw + 10, hw - 10, oy0 + 8, oy1 - 19, zf + 1.9, zf + 2.0, 0x2c363b, { metal: 0.2, rough: 0.05 });
       pull(g, 0, oy1 - 15, zf + 1.9, it.w * 0.72, false, "bar", STEEL);
-      slab(g, -hw - 0.5, hw + 0.5, cy1, it.h, -hd, hd + 2, TOP);
+      const topHW = hw + countertopSideOverhang(it);
+      slab(g, -topHW, topHW, cy1, it.h, -hd, hd + 2, TOP);
     },
   },
   dishwasher: {
@@ -298,7 +304,8 @@ export const FURN = {
       for (var k = 0; k < 4; k++) cyl(g, hw - 7 - k * 4, cy1 - 4.5, zf + 2.2, 0.8, 0.3, 0x8a9296, { metal: 0.6, rough: 0.3, rx: Math.PI / 2, seg: 12, cast: false });
       box(g, -hw + 3, -hw + 6, cy1 - 5.2, cy1 - 3.8, zf + 2.1, zf + 2.2, 0x0b1216, smartOn(it, false) ? { emis: 0x44c8ff, cast: false } : { rough: 0.4, cast: false });
       pull(g, 0, cy1 - 13, zf + 1.8, it.w * 0.72, false, "bar", STEEL);
-      slab(g, -hw - 0.5, hw + 0.5, cy1, it.h, -hd, hd + 2, TOP);
+      const topHW = hw + countertopSideOverhang(it);
+      slab(g, -topHW, topHW, cy1, it.h, -hd, hd + 2, TOP);
     },
   },
   fridge: {
@@ -800,9 +807,7 @@ export const FURN = {
     h: 78,
     col: "#eef0f2",
     build: function (g, it) {
-      /* WC: an egg-shaped bowl on a tapering foot (or cantilevered off a tiled
-         duct when wall-hung), a closed soft-close lid over the seat, a
-         rounded cistern with a chrome dual-flush button. */
+      // Egg-shaped bowl, hinged lid and optional wall-mounted cistern cover.
       var V = vspec(it), hw = it.w / 2, hd = it.d / 2,
         cer = V.cerCol != null ? V.cerCol : 0xf0f2f4, cerR = V.cerRough != null ? V.cerRough : 0.3,
         wall = !!V.wallHung, seatY = wall ? 40 : 38, bz0 = -hd + (wall ? 18 : 16), bz1 = hd - 1,
@@ -825,10 +830,12 @@ export const FURN = {
         bowl.scale.set(brx, 13, brz);
         bowl.rotation.x = Math.PI;
       }
-      var seat = cyl(g, 0, seatY + 0.6, bcz, 1, 1.6, 0xf6f8fa, { rough: 0.28, seg: 32 });
+      var seat = lathe(g, 0, seatY + 0.6, bcz, [[0.76, -0.8], [1, -0.8], [1, 0.8], [0.76, 0.8], [0.76, -0.8]], 0xf6f8fa, { rough: 0.28 });
       if (seat) seat.scale.set(brx + 0.3, 1, brz + 0.3);
+      const lidStart = g.children.length;
       var lid = cyl(g, 0, seatY + 2.2, bcz - 0.5, 1, 1.4, 0xf6f8fa, { rough: 0.28, seg: 32 });
       if (lid) lid.scale.set(brx - 0.2, 1, brz - 0.4);
+      poseItemPart(g, lidStart, 0, seatY + 2.2, bz0 + 1, -partRotation(it, "lid"));
       box(g, -hw + 5, hw - 5, seatY + 0.6, seatY + 3.2, bz0 - 1, bz0 + 3, 0xc6cccf, { metal: 0.8, rough: 0.25, radius: 0.6 }); // hinge bar
     },
   },
@@ -839,9 +846,7 @@ export const FURN = {
     h: 55,
     col: "#e8ecee",
     build: function (g, it) {
-      /* Bath: a rounded rim round a sloped-back well, water, overflow and a
-         deck mixer with spout; a pivoting glass screen as a variant; or a
-         freestanding oval shell with a rolled rim and a floor-standing tap. */
+      // Alcove bath with optional hinged screen, or a freestanding oval bath.
       var V = vspec(it), hw = it.w / 2, hd = it.d / 2, shell = V.shellCol != null ? V.shellCol : 0xe9edef,
         water = V.waterCol != null ? V.waterCol : 0xd7e2e6, chrome = 0xc6cccf;
       if (V.freestanding) {
@@ -855,7 +860,7 @@ export const FURN = {
         ].forEach(function (m) { if (m) m.scale.x = sx; });
         cyl(g, -hw - 8, 50, 0, 1.6, 100, chrome, { metal: 0.9, rough: 0.2, seg: 14 });
         cyl(g, -hw - 8, 1, 0, 5, 2, chrome, { metal: 0.9, rough: 0.2, seg: 20 });
-        gooseneck(g, -hw - 8, it.h + 36, 0, 20, 12, chrome, 1.4);
+        gooseneck(g, -hw - 8, it.h + 36, 0, 20, 12, chrome, 1.4, partRotation(it, "spout"));
         return;
       }
       var iw = hw - 7, idp = hd - 7, wellBot = 6;
@@ -873,7 +878,9 @@ export const FURN = {
       cyl(g, -hw + 4, it.h + 10, 0, 1.6, 12, chrome, { metal: 0.9, rough: 0.2, seg: 14, rz: Math.PI / 2 });
       [-6, 6].forEach(function (z) { cyl(g, -hw + 4, it.h + 2, z, 2.4, 4, chrome, { metal: 0.9, rough: 0.2, seg: 16 }); });
       if (V.screen) {
+        const glassStart = g.children.length;
         box(g, -hw, -hw + 1.2, it.h, it.h + 140, -hd + 2, hd - 20, GLASS, { trans: true, opacity: 0.2, rough: 0.05, metal: 0.1, cast: false });
+        poseItemPart(g, glassStart, -hw + 0.6, it.h, -hd + 2, 0, partRotation(it, "bathScreen"));
         box(g, -hw - 0.3, -hw + 1.5, it.h, it.h + 140, -hd, -hd + 2.5, chrome, { metal: 0.85, rough: 0.25, radius: 0.3 });
       }
     },
@@ -956,7 +963,7 @@ export const FURN = {
       slabWithHoles(g, -hw - 1, hw + 1, cy0, it.h, -hd, hd + 1.5, hole, TOP, { rough: 0.3, metal: 0.05 });
       basin(g, hole[0].x0, hole[0].x1, hole[0].z0, hole[0].z1, it.h, depth + 3, 0xf4f6f8, { metal: 0.02, rough: 0.24 });
       cyl(g, 0, it.h - depth - 2.8, (hole[0].z0 + hole[0].z1) / 2, 1.8, 0.4, 0xc6cccf, { metal: 0.9, rough: 0.2, seg: 16 });
-      gooseneck(g, 0, it.h, -hd + 6, Math.max(12, hd - 6), 14, 0xc6cccf, 1.3);
+      gooseneck(g, 0, it.h, -hd + 6, Math.max(12, hd - 6), 14, 0xc6cccf, 1.3, partRotation(it, "spout"));
       box(g, -1, 1, it.h + 16, it.h + 17, -hd + 4, -hd + 12, 0xc6cccf, { metal: 0.9, rough: 0.2, radius: 0.4 }); // lever
     },
   },
@@ -1151,9 +1158,6 @@ export const FURN = {
     h: 108,
     col: "#4a4f54",
     build: function (g, it) {
-      /* Task chair: five-star base on twin-wheel casters, a gas lift in a
-         shroud, a contoured seat, a mesh back in a frame with a lumbar pad, and
-         height-adjustable arms with soft pads. */
       var hw = it.w / 2, hd = it.d / 2, seatY = 47, fr = 0x2c3034;
       for (var k = 0; k < 5; k++) {
         var a = (k * Math.PI * 2) / 5, L = it.w * 0.42, arm = box(g, 0, L, 5, 8, -2, 2, DARK, { metal: 0.4, rough: 0.35, radius: 0.8 });
@@ -1166,19 +1170,22 @@ export const FURN = {
       cyl(g, 0, 6.5, 0, 4.5, 3, DARK, { metal: 0.4, rough: 0.35, seg: 20 });
       cyl(g, 0, 16, 0, 3.2, 16, DARK, { rough: 0.5, seg: 16 });
       cyl(g, 0, 32, 0, 2.2, 16, STEEL, { metal: 0.85, rough: 0.2, seg: 14 });
+      const seatStart = g.children.length;
       box(g, -12, 12, 39, 42, -10, 10, fr, { rough: 0.6, radius: 0.8 }); // mechanism
       box(g, -hw + 6, hw - 6, 42, seatY + 5, -hd + 7, hd - 4, 0x3a3f44, { rough: 0.9, radius: 3.5, crown: 1.5 });
-      // backrest frame and mesh, raked
+      const backStart = g.children.length;
       var bk = box(g, -hw + 9, hw - 9, seatY + 8, it.h - 2, -hd + 3, -hd + 6, fr, { rough: 0.6, radius: 3 });
       var mesh = box(g, -hw + 11.5, hw - 11.5, seatY + 10.5, it.h - 4.5, -hd + 5.6, -hd + 6.4, 0x3a3f44, { rough: 0.95, radius: 1.5 });
       var lum = box(g, -hw + 13, hw - 13, seatY + 16, seatY + 24, -hd + 6.2, -hd + 8.5, fr, { rough: 0.8, radius: 2 });
       [bk, mesh, lum].forEach(function (m) { if (m) { m.rotation.x = -0.12; m.position.z -= 3; } });
       box(g, -hw + 12, hw - 12, seatY + 2, seatY + 10, -hd + 3, -hd + 5, fr, { rough: 0.6, radius: 0.6 }); // spine
+      poseItemPart(g, backStart, 0, seatY + 3, -hd + 4, -partRotation(it, "backrest"));
       [-1, 1].forEach(function (s) {
         var x = s * (hw - 5);
         box(g, x - 1.5, x + 1.5, 40, seatY + 18, -2, 2, fr, { rough: 0.6, radius: 0.6 });
         box(g, x - 3, x + 3, seatY + 18, seatY + 21, -10, 12, 0x2c3034, { rough: 0.8, radius: 1.2 });
       });
+      poseItemPart(g, seatStart, 0, seatY, 0, 0, partRotation(it, "seat"));
     },
   },
   piano: {
@@ -1374,16 +1381,14 @@ export const FURN = {
     h: 28,
     col: "#eef1f2",
     build: function (g, it) {
-      /* Wall split unit: a rounded chassis with a softly bowed front panel, the
-         supply slot under it with its louvre flap tilted open, an intake grille
-         across the top, and a small display with the status LED. */
       var y0 = 212, hw = it.w / 2, hd = it.d / 2, B = 0xeef1f2;
       box(g, -hw, hw, y0 + 3, y0 + it.h, -hd, hd - 3, B, { rough: 0.35, radius: 3.5 }); // chassis
       box(g, -hw + 0.4, hw - 0.4, y0 + 8, y0 + it.h - 0.6, hd - 5, hd - 1, B, { rough: 0.22, radius: 2.5, crown: 1, crownAxis: "z" }); // front panel
       box(g, -hw + 1, hw - 1, y0, y0 + 4, -hd + 1, hd - 8, B, { rough: 0.35, radius: 1.5 }); // underside
       box(g, -hw + 5, hw - 5, y0 + 2, y0 + 7.5, hd - 9, hd - 3, 0x39434a, { rough: 0.6, sharp: true }); // supply slot
-      var flap = box(g, -hw + 5, hw - 5, y0 + 2, y0 + 3.2, hd - 9, hd - 1.5, B, { rough: 0.28, radius: 0.5 });
-      if (flap) flap.rotation.x = 0.28;
+      const flapStart = g.children.length;
+      box(g, -hw + 5, hw - 5, y0 + 2, y0 + 3.2, hd - 9, hd - 1.5, B, { rough: 0.28, radius: 0.5 });
+      poseItemPart(g, flapStart, 0, y0 + 2.6, hd - 9, partRotation(it, "louver"));
       for (var i = 0; i < 16; i++) {
         var x = -hw + 6 + (i * (it.w - 12)) / 15;
         box(g, x - 0.35, x + 0.35, y0 + it.h - 0.3, y0 + it.h + 0.15, -hd + 3, hd - 7, 0xc6ccd0, { rough: 0.5, sharp: true, cast: false });

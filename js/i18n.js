@@ -1,3 +1,4 @@
+import { applyTextDir, rtlSentence } from "./text_dir.js";
 // Bilingual (he/en) string table + tiny runtime.
 // Static HTML is tagged with data-i18n / data-i18n-title / data-i18n-aria /
 // data-i18n-ph attributes;
@@ -49,10 +50,27 @@ function loadLang(l) {
 }
 
 // Top-level await — the whole synchronous-t() contract rests on this line.
-await loadLang(lang);
+// A background worker shows no text, and must not wait: the first message it is
+// sent would arrive before its handler exists and be lost.
+const inWorker = !!globalThis.WorkerGlobalScope && globalThis instanceof globalThis.WorkerGlobalScope;
+if (inWorker) loadLang(lang).catch(() => {});
+else await loadLang(lang);
+
+/* A feature's own strings, { key: [english, hebrew] }, answered by t() and by
+   data-i18n markup like the big tables' (which stay frozen at their size). */
+var extra = {};
+export function registerStrings(table) {
+  Object.assign(extra, table);
+}
 
 export function getLang() {
   return lang;
+}
+
+const HEBREW_LENGTH = { cm: "ס״מ", mm: "מ״מ", m: "מ׳" };
+export function sentenceLength(value, locale = lang) {
+  if (locale !== "he" || typeof value !== "string") return value;
+  return value.replace(/(?<![a-z]) ?(cm|mm|m)\b/gi, (_, unit) => " " + HEBREW_LENGTH[unit.toLowerCase()]);
 }
 
 export function t(key, vars) {
@@ -61,14 +79,17 @@ export function t(key, vars) {
   // table happens to be loaded; otherwise a stray key renders as itself.
   var d = STR[lang] || {};
   var f = STR.he || {};
-  var v = d[key] != null ? d[key] : f[key] != null ? f[key] : key;
+  var own = extra[key];
+  var v = d[key] != null ? d[key] : f[key] != null ? f[key] : own ? own[lang === "he" ? 1 : 0] : key;
   if (typeof v === "string" && v.indexOf("{") >= 0) {
     var all = Object.assign({}, unitVars, vars || {});
-    v = v.replace(/\{(\w+)\}/g, function (m, k) {
-      return all[k] != null ? all[k] : m;
+    // Only placeholders declared as measurements may change their units.
+    v = v.replace(/\{(\w+)(:length)?\}/g, function (m, k, length) {
+      if (all[k] == null) return m;
+      return length ? sentenceLength(all[k]) : all[k];
     });
   }
-  return v;
+  return rtlSentence(v, lang);
 }
 
 /* Mobile-visible instructions choose an explicit touch variant when one is
@@ -97,6 +118,7 @@ export function onLangChange(fn) {
 export function applyStatic() {
   document.documentElement.lang = lang;
   document.documentElement.dir = "ltr";
+  applyTextDir(lang);
   document.title = t("title");
   var q = document.querySelectorAll("[data-i18n]");
   for (var i = 0; i < q.length; i++)

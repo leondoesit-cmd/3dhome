@@ -78,6 +78,9 @@ function syncStandIn(c, src) {
   LIGHT_KEYS.forEach(function (k) {
     if (src[k] !== undefined) c[k] = src[k];
   });
+  // The preview owns a separate set of maps. Keep its rated assignment
+  // when the main renderer lends a map to a different fixture.
+  c.castShadow = src.plannerAnchor ?? src.castShadow;
   key.push(c.castShadow);
   if (src.map !== undefined) c.map = src.map;
   c.layers.mask = src.layers.mask;

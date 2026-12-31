@@ -1,4 +1,11 @@
 import { mountCabinetShopSetup } from "./ui_cabinet_manufacturing.js";
+import { onSheet } from "./cabinet/shapes.js";
+import { sizeCutSheetCanvas } from "./cabinet/preview_fit.js";
+import { cutoutLoops } from "./cabinet/worktop_cut.js";
+import { openCabinetShop, closeCabinetShop } from "./ui_cabinet_shop.js";
+import { shopT, shopCount } from "./cabinet_shop_strings.js";
+import { esc } from "./cabinet/shop_doc.js";
+import { priceInfo, hasImportedPrices } from "./cabinet/hardware_prices.js";
 import { mountCabinetProduction } from "./ui_cabinet_production.js";
 import { cabinetManufacturingReport, cabinetManufacturingJSON } from "./cabinet_manufacturing.js";
 // Cut plan & quote — the overlay on top of nest.js.
@@ -14,13 +21,13 @@ import { cabinetManufacturingReport, cabinetManufacturingJSON } from "./cabinet_
 // once is what turns four half-used sheets into three full ones, and the header
 // says how much that is worth against the per-unit estimate.
 
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { getLang, onLangChange } from "./i18n.js";
-import { flabel } from "./furniture.js";
 import { pushHistory } from "./history.js";
 import { updateCost, refreshTree } from "./ui_tree.js";
 import { quote, cutCSV, drillCSV, nestDXF, purchaseOrders, quoteHTML, supplierPlan, unitLabel } from "./nest.js";
 import { STD, specOf, normalizeSpec, roleLabelHe } from "./cabinet.js";
+import { cabinetPanelButton, fitPanelSelectionButtons, onCabinetPanelSelection, selectCabinetPanel, selectedCabinetPanel, showCabinetPanelSelection } from "./ui_cabinet_panel_selection.js";
 import {
   BANDING, PROFILES, SUPPLIERS, sheetsFor, sheetById,
   sheetPrice, bandPPM, profilePPM, laborRate, perM2,
@@ -34,6 +41,7 @@ var TXT = {
   title: ["תוכנית ניסור ותמחור", "Cut plan & quote"],
   scope: ["היקף", "Scope"],
   thisCab: ["הארון הזה", "This cabinet"],
+  wholePlan: ["כל התוכנית", "Whole plan"],
   allCabs: ["כל הארונות בתוכנית", "Every cabinet in the plan"],
   close: ["סגור", "Close"],
   materials: ["חומרים", "Materials"],
@@ -78,9 +86,9 @@ var TXT = {
   labCost: ["עבודה", "Labour"],
   margin: ["רווח קבלני", "Margin"],
   vat: ['מע"מ', "VAT"],
-  total: ['סה"כ לתשלום', "Total"],
+  total: ['סה"כ כולל הובלה ומע"מ', "Total incl. delivery & VAT"],
   net: ["עלות ישירה", "Direct cost"],
-  perUnit: ['אומדן לפי פריט (ללא מע"מ)', "Per-unit estimate (ex VAT)"],
+  perUnit: ['אומדן לפי פריט (ללא הובלה ומע"מ)', "Per-unit estimate (excl. delivery & VAT)"],
   proRata: ["חומר לפי חלק יחסי", "Board pro-rata"],
   wholeSheets: ["חומר בפלטות שלמות", "Board as whole sheets"],
   saving: ["הפרש", "Difference"],
@@ -91,6 +99,7 @@ var TXT = {
   suppliers: ["ספקים וזמני אספקה", "Suppliers & lead times"],
   lead: ["ימי אספקה", "days"],
   leadTotal: ["זמן אספקה ארוך ביותר", "Longest lead time"],
+  leadExcludesHardware: ["זמן האספקה אינו כולל פרזול", "Lead time excludes hardware"],
   days: ["ימי עסקים", "business days"],
   unplaced: ["חלקים שלא נכנסים לפלטה", "Parts that do not fit a sheet"],
   unplacedNote: [
@@ -107,7 +116,6 @@ var TXT = {
   dxf: ["ניסור + קידוח DXF", "Nesting + drilling review DXF"],
   po: ["הזמנות רכש לפי ספק", "Purchase orders by supplier"],
   quoteDoc: ["הצעת מחיר ללקוח", "Quote for the client"],
-  poDone: ["הזמנות רכש הורדו", "purchase orders downloaded"],
   quoteDone: ["הצעת המחיר הורדה — ניתן לפתוח ולהדפיס", "Quote downloaded — open it and print"],
   png: ["תוכנית PNG", "Plan PNG"],
   empty: ["אין ארונות מודולריים בתוכנית", "No modular cabinets in this plan"],
@@ -115,7 +123,6 @@ var TXT = {
     "הוסיפו ארון מודולרי מהספרייה, או פתחו את מעצב הארונות על פריט קיים.",
     "Add a modular cabinet from the library, or open the cabinet designer on an existing piece.",
   ],
-  cabs: ["ארונות", "Cabinets"],
   each: ["ליחידה", "each"],
   rotated: ["מסובב", "turned"],
   grainMark: ["כיוון סיב", "grain"],
@@ -128,7 +135,7 @@ function isEn() {
   return getLang() === "en";
 }
 function ils(n) {
-  return "₪" + Math.round(n).toLocaleString("en-US");
+  return "₪" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function mm(cm) {
   return Math.round(cm * 10);
@@ -265,24 +272,29 @@ function buildDOM() {
     '<div class="nz-sec"><h4>' + T("suppliers") + '</h4><div id="nzSup"></div></div>' +
     '<div class="nz-sec" id="nzWarnSec" style="display:none"><h4>' + T("unplaced") + '</h4><div id="nzWarn"></div></div>' +
     '<div class="nz-sec"><h4>' + T("exports") + "</h4>" +
+    '<button id="nzShop" class="nz-wide btn-accent"><i class="ph ph-toolbox"></i> ' + shopT("workshop") + "</button>" +
+    '<button id="nzQuoteDoc" class="nz-wide"><i class="ph ph-file-text"></i> ' + T("quoteDoc") + "</button>" +
+    '<button id="nzPo" class="nz-wide"><i class="ph ph-shopping-cart"></i> ' + T("po") + "</button>" +
     '<button id="nzCsv" class="nz-wide"><i class="ph ph-file-csv"></i> ' + T("csv") + "</button>" +
     '<button id="nzDrill" class="nz-wide"><i class="ph ph-circles-three"></i> ' + T("drill") + "</button>" +
     '<button id="nzDxf" class="nz-wide"><i class="ph ph-file-dashed"></i> ' + T("dxf") + "</button>" +
-    '<div id="nzProductionHost"></div><div id="nzShopSetup"></div>' +
-    '<div id="nzManufacturing" class="nz-note" role="status"></div>' +
-    '<button id="nzManufacturingJson" class="nz-wide">' + (isEn() ? "Manufacturing review JSON" : "דוח בדיקת ייצור JSON") + "</button>" +
-    '<button id="nzPo" class="nz-wide"><i class="ph ph-shopping-cart"></i> ' + T("po") + "</button>" +
-    '<button id="nzQuoteDoc" class="nz-wide btn-accent"><i class="ph ph-file-text"></i> ' + T("quoteDoc") + "</button>" +
     '<button id="nzPng" class="nz-wide"><i class="ph ph-image"></i> ' + T("png") + "</button>" +
+    '<button id="nzManufacturingJson" class="nz-wide">' + (isEn() ? "Manufacturing review JSON" : "דוח בדיקת ייצור JSON") + "</button>" +
+    '<div id="nzManufacturing" class="nz-note" role="status"></div>' +
+    '<div id="nzProductionHost"></div><div id="nzShopSetup"></div>' +
     "</div></div></div>";
   document.body.appendChild(root);
   root._cabinetShopSetup = mountCabinetShopSetup(root.querySelector("#nzShopSetup"), function () { return E.q?.items || []; }, downloadText);
   root._cabinetProduction = mountCabinetProduction(root.querySelector("#nzProductionHost"), cabItems, downloadText, function (change) {
+    if (!canEditPlan()) return;
     pushHistory(); change(); S.dirty3D = true; recompute();
   }, function () { return root._cabinetShopSetup.getRecipes(); });
 
   root.querySelector("#nzClose").addEventListener("click", closeNest);
   root.querySelector("#nzCsv").addEventListener("click", exportCSV);
+  root.querySelector("#nzShop").addEventListener("click", function () {
+    openCabinetShop({ items: cabItems, current: E.it, opt: E.opt, onEdit: recompute, onOption: function (key, value) { E.opt[key] = value; recompute(); } });
+  });
   root.querySelector("#nzDrill").addEventListener("click", exportDrill);
   root.querySelector("#nzDxf").addEventListener("click", exportDXF);
   root.querySelector("#nzManufacturingJson").addEventListener("click", function () {
@@ -300,7 +312,7 @@ function buildDOM() {
 export function openNest(it) {
   if (root && E.lang !== getLang()) destroyDOM();
   if (!root) buildDOM();
-  E.it = it && it.cab ? it : null;
+  E.it = it && (it.cab || it.type === "cabsys") ? it : null;
   E.scope = E.it ? "item" : "project";
   E.open = true;
   root.style.display = "flex";
@@ -309,6 +321,7 @@ export function openNest(it) {
 
 export function closeNest() {
   if (!root) return;
+  closeCabinetShop();
   E.open = false;
   root.style.display = "none";
   // material choices are real edits to the design — let the rest of the app see
@@ -318,6 +331,10 @@ export function closeNest() {
   updateCost();
   window.dispatchEvent(new Event("cabStockChanged"));
 }
+export function nestCabinet() { return E.it; }
+export function nestScopeLabel() {
+  return T(E.scope === "item" ? "thisCab" : "allCabs");
+}
 export function isNestOpen() {
   return E.open;
 }
@@ -326,14 +343,7 @@ export function isNestOpen() {
 
 function recompute() {
   var list = cabItems();
-  E.q = list.length
-    ? quote(list, Object.assign({}, E.opt, {
-        // parts are tagged with the piece they belong to, in the user's language
-        label: function (it) {
-          return flabel(it.type);
-        },
-      }))
-    : null;
+  E.q = list.length ? quote(list, E.opt) : null;
   fillScope();
   fillMaterials();
   fillSaw();
@@ -346,14 +356,14 @@ function recompute() {
   var sub = root.querySelector("#nzSub");
   if (sub)
     sub.textContent = E.q
-      ? list.length + " " + T("cabs") + " · " + E.q.panelCount + " " + T("panels") + " · " + E.q.nest.sheetCount + " " + T("sheets")
+      ? shopCount("cabinets", list.length) + " · " + E.q.panelCount + " " + T("panels") + " · " + E.q.nest.sheetCount + " " + T("sheets")
       : "";
 }
 
 function fillScope() {
   var host = root.querySelector("#nzScope");
   host.innerHTML = "";
-  var opts = [["project", T("allCabs")]];
+  var opts = [["project", E.it ? T("wholePlan") : T("allCabs")]];
   if (E.it) opts.unshift(["item", T("thisCab")]);
   opts.forEach(function (o) {
     var b = btn(o[1], function () {
@@ -370,6 +380,7 @@ function fillScope() {
    cabinet at once, which is what "the whole order is one material" means and is
    how a kitchen is actually specified. */
 function setStock(role, id) {
+  if (!canEditPlan()) return;
   pushHistory();
   var sheet = sheetById(id);
   specs().forEach(function (sp) {
@@ -402,6 +413,19 @@ function common(get) {
     : null;
 }
 
+export function materialPicker(label, picker, s) {
+  const group = el("div", "nz-material");
+  group.appendChild(row(label, picker));
+  if (s) {
+    const meta = el("div", "nz-meta");
+    meta.textContent =
+      mm(s.l) + "×" + mm(s.w) + "×" + mm(s.t) + " · " + Math.round(perM2(s)) + "₪/m²" +
+      " · " + supLabel(s.sup, isEn()) + (s.grain ? " · " + T("grainMark") : "");
+    group.appendChild(meta);
+  }
+  return group;
+}
+
 function fillMaterials() {
   var host = root.querySelector("#nzMat");
   host.innerHTML = "";
@@ -429,19 +453,10 @@ function fillMaterials() {
         return [s.id, sheetLabel(s, isEn()) + "  ·  " + ils(sheetPrice(s)) + "/" + (isEn() ? "sheet" : "פלטה")];
       });
     if (cur == null) opts.unshift(["", mixed]);
-    host.appendChild(
-      row(T(r[1]), select(opts, cur == null ? "" : cur, function (v) {
-        if (v) setStock(role, v);
-      })),
-    );
-    var s = cur ? sheetById(cur) : null;
-    if (s) {
-      var meta = el("div", "nz-meta");
-      meta.textContent =
-        mm(s.l) + "×" + mm(s.w) + "×" + mm(s.t) + " · " + Math.round(perM2(s)) + "₪/m²" +
-        " · " + supLabel(s.sup, isEn()) + (s.grain ? " · " + T("grainMark") : "");
-      host.appendChild(meta);
-    }
+    const picker = select(opts, cur == null ? "" : cur, function (v) {
+      if (v) setStock(role, v);
+    });
+    host.appendChild(materialPicker(T(r[1]), picker, cur ? sheetById(cur) : null));
   });
 
   var curB = common(function (sp) {
@@ -455,6 +470,7 @@ function fillMaterials() {
       curB == null ? "" : curB,
       function (v) {
         if (!v) return;
+        if (!canEditPlan()) return;
         pushHistory();
         specs().forEach(function (sp) {
           sp.band = v;
@@ -477,6 +493,7 @@ function fillMaterials() {
         curP == null ? "" : curP,
         function (v) {
           if (!v) return;
+          if (!canEditPlan()) return;
           pushHistory();
           specs().forEach(function (sp) {
             sp.profile = v;
@@ -548,7 +565,7 @@ function fillSaw() {
   [["guillotine",isEn()?"Guillotine panel saw":"מסור לוחות — חיתוך גליוטינה"],["router-rectangular",isEn()?"Router — rectangular blanks":"כרסום — מלבנים בלבד"]].forEach(function(entry){var option=el("option","",entry[1]);option.value=entry[0];algorithm.appendChild(option);});
   algorithm.value=E.opt.algorithm||"guillotine";algorithm.addEventListener("change",function(){E.opt.algorithm=this.value;recompute();});
   host.appendChild(row(isEn()?"Nesting method":"שיטת פריסה",algorithm));
-  host.appendChild(el("p","",isEn()?"Rectangular blanks only. Router spacing uses the kerf field as tool clearance. No true-shape nesting, lead-ins, hold-down or CAM paths. Router labour is a perimeter estimate using the saw rate.":"פריסת מלבנים בלבד. במצב כרסום עובי המסור משמש כמרווח כלי. ללא פריסת צורות, כניסות כלי, אחיזה או מסלולי CAM. עלות הכרסום היא אומדן היקף לפי תעריף ניסור."));
+  host.appendChild(el("p","nz-note",isEn()?"Rectangular blanks only. Router spacing uses the kerf field as tool clearance. No true-shape nesting, lead-ins, hold-down or CAM paths. Router labour is a perimeter estimate using the saw rate.":"פריסת מלבנים בלבד. במצב כרסום עובי המסור משמש כמרווח כלי. ללא פריסת צורות, כניסות כלי, אחיזה או מסלולי CAM. עלות הכרסום היא אומדן היקף לפי תעריף ניסור."));
   host.appendChild(row(T("kerf"), numIn(mm(E.opt.kerf), function (v) {
     E.opt.kerf = Math.max(0, Math.min(12, v)) / 10;
     recompute();
@@ -666,6 +683,10 @@ function fillSheets() {
     stats.appendChild(b);
   });
   host.appendChild(stats);
+  const selectedDescription = el("p", "nz-stat");
+  selectedDescription.id = "nzSelectedPanel"; selectedDescription.setAttribute("role", "status");
+  host.appendChild(selectedDescription);
+  describeNestSelection();
 
   E.q.nest.groups.forEach(function (g) {
     var gh = el("div", "nz-group"),
@@ -698,6 +719,18 @@ function sheetCard(g, sh) {
   card.appendChild(bar);
   var cv = el("canvas", "nz-cv");
   card.appendChild(cv);
+  const panels = el("details"), heading = el("summary", "nz-note");
+  heading.textContent = isEn() ? "Select individual boards" : "בחירת לוחות בודדים";
+  panels.appendChild(heading);
+  sh.place.forEach(({p}) => { if (p.production) panels.appendChild(cabinetPanelButton(p.production, `#${p.no}`)); });
+  card.appendChild(panels);
+  cv.redrawCabinetSheet = () => drawSheet(cv, g, sh);
+  cv.addEventListener("click", event => {
+    const rect = cv.getBoundingClientRect(), k = rect.width / sh.sheet.l;
+    const x = (event.clientX - rect.left) / k, y = (event.clientY - rect.top) / k;
+    const placement = sh.place.find(part => x >= part.y && x <= part.y + part.h && y >= part.x && y <= part.x + part.w);
+    if (placement?.p.production) selectCabinetPanel(placement.p.id);
+  });
   if (sh.offcuts.length) {
     var oc = el("div", "nz-offcut");
     oc.textContent =
@@ -722,14 +755,10 @@ function sheetCard(g, sh) {
 function drawSheet(cv, g, sh) {
   var host = cv.parentElement;
   if (!host) return;
-  var availW = Math.max(120, host.clientWidth - 2),
-    sheet = sh.sheet,
-    k = availW / sheet.l,
-    dpr = Math.min(2, window.devicePixelRatio || 1);
-  cv.style.width = availW + "px";
-  cv.style.height = sheet.w * k + "px";
-  cv.width = Math.round(availW * dpr);
-  cv.height = Math.round(sheet.w * k * dpr);
+  var sheet = sh.sheet,
+    dpr = Math.min(2, window.devicePixelRatio || 1),
+    k = sizeCutSheetCanvas(cv, sheet, dpr);
+  if (!k) return;
   var c = cv.getContext("2d");
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   var line = css("--border-color", "#c9ced4"),
@@ -784,24 +813,39 @@ function drawSheet(cv, g, sh) {
     c.globalAlpha = 0.75;
     c.fillRect(x, y, w, h);
     c.globalAlpha = 1;
-    c.strokeStyle = "rgba(20,24,28,0.55)";
-    c.lineWidth = 1;
-    c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    var selected = p.id === selectedCabinetPanel();
+    c.strokeStyle = selected ? css("--accent", line) : "rgba(20,24,28,0.55)";
+    c.lineWidth = selected ? 3 : 1;
+    c.strokeRect(x + c.lineWidth / 2, y + c.lineWidth / 2, Math.max(0, w - c.lineWidth), Math.max(0, h - c.lineWidth));
     // the grain, drawn on the boards that have one — it runs along the sheet,
     // and it is the reason the nesting could not simply turn this piece 90°
-    if (p.grain && E.opt.grainLock && w > 14) {
+    if (p.grain && (E.opt.grainLock || selected) && w > 14) {
       c.save();
       c.strokeStyle = "rgba(20,24,28,0.16)";
-      for (var gy = y + 4; gy < y + h - 2; gy += 5) {
+      for (var gy = 4; gy < (q.rot ? w : h) - 2; gy += 5) {
         c.beginPath();
-        c.moveTo(x + 2, gy);
-        c.lineTo(x + w - 2, gy);
+        c.moveTo(x + (q.rot ? gy : 2), y + (q.rot ? 2 : gy));
+        c.lineTo(x + (q.rot ? gy : w - 2), y + (q.rot ? h - 2 : gy));
         c.stroke();
       }
       c.restore();
     }
+    // hob and sink openings, where the saw or router has to take them out
+    cutoutLoops(p.production).forEach(function (hole) {
+      c.save();
+      c.beginPath();
+      hole.loop.forEach(function (point, i) {
+        var at = onSheet(q, point); // mm on the sheet: x across it, y along it
+        c[i ? "lineTo" : "moveTo"]((at.y / 10) * k, (at.x / 10) * k);
+      });
+      c.closePath();
+      c.setLineDash([4, 3]);
+      c.strokeStyle = "rgba(20,24,28,0.75)";
+      c.stroke();
+      c.restore();
+    });
     if (w > 44 && h > 26) {
-      var lbl = isEn() ? p.role : roleLabelHe(p.role),
+      var lbl = roleLabelHe(p.role),
         vert = h > w * 1.6 && w < 90;
       c.save();
       c.translate(x + w / 2, y + h / 2);
@@ -837,6 +881,20 @@ function drawSheet(cv, g, sh) {
   c.restore();
 }
 
+onCabinetPanelSelection(() => {
+  if (!E.open || !root) return;
+  fitPanelSelectionButtons(root);
+  root.querySelectorAll("canvas.nz-cv").forEach(canvas => canvas.redrawCabinetSheet?.());
+  describeNestSelection();
+});
+
+function describeNestSelection() {
+  const status = root.querySelector("#nzSelectedPanel");
+  if (!status) return;
+  const panels = E.q.nest.groups.flatMap(group => group.sheets.flatMap(sheet => sheet.place.map(placement => placement.p.production).filter(Boolean)));
+  showCabinetPanelSelection(status, panels);
+}
+
 /* ================= the quote ================= */
 
 function qRow(host, label, val, cls) {
@@ -855,28 +913,37 @@ function fillQuote() {
     host.appendChild(el("div", "nz-note", T("emptyNote")));
     return;
   }
+  const shown = quantity => String(Number(quantity.toFixed(2))); // the totals use the exact quantity
   q.sheets.forEach(function (l) {
     qRow(host, sheetLabel(l.sheet, isEn()) + (l.bySqm ? " · " + l.m2.toFixed(2) + " m²" : " ×" + l.qty), ils(l.cost), "nz-sub");
   });
   qRow(host, T("matCost"), ils(q.material), "nz-head-row");
   // the metres billed, i.e. including the feed allowance — the same figure the
   // banding labour line uses, so the two cannot look like different jobs
-  if (q.band) qRow(host, T("bandCost") + " · " + q.bandBilledM.toFixed(1) + "m", ils(q.band));
+  if (q.band) qRow(host, T("bandCost") + " · " + shown(q.bandBilledM) + " m", ils(q.band));
   if (q.profile) qRow(host, T("profCost"), ils(q.profile));
+  for (const lines of [q.bandLines, q.profileLines]) {
+    if (lines.length < 2) continue;
+    for (const line of lines) {
+      const item = line.band || line.profile;
+      qRow(host, (isEn() ? item.en : item.he) + " · " + shown(line.meters) + " m", ils(line.cost), "nz-sub");
+    }
+  }
   if (q.hardwareCost) {
     qRow(host, T("hwCost"), ils(q.hardwareCost), "nz-head-row");
-    q.hardware.slice(0, 6).forEach(function (r) {
-      qRow(host, r.label + " ×" + r.qty, ils(r.total), "nz-sub");
+    q.hardware.forEach(function (r) {
+      qRow(host, r.label + " ×" + shown(r.qty), ils(r.total), "nz-sub");
     });
   }
   qRow(host, T("labCost"), ils(q.laborCost), "nz-head-row");
   q.labor.forEach(function (r) {
-    qRow(host, (isEn() ? r.en : r.he) + " · " + r.qty + " " + unitLabel(r.unit, isEn()), ils(r.cost), "nz-sub");
+    qRow(host, (isEn() ? r.en : r.he) + " · " + shown(r.qty) + " " + unitLabel(r.unit, isEn()), ils(r.cost), "nz-sub");
   });
   qRow(host, T("net"), ils(q.net), "nz-head-row");
   qRow(host, T("margin") + " " + Math.round(q.marginRate * 100) + "%", ils(q.margin));
   qRow(host, T("vat") + " " + Math.round(q.vatRate * 100) + "%", ils(q.vat));
   qRow(host, T("total"), ils(q.total), "nz-total");
+  priceWarnings(host, q);
 
   /* Board pro-rata against board actually bought. That is the one number the
      cut plan changes, so it is the one worth putting side by side — comparing
@@ -894,6 +961,16 @@ function fillQuote() {
   qRow(host, T("perUnit"), ils(q.estimate), "nz-sub");
 }
 
+// only once a supplier price list is in use: then gaps and stale rows matter
+function priceWarnings(host, q) {
+  if (!hasImportedPrices()) return;
+  var states = q.hardware.map(function (r) { return priceInfo(r.key, r.unit).status; });
+  var missing = states.filter(function (s) { return s === "missing"; }).length,
+    old = states.filter(function (s) { return s === "old" || s === "undated" || s === "rate"; }).length;
+  if (missing) host.appendChild(el("div", "nz-warn", shopT("priceWarnMissing", { n: missing })));
+  if (old) host.appendChild(el("div", "nz-warn", shopT("priceWarnOld", { n: old })));
+}
+
 function fillSuppliers() {
   var host = root.querySelector("#nzSup");
   host.innerHTML = "";
@@ -903,9 +980,9 @@ function fillSuppliers() {
     var sup = SUPPLIERS[s.sup] || {},
       r = el("div", "nz-sup");
     r.innerHTML =
-      "<div class=\"nz-sup-top\"><b>" + supLabel(s.sup, isEn()) + "</b><span>" + ils(s.cost) + "</span></div>" +
-      '<div class="nz-sup-meta"><i class="ph ph-map-pin"></i>' + supCity(s.sup, isEn()) +
-      ' <i class="ph ph-truck"></i>' + s.lead + " " + T("lead") +
+      "<div class=\"nz-sup-top\"><b>" + esc(supLabel(s.sup, isEn())) + "</b><span>" + ils(s.cost) + "</span></div>" +
+      '<div class="nz-sup-meta">' + (supCity(s.sup, isEn()) ? '<i class="ph ph-map-pin"></i>' + supCity(s.sup, isEn()) : "") +
+      (s.lead ? ' <i class="ph ph-truck"></i>' + s.lead + " " + T("lead") : "") +
       (sup.site ? ' <a href="https://' + sup.site + '" target="_blank" rel="noreferrer">' + sup.site + "</a>" : "") +
       "</div>" +
       '<div class="nz-sup-what">' +
@@ -919,6 +996,7 @@ function fillSuppliers() {
   });
   if (E.q.leadDays)
     qRow(host, T("leadTotal"), E.q.leadDays + " " + T("days"), "nz-total");
+  if (E.q.hardware.length) host.appendChild(el("div", "nz-note", T("leadExcludesHardware")));
 }
 
 function fillWarnings() {
@@ -956,7 +1034,7 @@ function fillWarnings() {
   un.forEach(function (p) {
     var r = el("div", "nz-warn");
     r.textContent =
-      (isEn() ? p.role : roleLabelHe(p.role)) + " " + mm(p.l) + "×" + mm(p.w) +
+      roleLabelHe(p.role) + " " + mm(p.l) + "×" + mm(p.w) +
       " — " + p.item + " · " + sheetLabel(sheetById(p.sheetId), isEn());
     host.appendChild(r);
   });
@@ -964,16 +1042,21 @@ function fillWarnings() {
 
 /* ================= exports ================= */
 
+function scopedFileName(name) {
+  if (E.scope !== "item" || !E.it) return name;
+  const id = String(E.it.id ?? "cabinet").replace(/[\\/:*?"<>|]/g, "-");
+  return name.replace(/(\.[^.]+)$/, "-" + id + "$1");
+}
 function download(name, url) {
   var a = document.createElement("a");
   a.href = url;
   a.download = name;
   a.click();
 }
-function downloadText(name, text, mime) {
+function downloadText(name, text, mime, named = false) {
   var blob = new Blob(["﻿" + text], { type: (mime || "text/plain") + ";charset=utf-8;" }),
     url = URL.createObjectURL(blob);
-  download(name, url);
+  download(named ? name : scopedFileName(name), url);
   setTimeout(function () {
     URL.revokeObjectURL(url);
   }, 1000);
@@ -989,22 +1072,22 @@ function exportDrill() {
 }
 function exportDXF() {
   if (!E.q) return;
-  downloadText("nesting-review.dxf", nestDXF(E.q), "application/dxf");
+  downloadText("nesting-review.dxf", nestDXF(E.q, isEn()), "application/dxf");
 }
 
-/* One file per supplier — a shop sends the boards to the board merchant and the
-   banding to whoever stocks it, not "the job" to everybody. */
+/* One file per supplier, including unassigned hardware. */
 function exportPOs() {
   if (!E.q) return;
   var pos = purchaseOrders(E.q, isEn());
   if (!pos.length) return;
+  const filenames = pos.map(po => scopedFileName("po-" + po.sup.replace(/[\/:*?"<>|]/g, "-") + ".csv"));
   pos.forEach(function (po, i) {
     // stagger them: a browser drops downloads fired in the same tick
     setTimeout(function () {
-      downloadText("po-" + po.sup + ".csv", po.csv, "text/csv");
+      downloadText(filenames[i], po.csv, "text/csv", true);
     }, i * 250);
   });
-  flashInfo(pos.length + " " + T("poDone"));
+  flashInfo(shopCount("poDone", pos.length));
 }
 
 /* The client-facing document, with the nesting drawings left out — a customer is
@@ -1072,7 +1155,7 @@ function exportPNG() {
   c.font = "500 14px Inter, Rubik, sans-serif";
   c.fillStyle = "#5b636b";
   c.fillText(
-    E.q.items.length + " " + T("cabs") + "  ·  " + E.q.panelCount + " " + T("panels") +
+    shopCount("cabinets", E.q.items.length) + "  ·  " + E.q.panelCount + " " + T("panels") +
       "  ·  " + E.q.nest.sheetCount + " " + T("sheets") +
       "  ·  " + T("yield") + " " + Math.round(E.q.yield * 100) + "%" +
       "  ·  " + T("total") + " " + ils(E.q.total),
@@ -1090,7 +1173,7 @@ function exportPNG() {
   c.strokeStyle = "#c9ced4";
   c.lineWidth = 1;
   c.strokeRect(pad * 0.5, pad * 0.5, out.width - pad, out.height - pad);
-  download("cut-plan.png", out.toDataURL("image/png"));
+  download(scopedFileName("cut-plan.png"), out.toDataURL("image/png"));
 }
 
 /* ================= entry ================= */

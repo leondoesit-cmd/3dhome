@@ -1,8 +1,10 @@
 // Cabinet designer elevation: 2D drawing, partition tools, PNG and the 3D preview.
 
+import { drawElevationExtras, multiPick } from "./ui_cabinet_multi.js";
+import { partBodies, partCorners } from "./cabinet/view_geometry.js";
 import { clamp, fin } from "./state.js";
 import { buildItem } from "./furniture.js";
-import { cabinetMeshNeedsTextureRefresh, updateCabinetRuntimeMesh } from "./cabinet_mesh.js";
+import { addRunParts, cabinetMeshNeedsTextureRefresh, updateCabinetRuntimeMesh } from "./cabinet_mesh.js";
 import { THREE, loadThree, threeLoaded } from "./three_lazy.js";
 import { createEditorView, createViewportSwap } from "./editor_view.js";
 import { frameCabinetPreview, resetCabinetPreview, watchCabinetPreview } from "./cabinet/preview_fit.js";
@@ -23,6 +25,7 @@ import { legibleInk } from "./core/color_science.js";
 import { displayUnit, toDisp, fromDisp, fmtLen, parseLen } from "./display_units.js";
 import { sizeEntryChanged } from "./cabinet_layout_ops.js";
 import { hintReserve } from "./cabinet_chrome_logic.js";
+import { drawCabinetPanelTargets, highlightCabinetMesh, pickCabinetMesh, pickCabinetPanelDrawing } from "./ui_cabinet_panel_selection.js";
 
 /* Persistent pan & zoom state for the 2D elevation. The base scale `k` auto-
    fits the cabinet to the viewport; these overlay it so a pinch gesture can
@@ -54,10 +57,13 @@ export function sizeCanvas() {
 /* On a fold the Round-6 toolbar (js/pro_compact.js) floats over the foot of
    the drawing: the elevation keeps its plinth and width dimension clear of it. */
 function dockClearance() {
+  var body = document.body;
+  if (!body.classList.contains("dock-rail") || !body.classList.contains("pro-compact")) return 0;
   var dock = E.host && E.host.querySelector(".cb-mid > .ps-dock");
-  if (!dock || !document.body.classList.contains("dock-rail")) return 0;
-  var r = dock.getBoundingClientRect();
-  return r.height > 0 ? Math.round(r.height + 10) : 0;
+  // The shell mounts the dock after the first draw. Reserve its CSS height
+  // during that frame, then use the measured height including the 10px inset.
+  var height = dock?.getBoundingClientRect().height || parseFloat(css("--ps-dock-h", "0"));
+  return height > 0 ? Math.ceil(height + 10) : 0;
 }
 
 /* The floating hint pill must not sit on the width dimension: the bottom
@@ -69,7 +75,8 @@ function hintPad(base) {
 }
 
 export function css(name, fb) {
-  var v = getComputedStyle(document.documentElement).getPropertyValue(name);
+  // Studio looks override the root theme tokens on body.
+  var v = getComputedStyle(document.body).getPropertyValue(name);
   return (v && v.trim()) || fb;
 }
 
@@ -151,8 +158,8 @@ export function syncHint() {
   var cmp = E.host.classList.contains("cb-compact");
   h.textContent =
     E.mode === "3d" ? T(cmp ? "hint3dT" : "hint3d")
-      : E.axis !== "front" ? T("hintRO")
-      : E.tool ? T(E.tool === "vwall" ? "hintV" : E.tool === "hwall" ? (cmp ? "hintHT" : "hintH") : "hintErase")
+      : E.tool === "panelpick" ? T(cmp ? "hintPanelT" : "hintPanel") : E.axis !== "front" ? T("hintRO")
+      : E.tool ? T(E.tool === "vwall" ? (cmp ? "hintVT" : "hintV") : E.tool === "hwall" ? (cmp ? "hintHT" : "hintH") : (cmp ? "hintEraseT" : "hintErase"))
       : T(cmp ? "hintT" : E.split ? "hintSplit" : "hint");
 }
 
@@ -191,55 +198,6 @@ function norm(v) {
 }
 function dot3(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-/* Every part reduced to the box it occupies. A rail or a handle is a cylinder
-   and a corner board a polygon, but at drawing scale their extent is what
-   reads — and one shape here keeps the projector to a single code path. */
-function partBox(p) {
-  if (p.k === "box") return [p.x0, p.y0, p.z0, p.x1, p.y1, p.z1];
-  if (p.k === "poly") {
-    var xs = p.pts.map(function (q) { return q.x; }),
-      zs = p.pts.map(function (q) { return q.z; });
-    return [Math.min.apply(null, xs), p.y0, Math.min.apply(null, zs), Math.max.apply(null, xs), p.y1, Math.max.apply(null, zs)];
-  }
-  var r = p.r || 1,
-    hgt = p.k === "sph" ? 2 * r : p.hgt || 2 * r,
-    // a cylinder stands on Y unless it was laid over onto another axis
-    ex = p.rz ? hgt / 2 : r,
-    ey = p.rx || p.rz ? r : hgt / 2,
-    ez = p.rx ? hgt / 2 : r;
-  return [p.x - ex, p.y - ey, p.z - ez, p.x + ex, p.y + ey, p.z + ez];
-}
-
-// The 8 corners in the cabinet's own frame, through the part's pivot if it has
-// one (an open door, a pulled-out drawer) — the same transform buildCab uses.
-function partCorners(p, L) {
-  var b = partBox(p),
-    u = p.unit != null ? L.units[p.unit] : null,
-    out = [];
-  for (var i = 0; i < 8; i++) {
-    var x = i & 1 ? b[3] : b[0],
-      y = i & 2 ? b[4] : b[1],
-      z = i & 4 ? b[5] : b[2];
-    if (u) {
-      var lx = x - (u.px || 0),
-        ly = y - (u.py || 0),
-        lz = z - (u.pz || 0),
-        a = u.ang || 0,
-        c = Math.cos(a),
-        s = Math.sin(a),
-        rx = lx, ry = ly, rz = lz;
-      if (u.rot === "y") { rx = lx * c + lz * s; rz = -lx * s + lz * c; }
-      else if (u.rot === "x") { ry = ly * c - lz * s; rz = ly * s + lz * c; }
-      else if (u.rot === "z") { rx = lx * c - ly * s; ry = lx * s + ly * c; }
-      x = rx + (u.px || 0) + (u.tx || 0);
-      y = ry + (u.py || 0) + (u.ty || 0);
-      z = rz + (u.pz || 0) + (u.tz || 0);
-    }
-    out.push([x, y, z]);
-  }
-  return out;
 }
 
 /* The six faces of the corner cube, as indices into partCorners' order. No
@@ -336,8 +294,8 @@ export function drawProjected(ax) {
     minU = 1e9, maxU = -1e9, minV = 1e9, maxV = -1e9;
   L.parts.forEach(function (p) {
     if (skip[p.role]) return;
-    var pts = partCorners(p, L),
-      pr = pts.map(function (q) {
+    partBodies(p, L).forEach(function (pts) {
+    var pr = pts.map(function (q) {
         var uu = dot3(q, B.rt), vv = dot3(q, B.up), dd = dot3(q, B.dir);
         if (uu < minU) minU = uu;
         if (uu > maxU) maxU = uu;
@@ -361,11 +319,13 @@ export function drawProjected(ax) {
       ctr[2] += q[2] / 8;
     });
     boxes.push({ p: p, pr: pr, w3: pts, ctr: ctr, depth: dmax, mid: dsum / 8 });
+    });
   });
   if (!boxes.length) return;
-  var k = Math.min((W - gut - pad * 2) / Math.max(1, maxU - minU), (H - pad * 2) / Math.max(1, maxV - minV)),
+  var freeH = H - (cmp ? dockClearance() : 0);
+  var k = Math.min((W - gut - pad * 2) / Math.max(1, maxU - minU), (freeH - pad * 2) / Math.max(1, maxV - minV)),
     ox = gut + (W - gut) / 2 - ((minU + maxU) / 2) * k,
-    oy = H / 2 + ((minV + maxV) / 2) * k;
+    oy = freeH / 2 + ((minV + maxV) / 2) * k;
 
   c.clearRect(0, 0, W, H);
   var muted = css("--text-muted", "#7b838c");
@@ -595,6 +555,7 @@ export function drawProjected(ax) {
   });
   c.setLineDash([]);
   c.lineCap = "round";
+  drawCabinetPanelTargets(E, L, partCorners, q => [ox + dot3(q, B.rt) * k, oy - dot3(q, B.up) * k, dot3(q, B.dir)], css("--accent", muted), skip);
   dims();
 
   // the two real dimensions of an axis view (a 45° view has none to give)
@@ -626,11 +587,11 @@ export function draw(cameraOnly) {
     W = E.vw,
     H = E.vh,
     padX = E.thumbPass ? 22 : cmp ? 30 : 58,
-    // split view: half the width, so the view picker's strip is the drawing's
-    // to avoid, and the tools shrink to one row of icons
-    gut = E.split && !cmp ? 118 : 0,
     padT = E.thumbPass ? 34 : cmp ? 54 : E.split ? 72 : 112, // desktop: the labelled 2×2 tool group floats here
     padB = E.thumbPass ? 30 : cmp ? 46 + dockClearance() : hintPad(84), // room for the width dimension and the hint pill
+    /* The view picker's strip is the drawing's to avoid: always in a split view
+       (half the width), and beside a unit wide enough to reach under it. */
+    gut = cmp ? 0 : E.split ? 156 : W - Math.min(W - padX * 2, (it.w * (H - padT - padB)) / it.h) < 440 ? 150 : 0,
     k = Math.min((W - gut - padX * 2) / it.w, (H - padT - padB) / it.h) * viewZoom,
     ox = gut + (W - gut) / 2 + viewPanX,
     /* oy is the BASELINE of the drawing (Y = oy - my*k). Desktop hangs it from
@@ -846,6 +807,8 @@ export function draw(cameraOnly) {
     else c.fillText(lab, X(L.cols[g.col].x1) + 30, Y(g.y) - 4);
     c.restore();
   }
+  drawElevationExtras(E, L, X, Y, k, accent);
+  drawCabinetPanelTargets(E, L, partCorners, q => [X(q[0]), Y(q[1]), q[2]], accent);
 }
 
 /* What a typed size means, in cm: a bare number is in the project's furniture
@@ -1018,12 +981,6 @@ function drawSecDetail(c, cell, x, y, w, h, k, line) {
       var dy = y + h - (d.y1 - cell.y0) * k,
         dh = (d.y1 - d.y0) * k;
       c.strokeRect(x + 2, dy + 1, w - 4, dh - 2);
-      c.beginPath(); // handle mark
-      c.moveTo(x + w / 2 - Math.min(18, w / 4), dy + dh / 2);
-      c.lineTo(x + w / 2 + Math.min(18, w / 4), dy + dh / 2);
-      c.lineWidth = 2;
-      c.stroke();
-      c.lineWidth = 1;
     });
   }
   if (t === "hang" || t === "hangS" || t === "hang2") {
@@ -1168,26 +1125,6 @@ function drawDoorRun(c, L, col, X, Y, k, dr, run) {
       }
       c.stroke();
       c.setLineDash([]);
-
-      // hardware / handle placement on elevation
-      var hwType = L.sp.hw && L.sp.hw.handle;
-      if (hwType !== "push") {
-        var hxMark = hingeLeft ? lx1 - Math.min(12, gapW * 0.25) : lx0 + Math.min(12, gapW * 0.25);
-        var hyMark = (y0 + y1) / 2;
-        c.beginPath();
-        if (hwType === "knob") {
-          c.arc(hxMark, hyMark, 2.5, 0, Math.PI * 2);
-          c.fillStyle = "rgba(70,80,95,0.85)";
-          c.fill();
-        } else {
-          var barH = Math.min(28, (y1 - y0) * 0.25);
-          c.moveTo(hxMark, hyMark - barH / 2);
-          c.lineTo(hxMark, hyMark + barH / 2);
-          c.lineWidth = 2.5;
-          c.stroke();
-          c.lineWidth = 1.5;
-        }
-      }
     }
   }
   c.restore();
@@ -1247,6 +1184,7 @@ export function wireCanvas() {
     return E.open && E.mode === "2d" && E.axis === "front" && E.view;
   }
   cv.addEventListener("pointerdown", function (e) {
+    if (pickCabinetPanelDrawing(E, e)) return;
     if (!live()) return;
     var p = toModel(e);
     if (E.tool) {
@@ -1262,10 +1200,12 @@ export function wireCanvas() {
       api.act(T("opDrag"));
       E.drag = { h: h, start: p, snap: JSON.parse(JSON.stringify(sp().cols)) };
     } else if (h.kind === "cell") {
+      if (multiPick(e, h.col, h.sec)) return;
       E.sel = { col: h.col, sec: h.sec };
       draw();
       api.fillInspector();
     } else if (h.kind === "col") {
+      if (multiPick(e, h.col, null)) return;
       E.sel = { col: h.col };
       draw();
       api.fillInspector();
@@ -1405,7 +1345,7 @@ export function setTool(t) {
   });
   syncHint();
   if (E.cv) E.cv.style.cursor = E.tool ? "crosshair" : "default";
-  if (E.view) draw(); // on the very first open the canvas has no transform yet
+  if (E.open) draw();
 }
 
 // Where would a partition drawn at p land? Also what the ghost line draws.
@@ -1682,6 +1622,7 @@ export function initPreview() {
   }
   E.pv = createEditorView({
     canvas: E.host.querySelector("#cbPrev"),
+    pick: pickCabinetMesh,
     fov: 42,
     ambient: 0.6, keyLight: 0.95, fill: 0.35,
     az: 0.55, el: 0.28, dist: 420,
@@ -1713,7 +1654,7 @@ export function updatePreview(options = {}) {
     var bounds = new THREE.Box3().setFromObject(E.pv.grp);
     E.pv.pickBounds = bounds.isEmpty() ? null : bounds.getBoundingSphere(new THREE.Sphere());
     E.pv.render();
-  } else E.pv.rebuild(function (grp) { buildItem(grp, E.it); });
+  } else E.pv.rebuild(function (grp) { buildItem(grp, E.it); addRunParts(grp, E.it); highlightCabinetMesh(grp); });
 }
 
 var runtimePreviewFrame = null;

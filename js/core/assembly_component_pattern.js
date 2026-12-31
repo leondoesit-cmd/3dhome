@@ -1,4 +1,5 @@
 import {linearPatternOffsets} from './pattern_geometry.js';
+import {replayMirrors} from './assembly_mirror.js';
 import {worldFrame} from '../cad_mate_model.js';
 
 const find=(asm,id)=>(asm.components || []).find(c=>String(c.id)===String(id));
@@ -34,6 +35,7 @@ function references(mate,ids) {
 
 /** Replay real occurrences from current source definition and solved poses. */
 export function replayComponentPatterns(assembly) {
+  replayMirrors(assembly);
   if (!assembly?.componentPatterns?.length && !(assembly?.components || []).some(c=>c.componentPattern))return [];
   const old=assembly.components || [],oldById=new Map(old.map(c=>[String(c.id),c]));
   const issues=[],generated=[],claimed=new Set();
@@ -56,6 +58,7 @@ export function replayComponentPatterns(assembly) {
           componentPattern:{patternId:pattern.id,seedId:item.seed.id,indices:item.indices},
           transform:{...item.seed.transform,x:(Number(item.seed.transform?.x)||0)+item.offset.x,y:(Number(item.seed.transform?.y)||0)+item.offset.y,z:(Number(item.seed.transform?.z)||0)+item.offset.z}});
         if(presentation)component.explodedOffset=presentation;else delete component.explodedOffset;
+        delete component.mirrorOf;   // the pattern places its copies, not the mirror its seed follows
         delete component.explode;delete component.explodeOffset;delete component.explodedTransform;
         pending.push(component);
       }
@@ -63,6 +66,7 @@ export function replayComponentPatterns(assembly) {
     } catch(error) { issues.push({code:'component-pattern-invalid',patternId:pattern.id,message:error.message}); }
   }
   assembly.components=old.filter(c=>!c.componentPattern).concat(generated);
+  replayMirrors(assembly);
   return issues;
 }
 

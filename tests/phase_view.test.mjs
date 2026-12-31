@@ -107,7 +107,7 @@ test("room bitmap cache hits refresh wall and item visibility without repainting
   let paints = 0;
   const canvas = { width: 400, height: 400, getContext: () => ({ setTransform() {}, clearRect() {} }) };
   const env = {
-    S: { ...S, CW: 400, CH: 400, SC: 1 }, plan: canvas, pc: { drawImage() {} },
+    tracingPicture: () => false, S: { ...S, CW: 400, CH: 400, SC: 1 }, plan: canvas, pc: { save() {}, restore() {}, drawImage() {} },
     detectRooms, hiddenSets, roomFloor, roomHidden, roomsTopologyKey, planStyle: () => "technical",
     roomLayer: {}, set_roomLayer(value) { env.roomLayer = value; },
     document: { createElement: () => canvas }, paintRooms() { paints++; },
@@ -126,10 +126,12 @@ test("the 3D wall reuse key changes when the same wall needs a different demolit
   const key = index => wallBuildKey(S, S.walls[index], { color: 123 });
   const all = S.walls.map((_, index) => key(index));
   S.phaseView = "existing";
-  assert.equal(key(0), all[0]);
-  assert.notEqual(key(1), all[1]);
+  const existing = S.walls.map((_, index) => key(index));
+  // the view leaves out the new neighbour, so the walls beside it join anew
+  assert.notEqual(existing[1], all[1]);
   S.phaseView = "demolition";
-  assert.equal(key(1), all[1]);
+  assert.equal(key(0), existing[0]); // the same walls stand, and wall 0 looks the same
+  assert.notEqual(key(1), existing[1]); // the one to demolish does not
 });
 
 async function loadPlanner(t) {

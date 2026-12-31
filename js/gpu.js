@@ -89,8 +89,10 @@ export function legacyIntensity(i, distance, decay, refFrac) {
 // unit scene radiance at this exposure (E / pi), with distances in cm.
 // Imported catalogues without a lumen rating retain their authored calibration.
 export const PLANNER_FLUX_SCALE = Math.PI * 10000 / 100;
-export function plannerLampIntensity(item, lamp) {
+// `entered`: the lumens the whole fixture would give with bulbs of the rating set by hand.
+export function plannerLampIntensity(item, lamp, entered) {
   var level = Math.max(0, item.lightI ?? 1);
+  if (entered > 0) return entered * PLANNER_FLUX_SCALE * level / (4 * Math.PI);
   const lengthScale = lamp.ratedLength ? Math.max(0, item.w ?? lamp.ratedLength) / lamp.ratedLength : 1;
   if (lamp.lumens > 0) return lamp.lumens * lengthScale * PLANNER_FLUX_SCALE * level / (4 * Math.PI);
   return legacyIntensity(lamp.intensity * level, lamp.dist || 500, 2, 0.5);

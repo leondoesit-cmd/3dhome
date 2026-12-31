@@ -31,7 +31,8 @@ test("Plan distance controls use the displayed reference, group and work set", a
       S.tool = "select"; S.workSet = "furniture"; S.layers.furniture.locked = false;
       S.SC = 0.65; S.OX = S.CW/2 - 170; S.OY = S.CH/2 - 130;
       const [chair,table,plant,wardrobe] = S.items;
-      function select(sel) { ui.select(sel); render2DNow(); }
+      // a piece at rest shows one distance a side; under the cursor, all of them
+      function select(sel) { ui.select(sel); S.hoverItem = sel?.kind === "item" ? sel.ref : null; render2DNow(); }
       const getPill = fn => pillsOf("2d").find(p => fn(p.src));
       function edit(pill, value) {
         if (!pill || !openDistanceEditor("2d", pill)) throw new Error("Distance field did not open for " + JSON.stringify(pill));

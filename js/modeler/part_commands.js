@@ -1,6 +1,11 @@
+import { invalidateInterference } from "./library_assembly_state.js";
+import { nextDocumentNumericId } from "../core/document_ids.js";
+import { copiesTitle, copyDirection, copyText } from "./assembly_copy_text.js";
+import { copyDefaults, copyOccurrence, copyTransforms } from "../core/assembly_copies.js";
 /* The CAD editor's command dispatch, quick forms, body operations and patterns,
    split out of js/modeler.js. It shares the editor's state through live imports
    from ../modeler.js. */
+import { hebrewText } from "./hebrew_texts.js";
 import { STOCK_MATERIALS } from "../cad_appearances.js";
 import { releaseRegeneration } from "../cad_feature_tree.js";
 import { brepConnectedGroups, disposeBrep, placeBrep } from "../cad_kernel.js";
@@ -14,6 +19,7 @@ import { captureExactTopology } from "../core/exact_topology_cache.js";
 import { featureDefaults } from "../core/feature_catalog.js";
 import { FEATURE_PATTERN_SEED_TYPES, compileKernelFeatureTree } from "../core/kernel_feature_adapter.js";
 import { createFeatureDefinition, recordSketchInHistory } from "../core/parametric_document.js";
+import { adoptCopy, copyLayout, relayCopies } from "../core/layout_copies.js";
 import { circularPatternStepDegrees, composeRigidTransforms, curvePatternPath, invertRigidTransform, patternPlacementTransform, patternRotationTransform } from "../core/pattern_geometry.js";
 import { isSketchAxis, isStandaloneSketchAxisRevolve, sketchAxisReference } from "../core/revolve_geometry.js";
 import { edgeEndpoints } from "../core/topology_selection.js";
@@ -27,23 +33,25 @@ import { t, tf } from "../modeler_strings.js";
 import { closeCommandSearch, commandUnavailableReason, openQuickForm, syncCommandManager, toggleIsolate } from "../modeler/command_manager.js";
 import { addTopologyMate, openFormSubassembly, openMateBeltForm, openMateGearForm, openMatePropertyManager, openMateRackPinionForm, openMateRotationLimitForm, rejectFlexibleSpringPreview } from "../modeler/component_mates.js";
 import { patternCurveSketch, patternPlacements, planeAxis, pushUndo, resolvePatternCurvePath } from "../modeler/document_history.js";
+import { pickModelFile } from "./open_file.js";
 import { exportDrawingSvg, importStepDocument, showAssemblyBOM, showAssemblyDrawingSettings, showMassProperties } from "../modeler/document_io.js";
+import { runCadflowCommand } from "./cadflow_actions.js";
 import { beginMeasure, createDefaultExplodedView, createDefaultMotionStudy, exportBundleDocument, importBundleDocument, openExplodeStepForm, runInterferenceCheck, runStandardsAudit } from "../modeler/document_outputs.js";
 import { newSketchPoint } from "./drawing_sheet_profiles.js";
 import { drawingSheet } from "./drawing_sheet_render.js";
 import { flash, showPickList } from "./drawing_sheet_touch.js";
 import { el } from "../modeler/editor_dom.js";
-import { addReferenceGeometry, downloadBytes, exportIgesDocument, exportStepDocument, openCoordinateSystemForm, openFffSlicePreview, openOffsetPlaneForm, openPrintLayerAnalysis, openPrintSetupForm, openStlExportForm, regenerateExactModel } from "../modeler/export_measure.js";
+import { addReferenceGeometry, downloadBytes, exportIgesDocument, openCoordinateSystemForm, openFffSlicePreview, openOffsetPlaneForm, openPrintLayerAnalysis, openPrintSetupForm, openStlExportForm, regenerateExactModel } from "../modeler/export_measure.js";
 import { cutTargetFeatureId, documentHelixRecords, selectedSketchIds, showConfigurations } from "../modeler/feature_create.js";
 import { exactFinishPreviewBody, exactFinishPreviewPart, finishFeatureTargets } from "../modeler/finish_preview.js";
 import { fillSketchPane } from "../modeler/inspector.js";
 import { setMode, syncHead } from "../modeler/library_io.js";
-import { activeParts, addPart } from "../modeler/library_store.js";
+import { activeParts, addPart, componentWorldBounds } from "../modeler/library_store.js";
 import { invalidatePartMeshAfterEdit, queueExactMesh } from "../modeler/prefs_snap.js";
 import { mirrorSelection, patternCircularSelection, patternSelection, toggleDynamicMirror } from "../modeler/sketch_dimension_editor.js";
 import { isSketchObject, openCenterRectangle, openCenterSlot, openConvertEntities, openDimensionedCircle, openDimensionedPolygon, openFaceBoundary, openSketchFillet, resolveSketch, selEntities, sketchForView } from "../modeler/sketch_entities.js";
 import { insertISO4017Screw } from "../modeler/standard_parts.js";
-import { beginSketchWorkflow, finishSketchWorkflow, fitSketch, isCanonicalAuthoring, modelLengthText, modelLengthUnit, setTab, setTool } from "../modeler/sketch_workflow.js";
+import { beginSketchWorkflow, cancelFacePick, finishSketchWorkflow, fitSketch, isCanonicalAuthoring, modelLengthText, modelLengthUnit, setTab, setTool } from "../modeler/sketch_workflow.js";
 import { openComponentPatternForm, projectPartEdges } from "../modeler/tree_assembly.js";
 import { fitPreview, setPanelCollapsed, toggleSectionView } from "../modeler/view_modes.js";
 import { markDirty as markPlannerDirty } from "../persist.js";
@@ -59,12 +67,56 @@ import {
   openParametricFeature, openRackGearForm, openSketchRepairs, refreshAll,
   requestDocumentType, root,
 } from "../modeler.js";
+import { runDrawingAnnotationCommand } from "./drawing_annotation_ui.js";
 import { openMessagesPanel } from "./messages_log.js";
+import { fuseMirroredCopy } from "./mirror_merge.js";
 import { openPushPull } from "./push_pull.js";
+import { openInsertionCheck, openMateJog } from "./assembly_travel_ui.js";
+import { EVALUATE_COMMANDS } from "./evaluate_commands.js";
+import { openCutterReach, openToleranceStack } from "./machining_review_ui.js";
 
-function runCommand(id) {
+function openComponentCopies(duplicate) {
+  const assembly = E.assembly, seed = E.componentSel.at(-1);
+  const bounds = seed && componentWorldBounds(seed, {exploded:false});
+  if (!bounds || !assembly.components.includes(seed) || seed.suppressed) {
+    flash(copyText("Select a component with geometry.", "בחרו רכיב עם גאומטריה."));
+    return;
+  }
+  const defaults = copyDefaults(bounds);
+  const apply = values => {
+    if (E.assembly !== assembly || !assembly.components.includes(seed)) return false;
+    const transforms = copyTransforms(seed, values);
+    if (!transforms) {
+      flash(copyText("Use whole counts, 2 to 500 instances in total, and nonzero spacing on each repeated axis.",
+        "הזינו כמויות שלמות, 2 עד 500 מופעים בסך הכול ומרחק שונה מאפס בכל ציר עם עותקים."));
+      return false;
+    }
+    S.idc = nextDocumentNumericId(assembly, S.idc);
+    const copies = transforms.map(transform => copyOccurrence(seed, transform, uid()));
+    pushUndo(copiesTitle());
+    assembly.components.push(...copies);
+    E.componentSel = copies;
+    E.sel = copies.at(-1);
+    E.topologySelection = [];
+    invalidateInterference();
+    refreshAll();
+    fitPreview();
+    return true;
+  };
+  if (duplicate) return apply(defaults);
+  const fields = [];
+  for (const axis of ["x","z","y"]) {
+    const name = copyDirection(axis);
+    fields.push({key:axis+"Count", label:copyText("Count","כמות")+" "+name, type:"number", value:defaults[axis+"Count"], step:1},
+      {key:axis+"Step", label:copyText("Spacing","מרחק")+" "+name, type:"number", value:defaults[axis+"Step"], unit:"length"});
+  }
+  openQuickForm({action:"componentcopies", title:copiesTitle(), icon:"ph-copy", fields, onApply:apply,
+    hint:copyText("Counts include the original. Enter centre-to-centre distances. Negative distances reverse direction.",
+      "הכמות כוללת את המקור. הזינו מרחקים בין מרכזים. מרחק שלילי הופך את הכיוון.")});
+}
+
+function runCommand(id, duplicate = false) {
   if (!id) return;
-  if(id==="temporaryaxes"){root.querySelector("#mdTemporaryAxes").click();closeCommandSearch();return;}
   if (id === "repeatlast") {
     var last = E.lastOperation;
     if (!last) { flash(t("repeatUnavailable")); return; }
@@ -75,6 +127,8 @@ function runCommand(id) {
   }
   var blocked = commandUnavailableReason(id);
   if (blocked) { flash(blocked); closeCommandSearch(); return; }
+  if (E.facePick) cancelFacePick(false);
+  if(id==="temporaryaxes"){root.querySelector("#mdTemporaryAxes").click();closeCommandSearch();return;}
   if (id === "directsph" && isCanonicalAuthoring()) { openSphereForm(); closeCommandSearch(); return; }
   if (DIRECT_COMMAND_TOOLS[id]) { setTool(DIRECT_COMMAND_TOOLS[id]); closeCommandSearch(); syncCommandManager(); return; }
   if (id === "directcone") { openConeForm(); closeCommandSearch(); return; }
@@ -90,7 +144,7 @@ function runCommand(id) {
   if (id === "towalls") { openToWallsForm(); closeCommandSearch(); return; }
   if (id === "finishpreview") { openFinishPreviewChooser(); closeCommandSearch(); return; }
   if (id === "exportglb") { exportModelGlb(); closeCommandSearch(); return; }
-  if (id === "equations") { setTab("sketch"); fillSketchPane(); requestAnimationFrame(function () { Array.from(root.querySelectorAll("#mdSketch .md-h5")).find(function (node) { return node.textContent.trim() === t("equations"); })?.scrollIntoView({ block: "nearest" }); }); closeCommandSearch(); return; }
+  if (id === "equations") { setPanelCollapsed("right", false); setTab("sketch"); fillSketchPane(); requestAnimationFrame(function () { Array.from(root.querySelectorAll("#mdSketch .md-h5")).find(function (node) { return node.textContent.trim() === t("equations"); })?.scrollIntoView({ block: "start" }); }); closeCommandSearch(); return; }
   if (id === "customprops") { openCustomProperties(); closeCommandSearch(); return; }
   if (id === "messages") { closeCommandSearch(); openMessagesPanel(root); return; }
   if (id === "smartmates") { E.smartMateMode = !E.smartMateMode; setTab("ops"); flash(t("smartMate") + ": " + (E.smartMateMode ? "On" : "Off")); closeCommandSearch(); return; }
@@ -175,7 +229,8 @@ function runCommand(id) {
   else if (id === "project") projectPartEdges();
   else if (id === "regen") regenerateExactModel("force");
   else if (id === "stepin") importStepDocument();
-  else if (id === "stepout") exportStepDocument();
+  else if (id === "openfile") pickModelFile();
+  else if (id === "stepout") openStlExportForm("step");
   else if (id === "igesout") exportIgesDocument();
   else if (id === "stlout") openStlExportForm();
   else if (id === "3mfout") openStlExportForm("3mf");
@@ -187,6 +242,7 @@ function runCommand(id) {
     if (E.docType === "assembly" && E.assembly) showAssemblyDrawingSettings();
     else exportDrawingSvg();
   }
+  else if (runDrawingAnnotationCommand(id)) return;
   else if (id === "mass") showMassProperties();
   else if (id === "measure") beginMeasure(E.measure && E.measure.mode);
   else if (id === "section") toggleSectionView();
@@ -194,6 +250,9 @@ function runCommand(id) {
   else if (id === "stdscrew") insertISO4017Screw();
   else if (id === "stdgear") openRackGearForm();
   else if (id === "fitcheck") openFitCheckForm();
+  else if (id === "tolerancestack") openToleranceStack();
+  else if (id === "cutterreach") openCutterReach();
+  else if (EVALUATE_COMMANDS[id]) EVALUATE_COMMANDS[id]();
   else if (id === "bundle") exportBundleDocument();
   else if (id === "bundlein") importBundleDocument();
   else if (id === "refplane") openOffsetPlaneForm();
@@ -209,6 +268,7 @@ function runCommand(id) {
   else if (id === "assembly") requestDocumentType("assembly");
   else if (id === "partdoc") requestDocumentType("part");
   else if (id === "components") requestDocumentType("assembly",()=>setTab("parts"));
+  else if (id === "componentcopies") openComponentCopies(duplicate === true);
   else if (id === "componentpattern") openComponentPatternForm("create");
   else if (id === "editcomponentpattern") openComponentPatternForm("edit");
   else if (id === "removecomponentpattern") openComponentPatternForm("remove");
@@ -216,11 +276,14 @@ function runCommand(id) {
   else if (id === "explode") createDefaultExplodedView();
   else if (id === "explodestep") openExplodeStepForm();
   else if (id === "motion") createDefaultMotionStudy();
+  else if (id === "matejog") openMateJog();
+  else if (id === "insertioncheck") openInsertionCheck();
   else if (id === "interference") runInterferenceCheck();
   else if (id === "bom") showAssemblyBOM();
   else if (id === "isolate") toggleIsolate();
   else if (id === "paint") { setMode("3d"); setTool("paint"); }
   else if (id === "note") { if(E.docType==="assembly")showAssemblyDrawingSettings(true);else{setMode("3d");setTool("note");} }
+  else runCadflowCommand(id);
   closeCommandSearch();
   syncCommandManager();
 }
@@ -338,7 +401,7 @@ function openToWallsForm() {
       var cx = S.nodes.length ? S.nodes.reduce((sum, p) => sum + p.x, 0) / S.nodes.length : 0;
       var cz = S.nodes.length ? S.nodes.reduce((sum, p) => sum + p.z, 0) / S.nodes.length : 0;
       var source = { lines: segments.map(segment => ({ a: { x: segment.a.x + cx, z: segment.a.y + cz }, b: { x: segment.b.x + cx, z: segment.b.y + cz } })) };
-      var converted = convertCadToWalls(source, { singleLineWalls: true, defaultThickness: thickness, firstId: S.idc, minLength: 1 });
+      var converted = convertCadToWalls(source, { singleLineWalls: true, defaultThickness: thickness, minLength: 1 });
       if (!converted.walls.length) { flash("No walls could be made from this sketch."); return false; }
       pushPlannerHistory();
       for (var wall of converted.walls) {
@@ -385,18 +448,18 @@ function openCustomProperties() {
   var dialog = document.createElement("dialog");
   dialog.id = "mdCustomPropsDialog";
   dialog.style.cssText = "max-width:min(32rem,90vw);max-height:80vh;overflow:auto;border-radius:12px;padding:1.2rem";
-  var title = document.createElement("h2"); title.textContent = "Custom properties"; dialog.appendChild(title);
+  var title = document.createElement("h2"); title.textContent = hebrewText("Custom properties"); dialog.appendChild(title);
   var rows = document.createElement("div"); dialog.appendChild(rows);
   function row(key, value) {
     var line = document.createElement("div"); line.style.cssText = "display:flex;gap:.4rem;margin:.5rem 0";
     var name = document.createElement("input"); name.placeholder = "Name"; name.value = key; name.maxLength = 80;
-    var field = document.createElement("input"); field.placeholder = "Value"; field.value = value;
+    var field = document.createElement("input"); field.placeholder = hebrewText("Value"); field.value = value;
     var remove = document.createElement("button"); remove.type = "button"; remove.textContent = "×"; remove.onclick = function () { line.remove(); };
     line.append(name, field, remove); rows.appendChild(line);
   }
   Object.entries(doc.customProperties || {}).forEach(function (entry) { row(entry[0], entry[1]); });
   var add = document.createElement("button"); add.type = "button"; add.textContent = "+ Property"; add.onclick = function () { row("", ""); }; dialog.appendChild(add);
-  var save = document.createElement("button"); save.type = "button"; save.textContent = "Save"; save.onclick = function () {
+  var save = document.createElement("button"); save.type = "button"; save.textContent = hebrewText("Save"); save.onclick = function () {
     var next = {};
     for (var line of rows.children) {
       var inputs = line.querySelectorAll("input"), key = inputs[0].value.trim(), value = inputs[1].value.trim();
@@ -411,7 +474,7 @@ function openCustomProperties() {
     }
     dialog.close();
   }; dialog.appendChild(save);
-  var cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "Cancel"; cancel.onclick = function () { dialog.close(); }; dialog.appendChild(cancel);
+  var cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = hebrewText("Cancel"); cancel.onclick = function () { dialog.close(); }; dialog.appendChild(cancel);
   dialog.addEventListener("close", function () { dialog.remove(); }, { once: true });
   root.appendChild(dialog); dialog.showModal();
 }
@@ -459,7 +522,9 @@ function quickMirrorPart(options) {
   var source=cutTargetFeatureId(p);
   if(isCanonicalAuthoring())try{feature=createFeatureDefinition(E.def,"mirror",{inputs:[source],references:{sketches:[],features:[source],topology:[],references:[planeId]},params:params});}catch(error){H.discard();flash(String(error.message||error));return false;}
   if(feature){q.derivedFeatureId=feature.id;q.sourceFeatureId=p.featureId;}
-  if(params.keepOriginal!==false)addPart(q);else{var index=E.def.parts.indexOf(p);if(index>=0)E.def.parts.splice(index,1,q);else addPart(q);} E.sel = q; refreshAll(); return true;
+  if(params.keepOriginal!==false)addPart(q);else{var index=E.def.parts.indexOf(p);if(index>=0)E.def.parts.splice(index,1,q);else addPart(q);} E.sel = q; refreshAll();
+  if(feature && params.keepOriginal!==false && params.merge!==false)E.patternFusion=fuseMirroredCopy(p,q,feature);
+  return true;
 }
 
 async function quickRoundPart(kind, amount) {
@@ -482,6 +547,10 @@ async function quickRoundPart(kind, amount) {
       return entry && targets.some(function (reference) { return reference.persistentId === entry.id; });
     });
   }
+  /* A pattern's copy is drawn from its own solid, while its history step reads
+     the whole pattern. Its operation keeps the names picked on the copy: names
+     from the pattern's result match by position only, until a dimension moves. */
+  var ownFinish=copyLayout(p,E.def) && {targets:cloneData(targets),params:cloneData(params)};
   // Bind extracted edges to the analytic history names when they describe
   // the same geometry, so a subsequent rebuild can resolve the selection.
   var coreTopology=E.coreRun && (E.coreRun.core || E.coreRun).topology || [];
@@ -544,7 +613,7 @@ async function quickRoundPart(kind, amount) {
   p.exactOperations=p.exactOperations || [];
   p.exactOperations.push({
     id:feature ? feature.id : (p.featureId || "feature:part:"+p.id)+":"+kind+":"+(p.exactOperations.length+1),
-    type:kind,amount:Math.max(.1,amount),targets:targets,params:cloneData(params),
+    type:kind,amount:Math.max(1e-6,amount),targets:ownFinish?ownFinish.targets:targets,params:cloneData(ownFinish?ownFinish.params:params),
   });
   delete p.exactFillet; delete p.exactFilletTargets; delete p.exactFilletEdges;
   E.sel=p; queueExactMesh(p); refreshAll();
@@ -802,7 +871,26 @@ function clearPatternMerges(featureId) {
 /* Lay one run of pattern copies. Both Apply and the rebuild that follows a
    parameter edit come through here, so a merged pattern does not grow a second
    placement path. `push` is the only difference between the two callers. */
-function layPatternCopies(seed, params, feature, placements, circularStep, push) {
+/* After a sketch or a dimension changed: every copy again takes its original's
+   shape, in its own place. */
+function relayLayoutCopies(schedule=true) {
+  var changed=relayCopies(E.def,cutTargetFeatureId,function(source,layout,copy){
+    if(layout.type==="mirror"){
+      var plane=(layout.references?.references || ["plane:right"])[0];
+      return mirrorProjectionPart(source,typeof plane==="string"?plane:plane.id);
+    }
+    var params=layout.params,placement;
+    try{placement=patternPlacements(params)[copy.patternIndex-1];}
+    catch(error){return null;} // a broken guide curve is reported by the rebuild
+    if(!placement)return null;
+    var count=Math.max(2,Math.min(100,Math.round(Number(params.count)||2)));
+    return placePatternCopy(source,params,placement,circularPatternStepDegrees(params,count)*Math.PI/180);
+  });
+  changed.forEach(function(copy){invalidatePartMeshAfterEdit(copy,schedule);});
+  return changed.length>0;
+}
+
+function layPatternCopies(seed, params, feature, placements, circularStep, push, previous) {
   /* Snapshotted BEFORE this pattern's own fusions land on the seed, so the
      copies are the shape the seed was when they were made. */
   var source=params.mergeResult?patternMergeSource(seed):null,entries=[];
@@ -810,6 +898,8 @@ function layPatternCopies(seed, params, feature, placements, circularStep, push)
     var copy=resetClonedPartIdentity(cloneData(seed));
     placePatternCopy(copy,params,placement,circularStep);
     if(feature){copy.derivedFeatureId=feature.id;copy.sourceFeatureId=seed.featureId;copy.patternIndex=index+1;copy.patternGridIndex=placement.indices;}
+    var old=previous?.get(index+1);
+    if(old)copy=adoptCopy(old,copy,seed,E.def,feature);
     push(copy);
     entries.push({part:copy,transform:patternPlacementTransform(params,placement,circularStep)});
   });
@@ -855,7 +945,7 @@ function fusePatternInstances(seed, source, entries, feature) {
            of N times in the saved model, and the cluster's copies are welded to
            each other before they meet the host. */
         host.merges3d=host.merges3d || [];
-        host.merges3d.push({kind:"placed",part:cloneData(source),placements:group.slice(1).map(function(at){return composeRigidTransforms(fromHost,members[at].transform);}),...(featureId?{featureId:featureId,patternFeatureId:featureId}:{})});
+        host.merges3d.push({kind:"placed",part:cloneData(source),placements:group.slice(1).map(function(at){return composeRigidTransforms(fromHost,members[at].transform);}),...(featureId?{featureId:featureId,patternFeatureId:featureId,patternSourceId:seed.featureId}:{})});
         group.slice(1).forEach(function(at){absorbed.push(members[at].part);});
       });
       if(!absorbed.length)return;
@@ -892,14 +982,18 @@ function patternParamsFromSelectedEdges(params) {
     next.count1 = Number(params.countX || params.count) || 2;
     next.spacing1 = Number(params.spacingX != null ? params.spacingX : params.spacing) || 0;
   }
-  if (edges[1]) {
-    var second = topologyEdgeDirection(edges[1]);
-    if (second) {
-      next.direction2 = second;
-      next.direction2Ref = cloneData(edges[1]);
-      next.count2 = Number(params.countY || params.countZ || params.count) || 2;
-      next.spacing2 = Number(params.spacingY != null ? params.spacingY : params.spacingZ != null ? params.spacingZ : params.spacing) || 0;
-    }
+  /* A second direction along the first would lay copies on top of each other,
+     as after picking all the edges of a box for a fillet. */
+  var other = first && edges.slice(1).find(function (edge) {
+    var way = topologyEdgeDirection(edge);
+    return way && Math.hypot(first.y * way.z - first.z * way.y, first.z * way.x - first.x * way.z, first.x * way.y - first.y * way.x)
+      > 1e-6 * Math.hypot(first.x, first.y, first.z) * Math.hypot(way.x, way.y, way.z);
+  });
+  if (other) {
+    next.direction2 = topologyEdgeDirection(other);
+    next.direction2Ref = cloneData(other);
+    next.count2 = Number(params.countY || params.countZ || params.count) || 2;
+    next.spacing2 = Number(params.spacingY != null ? params.spacingY : params.spacingZ != null ? params.spacingZ : params.spacing) || 0;
   }
   return next;
 }
@@ -1052,6 +1146,7 @@ function renderFeatureParameterForm(host,type,state,onLive) {
 }
 
 export {
+  relayLayoutCopies,
   clearPatternMerges, createRibFeature, featureReferenceOptions,
   layPatternCopies, quickDomePart, quickDraftPart, quickMirrorPart,
   quickMoveBodyPart, quickPatternPart, quickRoundPart, quickShellPart,

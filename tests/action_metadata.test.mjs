@@ -19,6 +19,18 @@ for (const src of sources) {
 // the order runAction tests them in
 const routed = [...runAction.matchAll(/if \((RUN_[A-Z_]+_ACTIONS)\.has\(act\)\)/g)].map((m) => m[1]);
 
+test("all routed actions and ribbon commands have an explicit project permission", async () => {
+  const { ACTION_ACCESS } = await import("../js/ui/action_metadata.js");
+  const pro = (await read("js/pro_actions.js")).split("export const PRO_ACTIONS = {")[1];
+  const commands = [...pro.matchAll(/^  (\w+)(?:[:,])/gm)].map(match => "pro:" + match[1]);
+  const expected = new Set([...Object.values(sets).flat(), ...commands, "rotStep15", "rotStep45", "rotStep90"]);
+  assert.deepEqual(new Set(ACTION_ACCESS.keys()), expected);
+  for (const act of ["lang", "walk", "view3d", "selectLayoutSet", "pro:daylightMap"])
+    assert.equal(ACTION_ACCESS.get(act), "display");
+  for (const act of ["reset", "addFloor", "frameReset", "pro:dimension", "pro:wallDemolish"])
+    assert.equal(ACTION_ACCESS.get(act), "edit");
+});
+
 test("every Set runAction routes has a domain description, in routing order", () => {
   assert.ok(routed.length >= 10, routed.join());
   assert.deepEqual(Object.keys(ACTION_DOMAINS), routed, "ACTION_DOMAINS follows runAction's order");

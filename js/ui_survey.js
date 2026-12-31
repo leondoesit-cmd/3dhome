@@ -1,13 +1,15 @@
-import { S, uid } from './state.js';
+import { advancePlanIds, canEditPlan, planPlace, S, uid } from './state.js';
+import { normalizeBlueprintReference } from "./blueprint_trace.js";
 import { isLayerVisible } from './layers.js';
 import { st } from './survey_strings.js';
-import { onLangChange, getLang } from './i18n.js';
+import { fmtLen } from './display_units.js';
+import { t, onLangChange, getLang } from './i18n.js';
 import { normalizeSurvey, startSurvey, surveyProgress, recordObservation, markSurveyMission, createSurveyMissions, surveyTarget, surveyFingerprint, normalizeSurveyFeatures } from './survey.js';
 import { prepareSurveyCorrection, applySurveyCorrection, currentSurveyDimension } from './survey_correction.js';
 import { surveyStore, storeSurveyPhoto, surveyPhotoAttachments } from './survey_store.js';
 import { practiceDocument, PRACTICE_SCENARIOS } from './survey_practice.js';
 import { beginHistoryTransaction, commitHistoryTransaction, abortHistoryTransaction, captureHistorySession, restoreHistorySession, onAfterRestore } from './history.js';
-import { sceneObject, serialize, applyData, flash, refreshTree, fillProps } from './ui.js';
+import { readSettledPlan, sceneObject, serialize, applyData, flash, refreshTree, fillProps } from './ui.js';
 import { setTool } from './interaction.js';
 import { cancelPlannerGesture } from './planner_input.js';
 import { render2D, onAfterRender, fitView } from './plan2d.js';
@@ -35,7 +37,7 @@ function input(type='text',value=''){const n=el('input');n.type=type;n.value=val
 function selectBox(values,value){const n=el('select');for(const v of values){const o=el('option',st(v));o.value=v;n.append(o);}n.value=value;return n;}
 function section(key){const n=el('details');n.append(el('summary',st(key)));return n;}
 function transact(label,fn){
-  if(S.workspace?.role==='viewer')throw new Error('READ_ONLY');
+  if(!canEditPlan())throw new Error('READ_ONLY');
   const token=beginHistoryTransaction(st(label));
   try{fn();commitHistoryTransaction(token,st(label));}catch(e){abortHistoryTransaction(token);throw e;}
   S.dirty3D=true;render2D();refreshTree();fillProps();renderSurvey(true);
@@ -67,6 +69,18 @@ export function openSurvey(){
   panel.hidden=false;renderSurvey(true);
 }
 export function closeSurvey(){panel.hidden=true;}
+function stairNotice({detail:{reason,actual,limit}}){
+  const format=reason==='step'?cm=>fmtLen(cm,{domain:'plan',digits:1,suffix:true}):angle=>Number(angle.toFixed(2))+'°';
+  flash(t('walk_stair_'+reason,{actual:format(actual),limit:format(limit)}),null,{
+    label:t('walk_settings'),run(){
+      openSurvey();
+      const field=body.querySelector('[name="'+(reason==='step'?'stepHeight':'slopeLimit')+'"]');
+      field.closest('details').open=true;
+      field.focus();
+      field.scrollIntoView({block:'center'});
+    }
+  });
+}
 export function initSurvey(){
   const bar=document.getElementById('viewModePill');if(!bar)return;
   launch=button('title',openSurvey);launch.id='surveyBtn';launch.className='survey-launch';bar.after(launch);
@@ -74,8 +88,13 @@ export function initSurvey(){
   const head=el('div',null,'survey-head');head.append(el('strong',st('title')),button('close',closeSurvey));
   body=el('div',null,'survey-body');status=el('p',null,'survey-status');status.setAttribute('role','status');panel.append(head,status,body);document.body.append(panel);
   overlay=el('canvas');overlay.id='survey-plan-overlay';document.getElementById('view-2d').append(overlay);
-  onAfterRender(()=>{paintSurvey2D();if(!panel.hidden)renderSurvey();if(S.workspace?.survey?.mode==='practice'){clearTimeout(practiceSaveTimer);practiceSaveTimer=setTimeout(()=>{surveyStore('put','practice-'+S.workspace.survey.scenario,{document:serialize(),session:captureHistorySession(true)}).catch(()=>{});},1200);}});
+  onAfterRender(()=>{
+    paintSurvey2D();
+    if(!panel.hidden)renderSurvey();
+    if(S.workspace?.survey?.mode==='practice')schedulePracticeSave();
+  });
   onAfterRestore(()=>{preview=null;routeResult=null;renderSurvey(true);});
+  window.addEventListener('walk-stair-blocked',stairNotice);
   window.addEventListener('planner-overlay-3d',e=>paintSurveyOverlay(e.detail.path,e.detail.label));
   onLangChange(()=>{launch.textContent=st('title');head.querySelector('strong').textContent=st('title');head.querySelector('button').textContent=st('close');renderSurvey(true);});
   surveyStore('get','practice-return').then(saved=>{if(saved&&S.workspace?.survey?.mode==='practice')openSurvey();}).catch(()=>{});
@@ -91,7 +110,7 @@ function renderSurvey(force=false){
   const scroll=body.scrollTop;body.replaceChildren();
   status.textContent=survey.enabled?`${progress.checked}/${progress.total} ${st('progress')}`:'';
   if(!survey.enabled){
-    body.append(button('property',()=>transact('property',()=>{S.workspace.survey=startSurvey(S);})),practiceChoices());return;
+    body.append(button('property',()=>transact('property',()=>{S.workspace.survey=startSurvey(S);})),practiceChoices(),navigationForm());return;
   }
   if(survey.mode==='practice')body.append(button('back',returnFromPractice));
   else body.append(practiceChoices());
@@ -110,7 +129,7 @@ function renderSurvey(force=false){
   const actions=el('div',null,'survey-actions');actions.append(button('capture',async()=>{const m=await import('./ui_room_scan.js');m.openRoomScanModal();}),button('feature',featureForm),button('export',exportSurvey),button('import',importSurvey),button('report',reportSurvey),button('baseline',saveBaseline),button('offline',prepareOffline));const features=section('feature');features.append(el('p',st('vertex_help')));for(const f of S.surveyFeatures||[]){const row=el('div');row.append(el('span',f.label||f.id),button('edit',()=>featureForm(f)),button('remove',()=>transact('feature',()=>{if(f.locked)throw new Error('SURVEY_LOCKED');S.surveyFeatures=S.surveyFeatures.filter(p=>p.id!==f.id);})));features.append(row);}body.append(actions,features,navigationForm());body.scrollTop=scroll;
 }
 function missionForm(mission,survey){
-  const draftKey=JSON.stringify([S.workspace.documentKey||S.workspace.id,S.workspace.activeFloor,mission.id]);
+  const draftKey=JSON.stringify([planPlace(S),mission.id]);
   if(!surveyDrafts.has(draftKey))surveyDrafts.set(draftKey,{});
   const draft=surveyDrafts.get(draftKey);
   const keep=(key,node)=>{if(draft[key]!=null)node.value=draft[key];const remember=()=>{draft[key]=node.value;};node.addEventListener('input',remember);node.addEventListener('change',remember);};
@@ -149,27 +168,56 @@ function missionForm(mission,survey){
   return form;
 }
 function practiceChoices(){const row=section('practice'),choice=selectBox(PRACTICE_SCENARIOS,'rectangle');row.append(choice,button('practice',()=>enterPractice(choice.value)));return row;}
+function schedulePracticeSave(){
+  clearTimeout(practiceSaveTimer);
+  const scenario=S.workspace.survey.scenario;
+  const timer=practiceSaveTimer=setTimeout(()=>readSettledPlan(()=>{
+    const survey=S.workspace?.survey;
+    if(timer!==practiceSaveTimer || survey?.mode!=='practice' || survey.scenario!==scenario)return;
+    return surveyStore('put','practice-'+scenario,{document:serialize(),session:captureHistorySession(true)});
+  }).catch(()=>{}),1200);
+}
+
 export async function enterPractice(kind){
-  clearTimeout(practiceSaveTimer);cancelPlannerGesture();
+  clearTimeout(practiceSaveTimer);practiceSaveTimer=null;cancelPlannerGesture();
   if(S.workspace?.survey?.mode!=='practice')await surveyStore('put','practice-return',{document:serialize(),session:captureHistorySession(true),selection:targetFromSelection(),view:{mode:document.getElementById('center-canvas')?.classList.contains('max-view-3d')?'3d':document.getElementById('center-canvas')?.classList.contains('max-view-2d')?'plan':'split',SC:S.SC,OX:S.OX,OY:S.OY,orbit:getOrbitCamera(),navigation:getNavigationView()}});
   const saved=await surveyStore('get','practice-'+kind);
   try{await applyData(saved?.document||practiceDocument(kind));if(saved?.session)restoreHistorySession(saved.session);S.workspace.survey=startSurvey(S,'practice');S.workspace.survey.scenario=kind;preview=null;observationTarget=null;fitView();render2D();renderSurvey(true);}
   catch(error){await returnFromPractice();throw new Error('SURVEY_PRACTICE_ERROR',{cause:error});}
 }
 export async function returnFromPractice(){
-  clearTimeout(practiceSaveTimer);const saved=await surveyStore('get','practice-return');if(!saved)return;
-  await surveyStore('put','practice-'+S.workspace.survey.scenario,{document:serialize(),session:captureHistorySession(true)});
+  clearTimeout(practiceSaveTimer);practiceSaveTimer=null;const saved=await surveyStore('get','practice-return');if(!saved)return;
+  await readSettledPlan(()=>surveyStore('put','practice-'+S.workspace.survey.scenario,
+    {document:serialize(),session:captureHistorySession(true)}));
   await applyData(saved.document);restoreHistorySession(saved.session);
   S.SC=saved.view.SC;S.OX=saved.view.OX;S.OY=saved.view.OY;setOrbitCamera(saved.view.orbit);
   window.__setViewMode?.(saved.view.mode||'plan');restoreNavigationView(saved.view.navigation);
   if(saved.selection){const target=saved.selection,obj=surveyTarget(S,target);if(obj&&target.kind!=='floor')select({kind:target.kind,ref:target.kind==='room'?Object.keys(S.roomMeta).find(k=>k===target.id||S.roomMeta[k].hid===target.id):obj});}
   preview=null;observationTarget=null;await surveyStore('delete','practice-return');renderSurvey(true);render2D();
 }
+// Photos can change while storage is pending. Retry only the attachment
+// reads, then build the whole result from one settled plan in the same turn.
+async function surveyOutput(build,allowMissing=false){
+  const photoIds=survey=>JSON.stringify(survey.photos.map(p=>p.attachmentId));
+  let survey=await readSettledPlan(()=>normalizeSurvey(S.workspace.survey));
+  for(;;){
+    const photos=await surveyPhotoAttachments(survey,{allowMissing});
+    const result=await readSettledPlan(()=>{
+      const latest=normalizeSurvey(S.workspace.survey);
+      if(photoIds(latest)!==photoIds(survey)){
+        survey=latest;
+        return null;
+      }
+      return build(S,photos);
+    });
+    if(result!==null)return result;
+  }
+}
+
 async function exportSurvey(){
-  sceneObject(true);
-  const survey=normalizeSurvey(S.workspace.survey);
-  const [attachments,{createSurveyExchange}]=await Promise.all([surveyPhotoAttachments(survey),import('./survey_exchange.js')]);
-  download(JSON.stringify(createSurveyExchange(S,attachments),null,2),'property.mfsurvey.json','application/json');
+  const {createSurveyExchange}=await import('./survey_exchange.js');
+  const exchange=await surveyOutput(createSurveyExchange);
+  download(JSON.stringify(exchange,null,2),'property.mfsurvey.json','application/json');
 }
 function download(content,name,type){const url=URL.createObjectURL(new Blob([content],{type})),a=el('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function importSurvey(){const picker=input('file');picker.accept='.json,.mfsurvey.json';picker.onchange=handle(async()=>{
@@ -178,21 +226,43 @@ function importSurvey(){const picker=input('file');picker.accept='.json,.mfsurve
   const data=parseSurveyExchange(text);
   if(data.scan){const scanner=await import('./ui_room_scan.js');scanner.openRoomScanModal(data.scan,data);return;}
   const dialog=el('dialog',null,'survey-dialog');dialog.append(el('h3',st('import')),el('p',`${data.geometry?.walls?.length||0} ${st('wall')} · ${data.survey.observations.length} ${st('evidence')}`));
-  dialog.append(button('apply',async()=>{const before=captureHistorySession();try{
+  dialog.append(button('apply',async()=>{if(!canEditPlan())return;const before=captureHistorySession();try{
     for(const photo of data.attachments)await surveyStore('put',photo.id,photo);
+    if(!canEditPlan())return;
     const token=beginHistoryTransaction(st('import'));
-    try{const g=data.geometry||{};for(const key of SURVEY_GEOMETRY_FIELDS)S[key]=g[key]||(key==='roomMeta'?{}:[]);S.idc=Math.max(S.idc,...[...S.walls,...S.openings,...S.items,...S.markers].map(o=>typeof o.id==='number'?o.id+1:0));S.sel=null;if(S.mep){S.mep.nodes=data.mep?.nodes||[];S.mep.runs=data.mep?.runs||[];S.mep.routePolicy=data.mep?.routePolicy||{};}S.workspace.survey=data.survey;S.workspace.navigationProfile=data.navigationProfile;if(data.floors?.length){S.workspace.floors=data.floors;S.workspace.activeFloor=data.activeFloor;}commitHistoryTransaction(token);}catch(e){abortHistoryTransaction(token);throw e;}
+    try {
+      const g = data.geometry || {};
+      for (const key of SURVEY_GEOMETRY_FIELDS) S[key] = g[key] || (key === "roomMeta" ? {} : []);
+      if (Object.hasOwn(g,"blueprintTrace")) S.blueprintTrace = normalizeBlueprintReference(g.blueprintTrace);
+      const lists = [S.walls,S.openings,S.items,S.markers,S.annotations,S.slabOpenings,data.mep?.nodes,data.mep?.runs];
+      for (const list of lists) {
+        for (const o of list || []) if (Number.isSafeInteger(o.id)) advancePlanIds(S,o.id+1);
+      }
+      S.sel = null;
+      if (S.mep) {
+        S.mep.nodes = data.mep?.nodes || [];
+        S.mep.runs = data.mep?.runs || [];
+        S.mep.routePolicy = data.mep?.routePolicy || {};
+      }
+      S.workspace.survey = data.survey;
+      S.workspace.navigationProfile = data.navigationProfile;
+      if (data.floors?.length) {
+        S.workspace.floors = data.floors;
+        S.workspace.activeFloor = data.activeFloor;
+      }
+      commitHistoryTransaction(token);
+    } catch (e) {
+      abortHistoryTransaction(token);
+      throw e;
+    }
     dialog.close();dialog.remove();S.dirty3D=true;fitView();render2D();renderSurvey(true);
   }catch(e){restoreHistorySession(before);throw e;}}),button('close',()=>{dialog.close();dialog.remove();}));document.body.append(dialog);dialog.showModal();
 });picker.click();}
 async function reportSurvey(){
   const reportWindow=window.open('','_blank');if(reportWindow)reportWindow.opener=null;
   try{
-    sceneObject(true);
-    const [photos,{buildSurveyReport}]=await Promise.all([
-      surveyPhotoAttachments(normalizeSurvey(S.workspace.survey),{allowMissing:true}),import('./survey_report.js'),
-    ]);
-    const report=buildSurveyReport(S,photos,st,{language:getLang()});
+    const {buildSurveyReport}=await import('./survey_report.js');
+    const report=await surveyOutput((state,photos)=>buildSurveyReport(state,photos,st,{language:getLang()}),true);
     if(!reportWindow){download(report,'property-survey.html','text/html');return;}
     const url=URL.createObjectURL(new Blob([report],{type:'text/html'}));reportWindow.location.href=url;setTimeout(()=>URL.revokeObjectURL(url),60000);
   }catch(error){reportWindow?.close();throw error;}
@@ -206,7 +276,7 @@ function featureForm(existing=null){
 }
 function navigationForm(){
   const box=section('navigation'),profile=navigationProfile(S),controls={};
-  for(const key of ['radius','height','eyeHeight','stepHeight','slopeLimit','cameraDistance','cameraRadius','speed']){controls[key]=input('number',profile[key]);box.append(field(key,controls[key]));}
+  for(const key of ['radius','height','eyeHeight','stepHeight','slopeLimit','cameraDistance','cameraRadius','speed']){controls[key]=input('number',profile[key]);controls[key].name=key;box.append(field(key,controls[key]));}
   box.append(button('save',()=>transact('navigation',()=>{S.workspace.navigationProfile=normalizeNavigationProfile(Object.fromEntries(Object.entries(controls).map(([k,v])=>[k,Number(v.value)])));routeResult=null;})));
   const entrances=el('select');for(const o of S.openings.filter(o=>o.type!=='window')){const option=el('option',`${st('opening')} ${o.id}`);option.value=o.id;entrances.append(option);}box.append(field('entrance',entrances));
   const routes=input('checkbox');routes.checked=routeOn;

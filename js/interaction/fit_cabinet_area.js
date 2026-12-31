@@ -39,7 +39,7 @@ export function startArea(mode, walls, view, px, pz) {
       var s = { s: (at.x - frame.ox) * frame.ux + (at.z - frame.oz) * frame.uz, y: at.y };
       return { mode: "wall", in3D: true, wall: { id: wall.id, frame: frame, pick: { x: at.x, z: at.z } }, start: s, cur: s };
     }
-    mode = "floor"; // a curved wall, or no usable hit: the floor under it
+    return null;
   }
   var p = areaFloorPoint(view, px, pz);
   if (!p) return null;
@@ -75,12 +75,14 @@ var AREA_HINT = { opening: "fitcab_hint_opening", "too-narrow": "fitcab_hint_nar
 var AREA_FLASH = { opening: "f_fitcab_opening", "too-narrow": "f_fitcab_narrow", "no-area": "f_fitcab_narrow", "no-wall": "f_fitcab_nowall" };
 /** The short words for why a box would build nothing. */
 export function areaHint(reason) {
+  if (reason === "unsupported-wall") return fitText("straightWallOnly");
   if (reason === "too-shallow") return fitText("tooShallow");
   if (reason === "too-short") return fitText("tooShort");
   return t(AREA_HINT[reason] || "fitcab_hint_narrow");
 }
 /** The flash for a released box that builds nothing. */
 export function areaFlash(reason) {
+  if (reason === "unsupported-wall") return fitText("straightWallOnly");
   if (reason === "too-shallow") return fitText("f_tooShallow");
   if (reason === "too-short") return fitText("f_tooShort");
   return t(AREA_FLASH[reason] || "f_fitcab_narrow");

@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { trackMouseRelease } from "../js/interaction/lost_release.js";
 import vm from "node:vm";
 import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { hideGripChipFor } from "./helpers/grip_chip.mjs";
+import { plannerOwnsShortcut, plannerShortcutKey } from "../js/ui/keyboard_input.js";
 
 const interactionSources = moduleFunctionTexts("js/interaction.js", ["wireLongPressAndPointerUp"]);
 const uiSources = moduleFunctionTexts("js/ui.js", ["wireKeyboardShortcuts"]);
@@ -54,9 +56,9 @@ test("plan pointer moves retain canvas offsets and cancellation drops the touch 
   locals.planMove = e => moves.push(e.offsetX);
   const context = {
     ...clock, S, interactionLocals: locals, window: new EventTarget(), setPlannerInputView: noop,
-    plan, hideGripChip: hideGripChipFor(plan),
+    trackMouseRelease, setPickSlop: noop, plan, hideGripChip: hideGripChipFor(plan),
     registerPlannerController: noop, syncElevationTools: noop, render2D: noop, dropDragProxy: noop,
-    endSnapSession: noop, disarmHistoryGesture: noop, finishGestureSave: noop,
+    cancelPending: noop, endSnapSession: noop, disarmHistoryGesture: noop, finishGestureSave: noop,
     releaseTouchPrecisionTrial: (...args) => released.push(args),
     cancelTouchPrecisionTrial: () => { cancelledAll++; },
   };
@@ -84,7 +86,8 @@ test("CAD owns the C accelerator until the planner is active", () => {
   const actions = [], document = new EventTarget();
   let editor = "model";
   const c = loadSources(uiSources, { document, activeEditor: () => editor,
-    isWalk: () => false, lavaModule: null, runAction: action => actions.push(action) });
+    isWalk: () => false, lavaModule: null, runAction: action => actions.push(action),
+    plannerOwnsShortcut, plannerShortcutKey });
   c.wireKeyboardShortcuts();
   const key = () => document.dispatchEvent(Object.assign(new Event("keydown", {cancelable: true}), {key: "C"}));
   assert.equal(key(), true); editor = "plan"; assert.equal(key(), false);
@@ -132,7 +135,7 @@ test("discarding a card releases its height listener immediately", () => {
 test("late progress from a superseded chat cannot restart the progress display", async () => {
   const result = Promise.withResolvers(), started = Promise.withResolvers(), progress = [];
   const c = load("ui_agent", ["sendCurrent"], {inputEl: {value: "hello"}, busy: false, t: k => k,
-    pendingProposalCard: null, line: noop, conversation: [], persistConversation: noop, setBusy: noop,
+    pendingProposalCard: null, agentScope: () => 1, line: noop, conversation: [], persistConversation: noop, setBusy: noop,
     beginAgentProgress: noop, requestSeq: 0, activeRequest: null, AbortController,
     chatAgentConfig: async () => ({}), updateAgentProgress: p => progress.push(p),
     runAgentTurn(_, __, {onProgress}) { started.resolve(onProgress); return result.promise; },
@@ -149,7 +152,7 @@ test("rebuilding the nesting pane retires its old resize and key handlers", () =
     document, window, E: {open: true}, getLang: () => "en", isEn: () => true, T: k => k,
     el: () => ({querySelector: () => new EventTarget(), remove: noop}), root: null,
     mountCabinetShopSetup: noop, cabItems: noop, downloadText: noop, mountCabinetProduction: noop,
-    exportCSV: noop, exportDrill: noop, exportDXF: noop, exportPOs: noop, exportQuoteDoc: noop, exportPNG: noop,
+    exportCSV: noop, exportDrill: noop, exportDXF: noop, exportPOs: noop, exportQuoteDoc: noop, exportPNG: noop, shopT: k => k,
     fillSheets() { fills++; }, closeNest() { closes++; },
   });
   c.buildDOM(); c.destroyDOM(); window.dispatchEvent(new Event("resize")); assert.equal(fills, 0);
@@ -158,14 +161,32 @@ test("rebuilding the nesting pane retires its old resize and key handlers", () =
   assert.equal(fills, 1); assert.equal(closes, 1);
 });
 
-test("a slow bridge poll is single-flight and a completed poll releases the next request", async () => {
-  const response = Promise.withResolvers(); let count = 0;
-  const c = load("agent_external_bridge", ["poll"], {
-    polling: false, loadAgentConfig: () => ({externalBridge: true}), agentBridgeToken: () => "a",
-    clientId: "client", headers: () => ({}), fetch: () => { count++; return response.promise; },
+test("the bridge keeps one request open, runs calls side by side and stops a cancelled one", async () => {
+  const answers = [], replies = [], signals = [], slow = Promise.withResolvers();
+  let polls = 0, open = 0, most = 0;
+  const c = load("agent_external_bridge", ["connection", "pause", "reply", "answer", "loop", "status"], {
+    initialized: true, looping: false, running: new Map(), clientId: "client", polling: null, wake: null, clearTimeout, document: { hidden: false },
+    agentSession: () => null, agentScope: () => 1, hostedAgent: () => false,
+    loadAgentConfig: () => ({ externalBridge: true }), agentBridgeToken: () => "a", window: new EventTarget(), CustomEvent, AbortController, setTimeout,
+    executeExternalTool: async (name, args, call) => { signals.push(call.signal); return name === "wait_for" ? slow.promise : { ok: true, name }; },
+    fetch: async (url, o) => {
+      if (String(url).includes("/reply")) { replies.push(JSON.parse(o.body).id); return { ok: true }; }
+      polls++; most = Math.max(most, ++open);
+      await new Promise((go) => setTimeout(go, 1));
+      open--;
+      const next = answers.shift();
+      if (!next) { c.initialized = false; return { status: 204 }; }
+      return { status: 200, ok: true, json: async () => next };
+    },
   });
-  const first = c.poll(); await c.poll(); assert.equal(count, 1);
-  response.resolve({status: 204}); await first; await c.poll(); assert.equal(count, 2);
+  answers.push({ id: "slow", name: "wait_for" }, { id: "quick", name: "get_project_summary" }, { id: "slow", cancel: true });
+  await c.loop();
+  slow.resolve({ ok: true });
+  await new Promise((go) => setTimeout(go, 5));
+  assert.equal(most, 1);
+  assert.equal(polls, 4);
+  assert.deepEqual(replies, ["quick"], "the wait did not hold up the next call, and its cancelled answer is dropped");
+  assert.equal(signals[0].aborted, true);
 });
 
 test("an expanded inspector projects context only while its dock is visible", () => {

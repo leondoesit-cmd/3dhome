@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -162,8 +163,9 @@ test('actual preview UI commits duration on Enter, Play, Reset and Keep without 
     createMotionPlayback:(...args)=>playback=createMotionPlayback(...args),
     createMotionPlaybackExecutor:()=>({dispose(){},evaluate:async(trial,id,time)=>{trial.motionStudies[0].time=time;return{ok:true};}}),
     requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{},invalidateInterference:()=>{},refreshAssemblyPosePreview:()=>true,
+    clearMotionContact:()=>{},attachMotionContact:()=>{},
     renderPreview:()=>{},syncDirty:()=>{},pushUndo:()=>undos++,closeFeaturePanel:()=>{},refreshAll:()=>{}};
-  vm.runInNewContext(withSetters('var motionPlaybackCancel=null;'+openMotionPlaybackSource)+';openMotionPlayback("study");',context);
+  context.hebrewText=(text)=>text;vm.runInNewContext(withSetters('var motionPlaybackCancel=null;'+openMotionPlaybackSource)+';openMotionPlayback("study");',context);
   assert.equal(inputs.duration.value,'10');assert.equal(playback.state.duration,10);
   inputs.duration.value='12';let prevented=false,stopped=false;
   inputs.duration.listeners.keydown({key:'Enter',preventDefault(){prevented=true;},stopPropagation(){stopped=true;}});

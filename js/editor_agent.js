@@ -28,6 +28,7 @@
  * The transport is injectable (options.send) so tests run the loop without a
  * network; the browser uses sendAgentChat from js/agent_transport.js. */
 import { proTools, proLabel } from "./pro_catalog.js";
+import { toolPlace } from "./studio_tasks.js";
 
 var adapters = {};
 export function registerEditorAgent(editor, adapter) { adapters[editor] = adapter; }
@@ -50,11 +51,18 @@ export function editorCommands(editor) {
   return proTools(editor).filter(function (t) { return t.bind; });
 }
 export function searchEditorCommands(editor, query) {
-  var q = String(query || "").trim().toLowerCase(), all = editorCommands(editor);
-  var hits = q ? all.filter(function (t) {
-    return (t.label + " " + t.group + " " + t.tab).toLowerCase().indexOf(q) >= 0 || proLabel(t.label, "he").indexOf(q) >= 0;
-  }) : all;
-  return hits.slice(0, 40).map(function (t) { return { label: t.label, group: t.group, tab: t.tab }; });
+  const q = String(query || "").trim().toLowerCase(), hits = [];
+  for (const t of editorCommands(editor)) {
+    const place = toolPlace(editor, t);
+    if (q) {
+      const hebrewPlace = toolPlace(editor, t, "he", name => proLabel(name, "he"));
+      const terms = [t.label, t.group, t.tab, place, proLabel(t.label, "he"), hebrewPlace, ...t.aliases];
+      if (!terms.join(" ").toLowerCase().includes(q)) continue;
+    }
+    hits.push({ label: t.label, group: t.group, place });
+    if (hits.length === 40) break;
+  }
+  return hits;
 }
 export function commandProposal(editor, args) {
   var label = String(args && args.label || "").trim().toLowerCase();

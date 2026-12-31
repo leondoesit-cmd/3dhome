@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createHistory } from '../js/edit_history.js';
+import { canEditPlan } from '../js/state.js';
 import { createHistoryValuePool } from '../js/core/history_value_pool.js';
 import { historyPoolRoots, retainHistoryPool } from '../js/core/history_pool_roots.js';
 import { exportSpatialProject, importSpatialProject } from '../js/core/spatial_project.js';
 import { ensureParametricProject, exportParametricProject, importParametricProject } from '../js/core/project.js';
 import { normalizeBlueprintReference } from '../js/blueprint_trace.js';
 
-const [pointerDownSource, endActionSource] = moduleFunctionTexts("js/interaction.js", ["pointerDown", "endAction"]);
+const [pointerDownSource, endActionSource, startPlanPressSource] = moduleFunctionTexts("js/interaction.js", ["pointerDown", "endAction", "startPlanPress"]);
 
 const source = readFileSync(new URL('../js/history.js', import.meta.url), 'utf8');
 function rig(code = source) {
@@ -22,7 +23,7 @@ function rig(code = source) {
   const noop = () => {};
   let timer;
   let snapshots = 0;
-  const context = { S, createHistory, createHistoryValuePool, historyPoolRoots, retainHistoryPool,
+  const context = { S, canEditPlan: () => canEditPlan(S), planDocumentChanged: noop, createHistory, createHistoryValuePool, historyPoolRoots, retainHistoryPool,
     exportSpatialProject: (...args) => { snapshots++; return exportSpatialProject(...args); }, importSpatialProject,
     ensureParametricProject, exportParametricProject, importParametricProject, normalizeBlueprintReference,
     structuredClone, setTimeout: fn => { timer = fn; return 1; }, clearTimeout: noop,
@@ -30,7 +31,8 @@ function rig(code = source) {
     rebuildProject: noop, FURN: {}, cancelDraftGestures: noop, captureFloor: noop,
     syncBlueprintTraceControls: noop, ensureMEP: () => S.mep ||= {}, render2D: noop,
     fillProps: noop, refreshTree: noop, withoutRoomPrompts: fn => fn(), refreshMEPPanel: noop,
-    markDirty: noop, t: v => v, flabel: v => v, window: {},
+    recoveryLineage: () => 0, restoreRecoveryLineage: noop,
+    rememberWallSolve: noop, markDirty: noop, t: v => v, flabel: v => v, window: {},
   };
   vm.createContext(context);
   vm.runInContext(code.replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*/gm, '').replace(/export /g, '') +
@@ -106,11 +108,11 @@ test('checkpoint selection resolves every planner object and keeps primitive nod
 
 test('actual pointerDown arms without snapshots and pointercancel restores the first mutation', () => {
   const r = rig(), noop = () => {};
-  const down = pointerDownSource;
+  const down = pointerDownSource + startPlanPressSource;
   const end = endActionSource;
   const interactionLocals = { gestureSession: null, spacePan: false, cancelLongPress: noop, stopAutoPan: noop };
-  const plan = { classList: { add: noop } };
-  Object.assign(r.context, { plan, hideGripChip: hideGripChipFor(plan), interactionLocals, setPickSlop: noop,
+  const plan = { classList: { add: noop, remove: noop } };
+  Object.assign(r.context, { plan, validateDraftTargets: () => true, hideGripChip: hideGripChipFor(plan), interactionLocals, setPickSlop: noop, beginPress: noop, notePointer: noop,
     beginSnapSession: noop, inputBounds: () => ({ left: 0, top: 0 }), isElevation: () => true,
     elevationHit: () => ({ kind: 'marker', ref: { id: 10 } }), select: value => { r.S.sel = value; },
     canDrag: () => true, dropDragProxy: noop, endSnapSession: noop, finishGestureSave: noop });
@@ -179,7 +181,13 @@ test('large vectors share a token, survive undo and pool collection, and come ba
   assert.equal(r.vectorById.size, 1); assert.ok(first.length < 5000); assert.ok(second.length < 5000);
   assert.equal(JSON.parse(first).blueprintTrace.vector, JSON.parse(second).blueprintTrace.vector);
   const live = r.S.blueprintTrace.vector;
+  assert.equal(JSON.parse(first).blueprintTrace.opacity, undefined);
+  assert.equal(JSON.parse(first).blueprintTrace.visible, undefined);
+  r.S.blueprintTrace.opacity = 0.3;
+  r.S.blueprintTrace.visible = false;
   r.H.undo(); assert.equal(r.S.blueprintTrace.vector.segs.length, 100000);
+  assert.equal(r.S.blueprintTrace.opacity, 0.3);
+  assert.equal(r.S.blueprintTrace.visible, false);
   // the pool shares the checked vector: undo hands back that very object (blueprint_trace keys its Path2D on it)
   assert.equal(r.S.blueprintTrace.vector, live); assert.ok(Object.isFrozen(live) && Object.isFrozen(live.segs));
   r.H.redo(); assert.equal(r.S.blueprintTrace.vector, live); r.H.undo();

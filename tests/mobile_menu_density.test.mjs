@@ -1,3 +1,5 @@
+import { sourceFunctionText } from "./helpers/source_function.mjs";
+import { normalizePlanningGuide } from "../js/planning_guide.js";
 import { stylesSource } from "./helpers/styles_source.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
@@ -227,7 +229,12 @@ test("destructive reset confirms and beginner coaching follows completed milesto
 });
 
 test("Just explore keeps its promise of an unguided blank canvas", () => {
-  assert.match(chrome, /guidedStart = !!intention && intention !== "explore"/);
+  const fresh = sourceFunctionText(moduleSource("js/ui.js"), "freshWorkspace");
+  const workspace = new Function("S", "newDocumentKey", "normalizePlanningGuide", fresh + "\nreturn freshWorkspace;")(
+    { workspace: {} }, () => "new", normalizePlanningGuide);
+  assert.equal(workspace("explore").guidance.enabled, false);
+  assert.equal(workspace("design").guidance.enabled, true);
+  assert.equal(workspace("recreate").guidance.enabled, true);
   assert.match(chrome, /setTool\(intention === "explore" \? "select" : "rect"\)/);
 });
 

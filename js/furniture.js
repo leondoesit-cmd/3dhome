@@ -1,5 +1,7 @@
 // Furniture & light-fixture catalog + scene-data helpers.
-// Each FURN entry: {label,w,d,h,col,build(g,it)[,lamp]}.  Local frame: x=width, z=depth, front=+z.
+// Local frame is x=width, z=depth, front=+z. A catalogue entry's embed
+// record sets wall, ceiling and floor independently to "none", "full" or
+// {mode:"partial", depth:cm}. A saved item's embed can override one surface.
 //
 // Implementation is split for maintainability:
 //   furniture_helpers.js  — shared procedural shapes
@@ -27,7 +29,7 @@ export {
   defaultScene,
   emptyScene,
 } from "./furniture_api.js";
-export { flabel, clabel, PRICE, itemPrice, CATALOG } from "./furniture_meta.js";
+export { flabel, flabels, clabel, PRICE, itemPrice, CATALOG } from "./furniture_meta.js";
 
 // Register extended models and variant tables (side effects).
 import "./furniture_extra.js";

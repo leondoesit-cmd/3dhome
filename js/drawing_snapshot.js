@@ -1,6 +1,8 @@
+import {ownedCores} from './wall_cores.js';
 import {wallLayerBands,wallPhase} from "./wall_types.js";
 import {S} from './state.js';
-import {wallOutline,wallBandOutline,wallPointAt,wallTangentAt,detectRooms,roomCyclesOf,roomDeclined,pointInPoly,jointContext} from './geometry.js';
+import {matchRoomBoundaries} from "./room_identity.js";
+import {wallOutline,wallBandOutline,wallPointAt,wallTangentAt,detectRooms,roomName,roomCyclesOf,roomDeclined,pointInPoly,jointContext} from './geometry.js';
 import {effectivePhaseView,phaseWallShown,phaseWallDemolish} from './phase_view.js';
 import {doorSwingPolys} from './swing_clearance.js';
 import {wallInkAll} from './wall_ink.js';
@@ -10,13 +12,15 @@ import {roomMeasurements} from './room_summary.js';
 import {FURN,vspec} from './furniture.js';
 import {spriteMode} from './plan_sprite_key.js';
 import {activeFloorArea,floorAreaForRooms} from './area_snapshot.js';
+import {mergedRoomName} from './renovation.js';
 import {roomAreaPass} from './room_area.js';
 
-function drawingGeometry(opts){
+function drawingGeometry(opts,dimensions=false){
  const view=effectivePhaseView(opts?.phase,S.walls);
  const walls=view==='all'?S.walls:S.walls.filter(w=>phaseWallShown(wallPhase(w),view));
  const wallPool=view==='all'?undefined:walls;
- const context=wallPool&&jointContext(null,wallPool);
+ const context=jointContext(null,walls);
+ const corners=dimensions?{...context,historic:true}:context;
  const catalog=JSON.parse(JSON.stringify({wallTypes:S.wallTypes||[],walls:[]}));
  const bandsFor=wall=>wallLayerBands(JSON.parse(JSON.stringify(wall)),catalog);
  const byId=new Map(walls.map(w=>[String(w.id),w]));
@@ -31,19 +35,26 @@ function drawingGeometry(opts){
   }
   openings.push({opening,poly:[...left,...right.reverse()],swings:doorSwingPolys(opening,walls)});
  }
- const wallPolys=walls.flatMap(w=>w.geometry?.type==='arc'?[wallOutline(w,undefined,context)]:bandsFor(w).map(b=>{
-  const p=wallBandOutline(w,b.start,b.end,undefined,true,context);
-  return p?[p.a0,p.b0,p.b1,p.a1]:null;
- })).filter(Boolean);
+ const wallPolys=walls.flatMap(w=>(w.geometry?.type==='arc'?[wallOutline(w,undefined,context)]:bandsFor(w).map(b=>{
+  const p=wallBandOutline(w,b.start,b.end,undefined,dimensions,corners);
+  return p?p.points || [p.a0,p.b0,p.b1,p.a1]:null;
+ })).concat(ownedCores(w,undefined,corners).map(core=>core.points))).filter(Boolean);
  const liveRooms=detectRooms();
- const rooms=wallPool?roomCyclesOf(wallPool).filter(room=>!roomDeclined(room.key)):liveRooms;
+ let rooms=wallPool?roomCyclesOf(wallPool).filter(room=>!roomDeclined(room.key)):liveRooms;
  const liveKeys=wallPool&&new Set(liveRooms.map(room=>room.key));
+ if(view==='new')rooms=rooms.map(room=>liveKeys.has(room.key)?room:
+  {...room,displayName:mergedRoomName(room,liveRooms,S.walls,S.roomMeta)});
+ if(view==="existing" || view==="demolition"){
+  const matches=matchRoomBoundaries(liveRooms,rooms);
+  rooms=rooms.map(room=>liveKeys.has(room.key)?room:
+   {...room,displayName:roomName(matches.get(room.key))||roomName(room.key)});
+ }
  return {view,walls,wallPool,context,wallPolys,openings,swings:openings.flatMap(entry=>entry.swings),rooms,liveKeys};
 }
 
 function drawingRoom(room,liveKeys,measure){
  const phaseOnly=liveKeys&&!liveKeys.has(room.key);
- const name=phaseOnly?'':S.roomMeta?.[room.key]?.name||'';
+ const name=phaseOnly?room.displayName||'':roomName(room.key);
  return {points:room.pts,cx:room.cx,cz:room.cz,name,...measure?.interior,...(phaseOnly?{phaseOnly:true}:{})};
 }
 
@@ -59,13 +70,17 @@ export function drawingSnapshot(opts){
    builder's plan shows (not ceiling fittings, not the uppers hung above the
    cut), the rooms with their interior size, and the living area. */
 export function sheetSnapshot(opts){
- const {view,walls,wallPool,context,wallPolys,openings:entries,swings,rooms:detected,liveKeys}=drawingGeometry(opts);
+ const {view,walls,wallPool,context,wallPolys,openings:entries,swings,rooms:detected,liveKeys}=drawingGeometry(opts,true);
  const openings=entries.map(({opening:o,poly})=>({id:o.id,type:o.type,poly,width:+o.width||0,height:+o.height||0,sill:+o.sill||0}));
  const items=S.items.filter(it=>it.w>0&&it.d>0&&FURN[it.type]&&!FURN[it.type].lamp&&spriteMode(it,{lamp:false})==='sprite')
   .map(it=>({id:it.id,type:it.type,x:it.x,z:it.z,w:it.w,d:it.d,rot:it.rot||0,steps:it.steps,shape:vspec(it).shape,configuration:it.configuration?JSON.parse(JSON.stringify(it.configuration)):undefined}));
  let area=null;
- try{const r=wallPool?floorAreaForRooms(detected,wallPool):activeFloorArea();const m2=(r.indoor||0)+(r.unclassified||0);area={m2:r.unresolved&&!m2?null:m2};}catch(e){area=null;}
- if(area&&area.m2==null)area.m2=detected.reduce((a,r)=>a+r.area/10000,0);
+ try{
+  const report=wallPool?floorAreaForRooms(detected,wallPool):activeFloorArea();
+  if(report.livingAreaUnresolvedByArc)area={m2:null};
+  else if(report.indoor!=null&&report.unclassified!=null)area={m2:report.indoor+report.unclassified};
+  else area={m2:report.tracedLivingArea};
+ }catch(e){area=null;}
  const floors=S.workspace&&Array.isArray(S.workspace.floors)?S.workspace.floors:[];
  const floor=floors.find(f=>f.id===S.workspace.activeFloor)||null;
  // the regional sheet's labels: each room's clear area (m², the reference
@@ -76,7 +91,8 @@ export function sheetSnapshot(opts){
   const measure=roomMeasurements(S,room,wallPool);
   let m2=null;
   try{m2=clearArea(room).area;}catch(e){m2=null;}
-  return {...drawingRoom(room,liveKeys,measure),key:room.key,clear:measure?.interiorBounds||null,area:m2??room.area/10000};
+  return {...drawingRoom(room,liveKeys,measure),key:room.key,clear:measure?.interiorBounds||null,
+   ...(measure?.interiorFrame?{clearFrame:measure.interiorFrame}:{}),area:m2??room.area/10000};
  });
  const order=floors.slice().sort((a,b)=>(+a.elevation||0)-(+b.elevation||0));
  const floorNumber=floor?order.indexOf(floor)+1:1;
@@ -102,8 +118,13 @@ function sheetWalls(walls,rooms,view,context){
   let exterior=true;
   if(len>0){const p=wallPointAt(w,len/2),t=wallTangentAt(w,len/2),nx=-t.z,nz=t.x,a=hi+20,b=lo-20;exterior=!(inRoom(p.x+nx*a,p.z+nz*a)&&inRoom(p.x+nx*b,p.z+nz*b));}
   const main=bands.find(b=>b.main)||bands[0]||{};
-  const polys=arc||!bands.length?[{poly:outline,material:main.material||'generic-masonry',role:main.role,structural:main.structural!==false}]
-   :bands.map(b=>{const q=wallBandOutline(w,b.start,b.end,undefined,false,context);return q?{poly:[q.a0,q.b0,q.b1,q.a1],material:b.material,role:b.role,structural:!!b.structural}:null;}).filter(Boolean);
+  const polys=arc||!bands.length?[{poly:outline,material:main.material||'generic-masonry',role:main.role,structural:main.structural}]
+   :bands.map(b=>{
+     const q=wallBandOutline(w,b.start,b.end,undefined,false,context);
+     return q?{poly:q.points || [q.a0,q.b0,q.b1,q.a1],material:b.material,role:b.role,structural:b.structural}:null;
+   }).filter(Boolean);
+  if(polys.length)for(const core of ownedCores(w,undefined,context))
+   polys.push({poly:core.points,material:main.material||'generic-masonry',role:main.role,structural:main.structural});
   const ink=inks.get(w),inked=ink&&!ink.arc;
   const phase=wallPhase(w);
   return {id:w.id,outline:outline&&outline.length>2?outline:null,exterior,bands:polys.filter(b=>b.poly&&b.poly.length>2),ink:inked?ink.paths:null,layerLines:inked?ink.layers:null,phase,demolish:phaseWallDemolish(phase,view)};

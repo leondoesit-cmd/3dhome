@@ -8,7 +8,7 @@ const chrome = await findChrome();
 test("check_parameters measures a change on a copy and leaves the document alone", chrome ? { timeout: 200000 } : { skip: "Chrome unavailable" }, async () => {
   const page = await openPage({ width: 1440, height: 1000, lang: "en" });
   try {
-    const out = await page.eval(async () => {
+    const out = await page.evalWithTimeout(150000, async () => { // two exact rebuilds
       const { createPartDocument, recordSketchInHistory } = await import("/js/core/parametric_document.js");
       const { openModeler, E } = await import("/js/modeler.js");
       const g = await import("/js/modeler/guide_ops.js");

@@ -5,7 +5,7 @@ import { onLangChange, t } from "../i18n.js";
 import { categoryState } from "../item_categories.js";
 import { hiddenSummary, LAYER_IDS, layerState } from "../layers.js";
 import { onAfterRender } from "../plan2d.js";
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import { userLayers } from "../user_layers.js";
 import { commit, labelOf, restoreSolo } from "../ui_layers.js";
 import { userChanged } from "./user_rows.js";
@@ -13,7 +13,7 @@ import { userChanged } from "./user_rows.js";
 // A viewer cannot edit the project's own layers, so the note never offers them.
 function noteSummary() {
   const summary = hiddenSummary();
-  if (S.workspace && S.workspace.role === "viewer") summary.userHidden = [];
+  if (!canEditPlan()) summary.userHidden = [];
   return summary;
 }
 
@@ -23,11 +23,15 @@ function revealHiddenLayers(summary) {
 
   const all = count > 1;
   // user layers are part of the project: a viewer may not edit them, only their own view
-  const viewer = S.workspace && S.workspace.role === "viewer";
+  const viewer = !canEditPlan();
   const projectLayers = viewer ? [] : userLayers().filter(layer => layer && (all ? layer.vis !== "show" : layer.vis === "hide"));
   if (projectLayers.length) pushHistory();
   for (const layer of projectLayers) layer.vis = "show";
-  for (const id of all ? LAYER_IDS : summary.hidden) layerState(id).vis = "show";
+  for (const id of all ? LAYER_IDS : summary.hidden) {
+    const layer = layerState(id);
+    delete layer.beforeServices;
+    layer.vis = "show";
+  }
   for (const id of summary.categoriesHidden) {
     const state = categoryState(id);
     if (state.vis === "hide") S.dirty3D = true;

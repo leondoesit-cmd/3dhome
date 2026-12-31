@@ -1,3 +1,4 @@
+import { sceneLists } from "../floor_scene.js";
 /* The ghost of the other storey under the plan (the "reference floor",
    js/floors.js), and the framing that uses it, split out of js/plan2d/walls.js
    and js/plan2d.js.
@@ -8,16 +9,17 @@
    line-work, furniture footprints, its bounds — is computed once per scene
    object and kept in a WeakMap. A render then only maps cached points to the
    screen. */
-import { floorAbove, floorBelow, floorById, referenceFloorScene } from "../floors.js";
+import { floorAbove, floorBelow, floorById, hasPlanFrameContent, referenceFloorScene } from "../floors.js";
 import { floorDisplayName, floorText } from "../floor_strings.js";
 import { vspec } from "../furniture.js";
 import { contentBounds } from "../geometry.js";
 import { canvasToneIsDark } from "../plan_grid.js";
 import { symbolPrims } from "../plan_symbols.js";
-import { planRotRad, rotatePx, sx, sz } from "../plan_view.js";
+import { planRotRad, planBoundsHaveUsefulOverlap, sx, sz } from "../plan_view.js";
 import { S } from "../state.js";
 import { curvedWallOutline } from "../wall_curves.js";
 import { pc, plan } from "../plan2d.js";
+import { bottomReservedPx } from "./overlays.js";
 
 var refGeomCache = new WeakMap();
 
@@ -53,9 +55,7 @@ export function refFloorGeometry(scene) {
   if (!scene || typeof scene !== "object") return null;
   var cached = refGeomCache.get(scene);
   if (cached) return cached;
-  var sp = scene.spatial || scene,
-    nodes = sp.nodes || scene.nodes || [], walls = sp.walls || scene.walls || [],
-    items = sp.instances || sp.items || scene.items || [];
+  var { nodes, walls, items } = sceneLists(scene);
   var minx = Infinity, minz = Infinity, maxx = -Infinity, maxz = -Infinity;
   var grow = function (p) {
     if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x;
@@ -175,30 +175,27 @@ export function drawRefFloorOverlay() {
   pc.restore();
 }
 
-/* What "Fit" frames. An active storey with no walls and no furniture frames
+/* What "Fit" frames. A storey with no framing geometry uses
    the storey shown under it instead of a synthetic block, so a new storey
    opens right over the one below. Everything else frames its own content. */
-export function planFrameBounds() {
-  if (!S.walls.length && !S.items.length) {
+export function planFrameBounds(freshBlank = false) {
+  if (!hasPlanFrameContent()) {
     var scene = referenceFloorScene(S.workspace);
     var g = scene && refFloorGeometry(scene);
     if (g && g.bounds) return g.bounds;
   }
-  return contentBounds();
+  const bounds = contentBounds();
+  if (!hasPlanFrameContent() && (freshBlank === true || S.workspace?.guidance?.intention === "recreate"))
+    return { ...bounds, emptyRecreation: true };
+  return bounds;
 }
 
-/* True when some of what Fit would frame is inside the visible canvas — the
-   test a storey switch uses to keep the view instead of refitting. */
-export function planFrameOnScreen() {
-  if (!(S.SC > 0) || !isFinite(S.SC) || !(S.CW > 0) || !(S.CH > 0)) return false;
-  var bb = planFrameBounds();
-  if (!bb || ![bb.minx, bb.minz, bb.maxx, bb.maxz].every(isFinite)) return false;
-  var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  [[bb.minx, bb.minz], [bb.maxx, bb.minz], [bb.maxx, bb.maxz], [bb.minx, bb.maxz]].forEach(function (p) {
-    var q = rotatePx(sx(p[0]), sz(p[1]));
-    if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x;
-    if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y;
-  });
-  // at least a 40 px sliver of it must show
-  return x1 > 40 && y1 > 40 && x0 < S.CW - 40 && y0 < S.CH - 40;
+export function planFrameOnScreen(previousPlanRot = S.planRot) {
+  return planBoundsHaveUsefulOverlap(planFrameBounds(), bottomReservedPx(), (previousPlanRot || 0) * Math.PI / 180);
+}
+
+export function restoreVisiblePlanRotation(rotation) {
+  if (!planFrameOnScreen(rotation)) return false;
+  S.planRot = rotation;
+  return true;
 }

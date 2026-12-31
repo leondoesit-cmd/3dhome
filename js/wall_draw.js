@@ -1,16 +1,20 @@
 /* Wall drawing defaults, live preview geometry, and Chief-style placement
    helpers. Topology edits (split/weld) stay in interaction.js; this file is
    the authoring contract: type + draw-from + what the rubber band means. */
-import { S, WALL_T, WALL_H, fin } from "./state.js";
+import { wallIntersections, openingAtLanding, wallHeights, WALL_HEIGHT_FIELDS, HALF_WALL_HEIGHT } from "./wall_curves.js";
+import { joinedWallFinish } from "./wall_face_finish.js";
+import { wallDefault, resizeWallLayers, typeThicknessLimits } from "./wall_limits.js";
+import { S } from "./wall_context.js";
+import { drawOrigin, WALL_T, WALL_H, fin } from "./state.js";
 import {
-  wallById,
+  pendingCuts, wallById,
   wallNodeGeom,
   wallGeom,
   wallLocFace,
   nearestWallLanding,
   openingAtWallPosition,
 } from "./geometry.js";
-import { wallTypeById, wallLayerBands, normalizeWall, setWallType, flipWall } from "./wall_types.js";
+import { wallLocationOffset, wallTypeById, wallLayerBands, normalizeWall, setWallDatum, setWallType, flipWall } from "./wall_types.js";
 
 export const WALL_DRAW_TOOLS = {
   wall: 1, arcwall: 1, rect: 1,
@@ -52,42 +56,52 @@ export function touchDrawing() {
   return !!(tc && tc.pointerId != null && tc.kind);
 }
 
-export function resolveWallDrawDefaults() {
+export function resolveWallDrawDefaults(wallClass) {
   var d = S.wallDrawDefaults || {};
-  var type = wallTypeById(S, d.typeId || "generic") || wallTypeById(S, "generic");
+  const kind = wallClass || d.wallClass || (d.typeId === "exterior" ? "exterior" : "interior");
+  const project = (!d.kind || d.kind === "normal") && d.typeId !== "foundation" && wallDefault(S, kind);
+  // Reading a typed plan for a preview must not reinstall its catalogue.
+  var type = wallTypeById(S, project?.typeId || d.typeId || "generic", true) || wallTypeById(S, "generic", true);
+  // a class asked for by name (a safe room, say) has its own rule
+  const chosen = !wallClass && allowsThickness(type, d.thickness) ? d.thickness : null;
   var loc = d.loc === "face" ? "face" : "center";
   var dimSide = d.dimSide === 1 || d.dimSide === -1 ? d.dimSide : 0;
   if (loc === "face" && !dimSide) dimSide = -1;
   if (dimSide === 0) loc = "center";
-  return {
+  var spec = {
     typeId: type ? type.id : "generic",
     kind: d.kind || "normal",
-    datum: d.datum || (loc === "face" ? (dimSide < 0 ? "exterior" : "interior") : "center"),
     loc: loc,
     dimSide: dimSide,
     from: d.from || (loc === "face" ? (dimSide < 0 ? "exterior" : "interior") : "center"),
     phase: d.phase === "demolish" ? "demolition" : (d.phase || "new"),
     layersReversed: !!d.layersReversed,
+    ...wallHeights(d),
     height: fin(d.height) && d.height > 0 ? d.height : WALL_H,
-    thickness: type && fin(type.thickness) ? type.thickness : WALL_T,
-    upperWallTypeId: d.upperWallTypeId,
-    splitHeight: d.splitHeight,
+    thickness: chosen ?? project?.thickness ?? (type && fin(type.thickness) ? type.thickness : WALL_T),
     offsetDist: fin(d.offsetDist) && d.offsetDist > 0 ? d.offsetDist : 120,
   };
+  if (spec.kind === "half" && spec.fullHeight == null) {
+    spec.fullHeight = WALL_H;
+    if (spec.height === WALL_H) spec.height = HALF_WALL_HEIGHT;
+  }
+  return setWallDatum(spec, d.datum || (loc === "face" ? (dimSide < 0 ? "exterior" : "interior") : "center"));
 }
 
 export function applyWallDrawDefaults(wall) {
   if (!wall) return wall;
   var defaults = resolveWallDrawDefaults(), type = wallTypeById(S, defaults.typeId);
   wall.wallTypeId = type ? type.id : "generic";
-  if (type && fin(type.thickness)) wall.thickness = type.thickness;
+  if (type && fin(type.thickness)) wall.thickness = defaults.thickness;
+  if (type && type.thickness !== defaults.thickness) {
+    resizeWallLayers(wall, S, defaults.thickness);
+    wall.thickness = defaults.thickness;
+  }
   wall.kind = defaults.kind;
-  wall.datum = defaults.datum;
+  setWallDatum(wall, defaults.datum);
   wall.phase = defaults.phase;
   wall.layersReversed = !!defaults.layersReversed;
-  if (fin(defaults.height)) wall.height = defaults.height;
-  if (defaults.upperWallTypeId) wall.upperWallTypeId = defaults.upperWallTypeId;
-  if (fin(defaults.splitHeight)) wall.splitHeight = defaults.splitHeight;
+  Object.assign(wall, wallHeights(defaults));
   if (defaults.loc === "face" && (defaults.dimSide === 1 || defaults.dimSide === -1)) {
     wall.loc = "face";
     wall.dimSide = defaults.dimSide;
@@ -111,31 +125,58 @@ export function activeWallPresetId() {
   return "generic";
 }
 
+function allowsThickness(type, thickness) {
+  if (!fin(thickness)) return false;
+  const { min, max } = typeThicknessLimits(type);
+  return thickness >= min && thickness <= max;
+}
+
+function drawDefaultsChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent?.(new CustomEvent("planner-draw-defaults"));
+}
+
+/* The thickness typed beside the wall type. Each type remembers its own, so
+   going from inside walls to outside walls and back costs no retyping. */
+export function setWallDrawThickness(thickness) {
+  const { typeId } = resolveWallDrawDefaults();
+  const type = wallTypeById(S, typeId, true);
+  if (!allowsThickness(type, thickness)) return { ok: false, ...typeThicknessLimits(type) };
+  const d = S.wallDrawDefaults || {};
+  S.wallDrawDefaults = { ...d, thickness, thicknessOf: { ...d.thicknessOf, [activeWallPresetId()]: thickness } };
+  drawDefaultsChanged();
+  return { ok: true };
+}
+
 export function setWallDrawPreset(id) {
   var p = presetById(id);
-  S.wallDrawDefaults = Object.assign({}, S.wallDrawDefaults || {}, {
-    typeId: p.typeId,
-    kind: p.kind,
-    datum: p.datum,
-    loc: p.loc,
-    dimSide: p.dimSide,
-    from: p.from,
-  });
+  const d = S.wallDrawDefaults || {};
+  const next = { ...d, wallClass: undefined, typeId: p.typeId, kind: p.kind, thickness: d.thicknessOf?.[p.id] };
+  // A reference line the person picked stays when only the type changes.
+  S.wallDrawDefaults = d.fromPicked ? next
+    : setWallDatum(Object.assign(next, { loc: p.loc, dimSide: p.dimSide, from: p.from }), p.datum);
+  drawDefaultsChanged();
   return resolveWallDrawDefaults();
 }
 
-export function setWallDrawFrom(id) {
+export function setWallDrawFrom(id, picked = true) {
   var found = null;
   for (var i = 0; i < WALL_DRAW_FROM.length; i++)
     if (WALL_DRAW_FROM[i].id === id) found = WALL_DRAW_FROM[i];
   if (!found) return resolveWallDrawDefaults();
-  S.wallDrawDefaults = Object.assign({}, S.wallDrawDefaults || {}, {
+  S.wallDrawDefaults = setWallDatum(Object.assign({}, S.wallDrawDefaults || {}, {
     from: found.id,
+    fromPicked: picked,
     loc: found.loc,
-    datum: found.datum,
     dimSide: found.dimSide,
-  });
+  }), found.datum);
+  drawDefaultsChanged();
   return resolveWallDrawDefaults();
+}
+
+export function setStartWallLocation(intention, previousIntention) {
+  // Sizes taken inside a standing home stay inside sizes, whichever wall type is drawn next.
+  if (intention === "recreate") setWallDrawFrom("interior", true);
+  else if (previousIntention === "recreate") setWallDrawFrom("center", false);
 }
 
 export function defaultsFromWall(wall) {
@@ -145,16 +186,15 @@ export function defaultsFromWall(wall) {
     typeId: wall.wallTypeId || "generic",
     kind: wall.kind || "normal",
     datum: wall.datum || "center",
+    ...(wall.coreFace === true ? { coreFace: true } : {}),
     loc: wall.loc === "face" ? "face" : "center",
     dimSide: wall.dimSide === 1 || wall.dimSide === -1 ? wall.dimSide : 0,
     from: wall.loc === "face"
-      ? (wall.datum === "interior" || wall.datum === "main-interior" ? wall.datum : "exterior")
+      ? (WALL_DRAW_FROM.some(f => f.id === wall.datum && f.loc === "face") ? wall.datum : "exterior")
       : "center",
     phase: wall.phase || "new",
     layersReversed: !!wall.layersReversed,
-    height: wall.height,
-    upperWallTypeId: wall.upperWallTypeId,
-    splitHeight: wall.splitHeight,
+    ...wallHeights(wall),
   };
 }
 
@@ -179,15 +219,14 @@ export function previewCentreline(ax, az, bx, bz, spec) {
   var dx = bx - ax, dz = bz - az, L = hypot(dx, dz),
     ux = dx / L, uz = dz / L,
     th = spec.thickness || WALL_T,
-    off = spec.loc === "face" && (spec.dimSide === 1 || spec.dimSide === -1)
-      ? -spec.dimSide * th / 2 : 0,
+    off = wallLocationOffset({ ...spec, thickness: th }, S),
     nx = -uz * off, nz = ux * off;
   return {
     a: { x: ax + nx, z: az + nz },
     b: { x: bx + nx, z: bz + nz },
     ux: ux, uz: uz, L: L, ang: Math.atan2(dz, dx),
     thickness: th, loc: spec.loc, dimSide: spec.dimSide,
-    kind: spec.kind, typeId: spec.typeId, datum: spec.datum,
+    kind: spec.kind, typeId: spec.typeId, datum: spec.datum, coreFace: spec.coreFace,
   };
 }
 
@@ -204,16 +243,27 @@ export function previewBandPoly(cl, from, to) {
 export function previewLayerBands(spec) {
   spec = spec || resolveWallDrawDefaults();
   var wall = {
-    wallTypeId: spec.typeId, thickness: spec.thickness, datum: spec.datum,
+    wallTypeId: spec.typeId, thickness: spec.thickness, datum: spec.datum, loc: spec.loc, dimSide: spec.dimSide,
     kind: spec.kind, layersReversed: spec.layersReversed, phase: spec.phase,
-    height: spec.height,
+    ...wallHeights(spec),
   };
   try {
-    return wallLayerBands(wall, S);
+    const preview = {walls:[], wallTypes:S.wallTypes};
+    const type = wallTypeById(preview, spec.typeId);
+    if (type && type.thickness !== spec.thickness) resizeWallLayers(wall, preview, spec.thickness);
+    return wallLayerBands(wall, preview);
   } catch (_) {
     var h = (spec.thickness || WALL_T) / 2;
     return [{ start: -h, end: h, color: "#d8d3c8" }];
   }
+}
+
+// For a typed length the direction is known, but the far corner has yet to land.
+export function wallRunForLength(fromNode, length, angle) {
+  const start = drawOrigin(fromNode);
+  if (!start || S.interiorDims === false) return length;
+  const target = { x: start.x + Math.cos(angle) * length, z: start.z + Math.sin(angle) * length };
+  return length + pendingCuts(fromNode, target, true);
 }
 
 export function previousRunAngle() {
@@ -314,7 +364,7 @@ export function closeLoopInfo(preview) {
 }
 
 export function previewMetrics(fromNode, preview) {
-  var a = S.nodes[fromNode];
+  var a = drawOrigin(fromNode);
   if (!a || !preview) return null;
   var skip = {};
   (S.drawWalls || []).forEach(function (id) { skip[id] = 1; });
@@ -347,7 +397,8 @@ export function extendToHit(origin, cursor, joinTol) {
   var dx = cursor.x - origin.x, dz = cursor.z - origin.z, len = Math.hypot(dx, dz);
   if (len < 20) return null;
   var ux = dx / len, uz = dz / len;
-  var tol = fin(joinTol) && joinTol > 0 ? joinTol : 30;
+  var tol = fin(joinTol) ? joinTol : 30;
+  if (!(tol > 0)) return null;
   var best = null, bestT = len + tol + 1;
   S.walls.forEach(function (w) {
     if (w.a === S.drawFrom || w.b === S.drawFrom) return;
@@ -356,7 +407,7 @@ export function extendToHit(origin, cursor, joinTol) {
     var ip = nodeSegIntersect(origin.x, origin.z, origin.x + ux, origin.z + uz, g.a.x, g.a.z, g.b.x, g.b.z);
     if (!ip || ip.t < 15 || ip.u <= 0.02 || ip.u >= 0.98) return;
     var hostS = ip.u * g.L;
-    if (openingAtWallPosition(w, hostS, 0.05)) return;
+    if (openingAtLanding(S.openings, w, hostS)) return;
     if (ip.t < bestT) {
       bestT = ip.t;
       best = {
@@ -366,7 +417,7 @@ export function extendToHit(origin, cursor, joinTol) {
     }
   });
   if (!best) return null;
-  if (len + 1 < best.t - tol) return null;
+  if (len < best.t - tol) return null;
   /* ...and the cursor must not be well PAST it either. Aiming a little beyond a
      wall is how you say "end ON it", so that band is deliberately looser than
      the one above; a stroke that runs far past is a wall drawn ACROSS it, and
@@ -384,20 +435,18 @@ export function extendToHit(origin, cursor, joinTol) {
 export function throughCrossings(made) {
   if (!made) return [];
   var gm = wallNodeGeom(made), hits = [];
-  if (gm.kind === "arc" || gm.L < 20) return hits;
+  if (gm.L < 20) return hits;
   S.walls.forEach(function (w) {
     if (!w || w.id === made.id) return;
     if (w.a === made.a || w.b === made.a || w.a === made.b || w.b === made.b) return;
-    var g = wallNodeGeom(w);
-    if (g.kind === "arc") return;
-    var ip = nodeSegIntersect(gm.a.x, gm.a.z, gm.b.x, gm.b.z, g.a.x, g.a.z, g.b.x, g.b.z);
-    if (!ip) return;
-    if (ip.t <= 0.04 || ip.t >= 0.96 || ip.u <= 0.04 || ip.u >= 0.96) return;
-    var alongMade = ip.t * gm.L, hostS = ip.u * g.L;
-    if (alongMade < Math.max(made.thickness || 8, 8) || gm.L - alongMade < 8) return;
-    if (hostS < Math.max(w.thickness || 8, 8) || g.L - hostS < 8) return;
-    if (openingAtWallPosition(w, hostS, 0.05)) return;
-    hits.push({ hostId: w.id, alongMade: alongMade, hostS: hostS, x: ip.x, z: ip.z });
+    const g = wallNodeGeom(w);
+    for (const ip of wallIntersections(gm,g)) {
+      const alongMade = ip.ta * gm.L, hostS = ip.tb * g.L;
+      if (alongMade < Math.max(made.thickness || 8, 8) || gm.L - alongMade < 8) continue;
+      if (hostS < Math.max(w.thickness || 8, 8) || g.L - hostS < 8) continue;
+      if (openingAtWallPosition(w, hostS, 0.05)) continue;
+      hits.push({ hostId: w.id, alongMade, hostS, x: ip.x, z: ip.z });
+    }
   });
   hits.sort(function (a, b) { return b.alongMade - a.alongMade; });
   return hits;
@@ -439,18 +488,24 @@ export function joinProposal(a, b) {
   var fold = Math.abs(dAng);
   if (fold > Math.PI / 2) fold = Math.PI - fold;
   if (fold > (6 * Math.PI) / 180) return null;
-  return { keep: a, drop: b, shared: shared, farKeep: farA, farDrop: farB };
+  const finish = joinedWallFinish(a,b,shared,wallGeom(a).L,wallGeom(b).L);
+  return { keep: a, drop: b, shared: shared, farKeep: farA, farDrop: farB, finish };
 }
 
 export function paintWallWithDefaults(wall) {
   if (!wall) return wall;
   var d = resolveWallDrawDefaults();
   setWallType(wall, d.typeId, S, { preserveDatum: false });
+  if (wall.thickness !== d.thickness) {
+    resizeWallLayers(wall, S, d.thickness);
+    wall.thickness = d.thickness;
+  }
   wall.kind = d.kind;
-  wall.datum = d.datum;
+  setWallDatum(wall, d.datum);
   wall.phase = d.phase;
   wall.layersReversed = !!d.layersReversed;
-  if (fin(d.height)) wall.height = d.height;
+  for (const key of WALL_HEIGHT_FIELDS) delete wall[key];
+  Object.assign(wall, wallHeights(d));
   if (d.loc === "face" && (d.dimSide === 1 || d.dimSide === -1)) {
     wall.loc = "face";
     wall.dimSide = d.dimSide;
@@ -475,4 +530,10 @@ export function hatchSide(spec) {
      outside the building. */
   if (spec.loc === "face" && spec.dimSide) return -spec.dimSide;
   return spec.layersReversed ? 1 : -1;
+}
+
+/* A drawn rectangle side as the clear size inside, whichever line of the wall
+   is drawn: what the label on the plan and the typed-size card both say. */
+export function insideSpan(span, defaults = resolveWallDrawDefaults()) {
+  return Math.max(0, span - 2 * wallLocationOffset(defaults, S) - defaults.thickness);
 }

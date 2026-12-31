@@ -5,9 +5,12 @@
    stay ordinary furniture on the lower floor; this opening is the hole that
    lets the well exist in 2D and 3D.
 
-   Shape is a rotated rectangle: {id, x, z, w, d, rot, stairsId?, name}. */
+   Shape is a rotated rectangle: {id, x, z, w, d, rot, stairsId?, stairsFloorId?, name}. */
 
-import { S, uid, fin } from "./state.js";
+import { polygonCells, polygonDifferenceArea } from "./polygon_area.js";
+import { boundToFlight } from "./stair_links.js";
+import { sceneDefaults } from "./core/spatial_project.js";
+import { canEditPlan, S, uid, fin } from "./state.js";
 import { pointInPoly, detectRooms } from "./geometry.js";
 import { layerRank } from "./layers.js";
 
@@ -69,6 +72,7 @@ export function addSlabOpening(fields) {
 }
 
 export function removeSlabOpening(o) {
+  if (!canEditPlan()) return;
   S.slabOpenings = slabOpenings().filter(function (x) { return x !== o && x.id !== (o && o.id); });
 }
 
@@ -82,7 +86,7 @@ export function openingFromRect(a, b) {
 
 /* The void a flight of stairs needs, as plain fields — the caller decides
    which storey it lands on (js/floors.js addSlabOpeningToFloor). */
-export function stairVoidFields(it) {
+export function stairVoidFields(it, stairsFloorId = S.items?.includes(it) ? S.workspace?.activeFloor : undefined) {
   if (!it) return null;
   return {
     id: uid(),
@@ -92,6 +96,7 @@ export function stairVoidFields(it) {
     d: Math.max(40, it.d || 250),
     rot: it.rot || 0,
     stairsId: it.id,
+    stairsFloorId,
     name: "Stairwell",
   };
 }
@@ -99,11 +104,11 @@ export function stairVoidFields(it) {
 /* `stairsId` used to be written and never read, so a void stayed behind when
    its flight moved. Re-seat any void in `list` that belongs to these stairs.
    Returns true when something actually changed. */
-export function applyStairMoveTo(list, it) {
+export function applyStairMoveTo(list, it, hostId, sourceId, state = S) {
   if (!Array.isArray(list) || !it || it.id == null) return false;
   var changed = false;
   list.forEach(function (o) {
-    if (!o || o.stairsId !== it.id) return;
+    if (!boundToFlight(o, it, state, hostId, sourceId)) return;
     var w = Math.max(40, it.w || 100), d = Math.max(40, it.d || 250), rot = it.rot || 0;
     if (o.x === it.x && o.z === it.z && o.w === w && o.d === d && o.rot === rot) return;
     o.x = it.x;
@@ -116,18 +121,22 @@ export function applyStairMoveTo(list, it) {
   return changed;
 }
 
+function onLoop(p, pts) {
+  return pts.some((a, i) => {
+    const b = pts[(i + 1) % pts.length], dx = b.x - a.x, dz = b.z - a.z;
+    const length2 = dx * dx + dz * dz;
+    const t = length2 ? Math.max(0, Math.min(1, ((p.x-a.x)*dx+(p.z-a.z)*dz)/length2)) : 0;
+    return Math.hypot(p.x-a.x-t*dx, p.z-a.z-t*dz) <= 1e-6;
+  });
+}
+
 /* Hole loops for a room polygon, in the same XZ point shape polyMesh wants.
    Include centres on the boundary too, so a dividing wall cannot drop a void. */
 export function holesForRoom(roomPts, openings) {
   if (!roomPts || roomPts.length < 3) return [];
   return (openings || slabOpenings()).filter(function (o) {
     if (!fin(o.x) || !fin(o.z) || !(o.w >= 40) || !(o.d >= 40)) return false;
-    return pointInPoly(o.x, o.z, roomPts) || roomPts.some(function (a, i) {
-      var b = roomPts[(i + 1) % roomPts.length], dx = b.x - a.x, dz = b.z - a.z;
-      var length2 = dx * dx + dz * dz;
-      var t = length2 ? Math.max(0, Math.min(1, ((o.x-a.x)*dx+(o.z-a.z)*dz)/length2)) : 0;
-      return Math.hypot(o.x-a.x-t*dx, o.z-a.z-t*dz) <= 1e-6;
-    });
+    return pointInPoly(o.x, o.z, roomPts) || onLoop(o, roomPts);
   }).map(function (o) {
     var cs = openingCorners(o);
     // Earcut wants hole winding opposite the outer contour. Reverse if the
@@ -145,9 +154,47 @@ function signedArea(pts) {
   return a / 2;
 }
 
+// Keep ordinary, disjoint interior loops intact (including their winding
+// and order). If an opening crosses ANY boundary, use the union of cuts
+// clipped to this floor. The opening centre may lie in another room.
+function floorCuts(room, openings, voids, minSize = 40) {
+  const holes = [...(room.holes || [])];
+  let crossing = false;
+  for (const o of openings || slabOpenings()) {
+    if (!fin(o.x) || !fin(o.z) || !(o.w >= minSize) || !(o.d >= minSize)) continue;
+    const loop = openingCorners(o);
+    const outside = polygonDifferenceArea([loop], [room.pts]);
+    const size = o.w * o.d;
+    if (outside >= size - 1e-7) continue;
+    const free = polygonDifferenceArea([loop], holes);
+    if (free < 1e-7) continue;
+    // A touching contour also needs cells: a hole must lie strictly inside.
+    if (outside > 1e-7 || free < size - 1e-7 || [room.pts, ...holes].some(boundary =>
+      loop.some(p => onLoop(p, boundary)) || boundary.some(p => onLoop(p, loop)))) crossing = true;
+    if (voids) voids.push({ id: o.id, footprint: loop.slice() });
+    if (signedArea(room.pts) > 0) loop.reverse();
+    holes.push(loop);
+  }
+  return { holes, crossing };
+}
+
+// Only simple interior holes can be sent to Earcut. A notch, or a void
+// that splits a floor in two, needs new exterior contours instead.
+export function floorSurface(room, openings, { includeVoids = false, minSize } = {}) {
+  const voids = includeVoids ? [] : null;
+  const { holes, crossing } = floorCuts(room, openings, voids, minSize);
+  if (crossing) return { cells: polygonCells(room.pts, holes) };
+  return includeVoids ? { holes, voids } : { holes };
+}
+
+export function floorHoles(room, openings) {
+  const { holes, crossing } = floorCuts(room, openings);
+  return crossing ? polygonCells(room.pts, holes, true).map(cell => cell.reverse()) : holes;
+}
+
 export function roomsWithOpenings() {
   return detectRooms().map(function (r) {
-    return { room: r, holes: holesForRoom(r.pts) };
+    return { room: r, holes: floorHoles(r) };
   });
 }
 
@@ -158,7 +205,7 @@ export function normalizeSlabOpenings(list) {
   return (Array.isArray(list) ? list : []).filter(function (o) {
     if (!(o && fin(o.x) && fin(o.z) && Number(o.w) >= 40 && Number(o.d) >= 40)) return false;
     if (o.stairsId == null) return true;
-    var k = String(o.stairsId);
+    var k = JSON.stringify([o.stairsFloorId, String(o.stairsId)]);
     if (bound.has(k)) return false;
     bound.add(k);
     return true;
@@ -169,9 +216,10 @@ export function normalizeSlabOpenings(list) {
       z: o.z,
       w: Math.max(40, Number(o.w) || 100),
       d: Math.max(40, Number(o.d) || 250),
-      rot: Number(o.rot) || 0,
+      rot: Number(o.rot) || sceneDefaults.slab.rot,
       stairsId: o.stairsId,
-      name: typeof o.name === "string" ? o.name : "",
+      ...(o.stairsFloorId != null ? { stairsFloorId: o.stairsFloorId } : {}),
+      name: typeof o.name === "string" ? o.name : sceneDefaults.slab.name,
     };
   });
 }

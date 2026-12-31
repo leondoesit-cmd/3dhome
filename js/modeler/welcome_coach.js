@@ -1,8 +1,12 @@
+import { uiDir } from "../text_dir.js";
+import { emptyStartQuestion } from "./empty_start.js";
+import { editorCount } from "./editor_counts.js";
 /* The CAD editor's welcome screen, next-step coach and guided tour, split out
    of js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
 import { diagnosticHelp, recommendedDiagnostic } from "../core/diagnostic_help.js";
 import { closeModelerSheet, showModelerSheet, syncModelerMobile } from "../modeler_mobile.js";
+import { getLang } from "../i18n.js";
 import { t, tf } from "../modeler_strings.js";
 import { welcomeGlyph } from "../modeler_welcome_glyphs.js";
 import { defaultSketchPlane } from "../modeler_workflow.js";
@@ -44,6 +48,7 @@ function renderWelcomeCards() {
   // Whatever survives still renders: half a start screen beats a thrown error
   // on the way into the editor.
   if (!start && !guides) return;
+  root.querySelector(".md-welcome-card").dir = uiDir(getLang());
   if (start) start.innerHTML = WELCOME_STARTS.map(function (card) {
     return '<button type="button" data-welcome-start="' + card.id + '" class="md-welcome-tile">' +
       '<span class="md-welcome-art art-' + card.art + '" aria-hidden="true">' + welcomeGlyph(card.art) + '</span>' +
@@ -54,7 +59,7 @@ function renderWelcomeCards() {
     return '<button type="button" data-welcome-guide="' + card.track + '" class="md-welcome-tile">' +
       '<span class="md-welcome-art art-' + card.art + '" aria-hidden="true">' + welcomeGlyph(card.art) + '<em>' + t("welcomeGuided") + '</em></span>' +
       '<span class="md-welcome-meta"><span class="md-welcome-titlerow"><b>' + txt(card.title) + '</b>' +
-      '<span class="md-welcome-badge">' + card.steps().length + ' ' + t("welcomeSteps") + '</span></span>' +
+      '<span class="md-welcome-badge">' + editorCount(card.steps().length, "welcomeSteps") + '</span></span>' +
       '<small>' + txt(card.desc) + '</small></span>' +
     '</button>';
   }).join("");
@@ -121,7 +126,7 @@ function layoutWelcomeCompact() {
     startTour();
     selectTourTrack("mobile", "interactive");
   });
-  start.insertBefore(guideTile, start.firstChild);
+  start.appendChild(guideTile); // making something comes first, the lesson after it
   var details = document.createElement("details");
   details.className = "md-welcome-extra";
   var sum = document.createElement("summary");
@@ -131,7 +136,7 @@ function layoutWelcomeCompact() {
   wrap.className = "md-welcome-grid";
   Array.prototype.slice.call(start.querySelectorAll("[data-welcome-start]")).forEach(function (el) {
     var id = el.getAttribute("data-welcome-start");
-    if (id === "blank" || id === "assembly") return;
+    if (id === "blank" || id === "assembly" || id === "open") return;
     wrap.appendChild(el);
   });
   var continueTile = document.createElement("button");
@@ -194,15 +199,16 @@ function coachRebuildSuggestion(rebuildIssue) {
 function startBlankPart() {
   if (E.docType !== "part") return requestDocumentType("part",startBlankPart);
   setTab("parts");
-  startSketchOnDefaultPlane("srect", "plane:top");
+  startSketchOnDefaultPlane("srect", "plane:top", true);
 }
 function startBlankAssembly() {
-  requestDocumentType("assembly",revealAssemblyTree);
+  // with no saved part to add, the card over the canvas says it all and an empty sheet would cover it
+  requestDocumentType("assembly", function () { if (loadLib().length) revealAssemblyTree(); else setTab("parts"); });
 }
-function startSketchOnDefaultPlane(preferredTool, explicitReferenceId) {
+function startSketchOnDefaultPlane(preferredTool, explicitReferenceId, welcomeBlank) {
   var plane = defaultSketchPlane(E.def && E.def.references, explicitReferenceId || E.lastSketchReferenceId);
   if (!plane) { showReferencePicker(preferredTool); return; }
-  chooseSketchReference(plane, preferredTool || "srect");
+  chooseSketchReference(plane, preferredTool || "srect", welcomeBlank);
   if (document.body.classList.contains("compact-nav")) closeModelerSheet();
 }
 function revealAssemblyTree() {
@@ -406,6 +412,12 @@ function syncEmptyStart() {
   /* phase!=="model": once a sketch session is open the canvas belongs to the
      drawing — the chip is only for the "empty editor, where do I start" beat */
   var idle = !E.authoring || E.authoring.phase === "model";
+  // sketch planes belong to a part; an empty assembly needs its first part
+  chip.querySelectorAll("[data-origin-plane]").forEach(function (b) { b.hidden = E.docType === "assembly"; });
+  chip.querySelector("[data-first-part]").hidden = E.docType !== "assembly";
+  var question = emptyStartQuestion(E.docType === "assembly"), shown = chip.querySelector(".md-empty-q");
+  chip.setAttribute("aria-label", question);
+  if (shown) shown.textContent = question;
   chip.hidden = !(E.open && empty && idle && !E.welcomeOpen && !E.tour.active && E.mode !== "drawing");
 }
 

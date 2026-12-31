@@ -10,6 +10,7 @@ import { openQuickForm } from "../modeler/command_manager.js";
 import { pushUndo, toPx } from "../modeler/document_history.js";
 import { newSketchPoint, snappedSketchPoint } from "./drawing_sheet_profiles.js";
 import { drawSketch } from "./drawing_sheet_render.js";
+import { rememberSketchRefusal } from "./sketch_conflict_review.js";
 import { flash } from "./drawing_sheet_touch.js";
 import { markDrawnSelection, modelEdgeRelationTarget, resolveIntersectionEdge, resolveSketch, selCircles, selConics, selEntities, selLines, selPoints, selectedModelEdges, selectedModelVertices, sketchForView } from "../modeler/sketch_entities.js";
 import { modelLengthText, modelLengthUnit, setTool } from "../modeler/sketch_workflow.js";
@@ -542,7 +543,7 @@ function refusalHint(sketch) {
 function showRelationRefusal(sketch, added, why) {
   var names = [];
   added.forEach(function (c) { var name = constraintCaption(c, sketch); if (names.indexOf(name) < 0) names.push(name); });
-  showSketchRefusal(sketch, names.join(", "), added.map(function (c) { return c.id; }), why);
+  showSketchRefusal(sketch, names.join(", "), added.map(function (c) { return c.id; }), why, added);
 }
 
 /* Any edit the sketch refused and has already undone — a fillet, a mirror, a
@@ -550,9 +551,10 @@ function showRelationRefusal(sketch, added, why) {
    to read, and paint and name-tag those relations for as long. `keepIds` are
    the edit's own relations, which the explanation always contains and the
    message does not list back. */
-function showSketchRefusal(sketch, subject, keepIds, why) {
+function showSketchRefusal(sketch, subject, keepIds, why, proposed = []) {
   var hint = (why.ids || []).filter(function (id) { return keepIds.indexOf(id) < 0; });
   E.relationRefusal = hint.length ? { sketch: sketch, ids: hint, until: Date.now() + RELATION_REFUSAL_MS } : null;
+  rememberSketchRefusal(sketch, why.ids || [], proposed);
   flash(refusalMessage(sketch, subject, keepIds, why), RELATION_REFUSAL_MS);
   clearTimeout(E._relationRefusalT);
   if (hint.length) E._relationRefusalT = setTimeout(function () { E.relationRefusal = null; refreshAll(); }, RELATION_REFUSAL_MS);
@@ -564,9 +566,10 @@ function addedConstraintIds(sketch, beforeConstraints) {
   return (sketch.constraints || []).filter(function (c) { return !had.has(c.id); }).map(function (c) { return c.id; });
 }
 
-function showDimensionRefusal(state, typed, why) {
+function showDimensionRefusal(state, typed, why, proposed) {
   var msg = refusalMessage(state.sketch, typed, [state.constraint.id], why);
   state.hint = why.ids && why.ids.length ? why.ids.slice() : null;
+  rememberSketchRefusal(state.sketch, why.ids || [], proposed ? [proposed] : []);
   var box = root.querySelector("#mdDimError");
   if (box) { box.textContent = msg; box.hidden = false; }
   flash(msg);

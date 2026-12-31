@@ -40,9 +40,18 @@
    three panels go back to being direct children of #plan-tools in their
    original order, because there the element IS the phone rail and the media
    queries in css/styles.css own its layout. */
+import { mirrored } from "./text_dir.js";
 import { t, onLangChange } from "./i18n.js";
 import * as bridge from "./uikit_host/dock.js";
 import { ALL_HANDLES, CURSORS, rectFrom, sizeFrom } from "../uikit/editor/resize.js";
+import {
+  floatAt, insertion, natural, previewRect, targetFor,
+} from "./plan_tools_dock/placement.js";
+// for js/plan_tools_dock/placement.js (live bindings: it sees every reassignment)
+export {
+  EDGE_ZONES, FLUSH, FREE, JOIN_PAD, SNAP_PAD, ZONES, drag, els, members,
+  pane, statusH, wraps, zoneState,
+};
 
 var PREFS = "home3d_plan_dock";
 /* The top-trailing corner is shared by the view gizmo and the maximize button.
@@ -548,7 +557,10 @@ function sameKids(parent, kids) {
 function place() {
   if (!layer || !pane) return;
   syncPosture();
-  if (compact()) return release();
+  if (compact()) {
+    claimPanels(true, true);
+    return release();
+  }
   claimAll();
   ensureDom();
   layer.classList.add("pt-dock");
@@ -623,15 +635,18 @@ function place() {
      in the genuinely open canvas between Layers and Floors instead of under
      either card. This matters most in short windows where there is no spare
      vertical room to repair an avoidable horizontal collision. */
-  function freeBox(key) {
+  function freeBox(key, docked) {
     var w = wraps[key];
-    if (!w || w.hidden || !isFree(key) || !shown(key)) return null;
+    if (!w || w.hidden || !(docked || isFree(key)) || !shown(key)) return null;
     var paneRect = pane.getBoundingClientRect(), r = w.getBoundingClientRect();
     return { x: r.left - paneRect.left, y: r.top - paneRect.top, w: r.width, h: r.height, r: r.right - paneRect.left };
   }
   var leftRail = freeBox("layers");
   var rightRail = freeBox("floors");
-  var topLaneLeft = leftRail && leftRail.x < pw / 3 ? leftRail.r + 12 : 0;
+  // the desktop skin pins the floor pill top-left, docked or not (css/pro_skin.css)
+  var floorPill = document.body.classList.contains("pro-skin") && freeBox("floors", true);
+  var topLaneLeft = Math.max(leftRail && leftRail.x < pw / 3 ? leftRail.r + 12 : 0,
+    floorPill && floorPill.x < pw / 3 ? floorPill.r + 12 : 0);
   var topLaneRight = rightRail && rightRail.x > pw / 2 ? rightRail.x - 12 : pw;
   var span = {
     top: {
@@ -912,201 +927,7 @@ function onResize() {
 
 /* ---- picking a target while dragging ---- */
 
-function targetFor(px, py, pw, ph, axisNow, noDock) {
-  var d = { left: px, right: pw - px, top: py, bottom: ph - py };
-  var edge = "left";
-  ["right", "top", "bottom"].forEach(function (k) { if (d[k] < d[edge]) edge = k; });
-  var horiz = edge === "top" || edge === "bottom";
-  var wantAxis = horiz ? "h" : "v";
-
-  if (noDock) return { zone: FREE, axis: axisNow || wantAxis };
-
-  /* Dropped ON or immediately beside a panel: join that group. Do not require
-     the nearest pane edge to match — a column on the left is still the target
-     when the pointer is 10px off it, even if the top edge is closer. */
-  var best = null;
-  ZONES.forEach(function (id) {
-    var R = occupied(id);
-    if (!R) return;
-    var near = Math.max(
-      px < R.x ? R.x - px : px > R.r ? px - R.r : 0,
-      py < R.y ? R.y - py : py > R.b ? py - R.b : 0,
-    );
-    if (near <= JOIN_PAD && (!best || near < best.d)) best = { id: id, d: near };
-  });
-  // Inside the explicit edge band, Shift chooses that edge or corner. A
-  // nearby palette must not steal a deliberate corner drop.
-  if (best && Math.min(d.left, d.right, d.top, d.bottom) > SNAP_PAD) return { zone: best.id, axis: axisNow || zoneState(best.id).axis };
-
-  /* Nowhere near an edge and not on a group: the drop means the plan.
-     A free panel keeps the axis it already had. */
-  if (Math.min(d.left, d.right, d.top, d.bottom) > SNAP_PAD) {
-    return { zone: FREE, axis: axisNow || wantAxis };
-  }
-
-  var along = horiz ? px / Math.max(1, pw) : py / Math.max(1, ph);
-  var end = along < 1 / 3 ? 1 : along > 2 / 3 ? 2 : 0;
-  var cand = EDGE_ZONES[edge][end];
-  // If the candidate corner is already occupied by a panel with a conflicting axis,
-  // target the edge's main zone (top, bottom, left, right) instead of corrupting the corner.
-  if (cand !== edge && occupied(cand) && zoneState(cand).axis !== wantAxis) {
-    cand = edge;
-  }
-  return { zone: cand, axis: wantAxis };
-}
-
-// The union of what is already in the zone, in pane coordinates.
-function occupied(id) {
-  var pr = pane.getBoundingClientRect(), box = null;
-  members(id, true).forEach(function (k) {
-    var r = wraps[k].getBoundingClientRect();
-    var b = { x: r.left - pr.left, y: r.top - pr.top, r: r.right - pr.left, b: r.bottom - pr.top };
-    box = box
-      ? { x: Math.min(box.x, b.x), y: Math.min(box.y, b.y), r: Math.max(box.r, b.r), b: Math.max(box.b, b.b) }
-      : b;
-  });
-  if (!box) return null;
-  box.w = box.r - box.x;
-  box.h = box.b - box.y;
-  return box;
-}
-
-/* Beside, or under? Determines flow and lead from spatial intent: along the
-   rail's primary axis (column for vertical rails, row for horizontal rails) by
-   default, or across the rail if dragged sideways into the pane. */
-function insertion(id, px, py) {
-  var R = occupied(id);
-  if (!R) return { flow: zoneState(id).flow, lead: true, rect: null };
-  var f = FLUSH[id], axis = zoneState(id).axis;
-  var pr = pane.getBoundingClientRect();
-  var band = SNAP_PAD + 8;
-  /* A pointer in the snap band is choosing the edge, not "under the pill
-     already there". Stacking in that band is what parked a column 46px down. */
-  if (f.indexOf("top") >= 0 && py <= band) {
-    return { flow: "row", lead: px < R.x + R.w / 2, rect: R };
-  }
-  if (f.indexOf("bottom") >= 0 && (pr.height - py) <= band) {
-    return { flow: "row", lead: px < R.x + R.w / 2, rect: R };
-  }
-  if (f.indexOf("left") >= 0 && px <= band) {
-    return { flow: "column", lead: py < R.y + R.h / 2, rect: R };
-  }
-  if (f.indexOf("right") >= 0 && (pr.width - px) <= band) {
-    return { flow: "column", lead: py < R.y + R.h / 2, rect: R };
-  }
-  var flow, lead;
-  if (axis === "v") {
-    // Vertical rail (left / right edge):
-    // The natural layout along the rail is a column. If the cursor is near or past
-    // the top or bottom of what is already there, stack vertically.
-    // Only if the cursor is vertically alongside the group and clearly dragged into
-    // the pane does it tile horizontally into a row.
-    if (py > R.b - 20) {
-      flow = "column";
-      lead = false;
-    } else if (py < R.y + 20) {
-      flow = "column";
-      lead = true;
-    } else {
-      flow = "row";
-      if (f.indexOf("left") >= 0) {
-        lead = px < R.x + 24;
-      } else if (f.indexOf("right") >= 0) {
-        lead = px > R.r - 24;
-      } else {
-        lead = px < R.x + R.w / 2;
-      }
-    }
-  } else {
-    // Horizontal rail (top / bottom edge):
-    // The natural layout along the rail is a row. If the cursor is near or past
-    // the start or end of the row, tile horizontally.
-    // Only if the cursor is horizontally inside the group and clearly dragged down/up
-    // into the pane does it stack vertically into a second row.
-    if (px > R.r - 20) {
-      flow = "row";
-      lead = f.indexOf("right") >= 0;
-    } else if (px < R.x + 20) {
-      flow = "row";
-      lead = f.indexOf("left") >= 0;
-    } else {
-      flow = "column";
-      if (f.indexOf("top") >= 0) {
-        lead = py < R.y + 24;
-      } else if (f.indexOf("bottom") >= 0) {
-        lead = py > R.b - 24;
-      } else {
-        lead = py < R.y + R.h / 2;
-      }
-    }
-  }
-  return { flow: flow, lead: lead, rect: R };
-}
-
-/* Where the panel lands. The slot is the card they are holding, parked
-   against the edge — not a restyled row/column the dock guessed for them. */
-function previewRect(target, ins, pw, ph) {
-  var f = FLUSH[target.zone], R = ins.rect;
-  var w = Math.min(drag.w, pw), h = drag.h;
-  var bottom = ph - statusH();
-  if (!R) {
-    return {
-      x: f.indexOf("left") >= 0 ? 0 : f.indexOf("right") >= 0 ? pw - w : (pw - w) / 2,
-      y: f.indexOf("top") >= 0 ? 0 : f.indexOf("bottom") >= 0 ? bottom - h : (bottom - h) / 2,
-      w: w, h: h,
-    };
-  }
-  var flow = ins.flow;
-  if (flow === "row" && R.w + w > pw) {
-    flow = "column";
-    ins.flow = "column";
-  }
-  if (flow === "row") {
-    var atEnd = f.indexOf("right") >= 0;
-    return {
-      x: ins.lead ? (atEnd ? R.r - w : R.x) : atEnd ? R.x - w : R.r,
-      y: R.y, w: w, h: h,
-    };
-  }
-  var atBottom = f.indexOf("bottom") >= 0;
-  return {
-    x: R.x,
-    y: ins.lead ? (atBottom ? R.b - h : R.y) : atBottom ? R.y - h : R.b,
-    w: w, h: h,
-  };
-}
-
 /* ---- the drag ---- */
-
-/* What the panel measures on its own, laid out along `axis`. Measured rather
-   than guessed by swapping width for height: a tool column is 54 wide and 596
-   tall, but the same tools in a row are 578 × 44 and wrap to 290 × 146 in a
-   narrow pane — no arithmetic on the column's box predicts that. Cached per
-   axis, so a drag that crosses the pane measures twice at most. */
-function natural(key, axis) {
-  var w = wraps[key], cached = drag && drag.sizes[axis];
-  if (cached) return cached;
-  var el = els[key];
-  var wasW = w.style.width, wasH = w.style.height;
-  var wasAxis = w.getAttribute("data-axis");
-  w.style.width = "";
-  w.style.height = "";
-  w.setAttribute("data-axis", axis);
-  el.setAttribute("data-axis", axis);
-  var r = w.getBoundingClientRect();
-  var size = { w: Math.round(r.width), h: Math.round(r.height) };
-  if (wasAxis) { w.setAttribute("data-axis", wasAxis); el.setAttribute("data-axis", wasAxis); }
-  w.style.width = wasW;
-  w.style.height = wasH;
-  if (drag) drag.sizes[axis] = size;
-  return size;
-}
-
-function floatAt(x, y) {
-  var w = wraps[drag.key];
-  w.style.left = Math.round(x) + "px";
-  w.style.top = Math.round(y) + "px";
-}
 
 function editingLayout() {
   return !!document.querySelector("#app.uikit-editing");
@@ -1250,6 +1071,7 @@ function applyStick(key, f, w, pw, ph) {
   else if (stick === "entry") { f.x = 80; f.y = Math.max(0, ph - 90); }
   else if (stick === "trace") { f.x = 12; f.y = Math.max(0, ph - hh - 64); }
   else if (stick === "hint") { f.x = Math.max(0, (pw - Math.max(ww, 200)) / 2); f.y = Math.max(0, ph - 80); }
+  if (mirrored() && /^(gizmo|max|tune|trace)$/.test(stick)) f.x = Math.max(12, pw - f.x - (w.offsetWidth || ww));
 }
 
 function setFree(key, x, y, axis, box) {
@@ -1469,6 +1291,8 @@ function ensureWrap(p, el) {
   g.className = "pt-grip";
   g.setAttribute("data-grip", p.key);
   g.setAttribute("data-uikit-native-gesture", "");
+  g.setAttribute("aria-label", t("pt_grip"));
+  g.title = t("pt_grip");
   /* No data-tool and no data-act on purpose: js/mobile_shell.js builds the
      Tools sheet from exactly those attributes and js/tool_search.js indexes
      them, and a grip is neither a tool nor a command. It also sits in the
@@ -1500,12 +1324,28 @@ function claimOverlays() {
 function claimAll() {
   claimPanels(false);
 }
-function claimPanels(overlayOnly) {
+function claimPanels(overlayOnly, entryOnly = false) {
   if (!pane) return;
   PANELS.forEach(function (p) {
+    if (entryOnly && p.key !== "entry") return;
     if (overlayOnly && !p.overlay) return;
     var el = findEl(p);
     if (!el) return;
+    // The new design places the typed size itself; moving it here dropped its focus mid-type.
+    if (el.id === "cad-entry" && document.body.matches(".studio, .st-phone")) {
+      const wrapper = wraps.entry;
+      if (wrapper) {
+        if (el.parentElement === wrapper) pane.appendChild(el);
+        el.removeAttribute("data-axis");
+        el.classList.remove("pt-inner");
+        wrapper.remove();
+        delete wraps.entry;
+        delete grips.entry;
+        delete els.entry;
+      }
+      return;
+    }
+    if (entryOnly) return;
     if (p.overlay) {
       if (el.hidden && !wraps[p.key]) return;
       if (pane && !pane.contains(el)) return;

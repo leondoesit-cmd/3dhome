@@ -1,21 +1,26 @@
 /* The planner's smart auto-layout and drag proxy, split out of
    js/interaction.js. It shares the editor's state through live imports from
    ../interaction.js. */
+import { wallHeights } from "../wall_curves.js";
+import { wallPhase } from "../wall_types.js";
 import { executeCommand, openingPlaceCommand, roomCreateCommand } from "../commands/index.js";
 import { canWeld, captureClear, captureLock, settleNewWalls } from "../constraint_engine.js";
-import { detectRooms, itemsInRoom, roomByKey, usedNodes, wallById, wallGeom } from "../geometry.js";
+import { detectRoomCycles, detectRooms, itemsInRoom, roomByKey, usedNodes, wallById, wallGeom } from "../geometry.js";
 import { commitPending, pushHistory } from "../history.js";
 import { t } from "../i18n.js";
+import { itemVSpan } from "../furniture_api.js";
 import { alignItem, flashSnap } from "../interaction/hit_test.js";
 import { snapMul } from "../interaction/wall_snap.js";
 import { wallPlaneDrag, wallPlaneDrop } from "../interaction/wall_plane_drag.js";
 import "../interaction/wall_plane_guides.js";
 import "../distance_edit.js";
 import { settleKept } from "../item_keep_edit.js";
+import { canTranslateAssembly, fitsSurfacePose, stackDropElevation } from "../item_surface_limits.js";
 import { setTool } from "../interaction/mep_tools.js";
-import { agentCommandEnvironment, currentPlacementScene, startNodeConPick } from "../interaction/wall_edit.js";
+import { agentCommandEnvironment, applyRemove, currentPlacementScene, guardedWallTool, sayWallLocked, startNodeConPick } from "../interaction/wall_edit.js";
 import { holdToWall } from "../item_align.js";
 import { applyAutoFace, markManualRot, orientMode, wallSnapSegments } from "../item_orient.js";
+import { noteDragStop } from "../drag_stop.js";
 import { prepareWallDrag, resolveItemDrag } from "../item_wall_snap.js";
 import { groupLead, groupProxy } from "../group_frame.js";
 import { generateLayouts, applyLayout } from "../layouts.js";
@@ -26,12 +31,14 @@ import { detachNodesFromWalls } from "../mep.js";
 import { placementBatchFitsScene, requiresTabletop } from "../placement_resolver.js";
 import { dropPoint, render2D } from "../plan2d.js";
 import { inputIs3D, plannerInputView } from "../planner_input.js";
-import { attach as stackAttach, carryChildren, descendantsOf, detach as stackDetach, findSupport, hostOf, inLockedStack, orphanChildren, releaseLockedRiders, reseat as stackReseat, rotateWith, topOf, wouldCycle } from "../stack.js";
-import { S, touchItem3D, uid } from "../state.js";
+import { attach as stackAttach, carryChildren, descendantsOf, detach as stackDetach, findSupport, hostOf, inLockedStack, releaseLockedRiders, reseat as stackReseat, rotateWith, topOf, wouldCycle } from "../stack.js";
+import { S as wallState } from "../wall_context.js";
+import { validateDraftTargets, canEditPlan, S, touchItem3D, uid } from "../state.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { fillProps, flash, refreshTree, select, syncStairVoids } from "../ui.js";
 import { refLocked } from "../user_layers.js";
-import { addAxisAlignment, addAxisDistance, addCoincident, addDistance, addEqualAngle, addFixed, anchorNode, angleSectorAtNode, mergeAnchorNodes, nodeAnchor, pinnedNodes, pruneCons, removeCon, solveWallCons, wallCons } from "../wall_constraints.js";
+import { addAxisDistance, addDistance, addEqualAngle, addFixed, anchorNode, angleSectorAtNode, mergeAnchorNodes, nodeAnchor, pinnedNodes, pruneCons, removeCon, conIssues, wallCons } from "../wall_constraints.js";
+import { applyWallPlan, settleRelation } from "../ui/wall_edit_actions.js";
 import { resolveWallDrawDefaults } from "../wall_draw.js";
 import {
   dropDragProxy, proxyNodes,
@@ -59,6 +66,7 @@ export function autoArrangeAll() {
    connected — detectRooms walks node indices, so a shape closed by a coincident
    pair reads as open and yields no room at all. */
 export function weldNodes(keep, from) {
+  const S = wallState;
   if (keep === from) return;
   mergeAnchorNodes(keep, from);
   S.walls.forEach(function (w) {
@@ -164,7 +172,7 @@ export function togglePinSelected() {
         .forEach(function (c) { removeCon(c.id); removed++; });
     } else if (addFixed(ownedNodeAnchor(ni))) added++;
   });
-  var pinResult = solveWallCons();
+  var pinResult = { unresolved: conIssues().length };
   S.dirty3D = true;
   fillProps();
   render2D();
@@ -185,14 +193,14 @@ export function applyNodePairRelation(type) {
     var active = S.walls.filter(function (w) { return w.a === drive || w.b === drive; });
     var ids = active.map(function (w) { return w.id; });
     if (!canWeld(keep, drive, ids)) {
-      flash("The selected dimensions prevent this join", "error");
+      flash(t("fl_join_blocked"), "error");
       return false;
     }
     pushHistory();
     B.x = A.x; B.z = A.z;
     weldNodes(keep, drive);
     active.forEach(function (w) { captureLock(w); captureClear(w); });
-    var joinResult = solveWallCons();
+    var joinResult = { unresolved: conIssues().length };
     select({ kind: "node", ref: keep });
     S.dirty3D = true;
     render2D();
@@ -210,11 +218,12 @@ export function applyNodePairRelation(type) {
     flash(t("wc_pick_symmetric"));
     return true;
   }
+  if (type === "alignX" || type === "alignZ" || type === "coincident") {
+    return applyWallPlan({ corner: { type, keep, drive } }, { mode: "whole" }).ok;
+  }
   pushHistory();
   var a = ownedNodeAnchor(keep), b = ownedNodeAnchor(drive), made = null;
   if (type === "distance") made = addDistance(a, b, null, "a");
-  else if (type === "coincident") made = addCoincident(a, b, "a");
-  else if (type === "alignX" || type === "alignZ") made = addAxisAlignment(type, a, b);
   else if (type === "axisDistX" || type === "axisDistZ") made = addAxisDistance(type, a, b);
   else if (type === "equalAngle") {
     function selectedSector(ni) {
@@ -228,10 +237,10 @@ export function applyNodePairRelation(type) {
     if (made && S.nodePairReport) made.report = true;
   }
   if (!made) {
-    flash("This relation cannot be created from the selected corners", "error");
+    flash(t("fl_rel_corners"), "error");
     return false;
   }
-  var relationResult = solveWallCons();
+  var relationResult = made.report ? { unresolved: 0 } : settleRelation(made.id);
   S.dirty3D = true;
   fillProps();
   render2D();
@@ -257,6 +266,7 @@ export function placeOpeningOnSelected(type, opts) {
     label: t("f_openingPlaced", { name: t(type) }),
     presentation: { selectCreated: true },
   });
+  if (result.reason === "HOST_WALL_LOCKED") return sayWallLocked();
   if (!result.ok || !result.created.length) return null;
   var made = S.openings.find(function (opening) { return opening.id === result.created[0].id; });
   if (!made) return null;
@@ -264,8 +274,14 @@ export function placeOpeningOnSelected(type, opts) {
   return made;
 }
 
+import { afterWallEdit } from "../wall_protection.js";
+
 export function openWall() {
   if (!S.sel || S.sel.kind !== "wall") return;
+  return guardedWallTool(openSelectedWall);
+}
+
+function openSelectedWall() {
   var w = S.sel.ref;
   pushHistory();
   weldAt(w.a);
@@ -289,7 +305,7 @@ export function openWall() {
   S.dirty3D = true;
   render2D();
   refreshTree(); // removing walls merges rooms — resync the tree + room metadata
-  flash(t("f_wallOpened", { n: n }));
+  afterWallEdit(S,()=>flash(t("f_wallOpened", { n: n })));
 }
 export function addSpace(w, d, label, isCorridor) {
   var dp = dropPoint(); // never NaN, even with the plan pane hidden
@@ -299,7 +315,8 @@ export function addSpace(w, d, label, isCorridor) {
   var result = executeCommand(roomCreateCommand, {
     from: { x: cx - w / 2, z: cz - d / 2 }, to: { x: cx + w / 2, z: cz + d / 2 },
     type: defaults.typeId, kind: defaults.kind, loc: defaults.loc, dimSide: defaults.dimSide,
-    height: defaults.height, thickness: defaults.thickness, datum: defaults.datum, phase: defaults.phase,
+    ...wallHeights(defaults), thickness: defaults.thickness, datum: defaults.datum, phase: defaults.phase,
+    layersReversed: defaults.layersReversed,
     name: label, isCorridor: !!isCorridor,
   }, agentCommandEnvironment(), { label: t("f_added", { label: label }) });
   if (!result.ok) { flash(t("f_placeFail"), "error"); return; }
@@ -323,6 +340,11 @@ export function openSegment(s, width, height) {
    that room — so deleting one of two rooms leaves the survivor intact and the
    party wall standing. Undoable like every other structural edit. */
 export function deleteRoom(key) {
+  return guardedWallTool(()=>removeRoom(key));
+}
+
+function removeRoom(key) {
+  if (!canEditPlan()) return false;
   var r = roomByKey(key);
   if (!r) return false;
   if (S.roomMeta[key] && S.roomMeta[key].locked) {
@@ -331,7 +353,7 @@ export function deleteRoom(key) {
   }
   pushHistory();
   var shared = {};
-  detectRooms().forEach(function (o) {
+  detectRoomCycles().forEach(function (o) {
     if (o.key === key) return;
     o.key.split(",").forEach(function (id) {
       shared[id] = 1;
@@ -339,15 +361,10 @@ export function deleteRoom(key) {
   });
   var kill = {};
   key.split(",").forEach(function (id) {
-    if (!shared[id]) kill[id] = 1;
+    if (!shared[id] && wallPhase(wallById(Number(id))) !== "demolition") kill[id] = 1;
   });
   var dead = itemsInRoom(r).filter(it => !refLocked(it));
-  releaseLockedRiders(dead);
-  S.items = S.items.filter(function (it) {
-    return dead.indexOf(it) === -1;
-  });
-  // a piece outside the room could have been standing on one inside it
-  orphanChildren(null);
+  if (dead.length) applyRemove({ kind: "items", refs: dead });
   detachNodesFromWalls(kill);
   S.walls = S.walls.filter(function (w) {
     return !kill[w.id];
@@ -356,6 +373,7 @@ export function deleteRoom(key) {
     return !kill[o.wall];
   });
   pruneCons();
+  validateDraftTargets();
   delete S.roomMeta[key];
   var selGone =
     S.sel &&
@@ -371,17 +389,20 @@ export function deleteRoom(key) {
   S.dirty3D = true;
   refreshTree();
   render2D();
-  flash(t("f_roomDeleted", { n: dead.length }));
+  afterWallEdit(S,()=>flash(t("f_roomDeleted", { n: dead.length })));
   return true;
 }
 
 export function rotateRoom(deg) {
+  return guardedWallTool(()=>rotateRoomEdit(deg));
+}
+
+function rotateRoomEdit(deg) {
   if (!S.sel || S.sel.kind !== "room" || !normalizedRotation(deg)) return;
   var r = roomByKey(S.sel.ref);
   if (!r || !canDrag(S.sel)) return;
   const rotating = new Set(r.nidx);
   if (detectRooms().some(room => S.roomMeta[room.key]?.locked && room.nidx.some(i => rotating.has(i)))) return;
-  if (S.walls.some(w => (rotating.has(w.a) || rotating.has(w.b)) && refLocked(w))) return;
   var items = itemsInRoom(r).filter(it => !inLockedStack(it));
   pushHistory();
   releaseLockedRiders(items);
@@ -454,6 +475,7 @@ function applyResolvedItemTranslation(it, x, z, options) {
       ? findSupport(it, it.x, it.z, options.released) : options.supportHost;
     if (host) stackAttach(it, host);
     else if (it.on != null) stackDetach(it);
+    if (!host && options.bottom != null && itemVSpan(it).lo !== options.bottom) it.elev = options.bottom;
     /* Changing this item's own elevation changes the top inherited by every
        rider above it. Translation alone cannot repair that vertical chain. */
     stackReseat(it);
@@ -505,7 +527,8 @@ function commitItemPlacement(it, placement, env) {
   var oldRot = normalizedRotation(it.rot);
   var nextRot = placement.rotationSpecified ? normalizedRotation(placement.rotation) : oldRot;
   var delta = nextRot - oldRot;
-  if (Number(placement.x) === Number(it.x) && Number(placement.z) === Number(it.z) && !delta) {
+  if (Number(placement.x) === Number(it.x) && Number(placement.z) === Number(it.z) && !delta &&
+      (placement.elev == null || placement.elev === it.elev)) {
     if (placement.holdWallId != null) {
       var wall = wallById(placement.holdWallId);
       if (wall) holdToWall(it, wall, 0);
@@ -528,6 +551,11 @@ function commitItemPlacement(it, placement, env) {
   }).forEach(function(entry) {
     if (changed.indexOf(entry) === -1) changed.push(entry);
   });
+  if (Number.isFinite(placement.elev) && it.on == null) {
+    it.elev = placement.elev;
+    stackReseat(it);
+    for (const child of descendantsOf(it, new Set([it]), [])) if (!changed.includes(child)) changed.push(child);
+  }
   finalizeItemPlacement(it, {
     releaseMarker: true,
     holdWallId: placement.holdWallId,
@@ -631,6 +659,7 @@ function validatePlacementRelations(summary, env) {
     if (!changedIds.has(String(item.id))) continue;
     if (!Number.isFinite(Number(item.x)) || !Number.isFinite(Number(item.z)) ||
         !Number.isFinite(Number(item.rot || 0))) return { ok: false, reason: "POST_VALIDATION_FAILED" };
+    if (!fitsSurfacePose(item)) return { ok: false, reason: "INVALID_ITEM_POSITION" };
     if (item.on != null) {
       var host = hostOf(item);
       if (!host || wouldCycle(item, host) || !Number.isFinite(Number(item.elev)) ||
@@ -668,51 +697,64 @@ function dragAim() {
   return [aim.nx, aim.nz, aim.x, aim.z].every(function (n) { return Number.isFinite(Number(n)); }) ? aim : null;
 }
 
-export function moveItemTo(it, nx, nz, { released = new Set(), onMove } = {}) {
+export function moveItemTo(it, nx, nz, options) {
   if (!it || refLocked(it)) return;
+  const result = moveOneItem(it, nx, nz, options);
+  noteDragStop(it, result, { x: nx, z: nz });
+  return result;
+}
+function moveOneItem(it, nx, nz, { released = new Set(), onMove } = {}) {
   function beforeMove() {
     commitPending();
     releaseLockedRiders(it, released);
     onMove?.();
   }
   // a piece that lives on a wall is dragged across it (js/interaction/wall_plane_drag.js)
-  if (wallPlaneDrag(it, nx, nz, { apply: applyResolvedItemTranslation, flash: flashSnap, beforeMove })) return void (wallSnapMemo = null);
-  var tx = Math.round(nx / 2) * 2,
-    tz = Math.round(nz / 2) * 2;
+  const plane = wallPlaneDrag(it, nx, nz, { apply: applyResolvedItemTranslation, flash: flashSnap, beforeMove });
+  if (plane) {
+    wallSnapMemo = null;
+    return plane;
+  }
+  const raw = S.snapObj === false || S.orientHold;
+  var tx = raw ? nx : Math.round(nx / 2) * 2,
+    tz = raw ? nz : Math.round(nz / 2) * 2;
   /* Which way it faces is settled BEFORE the position snap, not after: turning
      a piece changes its footprint, and the flush-to-wall snap below measures
      that footprint. Deciding afterwards left a bed snapped flush by its side
      and then turned, i.e. standing half inside the wall. (js/item_orient.js) */
   var host = findSupport(it, tx, tz, released), oldRot = it.rot;
-  var faced = applyAutoFace(it, tx, tz, { host: host }), nextRot = it.rot, target;
+  var faced = applyAutoFace(it, tx, tz, { host: host }), nextRot = it.rot, target, walls;
   try {
     // Alignment uses the original item's identity to skip its own edges.
-    target = resolveFloorItemDrag(it, nx, nz, tx, tz, host);
+    walls = prepareWallDrag(wallSnapSegments(it));
+    target = resolveFloorItemDrag(it, nx, nz, tx, tz, host, walls);
   } finally {
     if (faced) it.rot = oldRot;
   }
-  if (!faced && target.x === it.x && target.z === it.z) return;
-  host = findSupport(it, target.x, target.z, released);
+  if (!faced && target.x === it.x && target.z === it.z) return target;
+  if (target.x !== tx || target.z !== tz) host = findSupport(it, target.x, target.z, released);
+  const bottom = stackDropElevation(it, target, faced || 0, host, walls);
+  if (bottom == null) return { ...target, x: it.x, z: it.z, blocked: true, reason: target.reason || "surface" };
   S.stackHost = host;
   beforeMove();
   if (faced) {
     it.rot = nextRot;
     rotateWith(it, faced, new Set([it])).forEach(child => touchItem3D(child, "move"));
   }
-  applyResolvedItemTranslation(it, target.x, target.z, { supportHost: host, touch3D: true });
+  applyResolvedItemTranslation(it, target.x, target.z, { supportHost: host, bottom, touch3D: true });
+  return target;
 }
 
-function resolveFloorItemDrag(it, nx, nz, tx, tz, host) {
+function resolveFloorItemDrag(it, nx, nz, tx, tz, host, walls) {
   /* Walls (js/item_wall_snap.js): flush to the aimed or nearest wall first,
      then item/corner alignment only along that wall, then the collision pass
-     on the aligned point. Alt (S.orientHold) frees the whole gesture;
+     on the aligned point. Alt (S.orientHold) disables magnetic capture;
      S.snapObj === false drops the magnetic pull but walls still block. A piece
      standing on a host is not pulled to a wall. */
   var free = !!S.orientHold,
     // the aim point less the grab offset (nx, nz = cursor - S.dragOff): an
     // off-centre grab keeps its place along the wall instead of jumping
     aim0 = dragAim(), aim = aim0 && Object.assign({}, aim0, { x: nx, z: nz }),
-    walls = free ? null : prepareWallDrag(wallSnapSegments(it)),
     env = { item: it, mode: orientMode(it.type), aim: aim,
       prev: wallSnapPrev(it), free: free, mul: snapMul() };
   var w = resolveItemDrag(Object.assign({}, env, {
@@ -736,12 +778,12 @@ function resolveFloorItemDrag(it, nx, nz, tx, tz, host) {
    moves as one box in its largest piece's orientation (js/group_frame.js), so
    it goes flush to a wall and into a corner the way that piece alone would
    (its capture distance; S.snapObj === false keeps only the blocking), and
-   walls block it. Alt frees it. `orig` is S.dragOrig ({ it, x, z } per piece
+   walls block it. Alt disables capture. `orig` is S.dragOrig ({ it, x, z } per piece
    at the drag's start); (dx, dz) the wanted move from there. Returns the move
    to apply. */
 var groupSnapMemo = null;
 export function groupWallMove(orig, dx, dz) {
-  if (!orig || !orig.length || S.orientHold) { S.itemSnapWall = null; groupSnapMemo = null; return { dx: dx, dz: dz }; }
+  if (!orig || !orig.length) { S.itemSnapWall = null; groupSnapMemo = null; return { dx: dx, dz: dz }; }
   var items = orig.map(function (o) { return o.it; }), lead = groupLead(items);
   var box = groupProxy(items, lead ? lead.rot : 0, orig);
   if (!box) return { dx: dx, dz: dz };
@@ -751,10 +793,14 @@ export function groupWallMove(orig, dx, dz) {
   var key = items.map(function (it) { return it.id; }).join(","),
     prev = groupSnapMemo && groupSnapMemo.key === key && S.itemSnapWall != null && String(groupSnapMemo.wallId) === String(S.itemSnapWall) ? groupSnapMemo : null;
   var r = resolveItemDrag({
-    item: Object.assign({ type: lead && lead.type }, box, { x: box.x + (ox || 0), z: box.z + (oz || 0) }),
+    item: Object.assign({}, box, { x: box.x + (ox || 0), z: box.z + (oz || 0) }),
     target: { x: box.x + dx, z: box.z + dz }, walls: wallSnapSegments(items), mode: mode,
-    prev: prev, mul: snapMul(), snap: S.snapObj !== false,
+    prev: prev, mul: snapMul(), snap: S.snapObj !== false && !S.orientHold,
   });
+  if (!canTranslateAssembly(items, r.x - box.x - ox, r.z - box.z - oz)) {
+    S.itemSnapWall = null; groupSnapMemo = null;
+    return { dx: ox, dz: oz };
+  }
   S.itemSnapWall = r.flush ? r.wallId : null;
   groupSnapMemo = r.flush ? { key: key, wallId: r.wallId, side: r.side, corner: r.corner } : null;
   return { dx: r.x - box.x, dz: r.z - box.z };

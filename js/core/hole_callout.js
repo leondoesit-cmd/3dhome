@@ -1,7 +1,7 @@
 import { viewBasis } from "./hidden_line.js";
 import { sketchWorldPoint } from "./swept_sources.js";
 import { cylinderAxis } from "./cylinder_axis.js";
-import { linearPatternOffsets, linearPatternAxisDefinitions, parseSkippedPatternInstances,curvePatternPlacements } from "./pattern_geometry.js";
+import { circularPatternStepDegrees, linearPatternOffsets, linearPatternAxisDefinitions, parseSkippedPatternInstances, patternPlacementTransform, curvePatternPlacements } from "./pattern_geometry.js";
 import {resolveHoleWizardInputs} from './hole_wizard_sketches.js';
 import {framePoint} from './frame.js';
 /* One spelling of "M6×1 6H ↓12".
@@ -20,7 +20,7 @@ import {framePoint} from './frame.js';
  * at its placed value.
  */
 
-import { holeCallout, holeLayoutPoints } from "../cad_hole_wizard.js";
+import { holeCallout, holeLayoutPoints, normalizeHoleWizard } from "../cad_hole_wizard.js";
 import { resolveDimAnchor } from "../cad_sheet.js";
 
 export { holeCallout, holeLayoutPoints };
@@ -61,11 +61,17 @@ export function holeCallouts(def, sheet = def?.drawing || {}) {
       && item.params?.scope === "feature" && item.params.seedFeatureId === feature.id
       && ['linear','circular','curve'].includes(item.params.mode));
     let quantity = points.length;
+    const copyPoints = [];
     for (const pattern of patterns){
       const p=pattern.params,skipped=parseSkippedPatternInstances(p.skipInstances);
-      const copies=p.mode==='linear'?linearPatternOffsets(p).length:p.mode==='curve'?curvePatternPlacements(p).length:
-        Array.from({length:Math.max(2,Math.min(100,Math.round(Number(p.count)||2)))-1},(_,i)=>i+1).filter(i=>!skipped.has(i)).length;
-      quantity+=points.length*copies;
+      const copies=p.mode==='linear'?linearPatternOffsets(p):p.mode==='curve'?curvePatternPlacements(p):
+        Array.from({length:Math.max(2,Math.min(100,Math.round(Number(p.count)||2)))-1},(_,i)=>({circularIndex:i+1})).filter(item=>!skipped.has(item.circularIndex));
+      quantity+=points.length*copies.length;
+      const step=p.mode==='circular'?circularPatternStepDegrees(p):0;
+      for(const copy of copies){
+        const {matrix:m,translation:t}=patternPlacementTransform(p,copy,step);
+        for(const q of worldPoints)copyPoints.push({x:m[0]*q.x+m[1]*q.y+m[2]*q.z+t.x,y:m[3]*q.x+m[4]*q.y+m[5]*q.z+t.y,z:m[6]*q.x+m[7]*q.y+m[8]*q.z+t.z});
+      }
     }
     // A circular layout is a bolt circle: its holes are equally spaced by construction.
     const circularLayout=params.layout==="circular" && points.length>1 && !patterns.length;
@@ -77,10 +83,11 @@ export function holeCallouts(def, sheet = def?.drawing || {}) {
     rows.push({
       id: feature.id,
       item: rows.length + 1,
-      callout: holeCallout({...params, displayUnit:sheet.units || params.displayUnit || def?.context?.units?.length},sheet),
+      diameterMm: normalizeHoleWizard(params).diameterMm,
+      callout: holeCallout({...params, displayUnit:sheet.units || def?.context?.units?.length || params.displayUnit},sheet),
       quantity,
       equalSpacing,
-      points,worldPoints,axis,
+      points,worldPoints,copyPoints,axis,
     });
   });
   return rows;
@@ -93,11 +100,48 @@ export function calloutText(row) {
   return row.callout + (row.quantity > 1 ? "  ×" + row.quantity : "") + (row.equalSpacing ? " EQ SP." : "");
 }
 
+export function overallHoleCallouts(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.diameterMm + "|" + row.callout;
+    if (!groups.has(key)) groups.set(key, { ...row, quantity: 0, ids: [] });
+    const group = groups.get(key);
+    group.quantity += row.quantity;
+    group.ids.push(row.id);
+  }
+  return [...groups.values()].map(group => ({
+    ...group,
+    text: (group.quantity > 1 ? group.quantity + "× " : "") +
+      group.callout,
+  }));
+}
+
+export function overallHoleNotes(rows, views, existing = []) {
+  const marked = new Set(existing.map(note => note.feature));
+  const notes = [];
+  for (const group of overallHoleCallouts(rows)) {
+    if (group.ids.some(id => marked.has(id))) continue;
+    const leader = holeLeaderForViews(group, views);
+    const place = views.find(view => view.id === leader?.viewId);
+    const from = place?.toSheet?.(leader);
+    const index = notes.length;
+    notes.push({
+      id: "n" + Math.random().toString(36).slice(2, 9),
+      feature: group.id, autoHole: true, text: group.text, leader,
+      x: from ? from.x + 14 : 30 + index * 4,
+      y: from ? from.y - 10 - index * 6 : 34 + index * 8,
+    });
+  }
+  return notes;
+}
+
 /* featureId -> text, which is what a sheet needs to re-read a bound callout on
    every build without knowing anything about holes. */
 export function calloutTextById(def, sheet) {
   const out = new Map();
-  for (const row of holeCallouts(def,sheet)) out.set(row.id, calloutText(row));
+  const rows = holeCallouts(def,sheet);
+  for (const row of rows) out.set(row.id, calloutText(row));
+  for (const group of overallHoleCallouts(rows)) out.set("overall:" + group.id, group.text);
   return out;
 }
 

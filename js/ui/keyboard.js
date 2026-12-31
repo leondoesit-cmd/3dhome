@@ -7,15 +7,17 @@ import { t } from "../i18n.js";
 import { applyNodePairRelation, togglePinSelected } from "../interaction.js";
 import { render2D } from "../plan2d.js";
 import { activeEditor } from "../pro_shell.js";
-import { S } from "../state.js";
-import { fillProps } from "../ui_props.js";
+import { canEditPlan, S } from "../state.js";
+import { fillProps, select } from "../ui_props.js";
 import { refreshTree } from "../ui_tree.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { flash, lavaModule, openModal } from "../ui.js";
 import { isWalk } from "../view3d.js";
-import { addWallRelation, solveWallCons } from "../wall_constraints.js";
+import { settleRelation } from "./wall_edit_actions.js";
+import { addWallRelation } from "../wall_constraints.js";
 import { runAction } from "./run_action.js";
 import { uiLocals } from "./ui_locals.js";
+import { plannerOwnsShortcut, plannerShortcutKey, wireFieldUndo } from "./keyboard_input.js";
 
 // lifted out of initUI()
 function showShortcuts() {
@@ -146,15 +148,29 @@ function showShortcuts() {
   closeBtn.focus();
 }
 
+/* Undo from a field of the details panel: what the panel shows stays selected. */
+function stepFromField(act) {
+  if (!canEditPlan()) return;
+  const was = S.sel, id = was?.ref?.id;
+  runAction(act);
+  if (S.sel || !was || was.refs) return;
+  const list = { item: S.items, wall: S.walls, opening: S.openings }[was.kind];
+  const ref = was.kind !== "room" ? list?.find(one => one.id === id)
+    : was.ref.split(",").every(wall => S.walls.some(one => String(one.id) === wall)) && was.ref;
+  if (ref) select({ kind: was.kind, ref });
+}
+
 // lifted out of initUI()
 function wireKeyboardShortcuts() {
   // ---- global keyboard shortcuts ----
   // Editor-wide accelerators. Canvas/selection keys (tools, nudge, rotate) stay
   // in interaction.js; these are the app-level ones that mirror menu items.
+  const details = document.getElementById?.("right-inspector");
+  if (details) wireFieldUndo(details, stepFromField);
   document.addEventListener("keydown", function (e) {
-    if (activeEditor() === "model") return;
-    var ae = document.activeElement;
-    if (ae && /INPUT|SELECT|TEXTAREA/.test(ae.tagName)) return;
+    const editor = activeEditor();
+    if (editor === "model" || !plannerOwnsShortcut(e, document.activeElement)) return;
+    const key = plannerShortcutKey(e).toLowerCase();
     if (isWalk()) return; // walk/drive modes own the keyboard
     if (lavaModule && lavaModule.lavaActive()) return;
     var mod = e.ctrlKey || e.metaKey;
@@ -164,7 +180,7 @@ function wireKeyboardShortcuts() {
        F reframed it, Ctrl+D/A/G duplicated, selected and grouped plan items,
        and "?" opened the planner's sheet over the designer's. Saving, opening
        and exporting the project still go through. */
-    if (activeEditor() === "cab" && !(mod && !e.altKey && !e.shiftKey && /^[soe]$/i.test(e.key))) return;
+    if (editor === "cab" && !(mod && !e.altKey && !e.shiftKey && /^[soe]$/.test(key))) return;
     /* Constraint verbs: Ctrl/Cmd+Shift+letter, acting on whatever is selected.
        Authoring a relation used to mean selecting, then finding the right
        button in the inspector, then clicking the target — fine once, tiring
@@ -175,7 +191,7 @@ function wireKeyboardShortcuts() {
        which does not test shiftKey and would otherwise export the project on
        Ctrl+Shift+E. */
     if (mod && e.shiftKey && !e.altKey) {
-      var ck = e.key.toLowerCase(), verb = CON_KEYS[ck];
+      var verb = CON_KEYS[key];
       if (verb) { e.preventDefault(); runConVerb(verb); return; }
     }
     /* Ctrl/Cmd+Alt+E opens the interface customizer. It has to be tested here,
@@ -191,15 +207,14 @@ function wireKeyboardShortcuts() {
       return;
     }
     if (mod && !e.altKey) {
-      var k = e.key.toLowerCase();
-      if (k === "s") { e.preventDefault(); runAction("save"); }
-      else if (k === "o") { e.preventDefault(); runAction("importjson"); }
-      else if (k === "e") { e.preventDefault(); runAction("exportjson"); }
-      else if (k === "d") { e.preventDefault(); runAction("dupSel"); }
-      else if (k === "g") {
+      if (key === "s") { e.preventDefault(); runAction("save"); }
+      else if (key === "o") { e.preventDefault(); runAction("importjson"); }
+      else if (key === "e") { e.preventDefault(); runAction("exportjson"); }
+      else if (key === "d") { e.preventDefault(); runAction("dupSel"); }
+      else if (key === "g") {
         e.preventDefault();
         runAction(e.shiftKey ? "ungroupItems" : "groupItems");
-      } else if (k === "a") { e.preventDefault(); uiLocals.selectAllItems(); }
+      } else if (key === "a") { e.preventDefault(); uiLocals.selectAllItems(); }
       return;
     }
     if (e.altKey) return;
@@ -209,16 +224,16 @@ function wireKeyboardShortcuts() {
     } else if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
       e.preventDefault();
       uiLocals.showShortcuts();
-    } else if (e.key === "f" || e.key === "F") {
+    } else if (key === "f") {
       e.preventDefault();
       runAction("frame");
-    } else if (e.key === "w" || e.key === "W") {
+    } else if (key === "w") {
       e.preventDefault();
       runAction("walk");
-    } else if (e.key === "p" || e.key === "P") {
+    } else if (key === "p") {
       e.preventDefault();
       runAction("photo");
-    } else if (e.key === "c" || e.key === "C") {
+    } else if (key === "c") {
       // C for "car" — the RC race was menu-only, which made the whole mode
       // easy to never find. RC's own keymap runs capture-first and stops
       // propagation, so inside the mode C still cycles the camera.
@@ -244,6 +259,7 @@ function wireKeyboardShortcuts() {
      walls and equal angles between two corners, because that is the same
      intent expressed about different geometry. */
   function runConVerb(verb) {
+    if (!canEditPlan()) return;
     var sel = S.sel;
     if (!sel) return flash(t("wc_needSel"), "error");
 
@@ -267,7 +283,7 @@ function wireKeyboardShortcuts() {
       var made = addWallRelation(type, sel.refs[0].id, sel.refs[1].id);
       if (!made) { cancelPending(); return flash(t("wc_failed"), "error"); }
       commitPending();
-      solveWallCons();
+      settleRelation(made.id);
       S.dirty3D = true;
       fillProps(); render2D(); refreshTree(); renderWarnPanel(true);
       return void flash(t("wc_added", { v: t("wc_add" + type.charAt(0).toUpperCase() + type.slice(1)) }));

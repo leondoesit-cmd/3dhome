@@ -10,21 +10,25 @@ const [
   syncMassPropertiesEvaluationSource,
   showMassPropertiesSource,
   pushUndoSource,
+  carriesFusedCopiesSource,
+  massBodyKeySource,
 ] = modelerFunctionTexts([
   "massEvaluationChanged",
   "syncMassPropertiesEvaluation",
   "showMassProperties",
   "pushUndo",
+  "carriesFusedCopies",
+  "massBodyKey",
 ]);
 
 function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}
 const result=y=>({volumeCm3:2,massKg:.0146,density:7.3,accuracy:'exact',centerOfMass:{x:4.223753,y,z:0},bodies:[]});
 function fixture(){
-  const massCard=withSetters(['var massDisplayUnits = "si";','var massCoordinateSystemId = "";',...[massEvaluationChangedSource, syncMassPropertiesEvaluationSource, showMassPropertiesSource]].join('\n'));
+  const massCard=withSetters(['var massDisplayUnits = "si";','var massCoordinateSystemId = "";',...[massEvaluationChangedSource, syncMassPropertiesEvaluationSource, showMassPropertiesSource, carriesFusedCopiesSource, massBodyKeySource]].join('\n'));
   let node=1;const E={def:{parts:[{id:'rib-body'}]},docType:'part',evalCard:null},jobs=[],painted=[],historyCalls=[];
   const body={isConnected:true,rows:[],children:[],appendChild(item){this.children.push(item);},set textContent(value){this.rows=[];this.children=[];this.text=value;}};
   const context={E,Map,Math,Number,H:{push(...args){historyCalls.push(args);}},scheduleModelerDraft(){},currentHistoryNode:()=>node,
-    cloneData:structuredClone,activeParts:doc=>doc.parts,t:key=>key,
+    cloneData:structuredClone,activeParts:doc=>doc.parts,t:key=>key,treeIssueText:key=>key,
     openEvalCard:owner=>{E.evalCard=owner;body.textContent='';return body;},
     el:()=>({children:[],appendChild(item){this.children.push(item);},setAttribute(){}}),btn:(label,action)=>({label,action,setAttribute(){}}),
     massDisplaySystem:()=>({mass:1,volume:1,density:1,length:1,massUnit:'kg',volumeUnit:'cm3',densityUnit:'g/cm3',lengthUnit:'cm'}),
@@ -87,6 +91,9 @@ test('legacy part Mass card keeps its existing exact-display path and recomputes
 
 test('canonical part Mass card batches fused projections and retains legacy rows',async()=>{
  const f=fixture(),requests=[],legacy=[];
+ f.E.srcItem={parameterOverrides:{width:4}};
+ f.E.def.parameterOverrides={width:2,height:3};
+ f.context.modelParameterOverrides=()=>f.E.srcItem.parameterOverrides;
  Object.assign(f.E.def,{
   metadata:{authoringSystem:'parametric-v1'},features:[{id:'head'},{id:'shank'},{id:'other'}],
   parts:[{id:'head-part',featureId:'head'},{id:'shank-part',featureId:'shank',density:7.8,materialQualificationId:'qualified'},
@@ -96,13 +103,14 @@ test('canonical part Mass card batches fused projections and retains legacy rows
   bounds:{min:{x:0,y:1,z:2},max:{x:2,y:3,z:4}}};
  Object.assign(f.context,{
   evaluateMassProperties,cadWorkerAvailable:()=>true,cutTargetFeatureId:part=>part.featureId==='other'?'other':'fused',
-  measureHeadsInCadWorker:async(snapshot,heads)=>{
-   requests.push({snapshot,heads});return new Map(heads.map(head=>[head,{massProperties:props}]));
+  measureHeadsInCadWorker:async(snapshot,heads,options)=>{
+   requests.push({snapshot,heads,overrides:options.parameterOverrides});return new Map(heads.map(head=>[head,{massProperties:props}]));
   },
   exactDisplayBody:async part=>{legacy.push(part.id);return {brep:{workerMassProperties:props},release:()=>legacy.push('released')};},
  });
  await f.context.show();
  assert.equal(requests.length,1);
+ assert.deepEqual({...requests[0].overrides},{width:4,height:3});
  assert.notEqual(requests[0].snapshot,f.E.def);
  assert.deepEqual(requests[0].heads,['fused','other']);
  assert.deepEqual(legacy,['legacy-part','released']);

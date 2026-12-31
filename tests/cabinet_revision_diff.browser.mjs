@@ -22,7 +22,7 @@ test('production revisions compare changed parts and export only against the cur
    try{document.getElementById('nzProductionDiffHTML').click();document.getElementById('nzProductionDiffCSV').click();return {names,contents:await Promise.all(blobs.map(blob=>blob.text()))};}
    finally{URL.createObjectURL=original;HTMLAnchorElement.prototype.click=click;}
   });
-  assert.deepEqual(exported.names,['cabinet-revision-comparison.html','cabinet-revision-comparison.csv']);assert.match(exported.contents[0],/Cabinet revision comparison/);assert.match(exported.contents[1],/finished/);
+  assert.deepEqual(exported.names,['cabinet-revision-comparison-diff-browser.html','cabinet-revision-comparison-diff-browser.csv']);assert.match(exported.contents[0],/Cabinet revision comparison/);assert.match(exported.contents[1],/finished/);
   const stale=await page.eval(()=>{window.diffTest.item.w+=1;document.getElementById('nzProductionCompare').click();return document.getElementById('nzProductionStatus').textContent;});assert.match(stale,/design changed/);
  }finally{await page.close();}
 });

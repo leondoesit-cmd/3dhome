@@ -10,12 +10,12 @@
    Every edit is one undo step: pushHistory, applyStairConfig, the bound
    voids follow (syncStairVoids), the 3D piece rebuilds, the plan redraws,
    and the panel is rebuilt with the focused field focused again. */
-import { fmtLen, parseLen, unitLabel, writeLen } from "../display_units.js";
+import { canvasUnits, fmtLen, parseLen, unitLabel, writeLen } from "../display_units.js";
 import { floorAbove, followReferenceFloor, switchFloorAndWait } from "../floors.js";
 import { pushHistory } from "../history.js";
 import { getLang } from "../i18n.js";
 import { render2D } from "../plan2d.js";
-import { S, touchItem3D } from "../state.js";
+import { canEditPlan, S, touchItem3D } from "../state.js";
 import { codeText } from "../code_check_strings.js";
 import { formatCodeValue } from "../code_profiles.js";
 import {
@@ -56,7 +56,7 @@ function lockSizeFields(locked) {
 
 /* Write a new design onto the flight as one undo step. */
 function commit(it, cfg, rise) {
-  if (!cfg) return false;
+  if (!canEditPlan() || !cfg) return false;
   pushHistory();
   applyStairConfig(it, cfg, rise != null ? rise : it.h);
   syncStairVoids(it);
@@ -301,7 +301,7 @@ function build(box, it) {
       commit(it, refit(next, it, r), r);
     }));
   }
-  box.appendChild(el("div", "stair-equal t", T("equalNote", { n: lay.risers, r: fmtLen(lay.riser, { domain: "furniture" }) })));
+  box.appendChild(el("div", "stair-equal t", T("equalNote", { n: lay.risers, r: canvasUnits(fmtLen(lay.riser, { domain: "furniture" })) })));
   box.appendChild(runRows(it, cfg));
   box.appendChild(codeBlock(it, lay));
 }

@@ -4,6 +4,7 @@
 import { getLang } from "./i18n.js";
 
 const S = {
+  straightWallOnly: ["A wall-mounted cabinet needs a straight wall face", "להצבת ארון על קיר נדרשים פני קיר ישרים"],
   toolName: ["Draw cabinet", "צייר ארון"],
   hint3d: ["Drag a box on the floor or a wall · click a wall to fill it", "גררו מלבן על הרצפה או על קיר · לחצו על קיר כדי למלא אותו"],
   hint2d: ["Drag a box on the floor · drag along a wall · click a wall to fill it", "גררו מלבן על הרצפה · גררו לאורך קיר · לחצו על קיר כדי למלא אותו"],

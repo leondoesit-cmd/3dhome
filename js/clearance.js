@@ -214,16 +214,19 @@ export function sideDirs(rot, round, walls, poly) {
 /** Where to put each hit's label: its line's midpoint, or, when that lands
  *  within `minPx` (18) screen px of a label already placed (two lines that
  *  cross), the first point further along its own line that is clear.
- *  project({x, z}) -> {x, y} screen px or null. -> [{x, z}] in hit order. */
-export function labelSpots(hits, project, minPx) {
-  var lim = minPx == null ? 18 : minPx, placed = [], TS = [0.5, 0.65, 0.35, 0.8, 0.2];
+ *  project({x, z}) -> {x, y} screen px or null. -> [{x, z}] in hit order.
+ *  With `boxDx` the test is a box (wide pills): clear when the labels are
+ *  `boxDx` apart across OR `minPx` apart down, not a circle of `minPx`. */
+export function labelSpots(hits, project, minPx, boxDx) {
+  var lim = minPx == null ? 18 : minPx, placed = [], TS = boxDx ? [0.5, 0.6, 0.4, 0.7, 0.3, 0.8, 0.2, 0.9, 0.1] : [0.5, 0.65, 0.35, 0.8, 0.2];
+  function apart(p, q) { return boxDx ? Math.abs(p.x - q.x) >= boxDx || Math.abs(p.y - q.y) >= lim : Math.hypot(p.x - q.x, p.y - q.y) >= lim; }
   return (hits || []).map(function (h) {
     var pick = null, first = null;
     for (var i = 0; i < TS.length && !pick; i++) {
       var w = { x: h.from.x + (h.to.x - h.from.x) * TS[i], z: h.from.z + (h.to.z - h.from.z) * TS[i] },
         q = project(w);
       if (!first) first = { w: w, q: q };
-      if (!q || placed.every(function (p) { return Math.hypot(p.x - q.x, p.y - q.y) >= lim; })) pick = { w: w, q: q };
+      if (!q || placed.every(function (p) { return apart(p, q); })) pick = { w: w, q: q };
     }
     pick = pick || first;
     if (pick.q) placed.push(pick.q);
@@ -319,6 +322,14 @@ function boundCircle(poly) {
   poly.forEach(function (p) { cx += p.x / poly.length; cz += p.z / poly.length; });
   poly.forEach(function (p) { r = Math.max(r, Math.hypot(p.x - cx, p.z - cz)); });
   return { x: cx, z: cz, r: r };
+}
+
+/** What the 3D view labels: one distance per side. The walls behind a piece
+ *  and the lines to other neighbours stay on the plan, where they do not pile
+ *  up in perspective; with no side measured, they are all there is. */
+export function sideHits(hits) {
+  const sides = hits.filter((h) => h.kind !== "near" && !h.behind);
+  return sides.length ? sides : hits;
 }
 
 /** The live distances of a floor piece.

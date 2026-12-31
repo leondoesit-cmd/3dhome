@@ -7,7 +7,7 @@ import { welcomeGlyph, WELCOME_GLYPH_KEYS } from "../js/modeler_welcome_glyphs.j
 const ARTS = [
   "blank", "assembly", "box", "cyl", "sph",
   "sketch", "cube", "flower", "mates", "screw",
-  "gear", "studball", "dreidel", "pattern",
+  "gear", "studball", "dreidel", "pattern", "open",
 ];
 
 test("each start-gallery art key has a distinct CAD silhouette", () => {

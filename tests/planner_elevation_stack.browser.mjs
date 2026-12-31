@@ -2,6 +2,38 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { openPage } from "../tools/browser_harness.mjs";
 
+test("track heads stay outside the plaster and below the ceiling after free placement and a lift", async t => {
+  const page = await openPage({ width: 1100, height: 800 });
+  if (!page) return t.skip("Chrome required");
+  try {
+    const { gap, top, height } = await page.eval(async () => {
+      const { S } = await import("/js/state.js"), { applyData } = await import("/js/ui.js");
+      const three = await import("/js/three_lazy.js");
+      await three.loadThree();
+      const { buildItem, itemVSpan, mkItem } = await import("/js/furniture.js");
+      const { moveItemTo } = await import("/js/interaction/layout_drag.js");
+      const { drag3DItemElev } = await import("/js/interaction/view3d_edit.js");
+      const nodes = [{x:0,z:0}, {x:400,z:0}, {x:400,z:300}, {x:0,z:300}];
+      const walls = nodes.map((_, a) => ({ id:a+1, a, b:(a+1)%4, height:240, thickness:12 }));
+      const track = Object.assign(mkItem("trackLight", 180, 50, 0), { id:10, elev:180, rotUser:1 });
+      await applyData({idc:20,nodes,walls,items:[track],openings:[],roomMeta:{}});
+      const it = S.items.find(item => item.id === 10);
+      S.orientHold = true;
+      moveItemTo(it, 180, 1);
+      drag3DItemElev(it, 400);
+      const group = new three.THREE.Group();
+      buildItem(group, it);
+      group.rotation.y = -(it.rot || 0) * Math.PI / 180;
+      group.position.set(it.x, 0, it.z);
+      const box = new three.THREE.Box3().setFromObject(group, true);
+      return { gap: box.min.z - walls[0].thickness/2, top: itemVSpan(it).hi, height: walls[0].height };
+    });
+    assert.ok(gap >= -1e-4 && gap < 0.5, `physical track head clearance was ${gap} cm`);
+    assert.ok(Math.abs(top - height) < 1e-4, `fixture top ${top} vs ceiling ${height}`);
+    assert.deepEqual(page.consoleErrors, []);
+  } finally { await page.close(); }
+});
+
 test("elevation drags and nudges preserve depth, stack membership and relative positions", async t => {
   const page = await openPage({width:1450,height:960,mobile:false,touch:false});
   if (!page) return t.skip("Chrome required");
@@ -33,6 +65,8 @@ test("elevation drags and nudges preserve depth, stack membership and relative p
     for (const count of [1,6,18]) {
       const p = await page.eval(()=>resetStackTest());
       assert.equal(p.picked,1);
+      // the last piece's action bar has to be off the canvas before the next press
+      await page.waitUntil(`() => document.elementFromPoint(${p.x},${p.y})?.id === "plan"`, { what: "a clear canvas" });
       const down = {x:p.x,y:p.y,button:"left",buttons:1,clickCount:1};
       await page.send("Input.dispatchMouseEvent",{type:"mousePressed",...down});
       for (let i=1;i<=count;i++) {

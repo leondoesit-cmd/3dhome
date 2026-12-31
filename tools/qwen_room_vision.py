@@ -14,7 +14,7 @@ from qwen_room_export import VISION, checksum
 
 
 class QuantizedTower:
-    def __init__(self,plan,provider='CUDAExecutionProvider'):
+    def __init__(self,plan,provider='CUDAExecutionProvider',*,cpu_arena=True):
         source = Path(plan['decoder']['template'])/'onnx'/VISION
         if checksum(source)!=plan['vision']['graphSHA256']:
             raise ValueError('The published vision graph changed after inspection')
@@ -44,6 +44,7 @@ class QuantizedTower:
             options = ort.SessionOptions()
             options.intra_op_num_threads = 4
             options.log_severity_level = 3
+            options.enable_cpu_mem_arena = cpu_arena
             self.session = ort.InferenceSession(str(path),sess_options=options,providers=providers)
             if self.session.get_providers()[0]!=provider:
                 raise RuntimeError(f'Vision tower failed to initialize {provider}')

@@ -15,7 +15,7 @@ test("guided placement is one undo step; checklist survives JSON and floor chang
       const { sceneObject, applyData } = await import("/js/ui.js");
       const { addFloor, switchFloor } = await import("/js/floors.js");
       const { checklistStatus } = await import("/js/planning_guide.js");
-      document.querySelector('[data-start="recreate"]').click();
+      document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
       const intention = S.workspace.guidance.intention;
       const added = editPlanningGuide({ action: "add", id: "guest", name: "Guest bedroom", type: "bedroom" });
       armRoomStamp("bedroom", { checklistId: "guest" });
@@ -61,8 +61,9 @@ for (const lang of ["en", "he"]) test("guide controls fit a 390px sheet in " + l
     const result = await page.eval(async (lang) => {
       const { setLang } = await import("/js/i18n.js");
       const { editPlanningGuide, openPlanningGuide, renderPlanningGuide } = await import("/js/ui_planning_guide.js");
+      const { S } = await import("/js/state.js");
       await setLang(lang);
-      document.querySelector('[data-start="explore"]').click();
+      document.querySelector('[data-start="explore"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
       editPlanningGuide({ action: "add", id: "a", type: "bedroom", name: "A bedroom with a long name" });
       openPlanningGuide(); renderPlanningGuide();
       document.querySelectorAll("#planningGuide details").forEach((node) => { node.open = true; });
@@ -88,5 +89,27 @@ for (const lang of ["en", "he"]) test("guide controls fit a 390px sheet in " + l
     for (const control of result.controls) {
       assert.ok(control.width > 0 && control.x >= -1 && control.right <= 391, JSON.stringify(control));
     }
+  } finally { await page.close(); }
+});
+
+test("choosing feet in the guide sets the project's unit, and one undo takes it back", opts, async () => {
+  const page = await openPage({ width: 1280, height: 900, mobile: false, touch: false });
+  try {
+    await page.eval(() => document.querySelector('[data-start="recreate"]').click());
+    await page.waitUntil(async () => !!(await import("/js/state.js")).S.workspace?.guidance?.intention, { what: "the started project" });
+    await page.eval(async () => (await import("/js/ui_planning_guide.js")).openPlanningGuide());
+    await page.waitUntil(() => !!document.querySelector('[data-guide-field="guide_display_unit"]'), { what: "the guide's unit list" });
+    const units = await page.eval(async () => {
+      const { S } = await import("/js/state.js"), { undo } = await import("/js/history.js");
+      const { planningDisplayUnit } = await import("/js/planning_guide.js");
+      const field = document.querySelector('[data-guide-field="guide_display_unit"]'), before = planningDisplayUnit(S);
+      field.value = "ft"; field.dispatchEvent(new Event("change", { bubbles: true }));
+      const chosen = [S.workspace.guidance.details.displayUnit, planningDisplayUnit(S)];
+      undo();
+      return { before, chosen, undone: planningDisplayUnit(S) };
+    });
+    assert.deepEqual(units.chosen, ["ft", "ft"]);
+    assert.notEqual(units.before, "ft");
+    assert.equal(units.undone, units.before);
   } finally { await page.close(); }
 });

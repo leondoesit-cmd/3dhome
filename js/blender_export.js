@@ -39,6 +39,8 @@
  */
 import { THREE } from "./three_lazy.js";
 import { S } from "./state.js";
+import { settleBeforeRead } from "./wall_protection.js";
+import { roomName } from "./geometry.js";
 import { getDynGroup, getRigLights, ensureBuilt, has3D } from "./view3d.js";
 import { COLLECTIONS, classify, materialName, uniqueNamer, sanitizeBlenderName } from "./blender_names.js";
 
@@ -415,7 +417,7 @@ export function buildBlenderScene(options) {
       ctx.stats.objects++;
       return;
     }
-    var cls = classify(ud);
+    var cls = classify(ud.roomKey ? { ...ud, roomLabel: roomName(ud.roomKey) } : ud);
     if (cls.collection === "structure" && defaultCollection) cls.collection = defaultCollection;
     var node = cloneSubtree(src, ctx, cls.kind);
     if (!node || !hasGeometry(node)) return; // an empty group is noise in an outliner
@@ -521,6 +523,7 @@ function round3(v) {
  * @returns {Promise<{blob: Blob, filename: string, stats: object}>}
  */
 export async function exportForBlender(options) {
+  settleBeforeRead(S);
   var opts = Object.assign(defaultOptions(), options || {});
   if (!has3D()) throw new Error("no3d");
   ensureBuilt(); // a queued rebuild must land before the graph is read

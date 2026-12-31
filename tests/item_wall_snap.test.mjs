@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { prepareWallDrag, resolveItemDrag, footReach, CAPTURE, RELEASE_MUL } from "../js/item_wall_snap.js";
 import { S } from "../js/state.js";
 import { wallSnapSegments, seatNewPiece } from "../js/item_orient.js";
+import { constrainItemElevation, stackDropElevation } from "../js/item_surface_limits.js";
+import { placementFootprint } from "../js/item_embedding.js";
 
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
 // wall 1 along z = 0 (room on +z), wall 4 along x = 0 (room on +x), 10 cm thick
@@ -13,6 +15,36 @@ const W4 = { id: 4, a: { x: 0, z: 400 }, b: { x: 0, z: 0 }, t: 10 };
 const tv = (x, z) => ({ type: "tvWall", w: 120, d: 10, rot: 0, x, z });
 const shelf = (x, z) => ({ type: "bookcase", w: 80, d: 40, rot: 0, x, z });
 const sofa = (x, z) => ({ type: "sofa", w: 200, d: 90, rot: 0, x, z });
+
+test("corridor width, quarter turn, exact entry and escape from an overlap", () => {
+  for (const width of [78, 85]) {
+    const walls = [-5, width + 5].map((x, id) => ({ id, a: { x, z: -200 }, b: { x, z: 200 }, t: 10 }));
+    for (const mode of [{ snap: false }, { free: true }]) {
+      for (const rot of [0, 90]) {
+        const move = (x, to) => resolveItemDrag({ ...mode, walls,
+          item: { x, z: 0, type: "cabsys", w: 85, d: 45, h: 50, elev: 210, rot }, target: { x: to, z: 0 } });
+        const entry = move(-80, width / 2);
+        if (rot === 0 && width === 78) {
+          assert.equal(entry.reason, "gap");
+          assert.equal(entry.gap, 78);
+          assert.equal(entry.need, 85);
+          assert.deepEqual(entry.wallIds.slice().sort(), [0, 1]);
+          assert.equal(entry.x, -52.5);
+          assert.equal(move(39, 40).x, 39);
+        } else if (rot === 0) {
+          assert.equal(entry.x, 42.5);
+          assert.equal(entry.blocked, false);
+        } else {
+          assert.equal(move(5, width / 2).x, width / 2);
+          assert.equal(entry.x, width / 2);
+        }
+        assert.equal(move(-80, width + 100).x, width + 100);
+        assert.equal(move(5, -50).x, rot === 0 ? -52.5 : -50);
+        assert.equal(move(5, -55).x, -55);
+      }
+    }
+  }
+});
 
 test("a TV whose centre is sent to the wall centreline ends flush on the near face", () => {
   const r = resolveItemDrag({ item: tv(300, 100), target: { x: 300, z: 0 }, walls: [W1], mode: "hung" });
@@ -70,9 +102,62 @@ test("a target 3 m past the wall crosses into the next room", () => {
   assert.ok(near(s.z, 50));
 });
 
-test("free (Alt): the target, untouched", () => {
+test("Alt releases the magnet while solid plaster still blocks the item", () => {
   const r = resolveItemDrag({ item: tv(300, 100), target: { x: 300, z: -3 }, walls: [W1], mode: "hung", free: true });
-  assert.deepEqual([r.x, r.z, r.flush, r.blocked], [300, -3, false, false]);
+  assert.deepEqual([r.x, r.z, r.blocked], [300, 10, true]);
+  const clear = resolveItemDrag({ item: tv(300, 100), target: { x: 300, z: 15 }, walls: [W1], mode: "hung", free: true });
+  assert.deepEqual([clear.z, clear.flush], [15, false]);
+});
+
+test("a rotated track's tilted heads stay outside the wall on either face", () => {
+  const item = { type: "trackLight", x: 300, z: 60, w: 90, d: 8, rot: 180 };
+  const { d, offsetZ } = placementFootprint(item);
+  const move = (rot, z) => resolveItemDrag({ item: { ...item, rot, z }, target: { x: 300, z: 0 }, walls: [W1], snap: false });
+  assert.ok(near(move(0, 60).z, 5 + d/2 - offsetZ));
+  assert.ok(near(move(180, -60).z, -(5 + d/2 - offsetZ)));
+  assert.ok(move(0, 60).z > 5 + item.d/2);
+});
+
+test("recess depth is limited independently at walls, the local ceiling and floor", () => {
+  const item = { ...tv(300, 100), h: 10, embed: { wall: { mode: "partial", depth: 3 }, floor: "full" } };
+  const atWall = embed => resolveItemDrag({ item: { ...item, embed }, target: { x: 300, z: 0 }, walls: [W1], mode: "hung" });
+  assert.equal(atWall(item.embed).z, 7);
+  assert.equal(atWall({ wall: "full" }).z, 0);
+  const recessedBox = { ...item, d: 2, embed: { wall: "full" } };
+  const buried = resolveItemDrag({ item: recessedBox, walls: [{ ...W1, t: 30 }], target: { x: 300, z: 0 }, snap: false });
+  assert.equal(buried.z, 0, "a concealed box can sit entirely inside a thicker wall");
+  const opts = { height: 10, rooms: [{ pts: [{x:0,z:0}, {x:400,z:0}, {x:400,z:300}, {x:0,z:300}], ceilH: 230 }] };
+  assert.equal(constrainItemElevation(item, 250, 180, 120, opts), 220);
+  assert.equal(constrainItemElevation(item, -30, 180, 120, opts), -10);
+  assert.equal(constrainItemElevation({ ...item, embed:{ ceiling:{ mode:"partial", depth:3 } } }, 250, 180, 120, opts), 223);
+  assert.equal(constrainItemElevation(item, 250, 800, 800, opts), 250);
+});
+
+test("a long shelf crossing a low ceiling is limited even when every corner and its pivot are outside", () => {
+  const room = { ceilH: 175, pts: [{x:60,z:20}, {x:80,z:20}, {x:80,z:120}, {x:60,z:120}] };
+  const shelf = { type: "box", w: 280, d: 9, h: 10, rot: 20, x: 0, z: 50 };
+  const height = constrainItemElevation(shelf, 250, shelf.x, shelf.z, { state: { rooms: [room] }, height: shelf.h });
+  assert.equal(height, 165);
+});
+
+test("dropping off a support brings a half-height wall back into the collision check", () => {
+  const saved = { nodes: S.nodes, walls: S.walls, items: S.items, openings: S.openings };
+  const item = { id: 10, type: "box", x: 100, z: 60, w: 30, d: 30, h: 20, elev: 150, on: 2 };
+  try {
+    Object.assign(S, { nodes: [{x:0,z:0},{x:300,z:0}], walls: [{ id:3, a:0, b:1, kind:"half", height:100, thickness:10 }],
+      items: [item], openings: [] });
+    const walls = prepareWallDrag(wallSnapSegments(item));
+    assert.equal(walls.length, 0);
+    assert.equal(stackDropElevation(item, { x:100, z:0 }, 0, null, walls), null);
+    assert.equal(stackDropElevation(item, { x:100, z:30 }, 0, null, walls), 0);
+  } finally { Object.assign(S, saved); }
+});
+
+test("a low ceiling can push a tall object down through a complete slab opening", () => {
+  const item = { type:"box", x:50, z:50, w:10, d:10, h:130 };
+  const room = { ceilH:100, pts:[{x:0,z:0},{x:100,z:0},{x:100,z:100},{x:0,z:100}] };
+  const opts = { rooms:[room], slabOpenings:[{ x:50,z:50,w:30,d:30 }], height:item.h };
+  assert.equal(constrainItemElevation(item, 5, item.x, item.z, opts), -30);
 });
 
 test("an oblique (45°) wall with a rotated piece: flush by the rotated footprint", () => {

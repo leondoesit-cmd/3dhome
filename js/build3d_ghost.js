@@ -21,15 +21,18 @@
    deps (all optional; a missing one drops only what needs it):
      wallDefaults   { thickness, height, loc, dimSide, offsetDist }
      openingDefaults(type) -> { width, height, sill }
+     openingStation(wall, s, width) -> s (js/opening_snap.js)
      catalog        FURN
      placePose(type, x, z) -> { x, z, rot, w, d, y0, y1 }
      fitCabDraft()  -> { box: { x, z, w, d, h, rot, elev? } } | null
      cursor         { x, z } the plan point under the pointer (3D pane)
      mepRunY(route) -> y,  mepNodeAt(x, z) -> { x, y, z } | null
      itemSpan(item) -> { lo, hi } */
+import { wallLocationOffset } from "./wall_types.js";
 import { makeArcFromThreePoints, pointAtWall, projectToWall, tangentAtWall, wallCurveGeom } from "./wall_curves.js";
 import { OPENING_DEFAULTS, prepareOpeningPlace, previewOpeningPlace } from "./commands/opening_place.js";
-import { prepareRoomCreate } from "./commands/room_create.js";
+import { roomDraftBounds } from "./commands/room_create.js";
+import { clearWallSpan } from "./opening_snap.js";
 
 export const GHOST_TONE_COLORS = Object.freeze({ ok: "#26b99a", blocked: "#ed705a", erase: "#ed705a", edit: "#faac38" });
 
@@ -56,16 +59,11 @@ function drawDefaults(deps) {
   return {
     thickness: thickness,
     height: fin(d.height) && d.height > 0 ? d.height : 270,
-    loc: loc, dimSide: dimSide,
+    loc: loc, dimSide: dimSide, offset: wallLocationOffset(d, deps?.state),
     offsetDist: fin(d.offsetDist) && d.offsetDist > 0 ? d.offsetDist : 120,
   };
 }
 
-/* A face-located wall's body sits beside its location line: the same
-   translation as geometry.wallAxisNodes / opening_place's wallAxisNodes. */
-function faceOffset(loc, dimSide, thickness) {
-  return loc === "face" && (dimSide === 1 || dimSide === -1) ? -dimSide * thickness / 2 : 0;
-}
 
 /** A box spanning a→b (local X along the segment), `offset` along the left normal. */
 export function segmentBox(a, b, o) {
@@ -85,7 +83,7 @@ export function segmentBox(a, b, o) {
 function newWallBox(a, b, p, tone) {
   return segmentBox(a, b, {
     thickness: p.thickness, y0: 0, y1: p.height, tone: tone,
-    offset: faceOffset(p.loc, p.dimSide, p.thickness),
+    offset: p.offset,
   });
 }
 
@@ -95,25 +93,40 @@ function rectCorners(r) {
 function rectOf(a, b) {
   return { x0: Math.min(a.x, b.x), z0: Math.min(a.z, b.z), x1: Math.max(a.x, b.x), z1: Math.max(a.z, b.z) };
 }
+export function ghostRectangle(state, deps) {
+  const {rectDraft,previewPt} = state;
+  if (previewPt.roomRefused) return {...rectOf(rectDraft,previewPt),blocked:true};
+  if (state.tool === "rect" && previewPt.roomPending) return {...rectOf(rectDraft,previewPt),pending:true};
+  if (state.tool === "rect") {
+    const bounds = roomDraftBounds(state,rectDraft,previewPt,deps?.wallDefaults ?? {loc:"face",dimSide:1,thickness:10});
+    if (bounds && !bounds.reason) return bounds;
+    return {...rectOf(rectDraft,previewPt),blocked:true};
+  }
+  return rectOf(rectDraft,previewPt);
+}
+export function slabPreviewTone(w, d) {
+  return w >= SLAB_MIN && d >= SLAB_MIN ? "erase" : "blocked";
+}
+
 function floorPrism(r, tone, y0, y1) {
   return { shape: "prism", pts: rectCorners(r), y0: y0 == null ? 0 : y0, y1: y1 == null ? FLOOR_T : y1, tone: tone };
 }
 
 /* ---- existing walls ---------------------------------------------------- */
 
-function axisNodes(wall, nodes) {
+function axisNodes(wall, nodes, state) {
   if (!wall || wall.loc !== "face" || (wall.dimSide !== 1 && wall.dimSide !== -1) ||
       wall.geometry || wall.curve || wall.bulge) return nodes;
   var a = nodes[wall.a], b = nodes[wall.b];
   if (!a || !b) return nodes;
   var dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1;
-  var off = -wall.dimSide * num(wall.thickness, 0) / 2, out = {};
+  var off = wallLocationOffset(wall, state), out = {};
   out[wall.a] = { x: a.x + (-dz / L) * off, z: a.z + (dx / L) * off };
   out[wall.b] = { x: b.x + (-dz / L) * off, z: b.z + (dx / L) * off };
   return out;
 }
 function wallInfo(wall, state) {
-  var nodes = axisNodes(wall, (state && state.nodes) || []);
+  var nodes = axisNodes(wall, (state && state.nodes) || [], state);
   var g = wall && wallCurveGeom(wall, nodes);
   if (!g || !fin(g.length) || g.length <= 0) return null;
   return {
@@ -178,7 +191,7 @@ function wallTools(state, deps, out) {
   var end = state.previewPt;
   if (state.tool === "wall" && state.drawing && state.drawFrom != null && end) {
     const p = drawDefaults(deps);
-    var from = (state.nodes || [])[state.drawFrom];
+    var from = state.drawLanding || (state.nodes || [])[state.drawFrom];
     var box = from && newWallBox(from, end, p, "ok");
     if (box) out.push(box);
   }
@@ -190,17 +203,14 @@ function wallTools(state, deps, out) {
     if (band) out.push(band);
     else if (a) { var straight = newWallBox(a, end, p, "ok"); if (straight) out.push(straight); }
   }
-  if (state.tool === "rect" && state.rectDraft && end) {
+  if (state.tool === "rect" && state.rectDraft && end && !end.roomPending) {
     const p = drawDefaults(deps);
-    var prep = prepareRoomCreate({
-      from: state.rectDraft, to: end, thickness: p.thickness, height: p.height, loc: p.loc, dimSide: p.dimSide,
-    });
-    var tone = prep.ok ? "ok" : "blocked", r = rectOf(state.rectDraft, end), corners = rectCorners(r);
-    var walls = prep.ok ? prep.plan.params.walls : corners.map(function (c, i) {
-      return { from: c, to: corners[(i + 1) % 4], thickness: p.thickness, height: p.height, loc: p.loc, dimSide: p.dimSide };
-    });
-    walls.forEach(function (w) {
-      var b = newWallBox(w.from, w.to, w, tone);
+    const r = ghostRectangle(state,deps), corners = rectCorners(r);
+    const tone = r.blocked ? "blocked" : "ok";
+    const parts = r.parts?.flat() ?? corners.map((from,i)=>({from,to:corners[(i+1)%4]}));
+    parts.forEach(function (part) {
+      const spec = part.thickness ? {...p,thickness:part.thickness,offset:part.offset ?? wallLocationOffset(part,state)} : p;
+      var b = newWallBox(part.from,part.to,spec,tone);
       if (b) out.push(b);
     });
     if (r.x1 - r.x0 > 0.5 && r.z1 - r.z0 > 0.5) out.push(floorPrism(r, tone));
@@ -208,7 +218,7 @@ function wallTools(state, deps, out) {
   if (state.tool === "slabvoid" && state.rectDraft && end) {
     var v = rectOf(state.rectDraft, end);
     if (v.x1 - v.x0 > 0.5 && v.z1 - v.z0 > 0.5)
-      out.push(floorPrism(v, v.x1 - v.x0 >= SLAB_MIN && v.z1 - v.z0 >= SLAB_MIN ? "erase" : "blocked", SLAB_Y0, SLAB_Y1));
+      out.push(floorPrism(v, slabPreviewTone(v.x1 - v.x0, v.z1 - v.z0), SLAB_Y0, SLAB_Y1));
   }
   if (state.tool === "roomstamp" && state.roomGhost && state.roomGhost.rect) {
     const p = drawDefaults(deps);
@@ -244,18 +254,23 @@ export function openingGhost(state, deps) {
   var proj = projectToWall(wall, at.x, at.z, info.nodes);
   if (!proj || !fin(proj.s)) return null;
   var def = (deps && deps.openingDefaults && deps.openingDefaults(tool)) || OPENING_DEFAULTS[tool];
-  var params = { wallId: wall.id, type: tool, s: proj.s, width: def.width, height: def.height, sill: def.sill };
+  // settled along the wall the way the click settles it
+  var station = deps && deps.openingStation ? deps.openingStation(wall, proj.s, def.width, def) : proj.s;
+  var params = { wallId: wall.id, type: tool, s: station, width: def.width, height: def.height, sill: def.sill };
   var prep = prepareOpeningPlace(params, { state: state });
-  var s = prep.ok ? prep.plan.params.s : Math.max(0, Math.min(info.L, proj.s));
+  var s = prep.ok ? prep.plan.params.s : Math.max(0, Math.min(info.L, station));
   var centre = prep.ok ? previewOpeningPlace(prep.plan, { state: state }) : null;
   var c = centre ? centre.center : wallPoint(info, s), tg = wallTangent(info, s);
   if (!c || !tg) return null;
+  // the printed gap is the clear one, jamb to corner face
+  var clear = info.curved ? { lo: 0, hi: info.L } : clearWallSpan(wall, info.L, state);
   return {
     box: {
       shape: "box", cx: c.x, cy: def.sill + def.height / 2, cz: c.z,
       w: def.width, h: def.height, d: info.T + 2, rotY: rotYAlong(tg.ux, tg.uz), tone: prep.ok ? "ok" : "blocked",
     },
-    width: def.width, gap: Math.max(0, Math.min(s - def.width / 2, info.L - s - def.width / 2)),
+    width: def.width, gap: Math.max(0, Math.min(s - def.width / 2 - clear.lo, clear.hi - s - def.width / 2)),
+    gaps: [Math.max(0, s - def.width / 2 - clear.lo), Math.max(0, clear.hi - s - def.width / 2)],
     at: { x: c.x, y: def.sill + def.height + 12, z: c.z }, ok: !!prep.ok,
   };
 }
@@ -283,6 +298,7 @@ function placementGhost(state, deps, out) {
   var at = (deps && deps.cursor) || state.previewPt;
   if (!spec || !at || !fin(at.x) || !fin(at.z)) return;
   var pose = deps.placePose ? deps.placePose(state.placeType, at.x, at.z) : null;
+  if (deps.placePose && !pose) return;
   if (!pose) pose = { x: snap2(at.x), z: snap2(at.z), rot: 0, w: spec.w || 60, d: spec.d || 60, y0: 0, y1: spec.h || 80 };
   var box = itemBox(pose, "ok");
   out.push(box, frontMarker(box));
@@ -409,12 +425,13 @@ export function ghostLabels(state, deps) {
   var out = [], end = state && state.previewPt;
   if (!state) return out;
   if (state.tool === "rect" && state.rectDraft && end) {
-    var r = rectOf(state.rectDraft, end);
-    out.push({ x: (r.x0 + r.x1) / 2, y: drawDefaults(deps).height + 20, z: (r.z0 + r.z1) / 2, lens: [r.x1 - r.x0, r.z1 - r.z0], tone: "ok" });
+    const r = ghostRectangle(state,deps);
+    if (!r.pending && !r.blocked) out.push({ x: (r.x0 + r.x1) / 2, y: drawDefaults(deps).height + 20,
+      z: (r.z0 + r.z1) / 2, lens: [r.width ?? r.x1 - r.x0, r.depth ?? r.z1 - r.z0], tone: "ok" });
   }
   if (state.tool === "slabvoid" && state.rectDraft && end) {
     var v = rectOf(state.rectDraft, end);
-    out.push({ x: (v.x0 + v.x1) / 2, y: 10, z: (v.z0 + v.z1) / 2, lens: [v.x1 - v.x0, v.z1 - v.z0], tone: "erase" });
+    out.push({ x: (v.x0 + v.x1) / 2, y: 10, z: (v.z0 + v.z1) / 2, lens: [v.x1 - v.x0, v.z1 - v.z0], tone: slabPreviewTone(v.x1 - v.x0, v.z1 - v.z0) });
   }
   if (state.tool === "roomstamp" && state.roomGhost && state.roomGhost.rect && state.roomGhost.size) {
     var g = state.roomGhost, rr = g.rect;

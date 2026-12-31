@@ -3,7 +3,7 @@
 // for a selected device or run. Arming a palette entry switches the plan tool;
 // interaction.js drives the actual placing/routing/selecting on the canvas.
 import {
-  ensureMEP, MEP_SYS, MEP_SYS_ORDER, MEP_NODE_KINDS, MEP_RUN_KINDS, MEP_LAYERS,
+  ensureMEP, floorRouteCount, MEP_SYS, MEP_SYS_ORDER, MEP_NODE_KINDS, MEP_RUN_KINDS, MEP_LAYERS,
   sysLabel, nodeLabel, runLabel,
   deleteMEP, runLength, mepVisible, getMEPState, connectMissingMEP, onMEPChange, nodePos, runPointY,
   allowedLayersFor, defaultLayerFor, runCrossesOpening,
@@ -19,8 +19,8 @@ import { pushHistory } from "./history.js";
 import { t, getLang, onLangChange } from "./i18n.js";
 import { fmtLen, parseLen } from "./display_units.js";
 import { detectRooms } from "./geometry.js";
-import { S } from "./state.js";
-import { saveLayers } from "./layers.js";
+import { canEditPlan, S } from "./state.js";
+import { revealServiceLayers, saveLayers } from "./layers.js";
 import { validateMEPModel } from "./mep_validate.js";
 import { mepProfile } from "./mep_profile.js";
 
@@ -30,6 +30,7 @@ function notify(msg, kind) {
 
 // generate a full MEP rough-in from the current rooms + fixtures (replaces MEP)
 export function autoGenerateMEP() {
+  if (!canEditPlan()) return { ok: false, reason: "READ_ONLY" };
   var m = ensureMEP();
   var decision = decideAutoGenerate(
     detectRooms().length,
@@ -222,6 +223,7 @@ function syncHealth() {
       healthRepairEl = document.createElement("button");
       healthRepairEl.type = "button";
       healthRepairEl.onclick = function () {
+        if (!canEditPlan()) return;
         pushHistory();
         var xray0 = mepXrayKey();
         connectMissingMEP();
@@ -296,6 +298,7 @@ export function initMEP() {
 // arm a palette entry: set the active system + pending placement and switch the
 // plan tool. mode 'node' places devices; mode 'run' routes pipes/cables.
 function arm(sys, kind, mode) {
+  if (!canEditPlan()) return;
   var m = ensureMEP();
   m.active = sys;
   // Every palette choice starts on its trade-appropriate plane (water/waste
@@ -321,14 +324,7 @@ function setRoutingLayer(m, lay) {
 }
 
 function revealMEPPlan() {
-  S.workSet = "mep";
-  S.workSetPinned = true;
-  if (S.layers) {
-    if (S.layers.mep) { S.layers.mep.vis = "show"; S.layers.mep.locked = false; }
-    ["structure", "furniture", "annotations", "underlay"].forEach(function (id) {
-      if (S.layers[id]) S.layers[id].vis = "ghost";
-    });
-  }
+  revealServiceLayers();
   saveLayers();
   window.dispatchEvent(new CustomEvent("layers:changed"));
   S.viewAxis = "top";
@@ -344,7 +340,9 @@ function setActive(sys) {
   m.place = null;
   m.route = null;
   setTool("select");
+  revealMEPPlan();
   renderPanel();
+  render2D();
 }
 
 export function renderPanel() {
@@ -369,7 +367,7 @@ export function renderPanel() {
   auto.title = t("mep_autoHint");
   auto.onclick = function () { autoGenerateMEP(); };
   panelEl.insertBefore(auto, healthEl);
-  var floorRuns = m.runs.filter(function (r) { return r.layer === "floor" && r.pts && r.pts.length > 1; }).length;
+  var floorRuns = floorRouteCount(m);
   var floorOnly = m.layerVis.floor !== false && m.layerVis.wall === false && m.layerVis.ceiling === false;
   var inspect = document.createElement("button");
   inspect.type = "button";
@@ -571,6 +569,7 @@ export function renderPanel() {
       var op = document.createElement("option"); op.value = lay; op.textContent = t("mep_" + lay); op.selected = p.layer === lay; layerSel.appendChild(op);
     });
     function updatePolicy() {
+      if (!canEditPlan()) return;
       pushHistory();
       var xray0 = mepXrayKey();
       setRoutingPolicy(sys, d.k, modeSel.value, layerSel.value);
@@ -654,6 +653,14 @@ export function renderPanel() {
   hint.className = "mep-hint";
   hint.textContent = t("mep_hint");
   panelEl.appendChild(hint);
+  if (document.body.matches(".studio, .st-phone")) inReadingOrder(panelEl);
+}
+
+// The studio layout shows what to place first (css/studio_shell.css); the keyboard follows the same order.
+function inReadingOrder(panel) {
+  const rank = [".mep-chips", ".mep-layer-title, .mep-layers", ".mep-palette", ".mep-auto-btn"];
+  const place = e => { const at = rank.findIndex(r => e.matches(r)); return at >= 0 ? at : e.matches(".mep-guidance, .mep-layer-help") ? 5 : 4; };
+  panel.append(...[...panel.children].sort((a, b) => place(a) - place(b)));
 }
 
 function paletteBtn(sys, k, mode, glyph, hub, label, glyphColor) {
@@ -678,13 +685,17 @@ function paletteBtn(sys, k, mode, glyph, hub, label, glyphColor) {
   return b;
 }
 
-function optCheck(label, checked, onChange) {
+function optCheck(label, checked, onChange, editsPlan = false) {
   var l = document.createElement("label");
   l.className = "mep-opt";
   var cb = document.createElement("input");
   cb.type = "checkbox";
   cb.checked = checked;
-  cb.onchange = function () { onChange(cb.checked); render2D(); };
+  cb.onchange = function () {
+    if (editsPlan && !canEditPlan()) { cb.checked = checked; return; }
+    onChange(cb.checked);
+    render2D();
+  };
   l.appendChild(cb);
   var s = document.createElement("span");
   s.textContent = label;
@@ -764,6 +775,7 @@ export function fillMEP() {
     ksel.appendChild(o);
   });
   ksel.onchange = function () {
+    if (!canEditPlan()) return;
     pushHistory();
     var xray0 = mepXrayKey();
     if (isNode) setNodeKind(e, ksel.value);
@@ -787,6 +799,7 @@ export function fillMEP() {
     lysel.appendChild(o);
   });
   lysel.onchange = function () {
+    if (!canEditPlan()) return;
     pushHistory();
     var xray0 = mepXrayKey();
     setMEPLayer(e, lysel.value); // under the floor turns the floor x-ray on: then a full rebuild
@@ -814,6 +827,7 @@ export function fillMEP() {
     lin.value = e.label || "";
     var labelArmed = false;
     lin.oninput = function () {
+      if (!canEditPlan()) return;
       if (!labelArmed) { pushHistory(); labelArmed = true; }
       e.label = lin.value;
       render2D();
@@ -863,7 +877,7 @@ export function fillMEP() {
     if (e.sys === "hvac" && (e.k === "duct" || e.k === "branch" || e.k === "flex" || e.k === "refrig")) {
       host.appendChild(optCheck(t("mep_exposed"), e.exposed !== false, function (v) {
         pushHistory(); e.exposed = v; conduitsChanged();
-      }));
+      }, true));
     }
   }
 
@@ -873,6 +887,7 @@ export function fillMEP() {
   del.className = "mep-del-btn";
   del.textContent = t("mep_delete");
   del.onclick = function () {
+    if (!canEditPlan()) return;
     pushHistory();
     deleteMEP(sel);
     select(null);
@@ -898,6 +913,7 @@ function numInput(val, onChange, unit) {
   i.autocomplete = "off";
   i.value = fmtLen(val, { suffix: false, unit: unit });
   i.onchange = function () {
+    if (!canEditPlan()) return;
     var v = parseLen(i.value, unit);
     if (Number.isFinite(v)) onChange(v);
     else i.value = fmtLen(val, { suffix: false, unit: unit });

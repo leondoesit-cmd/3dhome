@@ -18,7 +18,7 @@ import urllib.request
 
 from PIL import Image, ImageOps
 
-from qwen_plan_data import GOLD, KINDS, ROOT, read, write
+from qwen_plan_data import GOLD, KINDS, ROOM_OUTPUT_TOKENS, ROOT, read, write
 
 RUN = ROOT / "models/qwen-plan-runs/round5"
 WORK = ROOT / "bench/out/round5"
@@ -263,7 +263,7 @@ def main():
     parser.add_argument("--key-file", type=Path, default=ROOT / ".local/blueprint-vision/api-key")
     parser.add_argument("--gpu-memory", default="12GiB")
     parser.add_argument("--cpu-memory", default="19GiB")
-    parser.add_argument("--max-tokens", type=int, default=1024)
+    parser.add_argument("--max-tokens", type=int, default=ROOM_OUTPUT_TOKENS)
     args = parser.parse_args()
     if not re.fullmatch(r"q9-ft-[\w-]+", args.tag) or args.max_tokens < 1:
         parser.error("Use a q9-ft-* tag and a positive token cap")

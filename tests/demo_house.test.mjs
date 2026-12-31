@@ -80,6 +80,63 @@ test("default apartment: the large furnished two-bedroom plan, not a single room
     assert.ok(S.openings.some((o) => o.type === "door"), "has doors");
     for (const o of S.openings) assert.ok(!openingHasSwingConflict(o), "door swing conflict at " + o.id);
     assert.ok(!S.mep || !(S.mep.runs || []).length, "no service runs on the default plan");
+
+    const {roomResizeCommand} = await import("./js/commands/room_resize.js");
+    const {executeCommand} = await import("./js/commands/executor.js");
+    const {roomMeasurements} = await import("./js/room_summary.js");
+    const living = rooms.find(r => S.roomMeta[r.key].name === "Living Room");
+    const {createHistory} = await import("./js/edit_history.js");
+    const snapshot = () => JSON.stringify({nodes:S.nodes,walls:S.walls,openings:S.openings,
+      items:S.items,roomMeta:S.roomMeta,mep:S.mep});
+    const before = structuredClone(S);
+    const original = snapshot();
+    const history = createHistory({get:snapshot,set:data=>Object.assign(S,JSON.parse(data))}).seed();
+    const env = {state:S, services:{detectRooms}, history:{
+      begin:()=>history.begin(), commit:()=>history.commit(), abort:()=>history.abort(), current:()=>history.position()
+    }};
+    const params = {roomKey:living.key, width:620, depth:490};
+    const choices = roomResizeCommand.prepare(params, env).choices;
+    assert.deepEqual(choices.map(c => [c.side,c.outside]), [["high",true],["low",false]]);
+    assert.equal(choices[0].obstruction,null);
+    // The kitchen's end cabinet would overlap the perpendicular run.
+    assert.equal(choices[1].obstruction.reason,"RESIZE_CONTENTS");
+    assert.equal(choices[1].obstruction.blocker.type,"base");
+    assert.deepEqual(choices[0].changes.map(c => [c.name,c.delta]), [["Living Room",30],["Master Bedroom",30]]);
+    assert.equal(snapshot(),original);
+    for (const choice of choices) {
+      const outcome = executeCommand(roomResizeCommand, {...params, sideX:choice.side}, env);
+      if (choice.obstruction) {
+        assert.deepEqual(outcome, choice.obstruction);
+        assert.equal(snapshot(), original);
+        continue;
+      }
+      assert.ok(outcome.ok, JSON.stringify(outcome));
+      const next = detectRooms();
+      assert.equal(next.length, rooms.length);
+      for (const r of next) {
+        const delta = choice.changes.find(c => c.key === r.key)?.delta || 0;
+        const old = roomMeasurements(before, rooms.find(o => o.key === r.key)).interior;
+        assert.deepEqual(roomMeasurements(S,r).interior, {width:old.width+delta,depth:old.depth});
+      }
+      assert.ok(history.undo());
+      assert.equal(snapshot(),original);
+    }
+    const deeper = {...params,width:590,depth:520};
+    const depthChoices = roomResizeCommand.prepare(deeper,env).choices;
+    assert.equal(depthChoices[1].obstruction.blocker.type,"bunk");
+    assert.ok(executeCommand(roomResizeCommand,{...deeper,sideZ:"high"},env).ok);
+    assert.equal(roomMeasurements(S,detectRooms().find(r=>r.key===living.key)).interior.depth,520);
+    assert.ok(history.undo());
+    assert.equal(snapshot(),original);
+
+    const {autoInfrastructure} = await import("./js/mep_auto.js");
+    const {computeMEPClashes,runPointY} = await import("./js/mep.js");
+    assert.ok(autoInfrastructure().ok);
+    assert.deepEqual(computeMEPClashes(), []);
+    for (const run of S.mep.runs.filter(r => r.fall > 0)) {
+      const ys = runPointY(run);
+      assert.ok(Math.abs(ys[0]-ys.at(-1)-run.fall)<1e-6);
+    }
   `;
   const result = spawnSync(process.execPath, ["--experimental-loader", loader, "--input-type=module", "-e", script], {
     cwd: root, encoding: "utf8", env: { ...process.env, NODE_NO_WARNINGS: "1" },

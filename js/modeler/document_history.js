@@ -2,6 +2,8 @@
    sessions, history markers, drafts, undo and UV path helpers, split out of
    js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
+import { dateText } from "../date_text.js";
+import { hebrewText } from "./hebrew_texts.js";
 import { nextDocumentNumericId } from "../core/document_ids.js";
 import { pointerCameraRay } from "../core/editor_projection.js";
 import { framePoint, frameProjectPoint } from "../core/frame.js";
@@ -13,7 +15,7 @@ import { ensureParametricDocument } from "../core/parametric_document.js";
 import { curvePatternPath, curvePatternPlacements, linearPatternOffsets, parseSkippedPatternInstances } from "../core/pattern_geometry.js";
 import { sketchWorldPoint } from "../core/swept_sources.js";
 import { askModelerDecision } from "../modeler_decision.js";
-import { clearModelerDraft, freshModelerDraftOwner, readModelerDraft } from "../modeler_draft.js";
+import { draftHasContent, clearModelerDraft, freshModelerDraftOwner, readModelerDraft } from "../modeler_draft.js";
 import { holeLoop } from "../modeler_mesh_geometry.js";
 import { movePart, partBounds, revMaxR } from "../modeler_part_geometry.js";
 import { syncSaveButtonAccessibility } from "../modeler_save_button.js";
@@ -332,16 +334,16 @@ function reconcileModelerDraft() {
 
 function tryRestoreModelerDraft() {
   var draft = modelerDraftCache && (modelerDraftCache.def || modelerDraftCache.assembly) ? modelerDraftCache : readModelerDraft(modelerDraftStorage(),modelerDraftOwnerId);
-  if (!draft) return false;
+  if (!draft || !draftHasContent(draft)) return false;
   var documentAtRequest = E.def;
   askModelerDecision(root, {
     title:t("recoverDraftTitle"),
-    message:t("unsavedDraft") + "\n" + ((draft.docType === "assembly" ? draft.assembly : draft.def).name || t("title")) + "\n" + new Date(draft.at).toLocaleString(),
-    accept:t("restoreDraftAction"), cancel:t("startWithoutDraft"), dismiss:t("recoverLater"), focusAccept:true,
+    message:t("unsavedDraft") + "\n" + ((draft.docType === "assembly" ? draft.assembly : draft.def).name || t("title")) + "\n" + dateText(draft.at),
+    accept:t("restoreDraftAction"), cancel:t("startWithoutDraft"), recovery:true, focusAccept:true,
     alternate:t("startFreshKeepDraft"),
   }).then(function (accepted) {
     if (!E.open || E.def !== documentAtRequest) return;
-    if (accepted === 'alternate') {
+    if (accepted === 'alternate' || accepted === null) {
       set_draftRevision(draftRevision + 1);
       if (draftSaveTimer) { clearTimeout(draftSaveTimer); set_draftSaveTimer(0); }
       set_modelerDraftOwnerId(freshModelerDraftOwner(modelerSessionStorage()));
@@ -350,7 +352,6 @@ function tryRestoreModelerDraft() {
     }
     else if (accepted) restoreModelerDraft(draft);
     else if (accepted === false) discardModelerDraft();
-    else closeModeler();
   });
   return true;
 }
@@ -373,6 +374,7 @@ function restoreModelerDraft(draft) {
   catch (error) { set_assemblyOpenBaseline(null); }
   E.contextEdit=null;
   set_partHistoryMarker({savedEdit:0});
+  for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
   E.assembly=draft.assembly || null;
   if (draft.docType === "assembly" && draft.assembly) {
     if (draft.def) E.def = ensureParametricDocument(draft.def);
@@ -430,11 +432,11 @@ function syncUndoButtons() {
   var u = root.querySelector("#mdUndo"), r = root.querySelector("#mdRedo");
   if (u) {
     u.disabled = !H.canUndo();
-    u.title = "Ctrl+Z" + (H.undoLabel() ? " · " + H.undoLabel() : "");
+    u.title = "Ctrl+Z" + (H.undoLabel() ? " · " + hebrewText(H.undoLabel()) : "");
   }
   if (r) {
     r.disabled = !H.canRedo();
-    r.title = "Ctrl+Y · Shift+Z" + (H.redoLabel() ? " · " + H.redoLabel() : "");
+    r.title = "Ctrl+Y · Shift+Z" + (H.redoLabel() ? " · " + hebrewText(H.redoLabel()) : "");
   }
   syncDirty();
   if (histPanel) histPanel.refresh();

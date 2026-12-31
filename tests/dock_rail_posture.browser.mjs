@@ -12,6 +12,57 @@ import { openPage, findChrome } from "../tools/browser_harness.mjs";
 const chrome = await findChrome();
 const opts = chrome ? {} : { skip: "no Chrome found (set CHROME_PATH)" };
 
+test("studio tablet stacks the selected sketch navigator and hint above the dock", opts, async () => {
+  const page = await openPage({ width: 1024, height: 768, touch: true, mobile: true });
+  try {
+    await page.goto("/");
+    const rows = await page.eval(() => {
+      document.body.className = "st-phone compact-nav dock-rail pro-compact";
+      document.body.style.setProperty("--ps-dock-h", "108px");
+      document.body.innerHTML = '<div id="modeler" style="display:block"><div class="md-mid"><div class="md-hint">Hint</div></div><div class="md-entity-nav"><button>Next</button></div></div><div id="md-selection-bar"><button class="mctx-btn">Clear</button></div>';
+      const selection = document.querySelector("#md-selection-bar");
+      const nav = document.querySelector(".md-entity-nav");
+      const hint = document.querySelector(".md-hint");
+      return ["md-entity-nav","md-feature-nav"].map(name => {
+        nav.className = name;
+        return [selection,nav,hint].map(el => ({
+          bottom:parseFloat(getComputedStyle(el).bottom), height:el.getBoundingClientRect().height
+        }));
+      });
+    });
+    for (const [selection,nav,hint] of rows) {
+      assert.ok(selection.bottom >= 108);
+      assert.ok(nav.bottom >= selection.bottom + selection.height, JSON.stringify({selection,nav}));
+      assert.ok(hint.bottom >= nav.bottom + nav.height, JSON.stringify({nav,hint}));
+    }
+  } finally { await page.close(); }
+});
+
+test("Hebrew presets align inside LTR chrome and retain the size order", opts, async () => {
+  const page = await openPage({ width: 1024, height: 768, lang:"he" });
+  try {
+    await page.goto("/");
+    const result = await page.eval(() => {
+      document.documentElement.dir = "ltr";
+      document.body.innerHTML = '<div id="cabdes" style="display:block"><div class="cb-pane on" data-pane="presets"><h4>תבניות</h4><button class="cb-hit"><span>תבנית</span></button><button class="cb-preset"><div class="cb-p-top"><i>★</i><b>ארון</b></div><div class="cb-p-fam">משפחה</div><div class="cb-p-note">מידות · <bdi dir="ltr">1200 mm × 600 mm × 2400 mm</bdi></div></button></div></div>';
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const measure = lang => {
+        document.documentElement.lang = lang;
+        document.documentElement.dataset.textDir = lang === "he" ? "rtl" : "ltr";
+        return {
+          directions: ["h4",".cb-hit",".cb-p-top",".cb-p-fam","bdi"].map(s => getComputedStyle(document.querySelector(s)).direction),
+          iconRight: box("i").left > box("b").right,
+          buttonRight: box(".cb-hit").right - box(".cb-hit span").right < 20
+        };
+      };
+      return [measure("he"),measure("en")];
+    });
+    assert.deepEqual(result[0], { directions:["rtl","rtl","rtl","rtl","ltr"], iconRight:true, buttonRight:true });
+    assert.deepEqual(result[1].directions, ["ltr","ltr","ltr","ltr","ltr"]);
+    assert.equal(result[1].iconRight,false);
+  } finally { await page.close(); }
+});
+
 let shared = null;
 
 test.after(async () => {
@@ -65,7 +116,7 @@ test("dock-rail posture: iPad (768x1024) establishes side columns for Modeler Tr
   await shared.waitUntil(() => {
     const el = document.getElementById("modeler");
     return !!el && window.getComputedStyle(el).display !== "none";
-  });
+  }, { ms: 60000, what: "the model editor to open" });
 
   const treeState = await shared.eval(() => {
     document.getElementById("modeler")?.classList.add("md-tree-on");

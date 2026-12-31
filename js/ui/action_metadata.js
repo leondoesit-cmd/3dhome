@@ -1,9 +1,44 @@
 // Planner action descriptions for the capability registry. The routing sets
 // supply domains. Each action supplies its own prerequisites and effects.
 
-/* Actions a workspace viewer may run: they look, export or navigate, and
-   never change the plan. runAction refuses every other action for viewers. */
-export const READ_ONLY_ACTIONS = Object.freeze(["workspace", "frame", "togglePlanStyle", "dollhouse", "drawing3d", "walk", "walkview", "freemove", "photo", "png2d", "png3d", "exportjson", "exportgltf", "exportCost", "tree", "shortcuts", "plannerTutorial", "viewPlan", "view3d", "viewSplit", "viewDollhouse", "viewDrawing", "proDrawing", "openModeler", "friends", "toggleLegacy", "newPlan", "toggleToolNames"]);
+// A display action can run while joining or viewing. Edit actions include
+// entry points that can replace the project or open an editing workflow.
+export const ACTION_ACCESS = byAction([
+  ["display",
+    "workspace frame togglePlanStyle dollhouse drawing3d walk walkview freemove photo png2d png3d" +
+    " exportjson exportgltf exportCost tree shortcuts plannerTutorial viewPlan view3d viewSplit" +
+    " viewDollhouse viewDrawing cameraViews proDrawing friends toggleToolNames lang" +
+    " uikitCustomize coachTips hintLibrary selectLayoutSet mkGoItem exportWallSchedule exportWallTakeoff" +
+    " cutPlan rotStep15 rotStep45 rotStep90 edit3d pro:presentation pro:renovationView pro:shoppingList" +
+    " pro:areaSummary pro:layoutCheck pro:projectReport pro:daylightMap pro:codeCheck pro:proDrawing" +
+    " pro:sheetSvg pro:sheetPrint pro:planSvg pro:dxf pro:ifc pro:schedules pro:clearances pro:partCodes" +
+    " pro:history" +
+    // Opening a project replaces the document on screen; it ends a visit and
+    // leaves the shared plan as it is.
+    " load importjson"],
+  ["edit",
+    "undo redo newPlan reset save importBlueprint importBlueprintTrace roomScan" +
+    " uploadFloorTex uploadWallTex clearWallTex clearCache keepAutoOpen customAutoOpen closeAutoOpen" +
+    " flipSwing openwall addWallDoor addWallWindow addWallPassage openseg opCentre opFromA opFromB" +
+    " opAlignX opAlignZ opSpacing addFloor lockStruct deleteSel slabFromStairs dupSel roomFloor prodSize" +
+    " similarProducts pvAdd rcArea rcMinDim rcRect alLeft alRight alCenterX alTop alBottom alCenterZ" +
+    " alDistX alDistZ alSameRot groupItems ungroupItems autoGenerate furnishRoom autoArrange addroom" +
+    " addcorr makeSeamless matchFloor rotL rotR rotSel90 faceAuto roomRotL roomRotR lockItem lockRoom" +
+    " lockRoomItems itemOnWall assignToLayer openModeler agent rc zombies lava openTextureGallery" +
+    " openFinishes frameReset physics hitmode clearDebris hintRect hintDoor mkPlace mkRelease mkDup" +
+    " wallTypeEditor wmFillet wmChamfer wmParallel wmPerpendicular wmCollinear wmEqualLength wmOffset" +
+    " wmEqualSpacing wmWallAngle wmEqualLenSet reverseWallLayers copyWallStyle straightenWall" +
+    " restoreSharpCorner updateCornerTreatment squareWall lockWallDim wallBatch fitBetween ndSquare ndSetAngle ndPin" +
+    " ndCoincident ndSymmetric ndSymmetricPerp ndCompareAngle ndJoin ndDistance ndAlignX ndAlignZ" +
+    " ndDistanceX ndDistanceZ ndEqualAngle conFlip conDelete conRepin conHorizontal conVertical conDist" +
+    " conRefDim conAngle conOffset conParallel conPerpendicular conCollinear conEqualLength conPointWall" +
+    " pro:dimension pro:note pro:symbols pro:section pro:stack pro:renovationStart pro:wallDemolish" +
+    " pro:roof pro:stairs pro:dxfImport pro:pdfPlanImport pro:planTransform pro:designOptions" +
+    " pro:modelNewPart pro:modelNewAssembly pro:modelOpenFile pro:modelRename pro:modelImport pro:catalogs" +
+    " pro:bulkEdit pro:cabRun pro:cabWorktop pro:cabSend pro:refdim pro:skirting pro:cornice" +
+    " pro:ceilingDesign pro:wallZones"],
+]);
+export const READ_ONLY_ACTIONS = Object.freeze([...ACTION_ACCESS.keys()].filter(act => ACTION_ACCESS.get(act) === "display"));
 
 /* The order matches the dispatcher. */
 export const ACTION_DOMAINS = Object.freeze({
@@ -29,7 +64,7 @@ const ACTION_NEEDS = byAction([
   ["selected items", "alLeft alRight alCenterX alTop alBottom alCenterZ alDistX alDistZ alSameRot groupItems ungroupItems"],
   ["a selected item", "selectLayoutSet rotL rotR faceAuto lockItem itemOnWall"],
   ["selected stairs and a floor above", "slabFromStairs"],
-  ["a selected room", "roomFloor rcArea rcMinDim rcRect roomRotL roomRotR lockRoom lockRoomItems"],
+  ["a selected room", "roomFloor rcArea rcMinDim rcRect roomRotL roomRotR lockRoom lockRoomItems furnishRoom"],
   ["a selected room with automatic openings", "keepAutoOpen customAutoOpen closeAutoOpen"],
   ["a selected opening", "makeSeamless matchFloor opCentre opFromA opFromB opAlignX opAlignZ"],
   ["a selected hinged door", "flipSwing"],
@@ -59,7 +94,7 @@ const ACTION_EFFECTS = byAction([
   [{ effects: ["restores a plan history entry"], reversible: true }, "undo redo"],
   [{ effects: ["changes the structure editing lock"], reversible: false }, "lockStruct"],
   [{ effects: ["opens a picker or editor for a later plan change"], reversible: null },
-    "roomFloor assignToLayer prodSize autoGenerate wallTypeEditor copyWallStyle importjson importBlueprint importBlueprintTrace roomScan uploadFloorTex uploadWallTex mkPlace ndSetAngle"],
+    "roomFloor assignToLayer prodSize similarProducts autoGenerate wallTypeEditor wallBatch fitBetween copyWallStyle importjson importBlueprint importBlueprintTrace roomScan uploadFloorTex uploadWallTex mkPlace ndSetAngle"],
   [{ effects: ["starts a dimension or relation pick"], reversible: null },
     "opAlignX opAlignZ conDist conRefDim conAngle conOffset conParallel conPerpendicular conCollinear conEqualLength conPointWall"],
   [{ effects: ["adds a corner relation or starts a second corner pick"], reversible: null },

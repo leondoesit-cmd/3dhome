@@ -12,3 +12,7 @@ export function modelDimensions(bounds) {
 export function formatModelLength(value) {
   return Number.isFinite(value) ? String(Number(value.toPrecision(10))) : "—";
 }
+
+export function sizeInMillimetres(w, d, h) {
+  return [w, d, h].map(cm => Number((cm * 10).toFixed(1))).join(" × ");
+}

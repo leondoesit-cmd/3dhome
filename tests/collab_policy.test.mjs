@@ -7,7 +7,7 @@ import { surveyStore } from "../js/survey_store.js";
 const members = { owner: {}, viewer: {}, editor: {} };
 const home = { code: "owner", owner: "owner", joined: true, members, admissions: { viewer: "view", editor: "edit" } };
 const guest = { ...home, code: "viewer", admissions: {} };
-const ownerPayloads = ["plan_sync", "plan_op", "scene", "project_present"];
+const ownerPayloads = ["plan_sync", "plan_op", "project_present"];
 
 test("guests accept authoritative payloads only from the admitted room owner", () => {
   for (const kind of [...ownerPayloads, "survey_photo_chunk", "survey_photo_request"]) {
@@ -21,7 +21,7 @@ test("guests accept authoritative payloads only from the admitted room owner", (
 });
 
 test("host requests require admission; edits and uploaded photos require edit rights", () => {
-  for (const kind of ["plan_hello", "scene_req", "survey_photo_request", "plan_op_req", "survey_photo_chunk"]) {
+  for (const kind of ["plan_hello", "survey_photo_request", "plan_op_req", "survey_photo_chunk"]) {
     for (const from of ["owner", "viewer", "editor", "stranger"]) {
       const expected = from === "editor" || (from === "viewer" && !["plan_op_req", "survey_photo_chunk"].includes(kind));
       assert.equal(acceptRemote(kind, from, home), expected, `${kind} from ${from}`);

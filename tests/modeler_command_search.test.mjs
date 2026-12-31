@@ -4,6 +4,7 @@ import {
   RECENT_COMMANDS_KEY, RECENT_COMMANDS_LIMIT, commandLocation, commandLocationIndex, commandSearchRows,
   commandSearchText, highlightSegments, matchCommands, proRibbonLocationEntries, pushRecentCommand,
   readRecentCommands, rememberRecentCommand, shortcutKeys,
+  withRibbonNames,
 } from "../js/modeler_command_search.js";
 import { proLabel, proTools } from "../js/pro_catalog.js";
 
@@ -137,4 +138,15 @@ test("headings follow the UI language", () => {
   assert.equal(commandSearchText("recent", "en"), "Recent");
   assert.equal(commandSearchText("recent", "he"), "אחרונים");
   assert.equal(commandSearchText("all", "en"), "Commands");
+});
+
+test("the name printed on a ribbon button finds its command, in Hebrew too", () => {
+  const catalog = withRibbonNames([{ id: "patternfeature", label: "שכפול" }, { id: "other", label: "אחר" }],
+    proTools("model"), (text) => proLabel(text, "he"));
+  assert.deepEqual(matchCommands(catalog, "מערך").map((hit) => hit.command.id), ["patternfeature"]);
+});
+
+test("of two commands with the same name the one that can run now comes first", () => {
+  const twins = [{ id: "direct", label: "Revolve", available: () => false }, { id: "feature", label: "Revolve", available: () => true }];
+  assert.deepEqual(matchCommands(twins, "revolve").map((hit) => hit.command.id), ["feature", "direct"]);
 });

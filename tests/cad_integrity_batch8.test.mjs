@@ -44,7 +44,7 @@ test('120 hatch parity counts vertex crossings once and excludes hole interiors'
  const hole=[{x:-1,y:9},{x:1,y:9},{x:1,y:11},{x:-1,y:11}];const row=hatchLoops([diamond,hole],{angle:0,spacing:2}).filter(s=>s.y1===10);assert.equal(row.length,2);near(row.reduce((sum,s)=>sum+s.x2-s.x1,0),18);
 });
 test('121 explicit drawing precision keeps zeros and ordinate signs; old drawings retain formatting',()=>{
- assert.equal(formatLength(-.15,{units:'mm',precision:3}),'-1.500');assert.equal(formatLength(20,{units:'mm'}),'200');assert.equal(formatLength(20,{units:'mm',precision:0,trailingZeros:false}),'200');assert.equal(dimensionText({type:'ordinate',measure:-.15},{units:'mm',precision:3}),'-1.500');assert.equal(formatLength(-1e-9,{units:'mm',precision:3}),'0.000');
+ assert.equal(formatLength(-.15,{units:'mm',precision:3}),'-1.500');assert.equal(formatLength(20,{units:'mm'}),'200');assert.equal(formatLength(20,{units:'mm',precision:0,trailingZeros:false}),'200');assert.equal(dimensionText({type:'ordinate',measure:-.15},{units:'mm',precision:3,draftingStandard:'ISO'}),'-1.500');assert.equal(dimensionText({type:'ordinate',measure:-.15},{units:'mm',precision:3}),'1.500');assert.equal(formatLength(-1e-9,{units:'mm',precision:3}),'0.000');
 });
 test('103 corrected fit deviations agree with published NSK housing tables',()=>{
  assert.deepEqual(holeTolerance(20,'K',7),{EI:-15,ES:6,IT:21});assert.deepEqual(holeTolerance(20,'M',7),{EI:-21,ES:0,IT:21});assert.deepEqual(holeTolerance(20,'N',7),{EI:-28,ES:-7,IT:21});assert.deepEqual(holeTolerance(20,'P',7),{EI:-35,ES:-14,IT:21});assert.deepEqual(holeTolerance(50,'K',6),{EI:-13,ES:3,IT:16});assert.equal(holeTolerance(3,'K',7).ES,0);

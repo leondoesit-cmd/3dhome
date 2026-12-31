@@ -257,7 +257,7 @@
 }
 #modeler .md-tour-status[hidden] { display: none; }
 #modeler .md-tour-status.done { color: var(--success); }
-#modeler .md-tour-status.failed { color: var(--warning, #d97706); }
+#modeler .md-tour-status.failed { color: var(--warn); }
 #modeler .md-tour-spin { animation: md-tour-spin 1s linear infinite; }
 @keyframes md-tour-spin { to { transform: rotate(360deg); } }
 #modeler .md-tour-actions { display: flex; align-items: center; gap: 7px; margin-top: 12px; }
@@ -417,8 +417,8 @@
   padding: 10px 12px 12px; min-width: 0; min-height: 58px;
 }
 #modeler .md-welcome-meta b {
-  display: block; font-size: 12.5px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: block; font-size: 12.5px; line-height: 1.3;
+  white-space: normal; overflow-wrap: anywhere;
 }
 #modeler .md-welcome-meta small {
   display: block; color: var(--text-muted); font-size: max(10.5px, var(--fs-floor, 0px));
@@ -428,7 +428,7 @@
   display: flex; align-items: baseline; justify-content: space-between;
   gap: 6px; width: 100%; min-width: 0;
 }
-#modeler .md-welcome-titlerow b { flex: 1 1 auto; min-width: 0; }
+#modeler .md-welcome-titlerow b { flex: 1 1 auto; min-width: 0; white-space: normal; line-height: 1.25; }
 /* the steps chip lives in the title row, in flow — an absolutely-positioned
    pill over the art could end up as a stray blob in any state where its
    containing block resolved unexpectedly */
@@ -451,12 +451,6 @@
   #modeler .md-welcome { padding: 12px; }
   #modeler .md-welcome-head, #modeler .md-welcome-scroll { padding-inline: 18px; }
   #modeler .md-welcome-foot { padding-inline: 18px; }
-}
-@media (max-width: 380px) {
-  #modeler .md-welcome-meta b {
-    white-space: normal;
-    line-height: 1.3;
-  }
 }
 /* Bottom-sheet, not a full-height dialog: stretched to the viewport the card
    left ~350px of empty panel under four tiles, and pushed the tiles that are
@@ -1065,7 +1059,7 @@ body.compact-nav #modeler .md-welcome-extra[open] summary { margin-bottom: 8px; 
 #modeler .md-mate-pick.b::before { content: "B"; font-weight: 700; }
 #modeler .md-mate-face-chooser { display: grid; gap: 6px; margin: 8px 0; }
 #modeler .md-mate-face-row { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; font-size: max(11px, var(--fs-floor, 0px)); }
-#modeler .md-mate-face-row select { min-width: 0; width: 100%; color: var(--text); background: var(--input-bg, var(--btn-bg)); border: 1px solid var(--btn-border); border-radius: 5px; padding: 5px; }
+#modeler .md-mate-face-row select { min-width: 0; width: 100%; color: var(--text-main); background: var(--input-bg, var(--btn-bg)); border: 1px solid var(--btn-border); border-radius: 5px; padding: 5px; }
 /* Nothing in an assembly is sketched, so the pane and its tab step out. */
 #modeler.md-assembly [data-tab="sketch"],
 #modeler.md-assembly:not(.md-isdrawing) #mdCanvas,
@@ -1169,6 +1163,7 @@ body.compact-nav #modeler .md-drawing-tools .md-drawing-rail-control[hidden] { d
 #modeler .md-sheet-head b { flex: 1 1 auto; min-width: 0; }
 #modeler .md-sheet-head i { color: var(--accent); font-size: 15px; }
 #modeler .md-sheet-head-actions { display: flex; gap: 2px; flex: none; }
+#modeler .md-sheet-review-actions { flex-wrap: wrap; }
 #modeler .md-sheet-icon {
   display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
   border: 1px solid transparent; border-radius: 7px; background: transparent;
@@ -1305,7 +1300,7 @@ body.compact-nav #modeler .md-drawing-tools .md-drawing-rail-control[hidden] { d
   font-size: max(10.5px, var(--fs-floor, 0px)); white-space: nowrap; backdrop-filter: blur(8px);
 }
 #modeler .md-sketch-plane-chip i { color: var(--accent); font-size: 14px; }
-#modeler .md-sketch-plane-chip span { overflow: hidden; text-overflow: ellipsis; }
+#modeler .md-sketch-plane-chip span { unicode-bidi: plaintext; overflow: hidden; text-overflow: ellipsis; }
 #modeler .md-sketch-plane-chip b { color: var(--accent); font-size: max(10px, var(--fs-floor, 0px)); }
 #modeler .md-sketch-plane-chip:hover { border-color: var(--accent); background: var(--btn-bg-hover); }
 body.compact-nav #modeler .md-sketch-plane-chip { min-height: 36px; }
@@ -1437,9 +1432,10 @@ body:not(.compact-nav) #modeler.md-isdrawing:not(.md-sheet-collapsed) .md-panel-
 #modeler .md-quick-settings { display: grid; align-content: start; gap: 7px; flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 #modeler .md-quick-settings[hidden] { display: none; }
 #modeler .md-quick-field { position: relative; display: grid; grid-template-columns: minmax(0,1fr) minmax(92px,42%); align-items: center; gap: 9px; min-height: 31px; color: var(--text-muted); font-size: max(10px, var(--fs-floor, 0px)); }
-#modeler .md-quick-field .md-extrusion-extent-note { grid-column: 1 / -1; }
-#modeler .md-feature-field-label { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
-#modeler .md-feature-unit { color: var(--accent); font-size: max(8px, var(--fs-floor, 0px)); font-weight: 700; }
+#modeler .md-quick-field .md-extrusion-extent-note { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+#modeler .md-feature-field-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; min-width: 0; white-space: normal; overflow-wrap: normal; word-break: normal; }
+#modeler .md-feature-caption { min-width: min-content; }
+#modeler .md-feature-unit { flex: none; white-space: nowrap; color: var(--accent); font-size: max(8px, var(--fs-floor, 0px)); font-weight: 700; }
 #modeler .md-quick-field input,#modeler .md-quick-field select,#modeler .md-quick-field textarea { width: 100%; min-width: 0; padding: 6px 7px; border: 1px solid var(--input-border); border-radius: 7px; background: var(--input-bg); color: var(--text-main); font-size: max(11px, var(--fs-floor, 0px)); }
 #modeler .md-quick-field input:focus,#modeler .md-quick-field select:focus,#modeler .md-quick-field textarea:focus { border-color: var(--accent); outline: 2px solid color-mix(in srgb,var(--accent) 15%,transparent); }
 #modeler .md-quick-field.type-textarea { grid-template-columns: minmax(0,1fr); }
@@ -1451,6 +1447,11 @@ body.compact-nav #modeler .md-quick-field select {
   box-sizing: border-box;
 }
 #modeler .md-quick-field.type-boolean { grid-template-columns: minmax(0,1fr) 34px; cursor: pointer; }
+/* a global `label { nowrap }` rule would run a long label under its control */
+#modeler .md-quick-field:has(> input:not([type="checkbox"]), > select) { display: flex; flex-wrap: wrap; }
+#modeler .md-quick-field > .md-feature-field-label { flex: 1 1 min-content; }
+#modeler .md-quick-field > input:not([type="checkbox"]), #modeler .md-quick-field > select { flex: 1 1 max(92px, 42%); }
+#modeler .md-quick-field > .md-expression-result { flex-basis: 100%; }
 #modeler .md-quick-field.type-helix-regions { display: block; grid-column: 1 / -1; }
 #modeler .md-quick-field.type-feature-seeds { grid-template-columns: minmax(0,1fr); grid-column: 1 / -1; }
 #modeler .md-feature-seed-collector { display: grid; gap: 3px; min-width: 0; max-height: min(240px,40vh); overflow-y: auto; scrollbar-width: thin; }
@@ -1520,7 +1521,7 @@ body.compact-nav #modeler .md-quick-field select {
 #modeler .md-feature-form-title > i { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: color-mix(in srgb,var(--accent) 12%,transparent); color: var(--accent); font-size: 18px; }
 #modeler .md-feature-form-title span,#modeler .md-feature-form-title b,#modeler .md-feature-form-title small { display: block; min-width: 0; }
 #modeler .md-feature-form-title b { color: var(--text-main); font-size: max(11.5px, var(--fs-floor, 0px)); }
-#modeler .md-feature-form-title small { margin-top: 3px; color: var(--text-muted); font-size: max(8.5px, var(--fs-floor, 0px)); }
+#modeler .md-feature-form-title small { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; margin-top: 3px; color: var(--text-muted); font-size: max(8.5px, var(--fs-floor, 0px)); }
 #modeler .md-contour-picker { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--separator); border-radius: 8px; background: var(--input-bg); }
 #modeler .md-contour-picker legend { padding: 0 3px; color: var(--text-main); font-size: max(10px, var(--fs-floor, 0px)); font-weight: 650; }
 #modeler .md-contour-picker small { color: var(--text-muted); font-size: max(9px, var(--fs-floor, 0px)); line-height: 1.35; }
@@ -1533,7 +1534,7 @@ body.compact-nav #modeler .md-quick-field select {
 /* Draft's Neutral Plane box: the label says what the next face click fills. */
 #modeler .md-draft-neutral { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px; border-radius: 7px; background: color-mix(in srgb,var(--accent) 7%,var(--input-bg)); color: var(--text-muted); font-size: max(10px, var(--fs-floor, 0px)); line-height: 1.4; }
 #modeler .md-draft-neutral-label { flex: 1 1 100%; min-width: 0; }
-#modeler .md-draft-neutral.is-picking { outline: 1px solid color-mix(in srgb,var(--accent) 55%,transparent); color: var(--text); font-weight: 650; }
+#modeler .md-draft-neutral.is-picking { outline: 1px solid color-mix(in srgb,var(--accent) 55%,transparent); color: var(--text-main); font-weight: 650; }
 #modeler .md-finish-edges { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--separator); border-radius: 8px; background: var(--input-bg); }
 /* An armed collector reads as a well waiting for picks, not as a read-out of
    what happens to be selected. Same treatment for the Shell note, which has no
@@ -1549,7 +1550,7 @@ body.compact-nav #modeler .md-quick-field select {
 #modeler .md-finish-edges-head b { color: var(--text-main); font-size: max(10px, var(--fs-floor, 0px)); }
 #modeler .md-finish-edges-tools { display: flex; gap: 4px; }
 #modeler .md-finish-edges-tools button { min-height: 22px; padding: 0 8px; border: 1px solid var(--btn-border); border-radius: 6px; background: var(--btn-bg); color: var(--text-main); font-size: max(9px, var(--fs-floor, 0px)); font-weight: 650; cursor: pointer; }
-#modeler .md-finish-edges-list { display: grid; gap: 3px; max-height: 140px; overflow: auto; }
+#modeler .md-finish-edges-list { display: grid; gap: 3px; height: 140px; max-height: 140px; align-content: start; overflow: auto; }
 #modeler .md-finish-edge { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; padding: 3px 8px; border: 1px solid color-mix(in srgb,var(--accent) 22%,var(--separator)); border-radius: 6px; background: color-mix(in srgb,var(--accent) 10%,transparent); color: var(--text-main); font-size: max(9px, var(--fs-floor, 0px)); text-align: start; cursor: pointer; }
 #modeler .md-finish-edge span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #modeler .md-finish-edge i { color: var(--text-muted); font-size: max(11px, var(--fs-floor, 0px)); }
@@ -1759,6 +1760,7 @@ body.compact-nav #modeler .md-face-prompt small { display: none; }
 }
 #modeler .md-profile-offer button .md-cad-icon,
 #modeler .md-profile-offer button i {
+  flex: 0 0 18px; width: 18px; height: 18px; line-height: 18px; text-align: center;
   color: var(--text-main);
 }
 #modeler .md-profile-offer button.btn-accent {
@@ -1809,7 +1811,7 @@ body.compact-nav #modeler .md-face-prompt small { display: none; }
   border: 1px solid var(--border-color); border-radius: 10px;
   background: var(--bg-panel); box-shadow: 0 8px 24px rgba(0,0,0,.18);
 }
-#modeler .md-context-toolbar[hidden],
+body #modeler .md-context-toolbar.md-context-toolbar[hidden],
 #modeler .md-shortcut-bar[hidden],
 #modeler .md-view-selector[hidden],
 #modeler .md-context-menu[hidden],
@@ -2155,7 +2157,7 @@ body.pro-skin #modeler .md-mid > .md-status > .md-exact-activity { display:inlin
   border-bottom: 1px solid color-mix(in srgb,var(--accent) 30%,var(--separator));
   border-end-start-radius: 5px;
 }
-#modeler .md-tree-unified .md-tree-row .nm { display: flex; flex-direction: column; justify-content: center; gap: 1px; white-space: normal; }
+#modeler .md-tree-unified .md-tree-row .nm { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 1px; white-space: normal; }
 /* While a row's action buttons show (hover, focus, selected) they float over its
    end (.md-history-actions, absolutely placed). They are sized from these
    properties, and the name reserves exactly that room from the same ones — the
@@ -2165,9 +2167,12 @@ body.pro-skin #modeler .md-mid > .md-status > .md-exact-activity { display:inlin
    button (the rollback icon: 17px + 2 × 3px padding). */
 #modeler .md-tree-unified .md-tree-row { --md-act-inset: 4px; --md-act-fade: 22px; --md-act-btn: 24px; --md-act-gap: 1px; }
 #modeler .md-tree-unified .md-tree-row > .md-history-actions { inset-inline-end: var(--md-act-inset); padding-inline-start: var(--md-act-fade); gap: var(--md-act-gap); }
-#modeler .md-tree-unified .md-tree-row > .md-history-actions > .md-part-x { box-sizing: border-box; width: var(--md-act-btn); justify-content: center; }
+#modeler .md-tree-unified .md-tree-row > .md-history-actions > .md-part-x { box-sizing: border-box; width: var(--md-act-btn); justify-content: center; opacity: 1; }
 #modeler .md-tree-unified .md-tree-row:is(:hover, :focus-within, .on) > .nm {
   padding-inline-end: calc(var(--md-act-inset) + var(--md-act-fade) + var(--md-tree-acts, 0) * (var(--md-act-btn) + var(--md-act-gap)));
+}
+@media (hover: hover) {
+  #modeler .md-tree-unified .md-tree-row.on:not(:hover, :focus-within) > .nm { padding-inline-end: 6px; }
 }
 #modeler .md-tree-unified .md-tree-row .nm b { overflow: hidden; color: inherit; font-size: max(10.5px, var(--fs-floor, 0px)); text-overflow: ellipsis; white-space: nowrap; }
 #modeler .md-tree-unified .md-tree-row .nm small { overflow: hidden; color: var(--text-muted); font-size: max(8.5px, var(--fs-floor, 0px)); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
@@ -2256,6 +2261,7 @@ body.pro-skin #modeler .md-mid > .md-status > .md-exact-activity { display:inlin
 #modeler .md-context-toggle input { accent-color: var(--accent); margin: 0; }
 #modeler .md-context-toggle { min-height: 32px; box-sizing: border-box; }
 #modeler .md-context-toggle:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+#modeler.md-is3d .md-rail-bottom:has(~ .md-rail-row .md-context-toggle) { bottom: 86px; }
 #modeler .md-rail-row > .md-context-toggle {
   position: static; flex: none; margin-inline-start: auto;
 }

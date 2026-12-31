@@ -11,7 +11,6 @@ import { beginHistory, commitPending } from "../history.js";
 import { armDragProxy } from "../interaction.js";
 import { onAfterRender, planHud, planViewReady, render2D, render2DObjectMove, rotatePx, sx, sz } from "../plan2d.js";
 import { inputIs3D } from "../planner_input.js";
-import { broadcastPlanOp, itemMovePlanOps } from "../plan_sync.js";
 import { settleKept } from "../item_keep_edit.js";
 import { gripAngle, gripHitPx, rotateGrip } from "../rotate_grip.js";
 import { S, touchItem3D } from "../state.js";
@@ -50,13 +49,14 @@ function syncRotFields(deg) {
 
 export function itemRotateMove(e, px, pz) {
   if (!rotDrag) return;
-  var it = rotDrag.it, deg = gripAngle(it, px, pz, !!(e && e.shiftKey));
+  var it = rotDrag.it, free = !!(e && e.shiftKey), deg = gripAngle(it, px, pz, free, rotDrag.snap);
+  rotDrag.snap = free ? null : deg;
   if (deg === (((it.rot || 0) % 360) + 360) % 360) return;
   commitPending(); // the first real turn makes the gesture's one undo step
   armDragProxy(true);
   turnItem(it, deg);
   touchItem3D(it, "move");
-  syncRotFields(deg);
+  syncRotFields(it.rot);
   render2DObjectMove();
 }
 
@@ -66,7 +66,6 @@ export function itemRotateUp() {
   rotDrag = null;
   if (!moved) return;
   settleKept(it);
-  itemMovePlanOps([it], S.items).forEach(broadcastPlanOp);
   fillProps();
   refreshTree();
   S.dirty3D = true;

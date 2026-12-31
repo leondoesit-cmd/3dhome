@@ -31,14 +31,19 @@ test('compact and full tree show exact driving size/source plane without renamin
 });
 function harness(){
  const def=doc(),E={def,docType:'part',mode:'3d',authoring:{phase:'model',featureSelection:[],sketchSelection:[]},topologySelection:[],ssel:[]};
- const make=(tag)=>({tag,children:[],events:{},dataset:{},appendChild(child){this.children.push(child);},setAttribute(key,value){this[key]=value;},addEventListener(name,callback){this.events[name]=callback;}});
+ const document={activeElement:null},make=(tag)=>({tag,contains(node){return this.children.includes(node);},getAttribute(key){return this[key];},focus(){document.activeElement=this;},children:[],events:{},dataset:{},appendChild(child){this.children.push(child);},setAttribute(key,value){this[key]=value;},addEventListener(name,callback){this.events[name]=callback;}});
  const strip=make('div');Object.defineProperty(strip,'innerHTML',{set(){this.children=[];}});let refreshed=0,expanded=0,formOpen=false;
  const currentTreeModel=()=>buildTreeModel(E.def,{authoringSystem:'parametric-v1',rollbackIndex:E.def.rollbackIndex,featureDetail:context(E.def),selection:{features:E.authoring.featureSelection,sketches:E.authoring.sketchSelection}});
- const ctx={E,root:{querySelector:key=>key==='#mdFeatureNav'?strip:formOpen?make('div'):null},getLang:()=> 'en',currentTreeModel,featureBrowseNodes,
+ const ctx={E,document,root:{querySelector:key=>key==='#mdFeatureNav'?strip:formOpen?make('div'):null},getLang:()=> 'en',currentTreeModel,featureBrowseNodes,treeDeps:()=>({nameOf:node=>node.name}),
   btn:(text,click)=>{const b=make('button');b.textContent=text;b.click=click;return b;},el:make,cadIcon:()=>'<svg/>',refreshAll(){refreshed++;},showModelerSheet(key){assert.equal(key,'tree');expanded++;}};
  vm.runInNewContext([partBelongsToFeatureSource,partsForFeatureSource,selectTreeNodeSource,syncFeatureNavigatorSource].join('\n'),ctx);
  return {E,strip,ctx,get refreshed(){return refreshed;},get expanded(){return expanded;},set formOpen(value){formOpen=value;}};
 }
+test('the keyboard keeps its place in the step bar when the bar is rebuilt',()=>{
+ const h=harness();h.ctx.syncFeatureNavigator();const next=h.strip.children.find(n=>n['aria-label']==='Next feature');
+ next.focus();h.ctx.syncFeatureNavigator();const now=h.strip.children.find(n=>n['aria-label']==='Next feature');
+ assert.notEqual(now,next);assert.equal(h.ctx.document.activeElement,now);
+});
 test('native feature selector highlights the owning cut body and expands original tree without changing history',()=>{
  const h=harness(),before=JSON.stringify(h.E.def);h.ctx.syncFeatureNavigator();assert.equal(h.strip.hidden,false);
  h.E.authoring.sketchSelection=['s'];
@@ -55,4 +60,13 @@ test('sketch browsing stays in model mode and stale or rolled back choices canno
  h.E.def.rollbackIndex=2;h.ctx.syncFeatureNavigator();select=h.strip.children.find(n=>n.tag==='select');assert.equal(select.children.find(n=>n.value==='feature:b').disabled,true);
  const before=h.refreshed;select.value='feature:b';select.events.change();assert.equal(h.refreshed,before);
  h.E.def=doc();select.value='feature:a';select.events.change();assert.equal(h.refreshed,before);
+});
+
+test('a pattern row counts the instances of its own mode and quotes an angle only for a circular one',()=>{
+  const row=params=>featureTreeContext({type:'pattern',params},{},value=>value,()=>'Pattern');
+  const stored={count:2,angle:360,curveCount:4,axisX:true,countX:3,spacingX:10,axisY:false,countY:2,axisZ:false,countZ:2};
+  assert.equal(row({...stored,mode:'linear'}),'Pattern · Count 3');
+  assert.equal(row({...stored,mode:'linear',axisY:true}),'Pattern · Count 6');
+  assert.equal(row({...stored,mode:'circular',count:5}),'Pattern · Angle 360° · Count 5');
+  assert.equal(row({...stored,mode:'curve'}),'Pattern · Count 4');
 });

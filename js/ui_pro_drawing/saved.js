@@ -1,5 +1,5 @@
 /* Saved drawing toolbar and storey navigation for the Drawing view. */
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import { floorById, switchFloorAndWait } from "../floors.js";
 import { pushHistory } from "../history.js";
 import { markDirty } from "../persist.js";
@@ -11,7 +11,7 @@ import {
 } from "../saved_drawings.js";
 
 // saved drawings are part of the project: a viewer may look, never edit
-const isViewer = () => S.workspace?.role === "viewer";
+const isViewer = () => !canEditPlan();
 const isolate = (text) => "\u2068" + text + "\u2069";
 
 export function drawingDownloadName(name) {

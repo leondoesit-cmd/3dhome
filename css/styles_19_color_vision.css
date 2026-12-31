@@ -7,7 +7,6 @@
    and the three colours told apart under simulated colour-vision deficiency. */
 :root[data-palette="cvd"],
 :root[data-palette="cvd"][data-theme="light"],
-:root[data-palette="cvd"][data-theme="classic"],
 :root[data-palette="cvd"][data-theme="soft"] {
   --danger: #8f2600;
   --warn: #996b00;

@@ -1,3 +1,4 @@
+import { roleLabelHe } from "./cabinet/labels_plan.js";
 import { cabinetProductionParts } from './cabinet_production_parts.js';
 import { planCabinetJoinery, validateCabinetHardwareArticle, createSavedCabinetJoinery, cabinetSavedJoineryReport } from './cabinet_joinery.js';
 import { getLang } from './i18n.js';
@@ -83,7 +84,7 @@ export function mountCabinetJoinery(host,getItems,download,onChange=change=>chan
     for(const issue of report.issues.filter(i=>!i.planId))savedList.appendChild(el('p',issue.message));
   }
   function invalidate(){reviewed=null;save.disabled=true;persist.disabled=true;preview.replaceChildren();status.textContent=text('Review the current panel selection and connector details.','בדקו את הלוחות והמחבר שנבחרו.');}
-  function options(select,selected,exclude){select.replaceChildren();const placeholder=el('option',text('Select a panel','בחרו לוח'));placeholder.value='';select.appendChild(placeholder);for(const p of parts){if(p.id===exclude)continue;const option=el('option',p.id+' · '+p.role);option.value=p.id;select.appendChild(option);}select.value=parts.some(p=>p.id===selected&&p.id!==exclude)?selected:'';}
+  function options(select,selected,exclude){select.replaceChildren();const placeholder=el('option',text('Select a panel','בחרו לוח'));placeholder.value='';select.appendChild(placeholder);for(const p of parts){if(p.id===exclude)continue;const option=el('option',p.id+' · '+roleLabelHe(p.role));option.value=p.id;select.appendChild(option);}select.value=parts.some(p=>p.id===selected&&p.id!==exclude)?selected:'';}
   function dimensions(){
     sizes.textContent=[face.value,edge.value].filter(Boolean).map(id=>{const p=parts.find(v=>v.id===id),d=p?.substrate||p?.finished;return d?id+': '+d.length+' × '+d.width+' × '+d.thickness+' mm · '+(p.substrate?text('substrate dimensions','מידות לוח בסיס'):text('FINISHED dimensions only — substrate / edge deductions unknown','מידות גמר בלבד — מידות בסיס והפחתות קנט לא ידועות')):'';}).join(' | ');
   }

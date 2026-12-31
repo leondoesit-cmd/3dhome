@@ -7,6 +7,8 @@ import * as THREE from "../vendor/three/three.core.js";
 import { diffuseReflectance, roomSurfaceFinishes } from "../js/room_bounce.js";
 import {
   GRID,
+  floorFlux,
+  selectShadowCasters,
   pointFlux,
   spotFlux,
   roomArea,
@@ -283,6 +285,10 @@ test("bounce and mask node graphs share one atlas binding with accurate per-stor
   const upper = [{...shown[0],ceilH:277.1234}];
   const place = new gpu.Vector4();
   bounce.setRooms(shown,250,[{rooms:upper,place,dy:310}]);
+  const face = { x: 0, y: 1, z: 0 };
+  assert.equal(bounce.surfaceRoom({ x: 200, y: 100, z: 200 }, face), 1);
+  assert.equal(bounce.surfaceRoom({ x: 200, y: 410, z: 200 }, face, place), 3);
+  assert.equal(bounce.surfaceRoom({ x: 200, y: 600, z: 200 }, face, place), 0);
   bounce.setIrradiance([[1,2,3],[4,5,6]],[[[7,8,9]]]);
   const plan = bounce.loopMasks.hoist()[0], map = plan.value, image = map.image;
   assert.equal(image.width, ROOM_ATLAS_WIDTH);
@@ -399,4 +405,32 @@ test("each storey keeps its own rooms in its own layer of the map", () => {
   assert.deepEqual(at(1, 600, 200), [5, 5, 5, 3], "numbered after the storey below: no lamp mask matches across a slab");
   assert.notEqual(at(1, 600, 200)[3], lightMaskRoom(twoRooms, 600, 200, false),
     "a lamp in the bathroom does not light the room over it");
+});
+
+test("floor flux accounts for distance, beam spread, direction and lit area", () => {
+  const lens = { intensity: 117000, height: 260, area: 300000, hemisphere: -1 };
+  const reading = { intensity: 18579, height: 85, area: 300000, angle: 1.28, penumbra: 0.11 };
+  assert.ok(reading.intensity / reading.height ** 2 > lens.intensity / lens.height ** 2);
+  assert.ok(floorFlux(lens) > floorFlux(reading), "more floor lit despite lower peak");
+  assert.ok(floorFlux(lens) > floorFlux({ ...lens, area: 30000 }));
+  assert.ok(floorFlux(lens) > floorFlux({ ...lens, height: 400 }));
+  assert.ok(floorFlux(reading) > floorFlux({ ...reading, angle: 0.2 }));
+  assert.equal(floorFlux({ ...reading, down: -1 }), 0);
+  assert.equal(floorFlux({ ...lens, hemisphere: 1 }), 0);
+  assert.equal(floorFlux({ ...lens, intensity: 0 }), 0);
+});
+
+test("a single shadow budget covers rooms before repeats, even across tied or dark sources", () => {
+  const candidates = [
+    ["lamp", "living", 80], ["lamp", "living", 90], ["lamp", "kitchen", 60],
+    ["lamp", "bedroom", 60], ["window", "study", 75], ["window", "living", 85],
+    ["lamp", "attic", 0], ["lamp", "outside", 1],
+  ].map(([kind, room, score], id) => ({ l: { id }, kind, room, score, rank: room === "outside" ? 0 : 1 }));
+  const order = [7, 1, 2, 3, 4, 5, 0];
+  for (let slots = 0; slots <= 8; slots++) {
+    for (const input of [candidates, [...candidates].reverse()]) {
+      const casting = selectShadowCasters(input, slots);
+      assert.deepEqual([...casting].map(l => l.id), order.slice(0, slots));
+    }
+  }
 });

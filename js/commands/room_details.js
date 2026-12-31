@@ -1,5 +1,7 @@
+import { canEditPlan } from "../state.js";
 import {LAYOUT_TYPES} from '../layout_preferences.js';
 import { roomPreset } from '../room_presets.js';
+import { setRoomName } from '../room_types.js';
 import { planningGuide } from '../planning_guide.js';
 import { ROOM_FLOORS } from '../room_summary.js';
 
@@ -7,9 +9,10 @@ export const roomDetailsCommand=Object.freeze({
   id:'room.details',
   prepare(params,env){
     const state=env.state;
-    if(state.workspace?.role==='viewer')return {ok:false,reason:'READ_ONLY'};
+    if(!canEditPlan(state))return {ok:false,reason:'READ_ONLY'};
     const room=env.services.detectRooms().find(r=>r.key===params.roomKey);
     if(!room)return {ok:false,reason:'ROOM_NOT_FOUND'};
+    if(state.roomMeta[room.key]?.locked)return {ok:false,reason:'ROOM_LOCKED'};
     const changes={};
     if(params.name!==undefined){
       if(typeof params.name!=='string')return {ok:false,reason:'INVALID_ROOM_NAME'};
@@ -38,7 +41,9 @@ export const roomDetailsCommand=Object.freeze({
   apply(plan,env){
     const state=env.state,{roomKey,changes}=plan.params;
     const meta=state.roomMeta[roomKey] ||= {};
-    Object.assign(meta,changes);
+    const {name,...details}=changes;
+    Object.assign(meta,details);
+    if(name!==undefined)setRoomName(meta,name);
     if(changes.floor!==undefined)delete meta.floorTex;
     // An assigned checklist entry and its live room share identity and labels.
     const guide=planningGuide(state);

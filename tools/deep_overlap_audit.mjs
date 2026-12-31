@@ -41,6 +41,8 @@ const DEFAULT_CONFIGS = [
 // CLI Arguments
 const args = process.argv.slice(2);
 const isQuick = args.includes("--quick");
+// --look=studio|precision|friendly audits the new layout (js/studio_shell.js) in that look
+const look = args.find((a) => a.startsWith("--look="))?.split("=")[1];
 const isVerbose = args.includes("--verbose");
 const langFilter = args.find((a) => a.startsWith("--lang="))?.split("=")[1];
 const surfaceFilter = args.find((a) => a.startsWith("--surface="))?.split("=")[1];
@@ -271,6 +273,7 @@ async function runAudit() {
   for (const cfg of activeConfigs) {
     process.stdout.write(`\n[${cfg.name}] Initializing... `);
     const page = await openPage(cfg);
+    if (look) await page.eval(async (id) => (await import("/js/studio_shell/look_menu.js")).chooseLook(id), look);
 
     try {
       // Inject auditor, disable animation delays for instant layout settlement, and dismiss start screen

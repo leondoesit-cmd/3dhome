@@ -23,7 +23,9 @@ const { positionals, values } = parseArgs({
 });
 const [name] = positionals;
 const healed = name === 'ink-e96-healed';
-const work = healed ? resolve(root, 'bench/out/round5/router') : round4;
+const round6 = process.env.ROUND6_GPU_FLAG && name === 'ink';
+const work = round6 ? resolve(root, process.env.INKLING_BENCH_DIR || 'bench/out/round6/holdout')
+  : healed ? resolve(root, 'bench/out/round5/router') : round4;
 const inkling = healed || /^(ink|ink-e(?:96|64|48))$/.test(name);
 if (positionals.length !== 1 || !(inkling || Object.hasOwn(candidates, name))) {
   throw new Error('Choose ink, ink-e96, ink-e96-healed, ink-e64, ink-e48, q36, or g4');
@@ -42,6 +44,11 @@ const request = (path, options) => fetch(base + path, { ...options, headers: {
 } });
 
 async function gpuReady() {
+  if (round6) {
+    if (await stat(process.env.ROUND6_GPU_FLAG).catch(() => null))
+      throw Object.assign(new Error('Pause at completed page'), {code:'GPU_HOLD'});
+    return;
+  }
   const lines = (await readFile('C:/iron/lanes/coord-gpu.md', 'utf8')).split(/\r?\n/);
   const last = lines.findLast(line => /^(?:\s*[-*]\s*)?(?:RESUME OK|(?:STATUS:\s*)?PAUS(?:E|ING|ED)\b)/i.test(line));
   if (!last || !/^(?:\s*[-*]\s*)?RESUME OK\b/i.test(last)) {
@@ -121,7 +128,7 @@ async function plan(folder, dataset, mode, tag) {
   return { path, pages, rows, mode, tag };
 }
 
-const jobs = inkling
+const jobs = round6 ? [await plan(work,resolve(work,'pages.json'),'worked','ink-b2500')] : inkling
   ? [await plan(gold, resolve(gold, 'pages.json'), 'worked', name),
     ...(healed ? [] : [await plan(work, resolve(round4, 'dev20.json'), 'worked', name + '-dev')])]
   : await Promise.all(['plain', 'worked'].map(mode =>
@@ -138,6 +145,7 @@ const child = spawn(resolve(runtime, 'runtime-cuda/llama-server.exe'), [
   '-m', model, '--mmproj', mmproj, '--alias', 'blueprint-vision', '--host', '127.0.0.1', '--port', String(port),
   '--fit', 'on', '--fit-target', inkling ? '1024' : '1536', '--ctx-size', '16384', '--parallel', '1',
   '--threads', '8', '--jinja', '--verbosity', '4', '--offline', '--api-key', apiKey,
+  ...(round6 ? ['--reasoning-budget', '2500'] : []),
   ...(inkling ? [] : ['--reasoning', values.thinking ? 'on' : 'off']),
 ], { windowsHide: true, stdio: ['ignore', log.fd, log.fd] });
 const done = once(child, 'exit');
@@ -200,7 +208,8 @@ try {
       reasoningPages: rows.filter(row => row.reasoningChars > 0).length,
       failedPages: rows.filter(row => !row.rooms).length })),
   });
-  if (paused) {
+  if (paused && round6) process.exitCode = 75;
+  if (paused && !round6) {
     const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jerusalem', dateStyle: 'short', timeStyle: 'short' }).format(new Date());
     const checkpoint = jobs.map(job => job.tag + ' ' + job.rows.length + '/' + job.pages.length).join(', ');
     const message = 'GPU benchmark stopped at ' + checkpoint + '. Resume from the result JSON files.';

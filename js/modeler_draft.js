@@ -2,6 +2,8 @@
 // autosaves the spatial document; this store covers the in-progress part or
 // assembly that only lives in the editor until Save to library.
 
+import { hasSaveableModelContent } from "./core/model_save_policy.js";
+
 export const MODELER_DRAFT_KEY = "home3d_modeler_draft";
 export const MODELER_TAB_KEY = "home3d_modeler_tab_id";
 export const MODELER_DRAFT_VERSION = 1;
@@ -71,7 +73,7 @@ export function parseModelerDraft(raw) {
 }
 
 export function writeModelerDraft(storage, payload, now, owner) {
-  if (!storage || typeof storage.setItem !== "function") return false;
+  if (!storage || typeof storage.setItem !== "function" || !draftHasContent(payload)) return false;
   try {
     storage.setItem(modelerDraftKey(owner), serializeModelerDraft(payload, now));
     return true;
@@ -104,4 +106,14 @@ export function claimLegacyModelerDraft(storage, owner) {
     storage.removeItem(MODELER_DRAFT_KEY);
     return legacy;
   } catch (error) { return null; }
+}
+
+export function draftHasContent({def, assembly, dirty}) {
+  // A dirty empty document records a deletion and must supersede its previous draft.
+  return !!(dirty?.part || dirty?.assembly || assembly?.components?.length ||
+    hasSaveableModelContent(assembly) || hasSaveableModelContent(def) ||
+    def?.features?.length || def?.variables?.length || def?.notes?.length ||
+    def?.markups?.length || def?.referenceGeometry?.length || def?.constraints?.length ||
+    def?.entities?.length || def?.points?.length ||
+    def?.sketches?.some(sketch => sketch?.points?.length || sketch?.constraints?.length));
 }

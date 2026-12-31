@@ -2,8 +2,11 @@
 // Capturing the source fields in prepare makes delayed confirmation sensitive
 // to source edits and lets command logs reproduce custom/cabinet instances.
 import { layoutSetId, setLayoutSetId } from "../group_frame.js";
+import { allocatePlanId } from "../state.js";
+import { manualLayerLocked } from "../layers.js";
 
 export const ITEM_DUPLICATE_CODES = Object.freeze([
+  "locked",
   "INVALID_ITEM_SOURCE",
   "ITEM_SOURCE_NOT_FOUND",
   "INVALID_ITEM_POSITION",
@@ -32,6 +35,7 @@ export function prepareItemDuplicate(params, env) {
     return items.find(function(item) { return String(item.id) === String(id); });
   });
   if (sources.some(function(item) { return !item; })) return fail("ITEM_SOURCE_NOT_FOUND");
+  if (sources.some(item=>manualLayerLocked(state,"item",item))) return fail("locked");
   // No offset at all is the UI's "duplicate" (a 30 cm diagonal step); naming one
   // axis means the other stays put, so "copy it 100 cm down" lands straight below.
   var noOffset = params.offsetX == null && params.offsetZ == null;
@@ -75,12 +79,13 @@ export function applyItemDuplicate(plan, env) {
   var state = env && env.state, params = plan && plan.params;
   if (!state || !Array.isArray(state.items) || !finite(Number(state.idc)) || !params)
     return fail("ITEM_DUPLICATE_FAILED");
+  if (params.items.some(item=>manualLayerLocked(state,"item",item))) return fail("locked");
   var grouped = params.regroup && params.items.some(function(item) { return item.groupId != null; });
   var created = [];
   var idMap = new Map();
   var layoutCopies = new Map();
-  params.items.forEach(function(source) { idMap.set(source.id, state.idc++); });
-  var groupId = grouped ? state.idc++ : null;
+  params.items.forEach(function(source) { idMap.set(source.id, allocatePlanId(state)); });
+  var groupId = grouped ? allocatePlanId(state) : null;
   params.items.forEach(function(source) {
     var item = snapshot(source);
     item.id = idMap.get(source.id);
@@ -103,7 +108,7 @@ export function applyItemDuplicate(plan, env) {
     if (sourceSet != null) {
       if (!layoutCopies.has(sourceSet)) {
         const hasPeer = params.regroup && params.items.some(other => other !== source && layoutSetId(other) === sourceSet);
-        layoutCopies.set(sourceSet, hasPeer ? state.idc++ : null);
+        layoutCopies.set(sourceSet, hasPeer ? allocatePlanId(state) : null);
       }
       setLayoutSetId(item, layoutCopies.get(sourceSet));
     }

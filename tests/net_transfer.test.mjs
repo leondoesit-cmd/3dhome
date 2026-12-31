@@ -80,15 +80,15 @@ test("small payloads remain one plain message and excessive payloads send nothin
   assert.equal(await p.a.send(data), false); assert.equal(p.sent.length, 1);
 });
 
-test("a newer transfer of the same kind supersedes the active one", async () => {
+test("a newer transfer waits for the active one", async () => {
   const p = pair();
   const old = p.a.send({ k: "scene", text: "old".repeat(30000) }, "b");
   p.clock.advance(40);
   const fresh = { k: "scene", text: "new".repeat(30000) };
   const result = p.a.send(fresh, "b"); p.clock.advance(3000);
-  assert.equal(await old, false); assert.equal(await result, true);
-  assert.ok(p.sent.some(e => e.data.k === "xfer_cancel"));
-  assert.deepEqual(p.events.b.filter(e => e.type === "data").map(e => e.data.data), [fresh]);
+  assert.equal(await old, true); assert.equal(await result, true);
+  assert.ok(!p.sent.some(e => e.data.k === "xfer_cancel"));
+  assert.deepEqual(p.events.b.filter(e => e.type === "data").map(e => e.data.data), [{ k: "scene", text: "old".repeat(30000) },fresh]);
 });
 
 test("distinct kinds share one paced round-robin sender", async () => {
@@ -169,12 +169,12 @@ for (const [name, text, header] of [
 });
 
 test("incoming count and declared totals are bounded, replacement has no failure event", () => {
-  const h = receiver(); h.engine.receive("a", part()); h.engine.receive("b", part()); h.engine.receive("c", part());
+  const h = receiver({limits:{maxIncoming:2}}); h.engine.receive("a", part()); h.engine.receive("b", part()); h.engine.receive("c", part());
   assert.equal(h.sent.at(-1).to, "c"); assert.equal(h.sent.at(-1).data.k, "xfer_cancel");
   h.engine.receive("a", part({ id: "replacement" }));
   assert.equal(h.events.some(e => e.data.state === "failed"), false);
   const before = h.sent.length;
-  h.engine.receive("a", part({ i: 1 })); assert.equal(h.sent.length, before);
+  h.engine.receive("a", part({ i: 1 })); assert.equal(h.sent.length, before+1);
   h.engine.reset();
   const totals = receiver(); totals.engine.receive("a", part({ total: 700 })); totals.engine.receive("b", part({ total: 400 }));
   assert.equal(totals.sent.at(-1).data.k, "xfer_cancel"); totals.engine.reset();

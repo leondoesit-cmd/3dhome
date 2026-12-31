@@ -15,7 +15,6 @@ test("modern chrome keeps games, modeler and classic layout in the More menu", (
   assert.match(html, /data-act="rc"/);
   assert.match(html, /data-act="zombies"/);
   assert.match(html, /data-act="lava"/);
-  assert.match(html, /data-act="toggleLegacy"/);
   assert.match(html, /data-act="openTextureGallery"/);
   assert.match(html, /data-act="autoGenerate"/);
   assert.match(html, /class="modeler-launch legacy-chrome"/);
@@ -24,16 +23,14 @@ test("modern chrome keeps games, modeler and classic layout in the More menu", (
 
 test("the rectangle-room tool is on the plan toolbar and committed as four walls", () => {
   assert.match(html, /data-tool="rect"/);
-  assert.match(interaction, /function commitRectFromTo\(a, b\)/);
+  assert.match(interaction, /function commitRectFromTo\(a, b, \{ history = true, inside, accepted \} = \{\}\)/);
   assert.match(interaction, /executeCommand\(roomCreateCommand/);
   assert.match(interaction, /materializeWall: materializePlannerWall/);
   assert.match(interaction, /else if \(e\.key === "8"\) setTool\("rect"\)/);
 });
 
-test("classic layout is a persisted toggle next to the extra tools", () => {
-  assert.match(chrome, /home3d_ui/);
-  assert.match(chrome, /function toggleLegacyUI\(/);
-  assert.match(html, /data-ui", ui === "legacy" \? "legacy" : "modern"/);
+test("the classic layout is gone: nothing switches to it or styles it", () => {
+  for (const source of [chrome, html]) assert.doesNotMatch(source, /home3d_ui\b|toggleLegacy|data-ui"/);
 });
 
 test("a blank plan helper clears walls, items and openings", () => {

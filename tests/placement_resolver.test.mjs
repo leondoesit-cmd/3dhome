@@ -1,10 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canonicalPlacementItem, placementBatchFitsScene, resolvePlacementIntent } from "../js/placement_resolver.js";
+import { facingHelp, canonicalPlacementItem, placementBatchFitsScene, resolvePlacementIntent } from "../js/placement_resolver.js";
 
 function wall(id, a, b, extra = {}) {
   return { id, thickness: 10, physical: true, curved: false, points: [a, b], ...extra };
 }
+
+test("semantic wall placement seats the physical back including trim or a designed recess", () => {
+  const pts = [{x:0,z:0},{x:200,z:0},{x:200,z:200},{x:0,z:200}];
+  const scene = {rooms:[{pts,wallIds:["north"]}],walls:[wall("north",pts[0],pts[1])],
+    items:[{id:1,type:"trackLight",w:90,d:8,h:12,x:100,z:100,rot:0}]};
+  const move = () => resolvePlacementIntent({itemId:1,wall:"top",face:"keep"},scene).moves[0];
+  assert.ok(move().z > 11 && move().z < 12);
+  Object.assign(scene.items[0],{type:"custom",w:35,d:10,embed:{wall:{mode:"partial",depth:2}}});
+  assert.equal(move().z,8);
+});
 
 test("canonical item projection owns vertical spans and non-blocking policy", () => {
   const rug = canonicalPlacementItem({ id: 1, type: "rug", x: 2, z: 3, w: 40, d: 50,
@@ -160,4 +170,14 @@ test("curved wall placement refuses a pose outside the supplied room polygon", (
   const result = resolvePlacementIntent({ itemId: 20, wall: "top", face: "into-room" }, scene);
   assert.equal(result.ok, false);
   assert.equal(result.reason, "NO_PLACEMENT_FIT");
+});
+
+test("a turn that does not fit names what is in the way and the sides that fit", () => {
+  const pts = [{ x: 0, z: 0 }, { x: 300, z: 0 }, { x: 300, z: 300 }, { x: 0, z: 300 }];
+  const scene = { floorId: "room", rooms: [{ key: "room", area: 90000, pts, wallIds: [] }], walls: [], items: [
+    { id: 1, type: "sofa", x: 150, z: 150, w: 200, d: 60, h: 80, elev: 0, rot: 0 }, { id: 2, type: "table", x: 150, z: 230, w: 60, d: 60, h: 75, elev: 0, rot: 0 }] };
+  const help = facingHelp({ itemId: 1, face: "east" }, scene);
+  assert.deepEqual(help.blockedBy, [{ itemId: 2, type: "table" }]);
+  assert.deepEqual(help.facesThatFit.sort(), ["north", "south"]);
+  assert.deepEqual(facingHelp({ itemId: 1, wall: "right" }, scene), {});
 });

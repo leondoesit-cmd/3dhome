@@ -49,6 +49,43 @@
 
 const DEFAULT_CAP = 60;
 
+// A shared navigation can be refused after the user has already edited the
+// optimistic destination. Move only those new branches back to the source.
+// The caller owns both session copies and the live model is replayed separately.
+export function restoreNavigationBranch(current, previous, target, inactive) {
+  const {nodes} = current;
+  const source = nodes.get(previous.pos);
+  let destination = nodes.get(target);
+  if (!source || !destination) return false;
+  // A later Undo may already have crossed the optimistic destination.
+  // Keep that edge on the redo branch and splice the refused edge above it.
+  if (source.parent === target) {
+    while (inactive(destination.id) && nodes.has(destination.parent))
+      destination = nodes.get(destination.parent);
+    if (destination.id !== target) {
+      const parent = nodes.get(target);
+      parent.kids = parent.kids.filter(id=>id !== source.id);
+      if (parent.pick === source.id) parent.pick = parent.kids.at(-1) ?? null;
+      source.parent = destination.id;
+      destination.kids.push(source.id);
+      destination.pick = source.id;
+    }
+  }
+  const newer = destination.kids.filter(id=>id >= previous.seq);
+  const atDestination = current.pos === destination.id;
+  if (!newer.length && !atDestination) return false;
+  destination.kids = destination.kids.filter(id=>!newer.includes(id));
+  if (newer.includes(destination.pick)) destination.pick = previous.nodes.get(destination.id)?.pick;
+  for (const id of newer) {
+    const child = nodes.get(id);
+    child.parent = source.id;
+    source.kids.push(id);
+    source.pick = id;
+  }
+  if (atDestination) current.pos = source.id;
+  return true;
+}
+
 function copyHistorySession(session, portable) {
   if (portable) return structuredClone(session);
   // settle() replaces snap, idx and targets together. Edits and labels also
@@ -100,8 +137,8 @@ export function createHistory(opts) {
     // record the restore as a fresh edit
     restoring = false;
 
-  function fire() {
-    if (onChange) onChange();
+  function fire(reason) {
+    if (onChange) onChange(reason);
   }
   function N(id) {
     return id == null ? null : nodes.get(id) || null;
@@ -234,7 +271,7 @@ export function createHistory(opts) {
       n.idx = N(n.parent) ? N(n.parent).idx : indexOf(stateAfter);
       n.targets = [];
     } else settle(n, stateAfter);
-    trim();
+    if (!provisional) trim();
   }
   function detach(n) {
     var p = N(n.parent);
@@ -296,11 +333,13 @@ export function createHistory(opts) {
     }
   }
 
-  function restore(s) {
+  function restore(s, target, kind, confirmed) {
     restoring = true;
     var ok;
     try {
-      ok = set(s) !== false;
+      const outcome = set(s, target, kind, confirmed);
+      if (outcome === "blocked") return null;
+      ok = outcome !== false;
     } catch (err) {
       ok = false;
     } finally {
@@ -313,14 +352,28 @@ export function createHistory(opts) {
     lastFull = get();
     lastKey = keyOf ? keyOf(lastFull) : lastFull;
   }
-  function goto_(id) {
+  function redoTarget(n = cur()) {
+    if (!n?.kids.length) return null;
+    return N(n.pick != null && nodes.has(n.pick) ? n.pick : n.kids[n.kids.length - 1]);
+  }
+  function allowed(n, redo) {
+    return !opts.canNavigate || opts.canNavigate() || !!(redo && opts.canRedoStep?.(n.kind));
+  }
+  function goto_(id, redo = false, confirmed = false) {
     var n = N(id);
-    if (!n || id === pos) return false;
-    sync();
-    if (!restore(n.snap)) {
-      // a corrupt node is dropped rather than retried forever; the model on
-      // screen is left alone, which always beats half-applying one. Its
-      // children move up to its parent so the branch below it survives.
+    if (!n || id === pos || !allowed(n, redo)) return false;
+    // A deferred restore has already installed its target. Do not save it
+    // over the source node when the owner confirms the move.
+    if (!confirmed) sync();
+    const edge = cur().parent === id ? cur() : n.parent === pos ? n : null;
+    const source = cur();
+    const restored = confirmed || restore(n.snap, id, edge?.kind, ()=>{
+      if (cur() === source && N(id) === n) goto_(id, redo, true);
+    });
+    if (confirmed && lastFull !== null) reseed();
+    if (restored === null) return false;
+    if (!restored) {
+      // Reparent a corrupt node's children to preserve the branch.
       var p = N(n.parent);
       n.kids.slice().forEach(function (k) {
         var c = N(k);
@@ -392,8 +445,8 @@ export function createHistory(opts) {
        `tag` coalesces: consecutive pushes carrying the same tag fold into the
        step already open, so dragging a slider or holding an arrow key is one
        step instead of sixty. Pass a fresh tag (or none) when the gesture ends. */
-    push: function (label, tag, scope = opts.editScope?.()) {
-      if (provisional) provisional = false; // a dangling begin() counts as done
+    push: function (label, tag, scope = opts.editScope?.(), kind) {
+      if (provisional) this.commit();
       var now = get();
       var n = cur();
       if (tag && n && n.parent != null && n.op && n.op.tag === tag &&
@@ -406,6 +459,7 @@ export function createHistory(opts) {
         return this;
       }
       step(tagged(label, tag), now, now, scope);
+      if (kind) cur().kind = kind;
       fire();
       return this;
     },
@@ -415,8 +469,10 @@ export function createHistory(opts) {
     begin: function (label, before) {
       if (provisional) return this;
       var now = before === undefined ? get() : before;
-      step(label || "", now, now);
+      const previousPick = cur()?.pick;
       provisional = true;
+      step(label || "", now, now);
+      cur().previousPick = previousPick;
       return this;
     },
     commit: function (label, before) {
@@ -426,21 +482,17 @@ export function createHistory(opts) {
       if (label && n) n.op = label;
       if (opts.editScope && n) n.edits = {...n.edits,[n.editScope]:++editSequence};
       settle(n, before === undefined ? get() : before);
+      trim();
       fire();
       return true;
     },
     cancel: function () {
       if (!provisional) return this;
       provisional = false;
-      return this.discard();
+      return this.discard("cancel");
     },
 
-    /* Transaction rollback differs from gesture cancel. cancel() is used for
-       an untouched provisional gesture and therefore only drops its node;
-       abort() is allowed after mutations and first restores the snapshot that
-       begin() captured. Keep the node provisional when restore fails so a
-       caller cannot accidentally commit or start another edit over a model
-       whose rollback did not complete. */
+    // Keep the step provisional if rollback fails.
     abort: function () {
       if (!provisional) return false;
       var n = cur();
@@ -455,12 +507,13 @@ export function createHistory(opts) {
     /* An operation that opened a step and then turned out to be a no-op (a
        fillet that could not be built, a pattern that produced nothing) drops
        its own step rather than leaving a do-nothing entry in the tree. */
-    discard: function () {
+    discard: function (reason) {
       var n = cur();
       if (!n || n.parent == null || n.kids.length) return false;
       pos = n.parent;
       detach(n);
-      fire();
+      if (Object.hasOwn(n, "previousPick")) cur().pick = n.previousPick ?? null;
+      fire(reason);
       return true;
     },
 
@@ -501,9 +554,8 @@ export function createHistory(opts) {
       return n && n.parent != null ? goto_(n.parent) : false;
     },
     redo: function () {
-      var n = cur();
-      if (!n || !n.kids.length) return false;
-      return goto_(n.pick != null && nodes.has(n.pick) ? n.pick : n.kids[n.kids.length - 1]);
+      const n = redoTarget();
+      return n ? goto_(n.id, true) : false;
     },
     /* Roll the model to any node in the tree — the rollback bar, and what a
        click in the history panel does. */
@@ -516,18 +568,15 @@ export function createHistory(opts) {
       return !!(n && n.parent != null);
     },
     canRedo: function () {
-      var n = cur();
-      return !!(n && n.kids.length);
+      const n = redoTarget();
+      return !!n && (!opts.canRedoStep || allowed(n, true));
     },
     undoLabel: function () {
       var n = cur();
       return n && n.parent != null ? plain(n.op) : "";
     },
     redoLabel: function () {
-      var n = cur();
-      if (!n || !n.kids.length) return "";
-      var k = N(n.pick != null && nodes.has(n.pick) ? n.pick : n.kids[n.kids.length - 1]);
-      return k ? plain(k.op) : "";
+      return plain(redoTarget()?.op);
     },
 
     /* The whole tree, depth-first in creation order, for the history panel:
@@ -576,8 +625,7 @@ export function createHistory(opts) {
       return out;
     },
 
-    /* Which objects a step touched, and which objects exist at all — a panel
-       needs both to draw chips and to offer a scope. */
+    // The history panel uses these objects for chips and scope selection.
     targetsOf: function (id) {
       var n = N(id);
       if (!n) return [];
@@ -604,6 +652,12 @@ export function createHistory(opts) {
 
     position: function () {
       return pos;
+    },
+    navigationEdge(direction, from = pos) {
+      const node = N(from);
+      const to = direction === "undo" ? node?.parent : redoTarget(node)?.id;
+      if (to == null || !nodes.has(to)) return null;
+      return {generation, from, to, direction};
     },
     length: function () {
       return nodes.size;

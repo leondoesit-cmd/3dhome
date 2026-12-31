@@ -7,7 +7,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {captureExactTopology} from '../js/core/exact_topology_cache.js';
 
-const [exactDisplayBodySource] = modelerFunctionTexts(["exactDisplayBody"]);
+const exactDisplayBodySource = modelerFunctionTexts(["carriesFusedCopies", "exactDisplayBody"]).join("\n");
 
 const healthy=()=>({ok:true,issues:[],status:[{targetId:'rib',historyId:'step4',state:'rebuilt'}]});
 const failure={ok:false,issues:[{code:'regeneration-failed',feature:'rib:tool',message:'Curved stopping surface failed'}]};

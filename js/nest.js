@@ -1,7 +1,12 @@
+import { onSheet } from "./cabinet/shapes.js";
+import { cutoutLoops } from "./cabinet/worktop_cut.js";
+import { partNote } from "./cabinet/part_labels.js";
+import { mergeGrainSets, splitGrainSets } from "./cabinet/grain_match.js";
 import { rectangularFindPlace, rectangularPlace, rectangularOffcuts, validateRectangularNesting } from './nest_rectangular.js';
 import { cabinetProductionParts } from './cabinet_production_parts.js';
 import { cabinetManufacturingReport } from "./cabinet_manufacturing.js";
 import { S } from "./state.js";
+import { partCode } from "./part_codes.js";
 // Cut plan and quote — turns cabinets into panels, panels into sheets, and
 // sheets into a price.
 //
@@ -27,10 +32,15 @@ import {
 } from "./cabinet.js";
 import {
   sheetById, bandById, profileById, sheetPrice, bandPPM,
-  profilePPM, laborRate, sheetArea, perM2, NEST, SUPPLIERS, offcuts,
+  profilePPM, laborRate, sheetArea, perM2, NEST, SUPPLIERS, offcuts, supLabel, supCity,
 } from "./stock.js";
 
 /* ========================= panelisation ========================= */
+
+export function cabinetOrderName(it) {
+  const name = it.name?.trim() || (it.type && it.type !== "cabsys" ? it.type : famLabel(it.cab?.fam) + " " + mm(it.w));
+  return [name, partCode("item", it.id)].filter(Boolean).join(" · ");
+}
 
 /* Which way the grain runs on a part, worked out from how the part sits in the
    cabinet: up the panel on anything upright (a side, a divider, a door), along
@@ -45,15 +55,18 @@ export function panelsOf(items, opt = {}) {
     const cut = p.rough || p.substrate || d;
     const alongIsLength = d.alongGrain >= d.acrossGrain;
     const gl = alongIsLength ? cut.length : cut.width, gw = alongIsLength ? cut.width : cut.length;
-    const key = [p.itemId,p.role,p.material,gl,gw,cut.thickness,JSON.stringify(p.edges)].join('|');
+    // a board with its own contour or openings is its own numbered part
+    const key = [p.itemId,p.role,p.material,gl,gw,cut.thickness,JSON.stringify(p.edges),
+      JSON.stringify([p.outlineMm,p.bevelDeg,p.mitredEnds,cutoutLoops(p)])].join('|');
     if (!numbers.has(key)) numbers.set(key,numbers.size + 1);
-    const name = (opt.label && opt.label(it)) || it.name || it.type || 'cab';
+    const name = opt.label?.(it) || cabinetOrderName(it);
     return { id: p.id, partId: p.partId, production: p, no: numbers.get(key), it,
       item: (items.length > 1 ? p.itemIndex + 1 + '· ' : '') + name, itemIx: p.itemIndex,
       role: p.role, mat: p.material, srole: p.stockRole, sheetId: p.sheetId,
       t: cut.thickness / 10, gl: gl / 10, gw: gw / 10,
       l: Math.max(gl,gw) / 10, w: Math.min(gl,gw) / 10, band: p.banding.lengthMm / 1000,
-      bandId: p.banding.stockId, bandByStock: p.banding.byStock, grain: p.grain };
+      bandId: p.banding.stockId, bandByStock: p.banding.byStock, grain: p.grain,
+      grainSet: p.grainSet, grainRow: p.grainRow, grainCol: p.grainCol };
   });
   return out;
 }
@@ -257,6 +270,8 @@ export function nest(panels, opt) {
     var g = groups[id],
       sheet = g.sheet;
     if (!sheet) { unplaced.push(...g.panels); return; }
+    // grain-matched fronts are packed as one blank, then taken apart again
+    var list = mergeGrainSets(g.panels, sheet, opt);
     var best = null,
       // what the rack already holds in this material, biggest first
       stock = (opt.useStock === false ? [] : offcuts(id)).slice().sort(function (a, b) {
@@ -267,11 +282,12 @@ export function nest(panels, opt) {
        software tries several and keeps the best sheet count; so do we — the
        panel counts here are small enough that three passes are free. */
     SORTS.forEach(function (cmp) {
-      var r = packWith(g.panels.slice().sort(cmp), sheet, opt, stock);
+      var r = packWith(list.slice().sort(cmp), sheet, opt, stock);
       if (!best || r.unplaced.length < best.unplaced.length || (r.unplaced.length === best.unplaced.length && (r.bought < best.bought || (r.bought === best.bought && r.lastFree < best.lastFree)))) best = r;
     });
     const violations=validateRectangularNesting(best.sheets,opt);
     if(violations.length) throw new Error('Invalid nesting: '+violations.map(v=>v.code).join(', '));
+    best.unplaced = splitGrainSets(best.sheets, best.unplaced);
     best.unplaced.forEach(function (p) {
       // bigger than the sheet it was assigned to — say so rather than drop it
       unplaced.push(p);
@@ -304,11 +320,11 @@ export function nest(panels, opt) {
     g.bySqm = !!sheet.bySqm;
     if (g.bySqm) {
       g.unit = perM2(sheet);
-      g.billedM2 = g.used * (1 + opt.sqmWaste);
-      g.cost = g.billedM2 * g.unit;
+      g.billedM2 = orderQuantity(g.used * (1 + opt.sqmWaste));
+      g.cost = lineAmount(g.billedM2, g.unit);
     } else {
       g.unit = sheetPrice(sheet);
-      g.cost = g.count * g.unit;
+      g.cost = lineAmount(g.count, g.unit);
     }
     // what is actually paid for, in m² — whole sheets, or the invoiced area
     g.bought = g.bySqm ? g.billedM2 : g.area;
@@ -357,9 +373,9 @@ export function nest(panels, opt) {
     usedArea: gl.reduce(function (s, g) {
       return s + g.used;
     }, 0),
-    materialCost: gl.reduce(function (s, g) {
+    materialCost: round2(gl.reduce(function (s, g) {
       return s + g.cost;
-    }, 0),
+    }, 0)),
     cutM: cutM,
     slabCutM: slabCutM,
     bandM: bandM,
@@ -371,6 +387,27 @@ export function nest(panels, opt) {
 
 function round2(n) {
   return Math.round(n * 100) / 100;
+}
+
+// Order quantities have nine decimal places. Keep the multiplication exact
+// through the half-agora boundary, including large jobs and fractional rates.
+const priceScale = 1_000_000_000n;
+function scaledPrice(value) {
+  return BigInt(Math.round(value * Number(priceScale)));
+}
+function lineAmount(quantity, rate) {
+  const product = scaledPrice(quantity) * scaledPrice(rate) * 100n;
+  const divisor = priceScale * priceScale;
+  return Number((product + divisor / 2n) / divisor) / 100;
+}
+function percentageAmount(amount, rate) {
+  const agorot = BigInt(Math.round(amount * 100));
+  return Number((agorot * scaledPrice(rate) + priceScale / 2n) / priceScale) / 100;
+}
+
+// Strip floating-point noise without rounding a cut length to currency precision.
+function orderQuantity(value) {
+  return Number(value.toFixed(9));
 }
 
 /* What a labour line is billed by. Kept here next to the lines themselves so
@@ -388,28 +425,22 @@ export function unitLabel(u, en) {
 /* Merge every cabinet's ironmongery into one order: five cabinets with the same
    soft-close hinge is one line of 34 hinges, not five lines of 6-8. */
 function mergeHardware(items) {
-  var by = {},
-    order = [];
-  items.forEach(function (it) {
-    if (!it.cab) return;
-    hardwareList(it).forEach(function (r) {
-      var k = r.label + "@" + r.unit;
-      if (!by[k]) {
-        by[k] = { label: r.label, unit: r.unit, qty: 0, total: 0 };
-        order.push(k);
-      }
-      by[k].qty += r.qty;
-      by[k].total += r.total;
-    });
-  });
-  return order
-    .map(function (k) {
-      by[k].qty = Math.round(by[k].qty * 10) / 10;
-      return by[k];
-    })
-    .sort(function (a, b) {
-      return b.total - a.total;
-    });
+  const by = new Map();
+  for (const it of items) {
+    if (!it.cab) continue;
+    for (const r of hardwareList(it)) {
+      const sup = r.supplier || "hardware";
+      const key = JSON.stringify([sup, r.key, r.unit]);
+      if (!by.has(key)) by.set(key, { key: r.key, he: r.he, en: r.en, label: r.label, sup, unit: r.unit, qty: 0, total: 0 });
+      const line = by.get(key);
+      line.qty += r.exactQty;
+    }
+  }
+  for (const line of by.values()) {
+    line.qty = orderQuantity(line.qty);
+    line.total = lineAmount(line.qty, line.unit);
+  }
+  return [...by.values()].sort((a, b) => b.total - a.total);
 }
 
 /* The full job price, line by line. `opt.bandWaste` is the allowance a shop
@@ -426,8 +457,7 @@ export function quote(items, opt) {
     res = nest(panels, opt);
 
   // --- boards ---
-  var lines = [],
-    material = res.materialCost;
+  var lines = [], material = res.materialCost;
   res.groups.forEach(function (g) {
     lines.push({
       kind: "sheet", id: g.sheetId, sheet: g.sheet, qty: g.count,
@@ -442,12 +472,13 @@ export function quote(items, opt) {
   Object.keys(res.bandBy).forEach(function (id) {
     var b = bandById(id);
     if (!b) return;
-    var m = res.bandBy[id] * (1 + opt.bandWaste),
-      cost = m * bandPPM(b);
+    var m = orderQuantity(res.bandBy[id] * (1 + opt.bandWaste)),
+      cost = lineAmount(m, bandPPM(b));
     bandCost += cost;
-    bandLines.push({ kind: "band", id: id, band: b, meters: round2(m), unit: bandPPM(b), cost: cost, sup: b.sup });
+    bandLines.push({ kind: "band", id: id, band: b, meters: m, exactMeters: m, unit: bandPPM(b), cost: cost, sup: b.sup });
   });
 
+  const bandBilledM = orderQuantity(bandLines.reduce((sum, line) => sum + line.meters, 0));
   // --- worked stone edges ---
   var profCost = 0,
     profLines = [],
@@ -461,17 +492,17 @@ export function quote(items, opt) {
   });
   Object.keys(profBy).forEach(function (id) {
     var pr = profileById(id),
-      m = profBy[id],
-      cost = m * profilePPM(pr);
+      m = orderQuantity(profBy[id]),
+      cost = lineAmount(m, profilePPM(pr));
     profCost += cost;
-    profLines.push({ kind: "profile", id: id, profile: pr, meters: round2(m), unit: profilePPM(pr), cost: cost });
+    profLines.push({ kind: "profile", id: id, profile: pr, meters: m, unit: profilePPM(pr), cost: cost });
   });
 
   // --- ironmongery ---
   var hw = mergeHardware(list),
-    hwCost = hw.reduce(function (s, r) {
+    hwCost = round2(hw.reduce(function (s, r) {
       return s + r.total;
-    }, 0);
+    }, 0));
 
   // --- labour, measured rather than guessed ---
   var bores = 0,
@@ -492,12 +523,13 @@ export function quote(items, opt) {
   function labLine(key, he, en, qty, unit) {
     if (qty <= 0) return;
     var rate = laborRate(key);
-    lab.push({ key: key, he: he, en: en, qty: Math.round(qty * 10) / 10, unit: unit, rate: rate, cost: qty * rate });
+    qty = orderQuantity(qty);
+    lab.push({ key: key, he: he, en: en, qty, unit: unit, rate: rate, cost: lineAmount(qty, rate) });
   }
   labLine("sheetHandle", "טיפול בפלטות", "Sheet handling", res.sheetCount, "sheet");
   labLine("cutPerM", opt.algorithm === "router-rectangular" ? "מסלול היקף משוער" : "ניסור", opt.algorithm === "router-rectangular" ? "Router perimeter estimate (saw-rate proxy)" : "Sawing", res.cutM, "m");
   labLine("slabCutPerM", "ניסור אבן", "Stone cutting", res.slabCutM, "m");
-  labLine("bandPerM", "הדבקת קנטים", "Edge banding", res.bandM * (1 + opt.bandWaste), "m");
+  labLine("bandPerM", "הדבקת קנטים", "Edge banding", bandBilledM, "m");
   labLine("hingeBore", "קידוח צירים", "Hinge boring", bores, "u");
   labLine("slideFit", "הרכבת מסילות", "Runner fitting", slides, "pair");
   labLine("shelfBore", "קידוח פינים", "Shelf-pin boring", pins, "hole");
@@ -505,16 +537,16 @@ export function quote(items, opt) {
   labLine("fitPerUnit", "התקנה באתר", "On-site fitting", boxes, "box");
   labLine("fitPerShelf", "התקנת מדף צף", "Floating shelf fitting", floatShelves, "shelf");
   labLine("delivery", "הובלה", "Delivery", list.length ? 1 : 0, "run");
-  var laborCost = lab.reduce(function (s, r) {
+  var laborCost = round2(lab.reduce(function (s, r) {
     return s + r.cost;
-  }, 0);
+  }, 0));
 
-  var net = material + bandCost + profCost + hwCost + laborCost,
+  var net = round2(material + bandCost + profCost + hwCost + laborCost),
     marginRate = opt.marginRate != null ? opt.marginRate : laborRate("margin"),
     vatRate = opt.vatRate != null ? opt.vatRate : laborRate("vat"),
-    margin = net * marginRate,
-    sub = net + margin,
-    vat = sub * vatRate;
+    margin = percentageAmount(net, marginRate),
+    sub = round2(net + margin),
+    vat = percentageAmount(sub, vatRate);
 
   return {
     items: list,
@@ -525,11 +557,11 @@ export function quote(items, opt) {
     sheets: lines,
     material: material,
     bandLines: bandLines,
-    bandM: round2(res.bandM), // finished edge
-    bandBilledM: round2(res.bandM * (1 + opt.bandWaste)), // what is fed through the machine
-    band: bandCost,
+    bandM: orderQuantity(res.bandM), // finished edge
+    bandBilledM,
+    band: round2(bandCost),
     profileLines: profLines,
-    profile: profCost,
+    profile: round2(profCost),
     hardware: hw,
     hardwareCost: hwCost,
     labor: lab,
@@ -540,7 +572,7 @@ export function quote(items, opt) {
     subtotal: sub,
     vatRate: vatRate,
     vat: vat,
-    total: sub + vat,
+    total: round2(sub + vat),
     /* For comparison with the per-unit estimate in the cost panel. That
        estimate prices board pro-rata with a fixed offcut allowance; this one
        counts whole sheets. `estimateMaterial` is the pro-rata board figure, so
@@ -575,30 +607,26 @@ function leadTime(sheetLines, bandLines) {
    the catalogue entries themselves, not their names, so the caller labels them
    in whatever language it is showing. */
 export function supplierPlan(q) {
-  var by = {},
-    order = [];
-  function add(supId, entry, cost) {
-    if (!supId) return;
-    if (!by[supId]) {
-      by[supId] = { sup: supId, lead: (SUPPLIERS[supId] || {}).lead || 0, cost: 0, what: [] };
-      order.push(supId);
-    }
-    by[supId].cost += cost;
-    if (by[supId].what.indexOf(entry) < 0) by[supId].what.push(entry);
+  const by = new Map();
+  function add(sup, entry, line) {
+    if (!by.has(sup)) by.set(sup, { sup, lead: 0, cost: 0, what: [], lines: [] });
+    const plan = by.get(sup);
+    if (!line.article) plan.lead = SUPPLIERS[sup]?.lead || 0;
+    plan.cost = round2(plan.cost + line.cost);
+    plan.lines.push({ entry, ...line, qty: orderQuantity(line.qty), cost: round2(line.cost) });
+    if (!plan.what.includes(entry)) plan.what.push(entry);
   }
-  q.sheets.forEach(function (l) {
-    add(l.sheet.sup, l.sheet, l.cost);
-  });
-  q.bandLines.forEach(function (l) {
-    add(l.band.sup, l.band, l.cost);
-  });
-  return order
-    .map(function (k) {
-      return by[k];
-    })
-    .sort(function (a, b) {
-      return b.lead - a.lead || b.cost - a.cost;
-    });
+  for (const l of q.sheets) {
+    add(l.sup, l.sheet, { qty: l.bySqm ? l.m2 : l.qty, measure: l.bySqm ? "m²" : "sheet",
+      size: l.bySqm ? "" : mm(l.sheet.l) + "×" + mm(l.sheet.w) + "×" + mm(l.sheet.t), unit: l.unit, cost: l.cost });
+  }
+  for (const l of q.bandLines) {
+    add(l.sup, l.band, { qty: l.exactMeters ?? l.meters, measure: "m", size: mm(l.band.t) + " mm", unit: l.unit, cost: l.cost });
+  }
+  for (const r of q.hardware) {
+    add(r.sup || r.supplier || "hardware", r, { article: r.key, qty: r.qty, unit: r.unit, cost: r.total });
+  }
+  return [...by.values()].sort((a, b) => b.lead - a.lead || b.cost - a.cost);
 }
 
 /* ========================= exports ========================= */
@@ -615,6 +643,10 @@ export function cutCSV(q, en) {
       ? ["Part #", "Sheet material", "Sheet #", "Part", "Item", "Length (mm)", "Width (mm)", "Thk (mm)", "Grain locked", "Banding (m)", "X (mm)", "Y (mm)", "Rotated", "Production part ID", "Dimension basis"]
       : ["מס׳ חלק", "חומר", "פלטה", "חלק", "פריט", 'אורך (מ"מ)', 'רוחב (מ"מ)', 'עובי (מ"מ)', "כיוון סיב", "קנט (מ׳)", 'X (מ"מ)', 'Y (מ"מ)', "מסובב", "מזהה חלק ייצור", "בסיס מידות"],
   ];
+  // what a blank's size does not say (contour, angle, mitre, openings) gets a
+  // last column, only on a job that has any such board
+  var shaped = q.nest.panels.some(function (p) { return partNote(p.production); });
+  if (shaped) rows[0].push(en ? "Shape" : "צורה");
   rows.unshift(["NESTING",q.nest.algorithm || "guillotine","RECTANGULAR BLANKS — REVIEW ONLY, NOT CAM", "kerf mm", mm(q.nest.opt.kerf), "trim mm", mm(q.nest.opt.trim)]);
   if (q.manufacturingReviewRequired) rows.unshift([en ? "PARTIAL ESTIMATE — unsupported parts or production changes require manufacturing review" : "אומדן חלקי — חלקים לא נתמכים או שינויי ייצור דורשים בדיקה"]);
   (q.productionIssues || []).forEach(issue => rows.push(['PRODUCTION REVIEW',issue.code,issue.itemId || '',issue.partId || '',issue.message]));
@@ -631,38 +663,24 @@ export function cutCSV(q, en) {
             p.no,
             en ? g.sheet.en : g.sheet.he,
             sh.i + 1,
-            en ? p.role : roleLabelHe(p.role),
+            roleLabelHe(p.role, en),
             p.item,
             mm(p.l), mm(p.w), mm(p.t),
             p.grain ? (en ? "yes" : "כן") : "",
-            p.band ? p.band.toFixed(2) : "",
+            p.band ? orderQuantity(p.band) : "",
             mm(pl.x), mm(pl.y),
             pl.rot ? (en ? "yes" : "כן") : "",
             p.id, p.production?.rough ? "rough" : p.production?.substrate ? "substrate" : "finished-only",
+            ...(shaped ? [partNote(p.production)] : []),
           ]);
         });
     });
   });
   rows.push([]);
   rows.push([en ? "QUOTE" : "הצעת מחיר"]);
-  q.sheets.forEach(function (l) {
-    rows.push(["", en ? l.sheet.en : l.sheet.he, l.qty, "", "", "", "", "", "", "", "", "", Math.round(l.cost)]);
-  });
-  q.bandLines.forEach(function (l) {
-    rows.push(["", en ? l.band.en : l.band.he, l.meters + " m", "", "", "", "", "", "", "", "", "", Math.round(l.cost)]);
-  });
-  q.profileLines.forEach(function (l) {
-    rows.push(["", en ? l.profile.en : l.profile.he, l.meters + " m", "", "", "", "", "", "", "", "", "", Math.round(l.cost)]);
-  });
-  q.hardware.forEach(function (r) {
-    rows.push(["", r.label, r.qty, "", "", "", "", "", "", "", "", "", Math.round(r.total)]);
-  });
-  q.labor.forEach(function (r) {
-    rows.push(["", en ? r.en : r.he, r.qty + " " + unitLabel(r.unit, en), "", "", "", "", "", "", "", "", "", Math.round(r.cost)]);
-  });
-  rows.push(["", en ? "Margin" : "רווח קבלני", Math.round(q.marginRate * 100) + "%", "", "", "", "", "", "", "", "", "", Math.round(q.margin)]);
-  rows.push(["", en ? "VAT" : 'מע"מ', Math.round(q.vatRate * 100) + "%", "", "", "", "", "", "", "", "", "", Math.round(q.vat)]);
-  rows.push(["", en ? "TOTAL" : 'סה"כ', "", "", "", "", "", "", "", "", "", "", Math.round(q.total)]);
+  for (const [label, quantity, amount] of quoteRows(q, en)) {
+    rows.push(["", label, quantity, "", "", "", "", "", "", "", "", "", amount]);
+  }
   return rows
     .map(function (r) {
       return r
@@ -672,6 +690,29 @@ export function cutCSV(q, en) {
         .join(",");
     })
     .join("\r\n");
+}
+
+export function quoteRows(q, en) {
+  const rows = [];
+  q.sheets.forEach(function (l) {
+    rows.push([en ? l.sheet.en : l.sheet.he, l.bySqm ? l.m2 + " m²" : l.qty, l.cost]);
+  });
+  q.bandLines.forEach(function (l) {
+    rows.push([en ? l.band.en : l.band.he, l.meters + " m", l.cost]);
+  });
+  q.profileLines.forEach(function (l) {
+    rows.push([en ? l.profile.en : l.profile.he, l.meters + " m", l.cost]);
+  });
+  q.hardware.forEach(function (r) {
+    rows.push([en ? r.en : r.he, r.qty, r.total]);
+  });
+  q.labor.forEach(function (r) {
+    rows.push([en ? r.en : r.he, r.qty + " " + unitLabel(r.unit, en), r.cost]);
+  });
+  rows.push([en ? "Margin" : "רווח קבלני", Math.round(q.marginRate * 100) + "%", q.margin]);
+  rows.push([en ? "VAT" : 'מע"מ', Math.round(q.vatRate * 100) + "%", q.vat]);
+  rows.push([en ? "TOTAL" : 'סה"כ', "", q.total]);
+  return rows;
 }
 
 /* The document that goes to the customer.
@@ -792,43 +833,27 @@ export function quoteHTML(q, opt) {
   );
 }
 
-/* One purchase order per supplier — because that is how the material is bought.
-   A shop does not send "the job" to anybody; it sends the boards to the board
-   merchant and the banding to whoever stocks it. Returns [{sup, name, csv}]. */
+/* One purchase order per supplier, using the same lines as the workbook. */
 export function purchaseOrders(q, en) {
-  var by = {};
-  function push(supId, row) {
-    if (!supId) return;
-    (by[supId] = by[supId] || []).push(row);
-  }
-  q.sheets.forEach(function (l) {
-    push(l.sheet.sup, [
-      en ? l.sheet.en : l.sheet.he,
-      l.bySqm ? l.m2.toFixed(2) + " m²" : l.qty,
-      l.bySqm ? (en ? "cut to size" : "נמדד וחתוך") : mm(l.sheet.l) + "×" + mm(l.sheet.w) + "×" + mm(l.sheet.t),
-      Math.round(l.unit),
-      Math.round(l.cost),
-    ]);
-  });
-  q.bandLines.forEach(function (l) {
-    push(l.band.sup, [en ? l.band.en : l.band.he, l.meters.toFixed(1) + " m", mm(l.band.t) + " mm", l.unit, Math.round(l.cost)]);
-  });
-  return Object.keys(by).map(function (supId) {
-    var sup = SUPPLIERS[supId] || {},
-      rows = [
-        [en ? "PURCHASE ORDER" : "הזמנת רכש", en ? sup.en : sup.he, (en ? sup.cityEn : sup.city) || "", sup.site || "", (sup.lead || 0) + (en ? " days" : " ימים")],
-        [],
-        en ? ["Item", "Qty", "Size", "Unit (ILS)", "Total (ILS)"] : ["פריט", "כמות", "מידה", "מחיר יח׳", 'סה"כ'],
-      ].concat(by[supId]);
-    var total = by[supId].reduce(function (s, r) {
-      return s + (+r[4] || 0);
-    }, 0);
-    rows.push([]);
-    rows.push([en ? "TOTAL (ex VAT)" : 'סה"כ (ללא מע"מ)', "", "", "", Math.round(total)]);
+  return supplierPlan(q).map(function (plan) {
+    const supId = plan.sup, sup = SUPPLIERS[supId] || {};
+    const size = en ? "Size" : "מידה", article = en ? "Article" : "מק״ט";
+    const detailHeader = plan.lines.every(l => l.article) ? article : plan.lines.some(l => l.article) ? size + " / " + article : size;
+    const rows = [
+      [en ? "PURCHASE ORDER" : "הזמנת רכש", supLabel(supId, en), supCity(supId, en) || "", sup.site || "", plan.lead ? plan.lead + (en ? " days" : " ימים") : ""],
+      [],
+      en ? ["Item", "Qty", detailHeader, "Unit (ILS)", "Total (ILS)"] : ["פריט", "כמות", detailHeader, "מחיר יח׳", 'סה"כ'],
+    ];
+    for (const l of plan.lines) {
+      const detail = l.article || l.size || (en ? "cut to size" : "נמדד וחתוך");
+      rows.push([en ? l.entry.en : l.entry.he, l.qty + (l.measure === "m" || l.measure === "m²" ? " " + l.measure : ""),
+        detail, l.unit, round2(l.cost)]);
+    }
+    rows.push([], [en ? "TOTAL (ex VAT)" : 'סה"כ (ללא מע"מ)', "", "", "", round2(plan.cost)]);
     return {
       sup: supId,
-      name: en ? sup.en : sup.he,
-      total: total,
+      name: supLabel(supId, en),
+      total: plan.cost,
       csv: rows
         .map(function (r) {
           return r
@@ -853,7 +878,7 @@ export function drillCSV(items, en) {
   report.items.forEach(function (item) {
     item.panels.forEach(function (panel) {
       panel.holes.forEach(function (h) {
-        rows.push([item.id, panel.id, en ? panel.role : roleLabelHe(panel.role), panel.partId, panel.datumCode,
+        rows.push([item.id, panel.id, roleLabelHe(panel.role, en), panel.partId, panel.datumCode,
           h.face, panel.faces[h.face], panel.l, panel.w, panel.thickness, h.id, h.x, h.y, h.d,
           h.through ? "THROUGH" : h.depth, h.through ? "yes" : "no", h.kind, h.templateId]);
       });
@@ -871,7 +896,7 @@ export function drillCSV(items, en) {
    drawn as their own details rather than inside the nested parts because a hole
    position is stated from the panel's datum, and a nested part may have been
    turned 90° on the sheet; a detail cannot be misread that way. */
-export function nestDXF(q) {
+export function nestDXF(q, en) {
   var out = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"];
   function line(x1, y1, x2, y2, layer) {
     out.push("0", "LINE", "8", layer, "10", String(x1), "20", String(y1), "30", "0.0", "11", String(x2), "21", String(y2), "31", "0.0");
@@ -888,6 +913,12 @@ export function nestDXF(q) {
   function circle(x, y, r, layer) {
     out.push("0", "CIRCLE", "8", layer, "10", String(x), "20", String(y), "30", "0.0", "40", String(r));
   }
+  function loop(pl, points, layer) {
+    points.forEach(function (q, i) {
+      var a = onSheet(pl, q), b = onSheet(pl, points[(i + 1) % points.length]);
+      line(ox + a.x, a.y, ox + b.x, b.y, layer);
+    });
+  }
   text(0, -100, 30, "RECTANGULAR BLANKS / " + (q.nest.algorithm || "guillotine") + " / NOT CAM", "REVIEW");
   var ox = 0,
     lowest = 0;
@@ -903,8 +934,13 @@ export function nestDXF(q) {
           w = mm(pl.w),
           h = mm(pl.h);
         rect(x, y, w, h, "PART");
+        // a board cut to a slope or a scribe: its real contour inside the blank
+        var shape = pl.p.production && pl.p.production.outlineMm;
+        if (shape) loop(pl, shape, "CONTOUR");
+        // hob and sink openings, inside the worktop's blank
+        cutoutLoops(pl.p.production).forEach(function (hole) { loop(pl, hole.loop, "CUTOUT"); });
         if (w > 220 && h > 90) {
-          text(x + 20, y + h / 2 + 10, 40, "#" + pl.p.no + " " + pl.p.role, "PART_TEXT");
+          text(x + 20, y + h / 2 + 10, 40, "#" + pl.p.no + " " + roleLabelHe(pl.p.role, en), "PART_TEXT");
           text(x + 20, y + h / 2 - 40, 26, mm(pl.p.l) + "x" + mm(pl.p.w) + "  " + pl.p.item, "PART_TEXT");
         } else if (w > 90 && h > 40) {
           text(x + 10, y + h / 2, 30, "#" + pl.p.no, "PART_TEXT");

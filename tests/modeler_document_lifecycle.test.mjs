@@ -135,7 +135,7 @@ test("every path that replaces the open document asks about unsaved work first",
 
   // Opening an assembly is a document open: it reseeds history and its baseline
   // rather than inheriting the previous document's undo stack.
-  assert.match(lib, /confirmDiscardDocument\("unsavedOpen"\)[\s\S]{0,900}?H\.clear\(\)\.seed\(\);[\s\S]{0,200}?markDocumentClean\(\)/);
+  assert.match(lib, /confirmDiscardDocument\("unsavedOpen"\)[\s\S]{0,1000}?H\.clear\(\)\.seed\(\);[\s\S]{0,200}?markDocumentClean\(\)/);
 
   // The superseded draft goes, but only when a document was really replaced —
   // a draft from a previous session is what the no-argument open exists for.

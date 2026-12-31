@@ -21,6 +21,7 @@
 //   host.appendChild(panel.el);
 //   // H's onChange should call panel.refresh()
 
+import { dateText } from "./date_text.js";
 import { getLang } from "./i18n.js";
 
 var TXT = {
@@ -30,7 +31,8 @@ var TXT = {
   aiBadge: ["AI", "AI"],
   aiTip: ["נעשה על ידי עוזר ה־AI ואושר על ידיכם", "Made by the AI helper and confirmed by you"],
   rolled: ["גלגול לאחור", "Rolled back"],
-  hereTip: ["חזרה למצב הזה", "Roll the model back to here"],
+  here: ["חזרה לכאן", "Restore to here"],
+  hereTip: ["חזרה למצב הזה", "Restore the plan or model to this step"],
   empty: ["אין עדיין שינויים", "Nothing yet"],
   all: ["הכל", "All"],
   sel: ["הנבחר", "Selection"],
@@ -46,7 +48,7 @@ var TXT = {
   branchTip: ["מכאן יוצאות כמה גרסאות — כל אחת עדיין זמינה", "This step forks — every branch below is still reachable"],
   otherBranch: ["ענף נטוש", "Abandoned branch"],
   aheadTip: ["קדימה בהיסטוריה", "Ahead of the marker"],
-  chipTip: ["בחירת האובייקט הזה", "Select this object"],
+  chipTip: ["רק בוחר את האובייקט, לא משנה דבר", "Only selects the object, changes nothing"],
   add: ["נוסף", "added"],
   edit: ["שונה", "changed"],
   del: ["נמחק", "deleted"],
@@ -242,7 +244,7 @@ export function createHistoryPanel(H, opts) {
     row.title =
       T("hereTip") +
       (s.rel === "other" ? " · " + T("otherBranch") : s.rel === "future" ? " · " + T("aheadTip") : "") +
-      (s.time ? " · " + new Date(s.time).toLocaleTimeString() : "");
+      (s.time ? " · " + dateText(s.time, { timeStyle: "short" }) : "");
 
     var dot = document.createElement("span");
     dot.className = "hist-dot";
@@ -297,6 +299,12 @@ export function createHistoryPanel(H, opts) {
       body.appendChild(chips);
     }
     row.appendChild(body);
+    if (!s.current) { // what a click on the row does, beside chips that only select
+      var go = document.createElement("span");
+      go.className = "hist-go";
+      go.textContent = T("here");
+      row.appendChild(go);
+    }
 
     if (s.branch) {
       var f = document.createElement("span");

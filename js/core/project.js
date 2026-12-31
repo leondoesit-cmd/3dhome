@@ -3,7 +3,7 @@ import { rebuildDefinition } from "./rebuild.js";
 import { createRuntimeRepresentation } from "./runtime.js";
 import { inferProductRules, evaluateDimensionRequest, applyDimensionAlternative } from "./smart_dimension.js";
 import { createImportedDefinition } from "./import_normalization.js";
-import { installSpatialProject } from "./spatial_project.js";
+import { installSpatialProject, repairProjectPresets } from "./spatial_project.js";
 
 export function ensureParametricProject(state) {
   installSpatialProject(state);
@@ -111,14 +111,19 @@ export function ensureItemDefinition(state, item, catalogEntry = {}) {
     }
   }
   item.definitionId = definition.id;
+  syncDimensionOverrides(item);
+  item.configuration ||= cloneDomain(definition.rules?.configuration) || {};
+  return definition;
+}
+
+export function syncDimensionOverrides(item) {
   item.parameterOverrides ||= {};
   // Compatibility fields are projections.  Legacy builders may have edited
   // them directly, so adopt a changed value before the next local rebuild.
   [["width", "w"], ["depth", "d"], ["height", "h"]].forEach(([parameter, field]) => {
-    if (Number.isFinite(item[field])) item.parameterOverrides[parameter] = item[field];
+    if (Number.isFinite(item[field]) && item.parameterOverrides[parameter] !== item[field])
+      item.parameterOverrides[parameter] = item[field];
   });
-  item.configuration ||= cloneDomain(definition.rules?.configuration) || {};
-  return definition;
 }
 
 export function definitionForItem(state, item) {
@@ -157,6 +162,7 @@ export function rebuildItem(state, item, catalogEntry = {}, options = {}) {
 }
 
 export function rebuildProject(state, catalog = {}) {
+  repairProjectPresets(state);
   ensureParametricProject(state);
   const runs = [];
   (state.items || []).forEach((item) => runs.push(rebuildItem(state, item, catalog[item.type] || {})));

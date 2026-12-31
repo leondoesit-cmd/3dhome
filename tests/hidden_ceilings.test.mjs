@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as THREE from "../vendor/three/three.core.js";
-import { renderWithHiddenCeilingShadows } from "../js/view3d/hidden_ceilings.js";
+import { ceilingDrawn, renderWithHiddenCeilingShadows } from "../js/view3d/hidden_ceilings.js";
 
 function ceiling(role, opacity) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(200, 1, 200),
@@ -34,4 +34,12 @@ test("hidden ceilings draw only into shadows and retain their pick layers outsid
 
   hidden.material.opacity = 0.15;
   renderWithHiddenCeilingShadows(root, 5, () => assert.equal(hidden.layers.mask, original));
+});
+
+test("ceilings are drawn for somebody walking under them, unless the roof is made invisible", () => {
+  const off = { showCeiling: false, invisibleRoof: false };
+  assert.equal(ceilingDrawn(off, false), false, "orbit looks into open rooms");
+  assert.equal(ceilingDrawn(off, true), true, "walking");
+  assert.equal(ceilingDrawn({ ...off, invisibleRoof: true }, true), false, "asked for the sky");
+  assert.equal(ceilingDrawn({ showCeiling: true, invisibleRoof: true }, false), true, "the switch wins");
 });

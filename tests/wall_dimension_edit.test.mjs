@@ -28,6 +28,23 @@ function twoFreeWalls() {
   ];
 }
 
+test("a stored mismatch is not a target for automatic relaxation", async () => {
+  const {rememberWallSolve} = await import("../js/wall_constraints.js");
+  const {relaxLocks} = await import("../js/constraint_engine.js");
+  twoFreeWalls();
+  S.wallCons = [];
+  S.roomCons = [];
+  syncLocks();
+  rememberWallSolve();
+  const before = structuredClone(S.nodes);
+  relaxLocks([],[]);
+  assert.deepEqual(S.nodes,before);
+  assert.equal(S.walls[0].clearL,180);
+  settleWallDim(S.walls[1],150,"b",[2]);
+  assert.equal(wallGeom(S.walls[1]).L,150);
+  assert.equal(wallGeom(S.walls[0]).L,100);
+});
+
 test("a direct dimension reconciliation cannot resize another free wall", () => {
   twoFreeWalls();
 

@@ -1,0 +1,52 @@
+/* Makers' catalogues (js/ui_catalog.js, js/ui_catalog_import.js) */
+.bp-modal.cat-modal { width: min(860px, calc(100vw - 28px)); max-height: calc(100vh - 28px); overflow: auto; }
+.cat-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.cat-tabs button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.cat-view { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cat-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cat-bar input { flex: 1 1 240px; min-width: 0; min-height: 36px; box-sizing: border-box; }
+.cat-bar select { flex: 0 1 180px; width: auto; min-height: 36px; }
+.cat-status { margin: 0; font-size: 13px; color: var(--text-muted); }
+.cat-status:empty { display: none; }
+.cat-status.error, .cat-warn { color: var(--warn); }
+.cat-empty { margin: 8px 0; }
+.cat-list { display: flex; flex-direction: column; }
+.cat-match { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding-top: 14px; }
+.cat-match small { color: var(--text-muted); }
+.cat-match button { margin-inline-start: auto; }
+.cat-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-color); }
+.cat-pic { flex: none; width: 56px; height: 56px; object-fit: contain; border-radius: 8px; background: var(--bg-app); }
+.cat-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 200px; min-width: 0; text-align: start; }
+.cat-text strong { overflow-wrap: anywhere; }
+.cat-pic:not([src]) { visibility: hidden; }
+.cat-modal button[hidden] { display: none; }
+.cat-modal button:disabled { opacity: 0.45; }
+.cat-text small:not(.cat-warn), .cat-act small, .cat-total small { color: var(--text-muted); }
+.cat-size { font-variant-numeric: tabular-nums; }
+.cat-act { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; flex: 0 1 auto; }
+.cat-price { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cat-act select { width: auto; max-width: 180px; }
+.cat-model { width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.cat-model.on { color: var(--accent); border-color: var(--accent); }
+.cat-link { color: var(--accent); font-size: 13px; display: inline-flex; align-items: center; min-height: 32px; }
+.cat-page i { display: none; }
+/* the sum and what to do with the list stay in sight while it scrolls */
+.cat-end { position: sticky; bottom: -24px; display: grid; gap: 8px; padding: 10px 0 24px; background: var(--panel-bg); border-top: 1px solid var(--border-color); }
+.cat-group { margin: 14px 0 0; font-size: 13px; color: var(--text-muted); }
+.cat-total { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.cat-columns { overflow-x: auto; }
+.cat-columns table { border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+.cat-columns :is(th, td) { padding: 4px 6px; border: 1px solid var(--border-color); text-align: start; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.cat-columns select { width: auto; min-width: 110px; }
+@media (max-width: 620px) {
+  .cat-row { flex-wrap: wrap; }
+  .cat-bar select { flex: 1 1 140px; }
+  .cat-modal :is(button, input, select, .cat-link) { min-height: 40px; }
+  .cat-model { width: 40px; height: 40px; }
+  .cat-link { min-width: 40px; justify-content: center; }
+  .cat-act { flex: 1 1 100%; gap: 8px; }
+  .cat-act .cat-price { margin-inline-end: auto; }
+  .cat-page { justify-content: center; width: 36px; }
+  .cat-page i { display: inline; font-size: 18px; }
+  .cat-page span { display: none; }
+}

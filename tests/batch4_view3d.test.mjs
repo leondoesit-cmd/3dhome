@@ -11,6 +11,9 @@ const view3dDeclarationNames = [
   "setupSkyAndWalkControls",
   "setOrbitCamera",
   "buildStraightWall",
+  "straightWallCuts",
+  "straightOpeningFrames",
+  "addAutoSkirting",
   "wallBandFinish",
   "addWallFraming",
   "framingColor",
@@ -88,7 +91,7 @@ test("orbit requested before 3D startup retains the queued pose", () => {
     TSL: {attribute: noop}, S: {}, setQualityPreset: noop, window: el,
     document: {createElement: () => ({firstElementChild: {...el, firstElementChild: el}})},
     renderer: {init: () => new Promise(noop), domElement: el}, scene: new THREE.Scene(),
-    view3dLocals: {}, tgt: null, upd: noop, clamp: THREE.MathUtils.clamp,
+    editUp: noop, view3dLocals: {}, tgt: null, upd: noop, clamp: THREE.MathUtils.clamp,
   });
   const pose = {radius: 905, theta: 2, phi: 0.8, target: {x: 15, y: 42, z: -100}};
   state.setOrbitCamera(pose);
@@ -104,13 +107,14 @@ test("straight wall and skirt respect display opacity and contain their correctl
   const studs = [20, 40].map(s => ({s, layerId: band.id, point: {x: 10, z: 70+s},
     material: "wood", tangent: {x: 0, z: 1}, bottom: 0, length: 240, width: 5, depth: 8}));
   const structureRoot = new THREE.Group();
-  const api = harness(["buildStraightWall", "wallBandFinish", "addWallFraming", "framingColor"], {
+  const api = harness(["buildStraightWall", "straightWallCuts", "straightOpeningFrames", "addAutoSkirting", "wallBandFinish", "addWallFraming", "framingColor"], {
     THREE, S: {walls: [w], openings: []}, structureRoot, normalizeWall: noop, jointOpenings,
     wallGeom: () => ({L: 100, dx: 0, dz: 100, ux: 0, uz: 1, a: {x: 10, z: 70}}),
     wallThickness: () => 10, tJoinStep: () => null, cutH: () => Infinity,
-    wallLayerBands: () => [band], wallFraming: () => ({members: studs}), addWallCaps: noop,
+    wallLayerBands: () => [band], wallFraming: () => ({members: studs}), addWallCaps: noop, addWallCores: noop, wallCoresAt: () => [],
     mepXray: () => true, wallXrayOpacity: () => 0.43, isSharedSurface: () => false,
-    pbrEntryFor: () => null, limitPaintReflectance: noop, MAT_PROPS: {},
+    pbrEntryFor: () => null, limitPaintReflectance: noop, paintRoughness: () => 0.9, MAT_PROPS: {},
+    wallTrims: () => ({own: {1: false, "-1": false}}),
   });
   const joints = jointContext(undefined, [w]);
   joints.openings = new Map();

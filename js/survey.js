@@ -1,3 +1,4 @@
+import { sceneLists } from "./floor_scene.js";
 // Survey evidence is separate from model geometry. These records are plain
 // JSON so the browser, native companions, history and exchange share a format.
 import { PLANNING_UNITS } from './planning_units.js';
@@ -46,7 +47,8 @@ export function surveyScene(state,floorId) {
   if(!floorId||floorId===state.workspace?.activeFloor)return state;
   const scene=state.workspace?.floors?.find(f=>f.id===floorId)?.scene;
   if(!scene)return null;
-  return scene.spatial?{...scene,...scene.spatial,items:scene.spatial.instances,roomMeta:scene.spatial.rooms}:scene;
+  const lists = sceneLists(scene);
+  return { ...scene, ...scene.spatial, ...lists, roomMeta: lists.rooms };
 }
 export function surveyTarget(state,target) {
   if(!target)return null;

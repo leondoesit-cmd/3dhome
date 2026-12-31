@@ -28,11 +28,12 @@ test('cold inspector yields to a native drag and first draws the latest selectio
         const rect = canvas.getClientRects()[0];`)
       .replace('renderer = createRenderer({', 'window.previewTrace.started++; renderer = createRenderer({')
       .replace('drawn = renderGPU(renderer, scene, camera);',
-        'drawn = window.rejectPreviewDraw ? (window.rejectPreviewDraw--, window.previewTrace.rejected++, false) : renderGPU(renderer, scene, camera);')
+        'drawn = window.rejectPreviewDraw ? (window.rejectPreviewDraw--, window.previewTrace.rejected++, window.previewTrace.drawnAtReject = window.previewTrace.drawn.length, false) : renderGPU(renderer, scene, camera);')
       .replace('shadersWarming = true;', `shadersWarming = true;
         window.previewTrace.warmed.push(S.sel?.ref?.id);
         if (window.switchWhileWarming) queueMicrotask(window.switchWhileWarming);`)
-      .replace('stateEl?.classList.add("ready");', `
+      // the piece alone, then the piece in its room
+      .replaceAll('stateEl?.classList.add("ready");', `
         const roots = getSelectionObjects3D(), sphere = getSelectionBox3D().getBoundingSphere(new THREE.Sphere());
         window.previewTrace.drawn.push({ id: S.sel?.ref?.id, held: itemTransformHeld(),
           correct: roots.length === overlayRoot.children.length &&
@@ -158,12 +159,13 @@ test('cold inspector yields to a native drag and first draws the latest selectio
       const canvas=document.getElementById('inspectorPreviewCanvas');
       canvas.style.removeProperty('width'); canvas.style.removeProperty('min-width');
     });
-    await page.waitUntil(()=>document.getElementById('inspectorPreviewState').classList.contains('ready'),
+    await page.waitUntil(()=>window.previewTrace.rejected===1 && window.previewTrace.drawn.length>window.previewTrace.drawnAtReject &&
+      document.getElementById('inspectorPreviewState').classList.contains('ready'),
       {ms:75000,what:'latest selection after reopening and a transient draw failure'});
     const reopened=await page.eval(()=>({
-      first:window.previewTrace.drawn[window.reopenDraws],rejected:window.previewTrace.rejected,
+      first:window.previewTrace.drawn[window.reopenDraws],last:window.previewTrace.drawn.at(-1),rejected:window.previewTrace.rejected,
     }));
-    assert.deepEqual(reopened,{first:{id:61,held:false,correct:true},rejected:1});
+    assert.deepEqual(reopened,{first:{id:61,held:false,correct:true},last:{id:61,held:false,correct:true},rejected:1});
   } finally {
     fs.readFile = read; syncBuiltinESMExports();
     await page?.close();

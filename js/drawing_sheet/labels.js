@@ -6,6 +6,7 @@
    buildLabels() makes the boxes (plane = sheet coordinates, model cm),
    labelsSVG() draws them where placeLabels() put them. */
 import { formatArea, formatLevel, formatOpeningLabel, openingTags } from "../drafting_standards.js";
+import { pointFromRoomFrame } from "../room_summary.js";
 import { openingFrame } from "./annotations.js";
 import { PENS, PEN_INK, PEN_FACE, textWidthMm, MIN_SIZES } from "./pens.js";
 
@@ -87,12 +88,16 @@ export function buildLabels(snap, std, ctx) {
 /* Points spread over a room's floor (its clear rectangle, else its outline's
    box): where a leader to a room may end. */
 function floorPoints(room, X, Y) {
-  const c = room.clear || (room.points && room.points.length ? {
+  const frame = room.clearFrame;
+  const c = frame?.bounds || room.clear || (room.points && room.points.length ? {
     x0: Math.min(...room.points.map((p) => p.x)), x1: Math.max(...room.points.map((p) => p.x)),
     z0: Math.min(...room.points.map((p) => p.z)), z1: Math.max(...room.points.map((p) => p.z)) } : null);
   if (!c) return null;
   const out = [];
-  for (let i = 1; i < 6; i++) for (let j = 1; j < 6; j++) out.push({ x: X(c.x0 + (c.x1 - c.x0) * i / 6), y: Y(c.z0 + (c.z1 - c.z0) * j / 6) });
+  for (let i = 1; i < 6; i++) for (let j = 1; j < 6; j++) {
+    const p = pointFromRoomFrame({x:c.x0 + (c.x1 - c.x0) * i / 6,z:c.z0 + (c.z1 - c.z0) * j / 6}, frame);
+    out.push({ x: X(p.x), y: Y(p.z) });
+  }
   return out;
 }
 

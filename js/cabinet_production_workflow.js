@@ -1,6 +1,9 @@
 /** Revision-bound review documents and workshop records. No machine qualification is implied. */
+import { roleLabelHe } from "./cabinet/labels_plan.js";
 import { cabinetProductionParts } from './cabinet_production_parts.js';
 import { cabinetSavedJoineryReport } from './cabinet_joinery.js';
+import { ensureItemDefinition } from './core/project.js';
+import { FURN } from './furniture_models.js';
 
 export const CABINET_STATIONS = Object.freeze(['cut', 'band', 'drill', 'assemble', 'inspect']);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -32,6 +35,23 @@ function snapshot(items) {
 }
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
+// The first mesh build binds a previously unbound cabinet to its catalogue
+// definition. Reproduce only those additions on a detached copy. Keep every
+// authored value, including overrides, and compare the entire parts list too.
+function withCatalogDefaults(manifest, current) {
+  const sourceItems = manifest.sourceItems.map((item, index) => {
+    const live = current.sourceItems[index];
+    if (!live?.definitionId || live.id !== item.id || item.definitionId || item.id == null) return item;
+    const entry = FURN[item.type];
+    if (!entry || entry.custom) return item;
+    const bound = clone(item);
+    ensureItemDefinition({}, bound, entry);
+    // Sizes the person set stay; the build only fills in the missing ones.
+    return { ...bound, ...item, ...(bound.parameterOverrides && { parameterOverrides: { ...bound.parameterOverrides, ...item.parameterOverrides } }) };
+  });
+  return { ...manifest, sourceItems };
+}
+
 /** Evidence is user supplied; recording a reference does not verify a vendor or qualify a machine. */
 export function validateCabinetHardwareEvidence(entries = []) {
   const issues = [];
@@ -59,9 +79,11 @@ export function createCabinetProductionJob(items, { jobId = 'cabinet-job', hardw
 }
 export function cabinetProductionStaleness(job, items) {
   const current = snapshot(items);
-  // Exact comparison is authoritative; the compact fingerprint is a human-readable revision identifier.
-  return { stale: canonical(current) !== canonical(job.manifest) || job.revision !== fingerprint({ manifest: job.manifest, hardwareEvidence: job.hardwareEvidence }), revision: job.revision,
-    currentRevision: fingerprint({ manifest: current, hardwareEvidence: job.hardwareEvidence }) };
+  const live = canonical(current);
+  const matches = live === canonical(job.manifest) || live === canonical(withCatalogDefaults(job.manifest, current));
+  const revision = fingerprint({ manifest: job.manifest, hardwareEvidence: job.hardwareEvidence });
+  return { stale: !matches || job.revision !== revision, revision: job.revision,
+    currentRevision: matches ? revision : fingerprint({ manifest: current, hardwareEvidence: job.hardwareEvidence }) };
 }
 export function validateCabinetProductionJob(job, items) {
   const issues = [];
@@ -118,9 +140,9 @@ function csv(value) {
   return '"' + text.replace(/"/g, '""') + '"';
 }
 function html(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
-export function cabinetProductionCSV(job) {
+export function cabinetProductionCSV(job, en) {
   const rows = [['Document scope', 'Job', 'Revision', 'Part ID', 'Cabinet ID', 'Role', 'Material', 'Finished length mm', 'Finished width mm', 'Thickness mm', 'Grain', 'Edges', 'Substrate', 'Rough size']];
-  for (const p of job.manifest.parts) rows.push(['REVIEW ONLY — NOT PRODUCTION RELEASED', job.jobId, job.revision, p.id, p.itemId, p.role, p.material,
+  for (const p of job.manifest.parts) rows.push(['REVIEW ONLY — NOT PRODUCTION RELEASED', job.jobId, job.revision, p.id, p.itemId, en === undefined ? p.role : roleLabelHe(p.role, en), p.material,
     p.finished?.length, p.finished?.width, p.finished?.thickness, grainLabel(p), p.edges || 'Unspecified', p.substrate || 'Unspecified', p.rough || 'Unspecified']);
   return rows.map(row => row.map(csv).join(',')).join('\r\n');
 }
@@ -128,7 +150,7 @@ export function cabinetProductionHTML(job, { document = 'labels' } = {}) {
   if (!['labels', 'traveler'].includes(document)) throw new Error('Unknown production document.');
   const cards = job.manifest.parts.map(p => {
     const records = job.stationRecords.filter(r => r.partId === p.id);
-    return `<article><h2>${html(p.id)}</h2><p>Cabinet: ${html(p.itemId)} · ${html(p.role)}</p><p>Material: ${html(p.material)}<br>Finished: ${html(p.finished?.length)} × ${html(p.finished?.width)} × ${html(p.finished?.thickness)} mm<br>Grain: ${html(grainLabel(p))}<br>Edges: ${html(p.edges ? JSON.stringify(p.edges) : 'Unspecified')}<br>Datum: ${html(p.datum ? JSON.stringify(p.datum) : 'Unspecified — verify against drilling setup')}</p><p>Revision: ${html(job.revision)}</p>${document === 'traveler' ? `<table><tr><th>Station</th><th>Operator / record</th></tr>${CABINET_STATIONS.map(s => { const r = records.find(v => v.station === s); return `<tr><td>${html(s)}</td><td>${r ? html((r.imported ? 'IMPORTED, UNVERIFIED — ' : '') + r.operator + ' — ' + r.timestamp + ' — ' + (r.skipped ? 'SKIPPED: ' + r.skipReason : r.note)) : '________________'}</td></tr>`; }).join('')}</table>` : ''}<strong>REVIEW ONLY — NOT PRODUCTION RELEASED</strong></article>`;
+    return `<article><h2>${html(p.id)}</h2><p>Cabinet: ${html(p.itemId)} · ${html(roleLabelHe(p.role))}</p><p>Material: ${html(p.material)}<br>Finished: ${html(p.finished?.length)} × ${html(p.finished?.width)} × ${html(p.finished?.thickness)} mm<br>Grain: ${html(grainLabel(p))}<br>Edges: ${html(p.edges ? JSON.stringify(p.edges) : 'Unspecified')}<br>Datum: ${html(p.datum ? JSON.stringify(p.datum) : 'Unspecified — verify against drilling setup')}</p><p>Revision: ${html(job.revision)}</p>${document === 'traveler' ? `<table><tr><th>Station</th><th>Operator / record</th></tr>${CABINET_STATIONS.map(s => { const r = records.find(v => v.station === s); return `<tr><td>${html(s)}</td><td>${r ? html((r.imported ? 'IMPORTED, UNVERIFIED — ' : '') + r.operator + ' — ' + r.timestamp + ' — ' + (r.skipped ? 'SKIPPED: ' + r.skipReason : r.note)) : '________________'}</td></tr>`; }).join('')}</table>` : ''}<strong>REVIEW ONLY — NOT PRODUCTION RELEASED</strong></article>`;
   }).join('');
   return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${html(job.jobId)} ${html(document)}</title><style>body{font:14px sans-serif;margin:24px}article{border:1px solid #444;padding:16px;margin:12px 0;break-inside:avoid}h2{font-size:18px;overflow-wrap:anywhere}p,td,pre{overflow-wrap:anywhere}pre{white-space:pre-wrap}strong{color:#900}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #888;padding:7px;text-align:left}@media print{body{margin:0}}</style><body><h1>${html(job.jobId)} — ${document === 'labels' ? 'Part labels' : 'Assembly travelers'}</h1><p>Status: ${html(job.status)} · Release scope: review documents only. Dimensions are finished sizes; rough/substrate allowances require verification.</p>${cards}<h2>Document issues</h2><pre>${html(JSON.stringify(job.manifest.issues || [], null, 2))}</pre></body></html>`;
 }

@@ -55,6 +55,7 @@ import "./user_layers.js";
 import "./site_dressing.js";
 import "./sky_model.js";
 import { lightLoopWanted } from "./view3d/wall_build.js";
+import { rememberShadowBeam } from "./view3d/shadow_slots.js";
 import { frameSpec } from "./view3d/site_cutaway.js";
 import { samplePlannerRay } from "./view3d/drag_probe.js";
 import {
@@ -90,7 +91,7 @@ import { floorPlanFramePending, plannerCanvasHidden, takeTextureRefresh } from "
 import { schedulePlannerTextureRefresh } from "./view3d/texture_refresh.js";
 import { itemTransformHeld } from "./picture_idle.js";
 import { setupSkyAndWalkControls } from "./view3d/sky_walk.js";
-import { setupRendererAndShadows } from "./view3d/renderer_setup.js";
+import { setupRendererAndShadows, setPlannerLightingQuality } from "./view3d/renderer_setup.js";
 import { extractPTScene } from "./view3d/photo_scene.js";
 export { extractPTScene };
 export { clearGameRendererQuality, isFreeMove, isWalk, setGameRendererQuality, toggleFreeMove, toggleWalk, toggleWalkView, walkViewMode };
@@ -118,7 +119,7 @@ export {
   set_gzTmpV, set_hdrSkyTex, set_lastEnvKey, set_lastSkyKey,
   set_lastViewHeight, set_lastViewRatio, set_lastViewWidth, set_needsRender,
   set_settle, set_shadowsDirty, set_siteAerialMesh, set_siteAerialTex,
-  set_siteGroup, set_svBox, set_userMoved, set_viewTween, siteAerialMesh,
+  set_siteGroup, set_svBox, set_userMoved, set_viewPlaced, set_viewTween, siteAerialMesh,
   siteAerialTex, siteDressRef, siteGroup, skyCanvas, skyDome, skyTex, stars,
   sun, svBox, theta,
 };
@@ -139,7 +140,7 @@ export {
 };
 // for js/view3d/lighting.js (live bindings: it sees every reassignment)
 export {
-  MAX_SHADOW_MAPS, PRACTICAL_SHADOW, PREWARM_IDLE_MS, SHADOW_SETS,
+  MAX_SHADOW_MAPS, PREWARM_IDLE_MS, SHADOW_SETS,
   bounceRooms, gameRendererLock, needsRender, plannerShadowsEnabled,
   prewarmPass, roomBounce, set_bounceRooms, set_prewarmDue, set_prewarmRun,
   set_starsWarm, settle, starsWarm, usePost, windowLights,
@@ -381,6 +382,7 @@ export function getSelectionObjects3D() {
 // camera — upd() goes inert so orbit input can't fight it.
 var extTick = null;
 export function setExternalTick(fn) {
+  if (!!fn !== !!extTick && S.workspace?.daylightOverview) S.dirty3D = true;
   extTick = fn;
   needsRender = true;
 }
@@ -574,7 +576,7 @@ function surfaceMaterial(entry, o) {
   var rp = (o && o.repeat) || [1, 1];
   var tx = pbrTextures(entry);
   if (!tx) return null;
-  var key = [entry.id, tx.map && tx.map.uuid, rp[0], rp[1], o && o.tint, o && o.side, o && o.envMapIntensity, o && o.antiTile].join("|");
+  var key = [entry.id, tx.map && tx.map.uuid, rp[0], rp[1], o && o.tint, o && o.side, o && o.envMapIntensity, o && o.antiTile, o && o.roughness].join("|");
   var hit = surfaceMemo.get(key);
   if (hit) {
     surfaceMemo.delete(key); // most recently used last
@@ -633,23 +635,24 @@ function syncShadowUpdates(now, box, hold, paced) {
   const startFullBatch = paceFull && dragMaps.size === 0;
   if (paceFull || (box && !now)) scene.traverse(function (o) {
     if (!o.isLight || !o.castShadow || !o.shadow || !o.intensity || !lightShown(o)) return;
-    if (paceFull ? drawnShadows.has(o.shadow) && o.shadow.map : lightReaches(o, box))
-      dragMaps.add(o.shadow, paceFull ? null : box, paced && fixtureForLightDrag(o, S.sel));
+    const sh = (o.plannerCaster || o).shadow;
+    if (paceFull ? drawnShadows.has(sh) && sh.map : lightReaches(o, box))
+      dragMaps.add(sh, paceFull ? null : box, paced && fixtureForLightDrag(o, S.sel));
   });
   const due = dragMaps.take(paced, startFullBatch);
   if (dragMaps.size) needsRender = true;
   scene.traverse(function (o) {
     if (!o.isLight || !o.castShadow || !o.shadow) return;
-    var sh = o.shadow;
+    var sh = (o.plannerCaster || o).shadow;
     var stale = (paceFull && !sh.map) || (!drawnShadows.has(sh) && !(hold && everDrawn.has(sh)));
     var draw = o.intensity !== 0 && ((now && !paceFull) || stale || due.has(sh));
     if (o.isPointLight || o.isDirectionalLight || o.isSpotLight) {
       sh.plannerRegionRenderer = renderer;
       sh.plannerRegion = !now && !stale && due.get(sh);
     }
-    if (o.intensity === 0) drawnShadows.delete(sh); // refresh when the source returns
+    if (!o.intensity && (now || box)) drawnShadows.delete(sh); // geometry changed in the dark
     sh.autoUpdate = draw;
-    if (draw && lightShown(o)) { drawnShadows.add(sh); everDrawn.add(sh); }
+    if (draw && lightShown(o)) { rememberShadowBeam(o); drawnShadows.add(sh); everDrawn.add(sh); }
   });
 }
 export function requestRender() { needsRender = true; settle = SETTLE_FRAMES; }
@@ -685,6 +688,7 @@ function applyPlannerQuality() {
   if (compact && ratio > 1.5) ratio = 1.5;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, ratio));
   plannerShadowsEnabled = effective !== "performance";
+  setPlannerLightingQuality(effective === "quality");
   renderer.shadowMap.enabled = plannerShadowsEnabled || !!S.invisibleRoof;
   if (sun) sun.shadow.mapSize.set(effective === "quality" ? 4096 : 2048, effective === "quality" ? 4096 : 2048);
   var nextPost = effective !== "performance" && !!post;
@@ -720,6 +724,7 @@ var tgt,
   phi,
   DEFr,
   userMoved = false,
+  viewPlaced = false, // a view was chosen (a saved one, a tool's): no fit may replace it unasked
   framedInterior = false; // compact Frame uses the same near-wall cutaway as CAD edit
 function set_DEFr(value) { return DEFr = value; }
 function set_tgt(value) { return tgt = value; }
@@ -728,6 +733,8 @@ function set_theta(value) { return theta = value; }
 function set_radius(value) { return radius = value; }
 function set_framedInterior(value) { return framedInterior = value; }
 function set_userMoved(value) { return userMoved = value; }
+function set_viewPlaced(value) { return viewPlaced = value; }
+export function hasPlacedView() { return viewPlaced; }
 // person "walk" mode — first-person (fpv) or third-person (tpv)
 var EYE_H = 165, // eye height (cm) above the floor
   BODY_H = 172; // avatar total height (cm)
@@ -977,7 +984,6 @@ function set_reusableWalls(value) { return reusableWalls = value; }
    shaders are keyed on. Each finish contributes its linear RGB reflectance. */
 var bounceRooms = []; // the rooms the bounce map was last drawn for
 function set_bounceRooms(value) { return bounceRooms = value; }
-var PRACTICAL_SHADOW = { floorLamp: 2, tableLamp: 2, wallLamp: 2, ceilingLight: 1, pendant: 1, chandelier: 1 };
 /* ---- one shadow budget for every light that can cast ----
    Every shadow map is one more sampled texture in EVERY lit material's
    fragment stage, and WebGPU's default per-stage limit is 16; the PBR maps
@@ -990,8 +996,8 @@ var PRACTICAL_SHADOW = { floorLamp: 2, tableLamp: 2, wallLamp: 2, ceilingLight: 
         shadow it lights the rooms through their windows. Over budget its
         mask keeps it outside them (see fitLightMasks), facade glow intact.
      2. daylight from the windows and the room fixtures share the remaining
-        maps, favouring shaded and overhead fixtures in larger rooms and
-        spreading the daylight maps across different rooms.
+        maps, covering lit rooms before assigning secondary sources
+        in order of estimated flux reaching the floor.
         Furniture can throw a shadow away from an opening or a lit fixture.
    The sun takes one slot at every hour; changing the hour changes energy
    without changing the shaders' keys. A light whose map is stale after this
@@ -1246,7 +1252,7 @@ export function setOrbitCamera(opts) {
     if (typeof opts.target.y === "number") tgt.y = opts.target.y;
     if (typeof opts.target.z === "number") tgt.z = opts.target.z;
   }
-  userMoved = true;
+  userMoved = viewPlaced = true;
   upd();
   needsRender = true;
 }

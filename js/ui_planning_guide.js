@@ -7,8 +7,11 @@ import { stagesSection } from "./ui_planning_stages.js";
 import { activeFloorArea } from "./area_snapshot.js";
 import { hiddenRefreshGate } from "./hidden_refresh.js";
 import { roomResizeCommand } from "./commands/room_resize.js";
+import { chooseRoomWall } from "./ui/room_resize_dialog.js";
+import { flabel } from "./furniture.js";
+import { mepName } from "./mep.js";
 import { roomMeasurements } from "./room_summary.js";
-import { captureLock } from "./constraint_engine.js";
+import { captureLock, captureClear } from "./constraint_engine.js";
 import { selectedRoomSection } from "./ui_room_summary.js";
 import { roomDetailsCommand } from "./commands/room_details.js";
 import { baselineDrawings } from "./ui_baseline_compare.js";
@@ -16,23 +19,46 @@ import { redesignCommand } from "./commands/redesign.js";
 import { redesignPolicy, compareBaseline, generatedChangePermission, captureProtectedStructure, validateProtectedStructure } from "./redesign.js";
 // The project brief lives in the existing sidebar / mobile sheet. Panel state
 // is local UI state; every document edit uses the planner's transaction stack.
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { calibrationScale } from "./blueprint_trace.js";
-import { t, onLangChange } from "./i18n.js";
+import { t, onLangChange, registerStrings } from "./i18n.js";
 import { ROOM_PRESETS } from "./room_presets.js";
 import { planningGuide, checklistStatus, PROJECT_INTENTIONS, PROPERTY_TYPES } from "./planning_guide.js";
 import { planningGuideCommand } from "./commands/planning_guide.js";
 import { executeCommand } from "./commands/executor.js";
 import { beginHistoryTransaction, commitHistoryTransaction, abortHistoryTransaction, currentHistoryId, onAfterRestore } from "./history.js";
-import { detectRooms } from "./geometry.js";
+import { detectRooms, roomName } from "./geometry.js";
+import { previewRoomResize } from "./ui/wall_edit_actions.js";
 import { onAfterRender, render2D, frameBounds } from "./plan2d.js";
 import { armRoomStamp, disarmRoomStamp, setTool } from "./interaction.js";
 import { fillProps, select } from "./ui_props.js";
 import { refreshTree, flash, sceneObject } from "./ui.js";
 import { withoutRoomPrompts } from "./ui_tree.js";
 import { switchFloor } from "./floors.js";
-import { displayUnit } from "./display_units.js";
+import { displayUnit, fmtLen } from "./display_units.js";
 import { loadUnitSettings, saveUnitSettings, detectLocationUnitSystem, getDomainUnit } from "./unit_settings.js";
+
+registerStrings({
+  guide_resize_choose: ["Which wall should move?", "איזה קיר להזיז?"],
+  guide_resize_left: ["Left wall", "הקיר השמאלי"],
+  guide_resize_right: ["Right wall", "הקיר הימני"],
+  guide_resize_top: ["Top wall", "הקיר העליון"],
+  guide_resize_bottom: ["Bottom wall", "הקיר התחתון"],
+  guide_resize_outside: ["(outside)", "(חיצוני)"],
+  guide_resize_wider: ["{names} become {amount:length} wider", "הרוחב של {names} יגדל ב־{amount:length}"],
+  guide_resize_narrower: ["{names} become {amount:length} narrower", "הרוחב של {names} יקטן ב־{amount:length}"],
+  guide_resize_deeper: ["{names} become {amount:length} deeper", "העומק של {names} יגדל ב־{amount:length}"],
+  guide_resize_shallower: ["{names} become {amount:length} shallower", "העומק של {names} יקטן ב־{amount:length}"],
+  guide_resize_RESIZE_SHAPE: ["This would change a non-rectangular room or tilt a wall. Choose another wall.", "ההזזה תשנה חדר שאינו מלבני או תטה קיר. יש לבחור קיר אחר."],
+  guide_resize_RESIZE_CLEARANCE: ["A neighbouring room would be less than 20 cm wide or deep.", "הרוחב או העומק של חדר סמוך יהיו פחות מ־20 ס״מ."],
+  guide_resize_locked_wall: ["Unlock wall {name} first.", "יש לשחרר תחילה את נעילת הקיר {name}."],
+  guide_resize_done: ["Interior size is now {width:length} × {depth:length}.", "מידות הפנים כעת {width:length} × {depth:length}."],
+  guide_resize_blocked: ["{name} is in the way.", "אי אפשר להזיז את הקיר בגלל {name}."],
+  guide_resize_RESIZE_CURVED_NEIGHBOUR: [
+    "The resized room would meet a curved wall. Use the wall tools to adjust this boundary.",
+    "החדר במידות החדשות יגיע לקיר מעוגל. יש להתאים את הגבול באמצעות כלי הקירות.",
+  ],
+});
 
 let signature = "", scheduled = false, lastSelectedRoom = null;
 const expanded = new Set();
@@ -79,6 +105,19 @@ function section(id, label) {
     try { localStorage.setItem("home3d_guide_sections", JSON.stringify([...expanded])); } catch (_) {}
   });
   return node;
+}
+/* What a new home needs stays in sight: its stages, the chosen room and the
+   rooms wanted. The other sections wait in one "More" at the end. */
+const IN_SIGHT = new Set(["stages", "stage-site", "selected-room", "rooms"]);
+function foldRareSections(host) {
+  const rare = [...host.children].filter((node) => node.matches("details.guide-section") && !IN_SIGHT.has(node.dataset.guideSection));
+  if (rare.length < 2) return;
+  const more = section("more", "menu_more");
+  // a section somebody works in is not hidden from them
+  if (rare.some((node) => node.open)) more.open = true;
+  more.classList.add("guide-more");
+  more.append(...rare);
+  host.append(more);
 }
 export function editPlanningGuide(params) {
   const result = executeCommand(planningGuideCommand, params, {
@@ -148,7 +187,7 @@ export function renderPlanningGuide() {
   // a DXF underlay is drawn in its own units, so its scale is exact
   const referenceStatus = S.blueprintTrace?.scaleSource === "dxf" || (calibratedScale && Math.abs(calibratedScale - S.blueprintTrace.cmPerPx) < 1e-6)
     ? "guide_calibrated" : S.blueprintTrace ? "guide_unscaled" : "guide_calibration_hint";
-  const next = JSON.stringify([S.workspace?.documentKey, S.workspace?.role, guide, entries, areas, selected, t("guide_title"), referenceStatus, currentHistoryId(), selected ? [[S.roomMeta[selected]?.name,S.roomMeta[selected]?.roomType,S.roomMeta[selected]?.floor,S.roomMeta[selected]?.wall,!!S.roomMeta[selected]?.floorTex], S.nodes, S.walls.map(w => [w.id,w.thickness,w.datum,w.loc,w.dimSide,w.layers,w.layersReversed]), S.openings.map(o => [o.id,o.wall,o.width,o.s])] : null, S.walls.length, expanded.has("redesign") ? (S.workspace.baselines || []).filter(b => expanded.has("compare-" + b.id)).map(b => compareBaseline(b, S)) : null, S.sel?.kind === "wall" ? S.sel.ref.id : null, S.workspace.redesign, (S.workspace.baselines || []).map(b => b.id)]);
+  const next = JSON.stringify([S.workspace?.documentKey, S.workspace?.role, guide, entries, areas, selected, t("guide_title"), referenceStatus, currentHistoryId(), selected ? [[roomName(selected),S.roomMeta[selected]?.roomType,S.roomMeta[selected]?.floor,S.roomMeta[selected]?.wall,!!S.roomMeta[selected]?.floorTex], S.nodes, S.walls.map(w => [w.id,w.thickness,w.datum,w.loc,w.dimSide,w.layers,w.layersReversed]), S.openings.map(o => [o.id,o.wall,o.width,o.s])] : null, S.walls.length, expanded.has("redesign") ? (S.workspace.baselines || []).filter(b => expanded.has("compare-" + b.id)).map(b => compareBaseline(b, S)) : null, S.sel?.kind === "wall" ? S.sel.ref.id : null, S.workspace.redesign, (S.workspace.baselines || []).map(b => b.id)]);
   if (next === signature) return;
   // Let the user finish a text edit before responding to unrelated renders.
   if (host.contains(document.activeElement) && document.activeElement.matches("input,select,textarea") && signature) return;
@@ -306,9 +345,10 @@ export function renderPlanningGuide() {
   }));
   list.append(add); host.append(list);
   host.append(redesignSection());
+  foldRareSections(host);
   if (S.roomStamp?.checklistId) host.append(button("guide_cancel", () => { disarmRoomStamp(); setTool("select"); signature = ""; renderPlanningGuide(); }));
   // disable first, so restoring focus can land on a viewer's still-enabled Start
-  if (S.workspace?.role === "viewer") {
+  if (!canEditPlan()) {
     host.querySelectorAll("input,select,textarea,button").forEach((control) => { control.disabled = true; });
     host.querySelectorAll('[data-guide-action="stage_start"]').forEach((control) => { control.disabled = false; });
   }
@@ -321,16 +361,48 @@ export function renderPlanningGuide() {
   host.scrollTop = scrollTop;
 }
 
-export function resizeSelectedRoom(params) {
+function resizeError(result) {
+  const blocker = result.blocker;
+  if (blocker) {
+    const { kind, type } = blocker;
+    if (kind === "wall") return t("guide_resize_locked_wall", {name:blocker.name || blocker.id});
+    let name = blocker.name;
+    if (!name && kind === "item") name = flabel(type);
+    if (!name && kind === "opening") name = t(type || "door");
+    if (!name && kind === "slab") name = t("sv_title");
+    if (!name) name = mepName({ kind, ref: blocker });
+    if (name) return t("guide_resize_blocked", { name });
+  }
+  const key = "guide_resize_" + result.reason, message = t(key);
+  return message === key ? t("guide_failed") : message;
+}
+
+export function resizeSelectedRoom(params, onApplied) {
+  const services = { detectRooms, captureLock:wall=>{ captureLock(wall); captureClear(wall); } };
+  const prepared = roomResizeCommand.prepare(params, {state:S, services});
+  if (prepared.choices) {
+    chooseRoomWall(prepared.choices, resizeError, choice => {
+      const side = choice.axis === "x" ? "sideX" : "sideZ";
+      resizeSelectedRoom({...params, [side]:choice.side}, onApplied);
+    }, fillProps);
+    return prepared;
+  }
+  if (prepared.broken?.length || prepared.ok && !params.generated) {
+    const preview = previewRoomResize(params, prepared, services, next=>resizeSelectedRoom(next,onApplied), fillProps);
+    if (preview) return prepared;
+  }
+  if (!prepared.ok) {
+    flash(resizeError(prepared), "error");
+    fillProps();
+    return prepared;
+  }
   const protectedBefore=params.generated?captureProtectedStructure(S):null;
   if(params.generated){
-    const prepared=roomResizeCommand.prepare(params,{state:S,services:{detectRooms,captureLock}});
-    if(!prepared.ok){flash(t('guide_resize_'+prepared.reason),'error');return prepared;}
     const allowed=generatedChangePermission(S,'room.resize_exact',{wallIds:prepared.plan.params.wallIds});
-    if(!allowed.ok){flash(t('redesign_protected'),'error');return allowed;}
+    if(!allowed.ok){flash(t('redesign_protected'),'error');fillProps();return allowed;}
   }
   const result=executeCommand(roomResizeCommand,params,{
-    state:S,services:{detectRooms,captureLock},
+    state:S,services,
     history:{begin:beginHistoryTransaction,commit:commitHistoryTransaction,abort:abortHistoryTransaction,current:currentHistoryId},
   },{label:t("guide_resize_apply"),postValidate:()=>{
     if(params.generated){const protectedResult=validateProtectedStructure(protectedBefore,S);if(!protectedResult.ok)return protectedResult;if(currentRoomFit(params.roomKey).length)return {ok:false,reason:"RESIZE_CONTENTS"};}
@@ -339,11 +411,15 @@ export function resizeSelectedRoom(params) {
     return size && Math.abs(size.width-params.width)<1e-5 && Math.abs(size.depth-params.depth)<1e-5
       ? {ok:true} : {ok:false,reason:"INVALID_ROOM_SIZE"};
   }});
-  if(!result.ok){
-    const key="guide_resize_"+result.reason,message=t(key);
-    flash(message===key?t("guide_failed"):message,"error");
+  if(!result.ok) flash(resizeError(result),"error");
+  else {
+    S.dirty3D=true;
+    withoutRoomPrompts(refreshTree);
+    const fmt = n => fmtLen(n, {domain:"rooms"});
+    flash(t("guide_resize_done", {width:fmt(params.width), depth:fmt(params.depth)}), "success");
+    onApplied?.();
   }
-  else {S.dirty3D=true;withoutRoomPrompts(refreshTree);fillProps();}
+  fillProps();
   signature="";render2D();renderPlanningGuide();return result;
 }
 

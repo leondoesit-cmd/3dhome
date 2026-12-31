@@ -135,6 +135,7 @@ test('cutting a ceiling fitting preserves its bulb and its shadow geometry', () 
   let cut = 150;
   const place = vm.runInNewContext('(' + view3dDeclarations.get('placeItem') + ')', {
     FURN: { pendant: { lamp: true } }, SHADOW_ONLY_LAYER: 5,
+    overviewFixtureCut: (_type, cut) => cut,
     cutH: () => cut, elevOffset: () => 0, itemVSpan: () => ({lo: 190, hi: 250})
   });
   const group = new THREE.Group(), shade = new THREE.Mesh(), bulb = new THREE.PointLight();
@@ -174,6 +175,7 @@ test('moving and mounting a fixture retains mesh, material and bulb identities a
       return g;
     },
     cutH: () => Infinity, elevOffset: it => it.elev || 0, isLayerGhosted: () => false,
+    overviewFixtureCut: (_type, cut) => cut,
     updateCabinetRuntimeMesh: () => false, schedulePrewarm() {}, markShadowRegion() {},
     fitPracticalLights(groups) {
       if (!groups) { counts.fullFits++; return; }

@@ -1,4 +1,5 @@
-import { holesForRoom } from "./slab_openings.js";
+import { boundaryDirection, boundaryWallIds, inRoom, roomBoundaries } from "./geometry/room_boundary.js";
+import { floorHoles } from "./slab_openings.js";
 import { FILL2D, FLOOR, WALLC, WOOD } from "./state.js";
 import { wallCurveGeom, pointAtWall, tangentAtWall, verticalSegments } from "./wall_curves.js";
 import { wallLayerBands } from "./wall_types.js";
@@ -31,7 +32,6 @@ import { openingTransmittance, clearWindowSize } from "./view3d/backdrop.js";
 
    The first half of this module is plain arithmetic, so Node tests can check
    it; createRoomBounce builds the three.js part once three has loaded. */
-import { pointInPoly } from "./geometry.js";
 import { wallPathVisibility } from "./light_loop.js";
 
 export var GRID = 512; // fixed spatial resolution across room and light edits
@@ -48,33 +48,41 @@ export var STOREY_LAYERS = 4;
 export const ROOM_ATLAS_WIDTH = GRID + 65536 / GRID;
 const SLAB_EPS_CM = 0.002;
 
-/* Share the available samplers between daylight openings and fixtures. The
-   layout determines the casters, so changing the hour only changes energy. */
-export function selectShadowCasters(candidates, slots) {
-  const casting = new Set();
+// Estimate floor illuminance integrated over a disk of the room's area.
+// Its centre follows the source, so sliding a lamp cannot reorder the maps.
+// The disk subtends 2π(1-cos θ). Integrate a cosine lens over that cap,
+// or clip a spot's effective solid angle to it, discounting tilted beams.
+// A small, bright reading pool should not beat a whole lit dining area.
+export function floorFlux({ intensity, height, area, hemisphere, angle, penumbra, down = 1 }) {
+  if (!(intensity > 0 && height > 0 && area > 0) || hemisphere > 0) return 0;
+  const cos = height / Math.sqrt(height * height + area / Math.PI);
+  if (hemisphere < 0) return Math.PI * intensity * (1 - cos * cos);
+  const disk = 2 * Math.PI * intensity * (1 - cos);
+  if (angle == null) return disk;
+  return Math.min(disk, spotFlux(intensity, angle, penumbra)) * Math.max(0, down);
+}
+
+// A shadow is the only way an exterior lamp can light through an opening.
+// Then cover each lit room once, preferring a lamp that also works at night.
+// Use reference daylight for windows so sunset never changes shader keys.
+export function selectShadowCasters(candidates, slots, cubes = slots) {
+  const casting = new Set(), covered = new Set();
   function take(entry) {
-    if (entry && casting.size < slots) casting.add(entry.l);
-  }
-  candidates.filter(c => c.rank === 0).forEach(take);
-  function ordered(kind) {
-    const rooms = new Set(), first = [], rest = [];
-    const entries = candidates.filter(c => c.kind === kind && c.rank !== 0)
-      .sort((a, b) => (b.priority || 0) - (a.priority || 0) || b.size - a.size);
-    // Daylight benefits from covering separate openings. A fixture's shade
-    // and the furniture below it both need its own map, even when another
-    // fixture in that room already has one.
-    if (kind === "lamp") return entries;
-    for (const entry of entries) {
-      (rooms.has(entry.room) ? rest : first).push(entry);
-      rooms.add(entry.room);
+    if (casting.size >= slots || casting.has(entry.l)) return;
+    if (entry.l.isPointLight) {
+      if (!cubes) return;
+      cubes--;
     }
-    return first.concat(rest);
+    casting.add(entry.l);
+    covered.add(entry.room);
   }
-  const windows = ordered("window"), lamps = ordered("lamp");
-  for (let i = 0; i < Math.max(windows.length, lamps.length) && casting.size < slots; i++) {
-    take(lamps[i]);
-    take(windows[i]);
+  const ranked = candidates.filter(c => c.score > 0)
+    .sort((a, b) => b.score - a.score || a.l.id - b.l.id);
+  for (const c of ranked) if (c.rank === 0) take(c);
+  for (const kind of ["lamp", "window"]) {
+    for (const c of ranked) if (c.kind === kind && !covered.has(c.room)) take(c);
   }
+  for (const c of ranked) take(c);
   return casting;
 }
 
@@ -109,7 +117,12 @@ function perimeter(pts) {
 }
 /* floor + ceiling + walls: every surface the light bounces between */
 export function roomSurface(room, wallH) {
-  return 2 * roomArea(room.pts) + perimeter(room.pts) * (room.ceilH || wallH || 250);
+  const floor = ceilingArea(room);
+  const length = roomBoundaries(room).reduce((sum, loop) => sum + perimeter(loop.pts), 0);
+  return 2 * floor + length * (room.ceilH || wallH || 250);
+}
+function ceilingArea(room) {
+  return roomArea(room.pts) - (room.holes || []).reduce((s, pts) => s + roomArea(pts), 0);
 }
 export function splitFluxIrradiance(flux, surface, rho) {
   if (!(flux > 0) || !(surface > 0)) return 0;
@@ -146,11 +159,11 @@ export function rasterRooms(rooms, size, bounds) {
   var x0 = b.x0, z0 = b.z0;
   var xs = [];
   rooms.forEach(function (r, ri) {
-    var pts = r.pts, n = pts.length;
+    const loops = roomBoundaries(r);
     for (var j = 0; j < size; j++) {
       var z = z0 + (j + 0.5) * cell;
       xs.length = 0;
-      for (var a = 0, b = n - 1; a < n; b = a++) {
+      for (const { pts } of loops) for (var a = 0, b = pts.length - 1; a < pts.length; b = a++) {
         var p = pts[a], q = pts[b];
         if ((p.z > z) !== (q.z > z)) xs.push(p.x + ((z - p.z) * (q.x - p.x)) / (q.z - p.z));
       }
@@ -183,7 +196,7 @@ export function roomIrradiance(rooms, sources, rho, wallH) {
   sources.forEach(function (s) {
     if (!(s.flux > 0)) return;
     for (var i = 0; i < rooms.length; i++) {
-      if (!pointInPoly(s.x, s.z, rooms[i].pts)) continue;
+      if (!inRoom(rooms[i], s.x, s.z)) continue;
       var c = s.color || [1, 1, 1];
       flux[i][0] += s.flux * c[0];
       flux[i][1] += s.flux * c[1];
@@ -253,7 +266,7 @@ export var SKY_ONLY = -2; // a light from the sky: it reaches what the sky reach
 
 /* the room number (rooms[i] -> i + 1, 0 outside every room) at a plan point */
 export function roomNumberAt(rooms, x, z) {
-  for (var i = 0; i < rooms.length; i++) if (pointInPoly(x, z, rooms[i].pts)) return i + 1;
+  for (var i = 0; i < rooms.length; i++) if (inRoom(rooms[i], x, z)) return i + 1;
   return 0;
 }
 /* the room whose surfaces a light may reach: its own, or any if it casts */
@@ -276,6 +289,14 @@ export function skyAdmits(room, y, ny, ceilTop) {
 export function volumeRoom(room, y, ny, top) {
   return skyAdmits(room, y, ny, top) || y < -SLAB_EPS_CM ||
     (y <= SLAB_EPS_CM && ny < 0) ? 0 : room;
+}
+
+function roomForSurface(p, n, place, activeGrid, rooms, storeys, activeHeight) {
+  if (!place.w) return -1;
+  const level = storeys[place.x - 1];
+  const local = facingRoom(level?.grid || activeGrid, p.x, p.z, n.x, n.z);
+  const top = (level?.rooms || rooms)[local - 1]?.ceilH || level?.wallH || activeHeight;
+  return volumeRoom(local, p.y - place.y, n.y, top) ? local + place.z : 0;
 }
 /* The mask a light gets in ONE renderer. A light that casts is left to its
    shadow map (UNMASKED), but only where that map is drawn: a renderer with
@@ -393,10 +414,7 @@ export function createRoomBounce(THREE, TSL, opts) {
      a drawing convention, and the room outlines run down the wall centre
      lines, so a cap read half room light and half sky (two tones). */
   var activePlace = new THREE.Vector4(0, 0, 0, 1);
-  var place = TSL.uniform(activePlace).onObjectUpdate(function (frame) {
-    var ud = frame.object && frame.object.userData;
-    return (ud && ud.lightPlace) || activePlace;
-  });
+  var place = createPlaceInput(THREE, TSL, activePlace);
   var masksOn = TSL.uniform(1).onRenderUpdate(function () { return opts.masks && !opts.masks() ? 0 : 1; });
   var inspection = TSL.uniform(0).onRenderUpdate(function () {
     return opts.inspection ? opts.inspection() : 0;
@@ -531,10 +549,11 @@ export function createRoomBounce(THREE, TSL, opts) {
 
   var light = new RoomBounceLight();
   light.userData.bounce = true; // exporters skip it: Blender does its own GI
-  var grid = rasterRooms([]), rooms = [], storeys = [];
-
+  var grid = rasterRooms([]), rooms = [], storeys = [], activeHeight = 250;
   return {
     light: light,
+    fragmentRoom: roomNumber,
+    surfaceRoom: (p, n, place = activePlace) => roomForSurface(p, n, place, grid, rooms, storeys, activeHeight),
     register: function (renderer) {
       renderer.library.addLight(RoomBounceLightNode, RoomBounceLight);
       // the stock classes are already in this renderer's library and
@@ -572,6 +591,7 @@ export function createRoomBounce(THREE, TSL, opts) {
        outside every room, as all of them did before. */
     setRooms: function (shown, wallH, stacked) {
       rooms = shown;
+      activeHeight = wallH || 250;
       stacked = stacked || [];
       var held = stacked.slice(0, STOREY_LAYERS - 1);
       var b = planBounds([shown].concat(held.map(function (s) { return s.rooms; })));
@@ -586,7 +606,7 @@ export function createRoomBounce(THREE, TSL, opts) {
       var base = shown.length;
       storeys = held.map(function (s, k) {
         s.place.set(k + 1, s.dy, base, 1);
-        var entry = { rooms: s.rooms, grid: rasterRooms(s.rooms, GRID, b), base: base };
+        var entry = { rooms: s.rooms, grid: rasterRooms(s.rooms, GRID, b), base: base, wallH: s.wallH };
         packRoomGeometry(entry.grid, s.rooms, s.wallH, data, k + 1, THREE.DataUtils.toHalfFloat, atlasWidth.value);
         base += s.rooms.length;
         return entry;
@@ -665,6 +685,18 @@ export function createRoomBounce(THREE, TSL, opts) {
   };
 }
 
+/* The place of the object being drawn (userData.lightPlace, else the active
+   storey's), copied into a vector of its own: a cloned object carries a plain
+   { x, y, z, w } (clone() copies userData through JSON), and three types an
+   untyped uniform by the class of whatever value it holds at the next build. */
+export function createPlaceInput(THREE, TSL, activePlace) {
+  var own = activePlace.clone();
+  return TSL.uniform(own, "vec4").onObjectUpdate(function (frame) {
+    var ud = frame.object && frame.object.userData, at = (ud && ud.lightPlace) || activePlace;
+    own.set(at.x, at.y, at.z, at.w);
+  });
+}
+
 // lifted out of createRoomBounce()
 function createMaskedLightClasses(TSL, lightOpen, THREE) {
   // One shader function for all finite emitters. Positions, mask-adjusted
@@ -687,6 +719,10 @@ function createMaskedLightClasses(TSL, lightOpen, THREE) {
         this.hemisphereSign = TSL.uniform(0).setGroup(TSL.renderGroup);
         this.sourceRadiusSq = TSL.uniform(0).setGroup(TSL.renderGroup);
         this.noShadowMask = TSL.uniform(UNMASKED).setGroup(TSL.renderGroup);
+        if (light.isPointLight && light.plannerEmitter) {
+          this.axis = TSL.uniform(new THREE.Vector3()).setGroup(TSL.renderGroup);
+          this.cone = TSL.uniform(new THREE.Vector2(-2, -1)).setGroup(TSL.renderGroup);
+        }
       }
       update(frame) {
         super.update(frame);
@@ -694,6 +730,16 @@ function createMaskedLightClasses(TSL, lightOpen, THREE) {
         this.hemisphereSign.value = this.light.userData.hemisphereSign || 0;
         this.sourceRadiusSq.value = (this.light.userData.sourceRadius || 0) ** 2;
         this.noShadowMask.value = lightMaskFor(this.light, null);
+        if (this.cone) {
+          const src = this.light.plannerEmitter;
+          if (src.isSpotLight) {
+            this.axis.value.setFromMatrixPosition(src.target.matrixWorld).sub(this.light.position).normalize();
+            this.cone.value.set(Math.cos(src.angle), Math.cos(src.angle * (1 - src.penumbra)));
+          } else {
+            this.axis.value.set(0, 0, 0);
+            this.cone.value.set(-2, -1);
+          }
+        }
       }
       setupDirect(builder) {
         var d = super.setupDirect(builder);
@@ -706,6 +752,10 @@ function createMaskedLightClasses(TSL, lightOpen, THREE) {
           d.lightColor = d.lightColor.mul(lightOpen(mask, punctual && !hasMap ? TSL.lightPosition(this.light) : null));
           if (this.light.isPointLight || this.light.isSpotLight) {
             const delta = TSL.lightPosition(this.light).sub(TSL.positionWorld);
+            if (this.cone) {
+              const cosine = delta.negate().normalize().dot(this.axis);
+              d.lightColor = d.lightColor.mul(TSL.smoothstep(this.cone.x, this.cone.y, cosine));
+            }
             d.lightColor = emitterColor(d.lightColor, delta, this.hemisphereSign, this.sourceRadiusSq);
           }
         }
@@ -935,13 +985,25 @@ function surfaceIndex(root) {
   return {floors, ceilings, wallLayers};
 }
 
+/* Finish zones on walls and designed ceilings (js/view3d/room_finishes3d.js),
+   by the area they show the room. */
+function finishOverlays(structureRoot) {
+  const out = [];
+  for (const o of structureRoot?.children || []) {
+    if (o.userData.bounceArea) out.push({room: o.userData.roomKey, area: o.userData.bounceArea, material: o.material});
+    if (o.userData.wall) for (const m of o.children) for (const z of m.userData.finishZones || [])
+      if (z.room) out.push({room: z.room, wall: o.userData.wall.id, area: z.area, material: m.material});
+  }
+  return out;
+}
+
 function wallFinish(w, r, geom, state, byRole, band, fallback) {
   const layers = byRole?.get(band.role);
   if (!layers?.size) return fallback;
   if (layers.size === 1) return layers.values().next().value;
   const mid = geom.length / 2, p = pointAtWall(w, mid, state.nodes), t = tangentAtWall(w, mid, state.nodes);
-  const at = r.nidx?.indexOf(w.a) ?? -1;
-  const positive = at >= 0 ? r.nidx[(at + 1) % r.nidx.length] === w.b : pointInPoly(p.x - t.z, p.z + t.x, r.pts);
+  const direction = boundaryDirection(r, w);
+  const positive = direction ? direction === 1 : inRoom(r, p.x - t.z, p.z + t.x);
   const typed = band.wallTypeId && band.wallTypeId !== w.wallTypeId ?
     {...w, layers:undefined, wallTypeId:band.wallTypeId} : w;
   const bands = wallLayerBands(typed, state).filter(b => layers.has(b.id));
@@ -985,7 +1047,7 @@ export function roomSurfaceFinishes(rooms, structureRoot, itemsRoot, state, THRE
   const walls = new Map((state.walls || []).map(w => [String(w.id), w]));
   const wallRooms = new Map(), openings = new Map(), portalPairs = [], paired = new Map();
   rooms.forEach((r, i) => {
-    for (const id of String(r.key).split(",")) {
+    for (const id of boundaryWallIds(r)) {
       if (!wallRooms.has(id)) wallRooms.set(id, []);
       wallRooms.get(id).push(i);
     }
@@ -999,13 +1061,13 @@ export function roomSurfaceFinishes(rooms, structureRoot, itemsRoot, state, THRE
     const meta = state.roomMeta?.[r.key] || {}, floor = floors.get(r.key), ceiling = ceilings.get(r.key);
     const floorRgb = floor ? diffuseReflectance(floor, true) : swatch(THREE, FILL2D[meta.floor || state.floorTex] || FLOOR);
     const wallRgb = swatch(THREE, meta.wall ?? state.wallColor ?? WALLC);
-    const floorArea = roomArea(r.pts), area = roomSurface(r, wallH), sum = [0, 0, 0];
-    const holes = holesForRoom(r.pts, state.slabOpenings || []);
-    const solidFloor = Math.max(0, floorArea - holes.reduce((total, pts) => total + roomArea(pts), 0));
+    const floorArea = ceilingArea(r), area = roomSurface(r, wallH), sum = [0, 0, 0];
+    const holes = floorHoles(r, state.slabOpenings || []);
+    const solidFloor = Math.max(0, roomArea(r.pts) - holes.reduce((total, pts) => total + roomArea(pts), 0));
     addReflected(sum, solidFloor, floorRgb);
     addReflected(sum, floorArea, ceiling ? diffuseReflectance(ceiling, true) : swatch(THREE, 0xf3efe6));
     let remaining = area - 2 * floorArea;
-    for (const id of String(r.key).split(",")) {
+    for (const id of boundaryWallIds(r)) {
       const w = walls.get(id), geom = w && wallCurveGeom(w, state.nodes);
       if (!geom) continue;
       const ceilingH = r.ceilH || wallH || 250;
@@ -1050,8 +1112,8 @@ export function roomSurfaceFinishes(rooms, structureRoot, itemsRoot, state, THRE
   });
   for (const g of itemsRoot?.children || []) {
     const it = g.userData.item;
-    if (!it) continue;
-    const i = rooms.findIndex(r => pointInPoly(it.x, it.z, r.pts));
+    if (!it || g.userData.cove) continue; // a cove's lit ceiling is the ceiling already counted
+    const i = rooms.findIndex(r => inRoom(r, it.x, it.z));
     if (i < 0) continue;
     const e = entries[i], envelope = itemEnvelope(g, THREE);
     let footprint = 0;
@@ -1070,6 +1132,14 @@ export function roomSurfaceFinishes(rooms, structureRoot, itemsRoot, state, THRE
       addReflected(e.sum, area, diffuseReflectance(material));
       e.area += area;
     }
+  }
+  for (const f of finishOverlays(structureRoot)) {
+    // laid over a surface counted above: swap the two reflectances
+    const i = rooms.findIndex(r => r.key === f.room);
+    if (i < 0) continue;
+    const under = f.wall == null ? swatch(THREE, 0xf3efe6) : swatch(THREE, state.roomMeta?.[f.room]?.wall ?? state.wallColor ?? WALLC);
+    const over = diffuseReflectance(f.material, true);
+    addReflected(entries[i].sum, f.area, over.map((v, c) => v - under[c]));
   }
   connectFacingApertures(portalPairs, paired, state.nodes);
   for (const p of portalPairs) {

@@ -4,6 +4,7 @@ import {
   GREEN, RUGC, PVC_WHITE, BLACK_PLASTIC, ALUMINUM, WATER, TUFF,
 } from "./state.js";
 import { FURN } from "./furniture_models.js";
+import "./furniture_accents.js";
 
 /* ================= VARIANT TABLES =================
    Declared here, at the bottom, so the whole palette reads in one place and
@@ -163,6 +164,10 @@ var VARIANTS = {
       style: "vessel", bowlCol: 0x4b4f52, depth: 14,
     }),
   ],
+
+  /* accent pieces (furniture_accents.js) */
+  daybed: UPH, beanBag: UPH, nestingTables: WOODF, rockingChair: WOODF, ladderShelf: WOODF, displayCabinet: CARCASS,
+  roomDivider: WOODF, wineRack: WOODF, standingDesk: WOODF, wallHooks: WOODF, sunLounger: WOODF, parasol: WOODF,
 
   /* seating */
   sofa: [

@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { captureWallLocks, wallLocksIntact } from "../js/wall_protection.js";
 import { readFileSync } from "node:fs";
+import { settleWallGesture } from "../js/wall_edit_proposal.js";
 import { captureClear, captureLock, enforceLocks, setLocked, snapshotNodes } from "../js/constraint_engine.js";
 import { GRIP_MODES, gripMove, gripRotate, gripText, nextGripMode } from "../js/core/grip_math.js";
-import { S } from "../js/state.js";
+import { S, canEditPlan } from "../js/state.js";
 import { addFixed, nodeAnchor, pinnedNodes, solveWallCons } from "../js/wall_constraints.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
@@ -37,7 +39,7 @@ test("the corner drag, the planner keys and the drag end call the grip hooks", (
   assert.match(move, /if \(gripModeMove\(e, px, pz\)\) return;/);
   assert.match(move, /if \(gripModeKey\(e\)\) return;/);
   assert.match(sourceFunctionText(move, "finishCornerDrag"), /finishGripDrag\(\);/);
-  assert.match(sourceFunctionText(move, "endAction"), /const farGripNode = finishCornerDrag\(\);/);
+  assert.match(sourceFunctionText(move, "endAction"), /finishCornerDrag\(\);/);
 });
 
 const source = moduleSource("js/interaction.js");
@@ -59,7 +61,7 @@ function gripFixture(connected = false) {
   });
   const ops = [], chip = { style: {}, setAttribute: noOp, hidden: true };
   const plan = { classList: { remove: noOp }, parentElement: { querySelector: () => chip } };
-  const names = ["gripWall", "snapshotGrip", "syncGripChip", "gripModeKey", "gripModeMove", "finishGripDrag", "publishGripNodes", "hideGripChip"];
+  const names = ["gripWall", "snapshotGrip", "syncGripChip", "gripModeKey", "gripModeMove", "finishGripDrag", "hideGripChip"];
   const grip = runFunctions(names, {
     S, plan, snapshotNodes, enforceLocks, captureClear, captureLock, pinnedNodes,
     gripMove, gripRotate, gripText, nextGripMode, SNAP_GRID: 10,
@@ -108,6 +110,7 @@ test("Move followed by Tab captures far locks and publishes the settled corners 
     setLocked(adjacent, locked);
     captureLock(adjacent);
     assert.equal(adjacent.lockL, 100);
+    const model = JSON.stringify({ spatial: { nodes: S.nodes } });
     move(100, 0);
     tab();
     tab();
@@ -115,9 +118,12 @@ test("Move followed by Tab captures far locks and publishes the settled corners 
     tab();
     const snapshots = [];
     const { endAction } = runFunctions(["finishCornerDrag", "endAction"], {
-      S, plan, captureClear, captureLock, solveWallCons, t: (key) => key,
-      finishGripDrag: grip.finishGripDrag, publishGripNodes: grip.publishGripNodes, hideGripChip: grip.hideGripChip,
-      interactionLocals: { cancelLongPress: noOp, stopAutoPan: noOp }, dropDragProxy: noOp, endSnapSession: noOp,
+      S, canEditPlan, plan, captureClear, captureLock, solveWallCons, t: (key) => key,
+      finishGripDrag: grip.finishGripDrag, hideGripChip: grip.hideGripChip,
+      settleWallGesture, refreshWallEdit: noOp, wallCardOpen: () => false,
+      gestureSpatial: saved=>JSON.parse(saved.model).spatial,
+      captureWallLocks, wallLocksIntact,
+      interactionLocals: { gestureSession: { model }, cancelLongPress: noOp, stopAutoPan: noOp }, dropDragProxy: noOp, endSnapSession: noOp,
       fillProps: noOp, render2D: noOp, refreshTree: noOp, flash: noOp, cancelPending: noOp, disarmHistoryGesture: noOp,
       finishGestureSave: noOp,
       touchPrecisionTrialOwns: () => false, reseatHeldItems: () => 0, reseatKeptItems: () => [],
@@ -131,8 +137,8 @@ test("Move followed by Tab captures far locks and publishes the settled corners 
       assert.deepEqual(snapshots, [{ action: null, joint: 3, xs: [30, 130, -100, 0] }]);
       assert.equal(adjacent.lockL, 100);
     } else {
-      assert.deepEqual(ops.map(({ index, x }) => [index, x]), [[1, 130], [0, 30]]);
-      assert.deepEqual(snapshots, []);
+      assert.deepEqual(ops, []);
+      assert.deepEqual(snapshots, [{ action: null, joint: 0, xs: [30, 130, -100] }]);
       assert.equal(adjacent.lockL, 130);
     }
   }
@@ -143,12 +149,12 @@ test("pointer cancellation and Escape hide the chip, including before the first 
     const { chip, grip, plan, tab } = gripFixture();
     const interactionLocals = { cancelLongPress: noOp, stopAutoPan: noOp, gestureSession: null };
     const bindings = {
-      S, plan, interactionLocals, hideGripChip: grip.hideGripChip, dropDragProxy: noOp,
-      endSnapSession: noOp, disarmHistoryGesture: noOp, finishGestureSave: noOp, render2D: noOp,
+      S, canEditPlan, plan, interactionLocals, hideGripChip: grip.hideGripChip, dropDragProxy: noOp,
+      cancelPending: noOp, endSnapSession: noOp, disarmHistoryGesture: noOp, finishGestureSave: noOp, render2D: noOp,
       throttledPlanMove: { cancel: noOp }, cancelTouchPrecisionTrial: noOp,
     };
     const window = { dispatchEvent: () => cancelAction({ type: "pointercancel" }) };
-    const { escapePlanDraft, cancelAction } = runFunctions(["escapePlanDraft", "endAction", "cancelAction"], { ...bindings, window });
+    const { escapePlanDraft, cancelAction } = runFunctions(["escapePlanDraft", "finishWallGesture", "endWallAction", "endAction", "cancelAction"], { ...bindings, window });
     tab();
     assert.equal(chip.hidden, false);
     if (escape) escapePlanDraft();

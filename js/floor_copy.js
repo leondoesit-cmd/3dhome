@@ -8,12 +8,7 @@
    Each wall gets a fresh id from `nextId`; a wall type the target lacks comes
    along with it, so a copied wall keeps its build-up. */
 
-function sceneList(scene, flatKey, spatialKey) {
-  if (!scene || typeof scene !== "object") return [];
-  if (Array.isArray(scene[flatKey])) return scene[flatKey];
-  const sp = scene.spatial;
-  return sp && Array.isArray(sp[spatialKey || flatKey]) ? sp[spatialKey || flatKey] : [];
-}
+import { sceneLists, floorList } from "./floor_scene.js";
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
@@ -30,9 +25,8 @@ const DROP = new Set(["id", "a", "b", "cons", "constraints"]);
 export function copyStoreyWalls(source, target, nextId) {
   const out = { walls: 0, nodes: 0, wallTypes: 0 };
   if (!target || !Array.isArray(target.nodes) || !Array.isArray(target.walls) || typeof nextId !== "function") return out;
-  const nodes = sceneList(source, "nodes");
-  const walls = sceneList(source, "walls");
-  const types = sceneList(source, "wallTypes");
+  const { nodes, walls, wallTypes: types } = sceneLists(source);
+
   const remap = new Map();
   const nodeFor = (index) => {
     if (remap.has(index)) return remap.get(index);
@@ -72,5 +66,5 @@ export function copyStoreyWalls(source, target, nextId) {
 }
 
 export function sceneWallCount(scene) {
-  return sceneList(scene, "walls").length;
+  return floorList(scene, "walls")?.length ?? 0;
 }

@@ -6,11 +6,12 @@ import {splitReviewSignature,surveyHeldFootprint} from './survey_wall_split.js';
      expose RoomPlan/LiDAR to web pages, so that bridge is explicit in the UI.
  */
 import { alignRoomScan, scanReconciliation, appendReconciledScan } from "./survey_alignment.js";
+import { closePlannerOverlays } from "./ui.js";
 import { st } from "./survey_strings.js";
 import { StableScanPoint } from "./survey_exchange.js";
 import { normalizeSurvey } from "./survey.js";
 import { surveyStore } from "./survey_store.js";
-import { S } from "./state.js";
+import { canEditPlan, S, uid } from "./state.js";
 import { t } from "./i18n.js";
 import { pushHistory } from "./history.js";
 import { render2D, fitView } from "./plan2d.js";
@@ -363,6 +364,8 @@ function startErrorMessage(error) {
   return "rs_ar_failed";
 }
 
+import { hasWallProtection } from "./wall_protection.js";
+
 export function openRoomScanModal(initialResult = null, exchange = null) {
   const stablePoint = new StableScanPoint();
   const detectedPlanes=new Map();
@@ -378,9 +381,7 @@ export function openRoomScanModal(initialResult = null, exchange = null) {
   // AR corners are tapped on the INSIDE face; RoomPlan fits a plane to the
   // visible face too, so both may need pushing out to a centre-line.
   let faceMode = "centre";
-  document.querySelectorAll(".bp-overlay").forEach(function (o) {
-    if (o.parentNode) o.parentNode.removeChild(o);
-  });
+  closePlannerOverlays();
   const overlay = el("div", "bp-overlay roomscan-overlay");
   const modal = el("div", "bp-modal roomscan-modal");
   modal.setAttribute("role", "dialog");
@@ -396,7 +397,7 @@ export function openRoomScanModal(initialResult = null, exchange = null) {
   headCopy.appendChild(el("p", null, t("rs_intro")));
   const closeX = el("button", "modal-close-x", "×");
   closeX.type = "button";
-  closeX.setAttribute("aria-label", "Close");
+  closeX.setAttribute("aria-label", t("close"));
   closeX.onclick = () => close();
   head.append(icon, headCopy, closeX);
 
@@ -485,7 +486,14 @@ export function openRoomScanModal(initialResult = null, exchange = null) {
   help.onclick = showTutorial;
   tutorial.querySelector('[data-tutorial="back"]').onclick = hideTutorial;
 
+  let closed = false;
+  overlay.closePlannerModal = close;
+  const observer = new MutationObserver(() => { if (!overlay.isConnected) close(); });
+  observer.observe(document.body, {childList:true});
   function close() {
+    if (closed) return;
+    closed = true;
+    observer.disconnect();
     document.removeEventListener("keydown", onKey, true);
     if (xrSession) xrSession.end().catch(() => {});
     if (overlay.parentElement) overlay.parentElement.removeChild(overlay);
@@ -565,9 +573,9 @@ export function openRoomScanModal(initialResult = null, exchange = null) {
       }) + "</span>";
   }
 
-  function convertPreview(next){
+  function convertPreview(next, allocate){
     const height=next.cad.lines.reduce((sum,line)=>sum+(line.height||270),0)/next.cad.lines.length;
-    return convertCadToWalls(next.cad,{singleLineWalls:true,defaultThickness:10,height,nodeTolerance:18,openingTolerance:45,firstId:S.idc});
+    return convertCadToWalls(next.cad,{singleLineWalls:true,defaultThickness:10,height,nodeTolerance:18,openingTolerance:45,allocate});
   }
 
   function repaint() {
@@ -987,12 +995,21 @@ export function openRoomScanModal(initialResult = null, exchange = null) {
     }
     /* Each scanned wall carries its own measured height; cad_to_walls keeps it
        and falls back to this only for a line that never had one. */
-    let converted = convertPreview(next);
+    if (!addBeside && hasWallProtection(S)) {
+      status.textContent = t("wall_cut_locked");
+      return;
+    }
+    let converted = convertPreview(next, uid);
     if (converted.walls.length < 3) { status.textContent = t("rs_no_walls"); return; }
-    if(alignment&&addBeside){const review=scanReconciliation(converted,S);if(review.conflicts.length){status.textContent=st('alignment_conflict');return;}if(review.shared.length&&!window.confirm(st('alignment_shared')+' '+review.shared.length+(review.splits.length?'\n'+st('alignment_splits')+' '+review.splits.length:'')))return;converted=review.converted;}
+    if(alignment&&addBeside){const review=scanReconciliation(converted,S,2,uid);if(review.conflicts.length){status.textContent=st('alignment_conflict');return;}if(review.shared.length&&!window.confirm(st('alignment_shared')+' '+review.shared.length+(review.splits.length?'\n'+st('alignment_splits')+' '+review.splits.length:'')))return;converted=review.converted;}
     const reviewedState=splitReviewSignature(S);
     if(exchange){try{for(const photo of exchange.attachments||[])await surveyStore('put',photo.id,photo);}catch(_){status.textContent=st('SURVEY_PHOTO_MISSING');return;}}
     if(reviewedState!==splitReviewSignature(S)){status.textContent=st('alignment_changed');repaint();return;}
+    if (!canEditPlan()) return;
+    if (!addBeside && hasWallProtection(S)) {
+      status.textContent = t("wall_cut_locked");
+      return;
+    }
     pushHistory();
     if (addBeside) {
       appendReconciledScan(S,converted);
@@ -1005,7 +1022,7 @@ export function openRoomScanModal(initialResult = null, exchange = null) {
     survey.captures.push({id:crypto.randomUUID(),source:result.source,units:'cm',createdAt:Date.now(),original:JSON.parse(JSON.stringify(result)),applied:JSON.parse(JSON.stringify(next)),wallSplits:JSON.parse(JSON.stringify(converted.existingPatch?.splits||[])),exchange:exchange?{format:exchange.format,version:exchange.version}:null});
     S.workspace.survey=survey;
     surveyStore('delete','capture-draft').catch(()=>{});
-    S.idc = converted.nextId; S.sel = null;
+    S.sel = null;
     /* After the replace branch has cleared S.items, never before it. Each
        piece is an ordinary editable item from here on — the scan seeds the
        plan, it does not own it. */
@@ -1013,7 +1030,7 @@ export function openRoomScanModal(initialResult = null, exchange = null) {
     if (wantFurniture && wantFurniture.checked) {
       (next.cad.objects || []).forEach((o) => {
         S.items.push({
-          id: S.idc++, type: o.type, x: o.center.x, z: o.center.z,
+          id: uid(), type: o.type, x: o.center.x, z: o.center.z,
           w: o.w, d: o.d, h: o.h, rot: o.rot,
         });
       });

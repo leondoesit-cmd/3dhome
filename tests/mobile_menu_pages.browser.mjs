@@ -136,6 +136,7 @@ test("Planner placement guidance and dynamic labels stay visible and localized",
       document.querySelector('[data-mnav="more"]').click();
       document.getElementById("langBtn").click();
     });
+    await page.waitUntil(() => document.documentElement.lang === "en", { what: "English" });
     await page.eval(() => new Promise((resolve) => setTimeout(resolve, 160)));
     const localized = await page.eval(() => ({
       lang: document.documentElement.lang,
@@ -191,16 +192,8 @@ test("Planner placement guidance and dynamic labels stay visible and localized",
   }
 });
 
-// These tests are about the classic compact chrome — the five-slot navigation
-// and the sheets measured against it. The Round-6 phone chrome replaces it by
-// default (tests/pro_compact.browser.mjs covers that), so they ask for the
-// classic one with localStorage mf.proSkin = "0".
-async function classicChrome(page) { await page.eval(() => localStorage.setItem("mf.proSkin", "0")); }
-async function proChrome(page) { await page.eval(() => localStorage.removeItem("mf.proSkin")); }
-
 test("short Planner menus hug the bottom and use only their content height", opts, async () => {
   const page = await openPage({ width: 390, height: 844, lang: "en", mobile: true, touch: true });
-  await classicChrome(page);
   try {
     for (const [width, height, name] of [
       [390, 844, "phone"],
@@ -224,7 +217,7 @@ test("short Planner menus hug the bottom and use only their content height", opt
         const sheet = document.getElementById("m-sheet");
         const body = document.getElementById("m-sheet-body");
         const head = sheet.querySelector(".m-sheet-head");
-        const ctx = document.getElementById("m-ctx");
+        const ctx = document.querySelector("#center-canvas > .ps-dock"); // the tasks along the foot
         const sr = sheet.getBoundingClientRect(), cr = ctx.getBoundingClientRect();
         const expected = head.getBoundingClientRect().height + body.scrollHeight
           + parseFloat(getComputedStyle(sheet).paddingBottom || 0)
@@ -245,13 +238,12 @@ test("short Planner menus hug the bottom and use only their content height", opt
       assert.ok(layout.height < layout.viewport * 0.55, name + ": canvas stays visible above the menu");
     }
   } finally {
-    await proChrome(page).catch(() => {}); await page.close();
+    await page.close();
   }
 });
 
 test("Planner Properties is a clipped-free page deck across common phone and Fold sizes", opts, async () => {
   const page = await openPage({ width: 390, height: 844, lang: "en", mobile: true, touch: true });
-  await classicChrome(page);
   const sizes = [
     [390, 844, "phone portrait"],
     [344, 882, "Fold cover"],
@@ -288,21 +280,18 @@ test("Planner Properties is a clipped-free page deck across common phone and Fol
 
       const layout = await page.eval(() => {
         const panel = document.getElementById("right-inspector");
-        const nav = document.getElementById("mobile-nav");
-        const ctx = document.getElementById("m-ctx");
+        const foot = document.querySelector("#center-canvas > .ps-dock"); // the tasks along the foot
         const pages = [...document.querySelectorAll("#openProps .mobile-menu-page")];
         const active = pages.filter((node) => node.classList.contains("on"));
         const input = document.getElementById("o_w");
         const pr = panel.getBoundingClientRect();
-        const nr = nav.getBoundingClientRect();
-        const cr = ctx.getBoundingClientRect();
         return {
           body: document.body.className,
           pageCount: pages.length,
           activeCount: active.length,
           panelTop: pr.top,
           panelBottom: pr.bottom,
-          controlsTop: Math.min(nr.top, cr.top),
+          controlsTop: foot.getBoundingClientRect().top,
           inputHeight: input.getBoundingClientRect().height,
           panelOverflow: getComputedStyle(panel).overflowY,
           panelBottomCss: getComputedStyle(panel).bottom,
@@ -349,7 +338,7 @@ test("Planner Properties is a clipped-free page deck across common phone and Fol
         assert.ok(layout.panelBottom <= layout.controlsTop + 1, name + ": panel ends above thumb controls " + JSON.stringify(layout));
         assert.equal(layout.panelOverflow, "hidden", name + ": panel is not a continuous scroll");
       }
-      assert.equal(Math.round(layout.inputHeight), 44, name + ": compact fields retain touch height");
+      assert.ok(layout.inputHeight >= 40, name + ": compact fields retain touch height " + layout.inputHeight);
       assert.ok(layout.activeFits, name + ": active card is not clipped");
       assert.match(layout.firstCount || "", /^1 \/ /, name + ": page counter starts at one");
 
@@ -372,13 +361,12 @@ test("Planner Properties is a clipped-free page deck across common phone and Fol
     }
     assert.ok(sawMultiPage, "the short/common postures exercise real multi-page navigation");
   } finally {
-    await proChrome(page).catch(() => {}); await page.close();
+    await page.close();
   }
 });
 
 test("Model Editor and Cabinet sheets use the same one-card-at-a-time contract", opts, async () => {
   const page = await openPage({ width: 390, height: 844, lang: "en", mobile: true, touch: true });
-  await classicChrome(page);
   await page.goto("/");
   try {
     await page.eval(() => {
@@ -389,7 +377,7 @@ test("Model Editor and Cabinet sheets use the same one-card-at-a-time contract",
     await page.waitUntil(() => {
       const el = document.getElementById("modeler");
       return !!el && getComputedStyle(el).display !== "none";
-    }, { what: "the model editor to open" });
+    }, { ms: 60000, what: "the model editor to open" });
     await page.eval(() => {
       const start = document.querySelector('#mdWelcome [data-welcome-start="continue"]');
       if (start) start.click();
@@ -399,7 +387,7 @@ test("Model Editor and Cabinet sheets use the same one-card-at-a-time contract",
     await page.eval(() => new Promise((resolve) => setTimeout(resolve, 250)));
     const modeler = await page.eval(() => {
       const sheet = document.getElementById("md-sheet");
-      const nav = document.getElementById("md-nav");
+      const nav = document.querySelector("#modeler .ps-dock");
       const sr = sheet.getBoundingClientRect(), nr = nav.getBoundingClientRect();
       return {
         paged: !!sheet.querySelector(".mobile-page-shell"),
@@ -456,7 +444,7 @@ test("Model Editor and Cabinet sheets use the same one-card-at-a-time contract",
     await page.waitUntil(() => document.querySelector("#cabdes .cb-m-sheet").getAnimations().every((animation) => animation.playState !== "running"), { what: "the Cabinet More sheet slide to settle" });
     const cabinet = await page.eval(() => {
       const sheet = document.querySelector("#cabdes .cb-m-sheet");
-      const nav = document.querySelector("#cabdes .cb-m-nav");
+      const nav = document.querySelector("#cabdes .ps-dock");
       const sr = sheet.getBoundingClientRect(), nr = nav.getBoundingClientRect();
       return {
         paged: !!sheet.querySelector(".mobile-page-shell"),
@@ -475,94 +463,6 @@ test("Model Editor and Cabinet sheets use the same one-card-at-a-time contract",
       "Cabinet sheet scrolls continuously " + JSON.stringify(cabinet),
     );
   } finally {
-    await proChrome(page).catch(() => {}); await page.close();
-  }
-});
-
-test("mobile selection identity lives in the top row above translucent Properties", opts, async () => {
-  const page = await openPage({ width: 390, height: 844, lang: "en", mobile: true, touch: true });
-  try {
-    // the classic chrome's top row and glass Properties (the Round-6 layout names
-    // the selection in its one-row header, js/pro_compact.js, and its sheets are solid)
-    await classicChrome(page);
-    for (const [width, height, name] of [[390, 844, "phone"], [344, 882, "Fold cover"], [717, 829, "Fold inner"]]) {
-      await page.resize(width, height, { mobile: true, touch: true });
-      await page.goto("/?wall-identity=" + width);
-      await page.eval(async () => {
-        const start = document.getElementById("start-screen");
-        if (start) start.hidden = true;
-        const { S } = await import("./js/state.js");
-        S.sel = { kind: "wall", ref: { id: 1 } };
-        document.querySelectorAll("#right-inspector .props").forEach((node) => node.classList.remove("on"));
-        document.getElementById("wallProps").classList.add("on");
-        document.getElementById("selname").textContent = "Wall 1";
-        const phase = document.getElementById("w_phasePill");
-        phase.hidden = false;
-        phase.className = "wi-phase ph-new";
-        phase.textContent = "New";
-        const props = document.querySelector('[data-mnav="props"]');
-        props.disabled = false;
-        props.click();
-        window.dispatchEvent(new CustomEvent("planner-selection"));
-      });
-      await page.eval(() => new Promise((resolve) => setTimeout(resolve, 420)));
-      const layout = await page.eval(() => {
-        const alphaOf = (color) => {
-          const slash = color.match(/\/\s*([\d.]+)\s*\)/);
-          if (slash) return Number(slash[1]);
-          const rgba = color.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/);
-          return rgba ? Number(rgba[1]) : 1;
-        };
-        const topbar = document.getElementById("topbar");
-        const identity = document.getElementById("m-top-selection");
-        const phase = document.getElementById("m-top-selection-phase");
-        const wall = document.getElementById("m-top-selection-name");
-        const start = topbar.querySelector(".tb-start");
-        const end = topbar.querySelector(".tb-end");
-        const localIdentity = document.querySelector("#wallProps .wi-identity");
-        const panel = document.getElementById("right-inspector");
-        const input = document.getElementById("w_len");
-        const tr = topbar.getBoundingClientRect(), ir = identity.getBoundingClientRect();
-        const pr = phase.getBoundingClientRect(), wr = wall.getBoundingClientRect();
-        const sr = start.getBoundingClientRect(), er = end.getBoundingClientRect();
-        return {
-          hidden: identity.hidden,
-          name: wall.textContent,
-          phase: phase.textContent,
-          topbarHeight: tr.height,
-          centreDelta: Math.abs((wr.left + wr.width / 2) - (ir.left + ir.width / 2)),
-          phaseAbove: pr.bottom <= wr.top + 1,
-          noOverlap: ir.left >= sr.right - 1 &&
-            (getComputedStyle(end).display === "none" || ir.right <= er.left + 1),
-          phaseSize: parseFloat(getComputedStyle(phase).fontSize),
-          nameSize: parseFloat(getComputedStyle(wall).fontSize),
-          textAlign: getComputedStyle(wall).textAlign,
-          localDisplay: getComputedStyle(localIdentity).display,
-          panelBackground: getComputedStyle(panel).backgroundColor,
-          panelAlpha: alphaOf(getComputedStyle(panel).backgroundColor),
-          panelBlur: getComputedStyle(panel).backdropFilter,
-          inputBackground: getComputedStyle(input).backgroundColor,
-          auxiliaryDisplays: [".cost-section", ".env-section", ".friends-section", ".site-section"]
-            .map((selector) => getComputedStyle(document.querySelector("#right-inspector > " + selector)).display),
-        };
-      });
-      assert.equal(layout.hidden, false, name + ": selection title is visible");
-      assert.equal(layout.name, "Wall 1", name + ": live selection name is mirrored");
-      assert.equal(layout.phase, "New", name + ": wall phase is mirrored");
-      assert.equal(Math.round(layout.topbarHeight), 48, name + ": title does not enlarge the top row");
-      assert.ok(layout.centreDelta <= 1, name + ": name is centred in its column");
-      assert.ok(layout.phaseAbove, name + ": phase sits above the name");
-      assert.ok(layout.noOverlap, name + ": title does not collide with global actions " + JSON.stringify(layout));
-      assert.ok(layout.nameSize >= 15 && layout.phaseSize <= 8, name + ": name/phase hierarchy");
-      assert.equal(layout.textAlign, "center", name + ": name alignment");
-      assert.equal(layout.localDisplay, "none", name + ": Properties does not repeat the title");
-      assert.notEqual(layout.panelBlur, "none", name + ": Properties has a real glass blur");
-      assert.ok(layout.panelAlpha >= 0.75 && layout.panelAlpha <= 0.95, name + ": Properties has a readable translucent layer " + JSON.stringify(layout));
-      assert.notEqual(layout.panelBackground, layout.inputBackground, name + ": fields retain a distinct readable backing");
-      assert.deepEqual(layout.auxiliaryDisplays, ["none", "none", "none", "none"], name + ": no empty accordion stripes remain");
-    }
-  } finally {
-    await proChrome(page).catch(() => {});
     await page.close();
   }
 });

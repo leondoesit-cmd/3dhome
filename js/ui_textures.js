@@ -8,15 +8,30 @@
    - Texture scale & color tint controls
    ========================================================================== */
 
-import { S } from "./state.js";
+import { coverWall } from "./wall_face_finish.js";
+import { canEditPlan, S } from "./state.js";
 import { pushHistory } from "./history.js";
 import { roomMetaFor, fillProps } from "./ui_props.js";
 import { render2D } from "./plan2d.js";
 import { t, getLang } from "./i18n.js";
 import { TEXTURE_CATEGORIES, PRESET_TEXTURES, getTexturePresetDataUrl, searchOnlineFreeTextures, SEARCH_SOURCES, translateSearchQuery } from "./textures.js";
-import { materialById, materialRef, materialThumbUrl, materialUrl } from "./material_library.js";
+import { materialById, materialRef, materialThumbUrl, materialUrl, previewUrlFor } from "./material_library.js";
 import { materialLibraryEnabled } from "./material_tier.js";
 import { detectRooms } from "./geometry.js";
+import { FINISHES } from "./material_finishes.js";
+import { finishSwatch } from "./material_swatch.js";
+import { setItemTexture } from "./finish_actions.js";
+import { finishText } from "./finish_strings.js";
+import { favourites, noteRecent, recentIds, saveFavourites } from "./finish_store.js";
+import { flash } from "./ui.js";
+
+/* The recoloured finishes sit in the gallery beside the presets. */
+const FINISH_CARDS = FINISHES.map(function (f) {
+  return { id: f.id, cat: f.cat, name: f.name, tags: f.tags, scale: f.sizeCm, thumbUrl: previewUrlFor(materialRef(f.id)) };
+});
+const isFinish = (tex) => !!(materialById(tex.id) || {}).base;
+/* Gallery target -> furniture scope (js/finish_actions.js). */
+const ITEM_SCOPES = { item: "one", item_type_room: "type_room", item_type_home: "type_home", item_room: "room" };
 
 /* Built-in presets that have a baked library set are saved as "mat:<id>"
    (a few bytes, full PBR in 3D) instead of the generated canvas's data URL. */
@@ -26,7 +41,7 @@ function libraryRef(tex) {
 /* The ball is shown only where 3D will render the baked set (not on a
    software rasteriser, which keeps the procedural textures). */
 function showsBakedThumb(tex) {
-  return !!libraryRef(tex) && materialLibraryEnabled();
+  return !!libraryRef(tex) && !isFinish(tex) && materialLibraryEnabled();
 }
 /* Card / swatch background: the baked material ball over the procedural
    swatch, so a card still shows something offline or before the bake. */
@@ -60,18 +75,11 @@ var searchStatusHideTimeout = null;
 
 // --- FAVORITES STORE ---
 function getFavoritesMap() {
-  try {
-    var raw = localStorage.getItem("3dhome_tex_favs");
-    return raw ? JSON.parse(raw) : {};
-  } catch (e) {
-    return {};
-  }
+  return favourites();
 }
 
 function saveFavoritesMap(map) {
-  try {
-    localStorage.setItem("3dhome_tex_favs", JSON.stringify(map));
-  } catch (e) {}
+  saveFavourites(map);
 }
 
 function isFavorite(texId) {
@@ -106,6 +114,7 @@ var currentOnlineResults = [];
 var onTextureSelectCallback = null;
 
 export function openTextureGallery(targetHint, onSelectCallback) {
+  if (modalEl && modalEl.dataset.lang !== getLang()) { modalEl.remove(); modalEl = null; } // the language changed since it was built
   if (!modalEl) createTextureGalleryModal();
   
   onTextureSelectCallback = onSelectCallback || null;
@@ -159,18 +168,29 @@ export function closeTextureGallery() {
   hideHoverPreview();
 }
 
+const tileSize = (cm) => cm + (getLang() === "he" ? ' ס"מ' : " cm");
+
+// Escape closes it wherever the focus is, before the editor behind it hears it
+function closeOnEscape(e) {
+  if (e.key !== "Escape" || !modalEl?.classList.contains("open")) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  closeTextureGallery();
+}
+
 function createTextureGalleryModal() {
   modalEl = document.createElement("div");
   modalEl.id = "textureGalleryModal";
   modalEl.className = "tex-modal-backdrop";
+  modalEl.dataset.lang = getLang();
   modalEl.setAttribute("aria-hidden", "true");
 
   var lang = getLang();
   var isHe = lang === "he";
 
   // dynamically populated from SEARCH_SOURCES
-  var sourceChips = '<button class="tex-source-chip active" data-source="all">' + (isHe ? "הכל / All" : "All") + '</button>' +
-                    '<button class="tex-source-chip" data-source="builtin">' + (isHe ? "מובנים / Built-in" : "Built-in") + '</button>';
+  var sourceChips = '<button class="tex-source-chip active" data-source="all">' + (isHe ? "הכול" : "All") + '</button>' +
+                    '<button class="tex-source-chip" data-source="builtin">' + (isHe ? "מובנים" : "Built-in") + '</button>';
   
   if (typeof SEARCH_SOURCES !== "undefined" && SEARCH_SOURCES) {
     SEARCH_SOURCES.forEach(function(src) {
@@ -179,7 +199,7 @@ function createTextureGalleryModal() {
   }
 
   modalEl.innerHTML = `
-    <div class="tex-modal-container" role="dialog" aria-modal="true" aria-labelledby="texGalleryTitle">
+    <div class="tex-modal-container" dir="${isHe ? "rtl" : "ltr"}" role="dialog" aria-modal="true" aria-labelledby="texGalleryTitle">
       <header class="tex-modal-header">
         <div class="tex-modal-title">
           <span class="tex-title-icon"><i class="ph ph-paint-brush-broad"></i></span>
@@ -204,13 +224,16 @@ function createTextureGalleryModal() {
             <button class="tex-view-btn active" data-view="grid" title="${isHe ? "תצוגת רשת" : "Grid view"}" aria-label="${isHe ? "תצוגת רשת" : "Grid view"}"><i class="ph ph-grid-four"></i></button>
             <button class="tex-view-btn" data-view="list" title="${isHe ? "תצוגת רשימה" : "List view"}" aria-label="${isHe ? "תצוגת רשימה" : "List view"}"><i class="ph ph-list"></i></button>
           </div>
-          <label><i class="ph ph-target"></i> ${isHe ? "החל עלי:" : "Apply to:"}</label>
+          <label for="texTargetSelect"><i class="ph ph-target"></i> ${isHe ? "החלה על" : "Apply to"}</label>
           <select id="texTargetSelect">
             <option value="floor">${isHe ? "רצפת החדר הנבחר" : "Selected Room Floor"}</option>
             <option value="all_floors">${isHe ? "כל הרצפות בבית" : "All Room Floors"}</option>
             <option value="wall">${isHe ? "הקיר הנבחר" : "Selected Wall"}</option>
             <option value="all_walls">${isHe ? "כל הקירות בבית" : "All Walls"}</option>
             <option value="item">${isHe ? "הרהיט הנבחר" : "Selected Furniture"}</option>
+            <option value="item_type_room">${finishText("g_type_room")}</option>
+            <option value="item_type_home">${finishText("g_type_home")}</option>
+            <option value="item_room">${finishText("g_room")}</option>
             <option value="cab_doors">${isHe ? "ארון - דלתות וחזיתות" : "Cabinet - Doors & Fronts"}</option>
             <option value="cab_body">${isHe ? "ארון - גוף ומדפים" : "Cabinet - Carcass & Shelves"}</option>
             <option value="cab_top">${isHe ? "ארון - משטח עבודה" : "Cabinet - Countertop"}</option>
@@ -242,19 +265,19 @@ function createTextureGalleryModal() {
         </div>
         <div class="tex-controls" id="texControls">
           <div class="tex-control-group">
-            <label>${isHe ? "גודל טקסטורה (ס\"מ):" : "Tile Size (cm):"}</label>
-            <input type="range" id="texScaleRange" min="50" max="600" step="10" value="${currentScale}" />
+            <label for="texScaleRange">${isHe ? "גודל אריח" : "Tile size"}</label>
+            <input type="range" id="texScaleRange" min="10" max="600" step="2" value="${currentScale}" />
             <span id="texScaleVal">${currentScale} ${isHe ? 'ס"מ' : 'cm'}</span>
           </div>
 
           <div class="tex-control-group">
-            <label>${isHe ? "עומק תלת-ממדי (Bump):" : "3D Depth (Bump):"}</label>
+            <label for="texBumpRange">${isHe ? "עומק התבליט" : "Relief depth"}</label>
             <input type="range" id="texBumpRange" min="0" max="60" step="5" value="${Math.round(currentBumpScale * 100)}" />
             <span id="texBumpVal">${Math.round(currentBumpScale * 100)}%</span>
           </div>
 
           <div class="tex-control-group" id="texTintGroup">
-            <label>${isHe ? "גוון צבע:" : "Color Tint:"}</label>
+            <label for="texTintColor">${isHe ? "גוון" : "Tint"}</label>
             <input type="color" id="texTintColor" value="${currentTint}" />
           </div>
         </div>
@@ -272,6 +295,7 @@ function createTextureGalleryModal() {
   document.body.appendChild(modalEl);
 
   // Event Listeners
+  document.addEventListener("keydown", closeOnEscape, true); // the same listener is added only once
   document.getElementById("texCloseBtn").onclick = closeTextureGallery;
   modalEl.onclick = function (e) {
     if (e.target === modalEl) closeTextureGallery();
@@ -284,7 +308,7 @@ function createTextureGalleryModal() {
 
   document.getElementById("texScaleRange").oninput = function () {
     currentScale = parseInt(this.value, 10);
-    document.getElementById("texScaleVal").textContent = currentScale + (getLang() === "he" ? ' ס"מ' : " cm");
+    document.getElementById("texScaleVal").textContent = tileSize(currentScale);
     updateSelectionMeta();
   };
 
@@ -327,7 +351,7 @@ function createTextureGalleryModal() {
     if (onTextureSelectCallback) {
       onTextureSelectCallback(null, 200);
     } else {
-      applyTextureToTarget(null);
+      guardedWallTool(()=>applyTextureToTarget(null));
     }
     closeTextureGallery();
   };
@@ -339,7 +363,6 @@ function createTextureGalleryModal() {
   };
 
   modalEl.addEventListener("keydown", function(e) {
-    if (e.key === "Escape") closeTextureGallery();
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && selectedTexture) applySelectedTexture();
   });
 
@@ -378,7 +401,15 @@ function updateTargetSelector() {
 
 function updateTargetControls() {
   var tintGroup = document.getElementById("texTintGroup");
-  if (tintGroup) tintGroup.hidden = activeTarget !== "item";
+  if (tintGroup) tintGroup.hidden = !ITEM_SCOPES[activeTarget];
+  // a window that asked for a picture knows where it goes
+  var target = document.getElementById("texTargetSelect");
+  if (target) {
+    target.hidden = !!onTextureSelectCallback;
+    modalEl.querySelector('label[for="texTargetSelect"]').hidden = target.hidden;
+    var it = S.sel && S.sel.kind === "item" ? S.sel.ref : null;
+    for (const option of target.options) if (option.value.startsWith("cab_")) option.hidden = option.disabled = !(it && it.cab);
+  }
 }
 
 function matchesTextureQuery(tex, query) {
@@ -413,6 +444,8 @@ function renderCategoryTabs() {
     };
     bar.appendChild(btn);
   });
+  var on = bar.querySelector(".active");
+  if (on) on.scrollIntoView({ block: "nearest", inline: "center" });
 }
 
 function createSkeletonCards(count) {
@@ -446,7 +479,11 @@ function createTextureCard(tex, index, isOnline) {
     '<div class="tex-preview"><span class="tex-selected-mark"><i class="ph ph-check"></i></span></div>' +
     '<div class="tex-card-copy"><div class="tex-card-title"></div><div class="tex-card-meta"></div></div>';
   var preview = card.querySelector(".tex-preview");
-  preview.style.background = previewBackground(tex, previewUrl);
+  if (isFinish(tex)) {
+    var ball = finishSwatch(tex.id, 112);
+    ball.className = "tex-finish-ball";
+    preview.appendChild(ball);
+  } else preview.style.background = previewBackground(tex, previewUrl);
   if (onlineCard && tex.source) {
     var badge = document.createElement("div");
     badge.className = "tex-card-badge";
@@ -458,18 +495,22 @@ function createTextureCard(tex, index, isOnline) {
   var title = card.querySelector(".tex-card-title");
   title.textContent = texName;
   title.title = texName;
-  card.querySelector(".tex-card-meta").textContent = (tex.scale || 200) + ' cm';
+  card.querySelector(".tex-card-meta").textContent = tileSize(tex.scale || 200);
   
   var fav = isFavorite(tex.id);
   var starBtn = document.createElement("button");
   starBtn.className = "tex-card-star" + (fav ? " active" : "");
-  starBtn.title = isHe ? "מועדפים" : "Favorite";
-  starBtn.setAttribute("aria-label", isHe ? "הוספה למועדפים" : "Add to favorites");
+  function nameStar(on) {
+    starBtn.title = on ? (isHe ? "הסרה מהמועדפים" : "Remove from favorites") : (isHe ? "הוספה למועדפים" : "Add to favorites");
+    starBtn.setAttribute("aria-label", starBtn.title + ": " + texName);
+  }
+  nameStar(fav);
   starBtn.innerHTML = '<i class="ph ' + (fav ? "ph-star-fill" : "ph-star") + '"></i>';
   starBtn.onclick = function(e) {
     e.stopPropagation();
     toggleFavorite(tex);
     var nowFav = isFavorite(tex.id);
+    nameStar(nowFav);
     starBtn.className = "tex-card-star" + (nowFav ? " active" : "");
     starBtn.innerHTML = '<i class="ph ' + (nowFav ? "ph-star-fill" : "ph-star") + '"></i>';
     if (activeCat === "fav") {
@@ -483,6 +524,7 @@ function createTextureCard(tex, index, isOnline) {
   };
   card.ondblclick = applySelectedTexture;
   card.onkeydown = function(e) {
+    if (e.target !== card) return; // the star inside the card answers its own keys
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       selectTexture(tex, isOnline, previewUrl);
@@ -510,7 +552,7 @@ function selectTexture(tex, isOnline, previewUrl) {
   var scaleRange = document.getElementById("texScaleRange");
   if (scaleRange) scaleRange.value = currentScale;
   var scaleVal = document.getElementById("texScaleVal");
-  if (scaleVal) scaleVal.textContent = currentScale + (getLang() === "he" ? ' ס"מ' : " cm");
+  if (scaleVal) scaleVal.textContent = tileSize(currentScale);
   updateSelectionPanel();
   document.querySelectorAll("#texGrid .tex-card").forEach(function(card) {
     var isSelected = card.dataset.textureId === tex.id;
@@ -548,14 +590,15 @@ function updateSelectionMeta() {
   var meta = document.getElementById("texSelectionMeta");
   if (!meta) return;
   var isHe = getLang() === "he";
-  meta.textContent = (selectedTexture.tex.source || (isHe ? "חומר מובנה" : "Built-in")) + " · " + currentScale + " cm";
+  meta.textContent = (selectedTexture.tex.source || (isHe ? "חומר מובנה" : "Built-in")) + " · " + tileSize(currentScale);
 }
 
 function applySelectedTexture() {
   if (!selectedTexture) return;
   var url = selectedTexture.textureUrl;
-  if (onTextureSelectCallback) onTextureSelectCallback(url, currentScale);
-  else applyTextureToTarget(url, currentScale);
+  if (libraryRef(selectedTexture.tex) && !onTextureSelectCallback) noteRecent(selectedTexture.tex.id);
+  if (onTextureSelectCallback) onTextureSelectCallback(url, currentScale, { bump: currentBumpScale, tint: currentTint !== "#ffffff" ? currentTint : null });
+  else guardedWallTool(()=>applyTextureToTarget(url,currentScale));
   closeTextureGallery();
 }
 
@@ -603,8 +646,9 @@ function renderTexturesGrid(forceFetch) {
     });
   } else {
     // Filter preset textures
-    PRESET_TEXTURES.forEach(function (tex) {
-      var catMatch = activeCat === "all" || tex.cat === activeCat;
+    var recent = activeCat === "recent" ? recentIds() : null;
+    PRESET_TEXTURES.concat(FINISH_CARDS).forEach(function (tex) {
+      var catMatch = recent ? recent.includes(tex.id) : activeCat === "all" || tex.cat === activeCat;
       var queryMatch = matchesTextureQuery(tex, currentQuery);
 
       if (catMatch && queryMatch) {
@@ -613,6 +657,10 @@ function renderTexturesGrid(forceFetch) {
     });
   }
 
+  if (activeCat === "recent") {
+    var order = recentIds();
+    currentLocalResults.sort(function (a, b) { return order.indexOf(a.id) - order.indexOf(b.id); });
+  }
   if (forceFetch || !currentQuery) {
     currentOnlineResults = [];
   }
@@ -703,7 +751,7 @@ function renderCurrentResults() {
     if (currentQuery && activeSourceFilter === "all") {
        var title = document.createElement("div");
        title.className = "tex-section-title";
-       title.textContent = isHe ? "מובנים / Built-in" : "Built-in";
+       title.textContent = isHe ? "מובנים" : "Built-in";
        grid.appendChild(title);
     }
     displayedLocal.forEach(function(tex) {
@@ -715,7 +763,7 @@ function renderCurrentResults() {
     if (activeSourceFilter === "all") {
       var sectionTitle = document.createElement("div");
       sectionTitle.className = "tex-section-title";
-      sectionTitle.textContent = isHe ? "🌐 מקורות רשת CC0 / Online Sources" : "🌐 Online CC0 Sources";
+      sectionTitle.textContent = isHe ? "🌐 מקורות ברשת (CC0)" : "🌐 Online CC0 Sources";
       grid.appendChild(sectionTitle);
     }
     displayedOnline.forEach(function(tex) {
@@ -724,7 +772,20 @@ function renderCurrentResults() {
   }
 }
 
+/* Whether the chosen target exists: the gallery used to close as if it had
+   worked when nothing was selected, and left an empty undo step. */
+function targetReady() {
+  var kind = S.sel && S.sel.kind;
+  if (activeTarget === "floor") return !!roomMetaFor();
+  if (activeTarget === "wall") return kind === "wall";
+  if (ITEM_SCOPES[activeTarget] || activeTarget.startsWith("cab_")) return kind === "item";
+  return true;
+}
+import { guardedWallTool } from "./interaction/wall_edit.js";
+
 function applyTextureToTarget(texUrl, defaultScale) {
+  if (!canEditPlan()) return;
+  if (!targetReady()) return void flash(finishText("need_target"), "error");
   pushHistory();
   var scale = currentScale || defaultScale || 200;
   var bump = currentBumpScale;
@@ -750,24 +811,16 @@ function applyTextureToTarget(texUrl, defaultScale) {
     S.floorBump = bump;
   } else if (activeTarget === "wall") {
     if (S.sel && S.sel.kind === "wall") {
-      S.sel.ref.tex = texUrl;
-      S.sel.ref.texScale = scale;
-      S.sel.ref.texBump = bump;
+      coverWall(S.sel.ref, texUrl, scale, bump);
     }
   } else if (activeTarget === "all_walls") {
     S.walls.forEach(function (w) {
-      w.tex = texUrl;
-      w.texScale = scale;
-      w.texBump = bump;
+      coverWall(w, texUrl, scale, bump);
     });
-  } else if (activeTarget === "item") {
-    if (S.sel && S.sel.kind === "item") {
-      var it = S.sel.ref;
-      it.tex = texUrl;
-      it.texScale = scale;
-      it.texBump = bump;
-      it.texTint = currentTint !== "#ffffff" ? currentTint : null;
-    }
+  } else if (ITEM_SCOPES[activeTarget]) {
+    setItemTexture(S.sel.ref, ITEM_SCOPES[activeTarget], {
+      tex: texUrl, texScale: scale, texBump: bump, texTint: currentTint !== "#ffffff" ? currentTint : null,
+    });
   } else if (activeTarget.startsWith("cab_")) {
     if (S.sel && S.sel.kind === "item") {
       var cab = S.sel.ref;

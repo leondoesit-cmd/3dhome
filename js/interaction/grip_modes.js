@@ -3,10 +3,8 @@
 // unchanged), Rotate (the wall keeps its length and turns about its far end)
 // and Move (the whole wall slides with the pointer). A chip at the pointer
 // names the mode. The geometry and strings are in js/core/grip_math.js.
-import { captureClear, captureLock, enforceLocks, snapshotNodes } from "../constraint_engine.js";
+import { snapshotNodes, enforceLocks } from "../constraint_engine.js";
 import { auditDragProxy } from "../interaction/layout_drag.js";
-import { dragSolve } from "../interaction/auto_pan.js";
-import { broadcastPlanOp } from "../plan_sync.js";
 import { plan, render2D } from "../plan2d.js";
 import { S, SNAP_GRID } from "../state.js";
 import { fillProps } from "../ui.js";
@@ -72,22 +70,18 @@ export function gripModeMove(e, px, pz) {
   if (pins[drag.node] || (mode === "move" && (pins[wall.a] || pins[wall.b]))) return true;
   const before = snapshotNodes(), start = drag.gripStart || snapshotGrip(drag, wall);
   const far = drag.node === wall.a ? wall.b : wall.a;
-  let moved;
   if (mode === "rotate") {
     const grabbedIsA = drag.node === wall.a, pivot = grabbedIsA ? start.b : start.a;
     const end = gripRotate(pivot, grabbedIsA ? start.a : start.b, { x: px, z: pz });
     const node = S.nodes[drag.node];
     node.x = end.x; node.z = end.z;
-    moved = [drag.node];
   } else {
     const next = gripMove(start.a, start.b, start.pointer, { x: px, z: pz }, SNAP_GRID);
     if (next.a.x === a.x && next.a.z === a.z && next.b.x === b.x && next.b.z === b.z) return true;
     a.x = next.a.x; a.z = next.a.z; b.x = next.b.x; b.z = next.b.z;
-    moved = [wall.a, wall.b];
   }
   drag.landOn = null;
   S.jointsReleased += enforceLocks(before, [wall.id]);
-  dragSolve(moved);
   const settled = S.nodes[far];
   if (settled && (settled.x !== before[far].x || settled.z !== before[far].z)) drag.gripFarMoved = true;
   auditDragProxy(before);
@@ -97,22 +91,12 @@ export function gripModeMove(e, px, pz) {
   return true;
 }
 
-/* The far-end walls also keep their new measurements after a Move. */
+/* The settled batch includes both ends of a Move. */
 export function finishGripDrag() {
   const drag = S.nodeDrag, wall = gripWall(drag);
   if (!wall || !drag.gripFarMoved) return;
   const far = drag.node === wall.a ? wall.b : wall.a;
-  S.walls.forEach(function (w) {
-    if (w.a === far || w.b === far) { captureLock(w); captureClear(w); }
-  });
   return far;
-}
-
-export function publishGripNodes(drag, far) {
-  for (const index of new Set([drag.node, far])) {
-    const n = S.nodes[index];
-    if (n) broadcastPlanOp({ type: "nodeMove", index, n: S.nodes.length, x: n.x, z: n.z });
-  }
 }
 
 export function hideGripChip() {

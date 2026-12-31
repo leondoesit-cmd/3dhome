@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
 import {createPartDocument,createSketchDefinition,createFeatureDefinition} from '../js/core/parametric_document.js';

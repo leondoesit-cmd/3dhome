@@ -15,10 +15,11 @@ test('actual point-only Hole positioning sketch renders geometry and edits coord
  let document={sketches:[structuredClone(bundle.mainModel.sketches[2])]};const sketch=document.sketches[0],E={def:document,ssel:[]};
  const host=node('div'),root={querySelector:selector=>selector==='#mdSketch'?host:null};let quick,refreshes=0;
  const H=createHistory({get:()=>JSON.stringify(document),set:value=>{document=JSON.parse(value);}});H.clear();
- const context={E,root,el:node,t:key=>key,btn:(label,run,cls)=>{const b=node('button',cls,label);b.click=run;return b;},
+ const context={E,root,el:node,editorCount:(n,key)=>n+" "+key,t:key=>key,btn:(label,run,cls)=>{const b=node('button',cls,label);b.click=run;return b;},
   ensureSketch:()=>sketch,solveSketch,sketchProfileAnalysis:()=>({profiles:[],openEnds:[],branchPoints:[],nearMergeCount:0}),surfaceUVGuide:()=>'',
   emptyState:()=>{throw new Error('One point must not be reported as an empty sketch');},buildEquationList:()=>{},syncDofBadge:()=>{},
-  highlightSketchIssueBanner:()=>{},sketchRegionAnalysis:()=>({regions:[]}),sketchProfilePresentation:()=>({status:'open',textKey:'profileOpen',icon:'ph-warning'}),
+  highlightSketchIssueBanner:()=>{},appendConflictReview:()=>{},sketchMobilityVisible:()=>false,toggleSketchMobility:()=>{},
+  sketchRegionAnalysis:()=>({regions:[]}),sketchProfilePresentation:()=>({status:'open',textKey:'profileOpen',icon:'ph-warning'}),
   modelLengthText:value=>String(value/2.54),modelLengthUnit:()=> 'in',entityPoints:()=>[],selectSketch:object=>{E.ssel=[object];},refreshSelection:()=>{refreshes++;}};
  const append=new Function(...Object.keys(context),sourceFunctionText(source,'appendSketchGeometryList')+';return appendSketchGeometryList;')(...Object.values(context));
  context.appendSketchGeometryList=append;

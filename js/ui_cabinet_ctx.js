@@ -9,6 +9,8 @@ export const api = {};
 
 /* ================= local i18n ================= */
 export var TXT = {
+  toolPanel: ["בחירת לוח", "Pick panel"],
+  hintPanel: ["לחצו על לוח בשרטוט כדי לבחור אותו", "Click a board in the drawing to select it"],
   manufacturingReview: ["נדרשת בדיקת ייצור לשינויי CAD · אומדן חלקי בלבד", "CAD edits need manufacturing review · partial estimate only"],
   editScope: ["תחולת העריכה", "Apply layout edits to"],
   editScopeShort: ["החל על:", "Apply to:"],
@@ -31,12 +33,12 @@ export var TXT = {
   idCodeTip: ["קוד החלק — אותו קוד בתוכנית, אצל עוזר ה־AI ובמפקח", "Its part code — the same one on the plan, in the AI helper and the inspector"],
   prodParts: ["חלקים", "Parts"],
   prodSheets: ["לוחות", "Sheets"],
-  prodCost: ["עלות", "Cost"],
+  prodCost: ['ייצור, לפני מע"מ', "Build, ex VAT"],
   statusNestFailed: ["לא ניתן לחשב סידור לוחות", "Sheet layout could not be computed"],
   foldAll: ["{tab} · כל הכלים · {n}", "{tab} · all tools · {n}"],
   foldClose: ["סגירת הכלים", "Close the tools"],
   switchNeedSel: ["בחרו תחילה ארון או רהיט בתוכנית ואז פתחו את מעצב הארונות.", "Select a cabinet or piece in the plan first, then open the cabinet designer."],
-  presets: ["פריסטים", "Presets"],
+  presets: ["תבניות", "Presets"],
   family: ["סוג ארון", "Cabinet type"],
   width: ["רוחב", "Width"],
   size: ["מידות", "Size"],
@@ -80,7 +82,7 @@ export var TXT = {
   history: ["היסטוריה", "History"],
   opEdit: ["שינוי", "Edit"],
   opSize: ["מידות הארון", "Cabinet size"],
-  opPreset: ["פריסט", "Preset"],
+  opPreset: ["תבנית", "Preset"],
   opFamily: ["סוג ארון", "Cabinet type"],
   opDraw: ["שרטוט מחיצה", "Draw partition"],
   opErase: ["מחיקת מחיצה", "Remove partition"],
@@ -114,9 +116,9 @@ export var TXT = {
   copyCol: ["העתק עמודה", "Copy column"],
   pasteCol: ["הדבק עמודה", "Paste column"],
   copySec: ["העתק תא", "Copy compartment"],
-  myPresets: ["הפריסטים שלי", "My presets"],
+  myPresets: ["התבניות שלי", "My presets"],
   savePreset: ["שמור עיצוב נוכחי", "Save this design"],
-  presetName: ["שם הפריסט", "Preset name"],
+  presetName: ["שם התבנית", "Preset name"],
   delPreset: ["מחק", "Delete"],
   pngExport: ["ייצוא חזית PNG", "Export elevation PNG"],
   elev: ["גובה תלייה מהרצפה", "Mounting height"],
@@ -153,7 +155,7 @@ export var TXT = {
   keysTools: ["מחיצה אנכית / אופקית / מחיקת מחיצה", "Vertical / horizontal partition / remove partition"],
   keysShift: ["Shift בזמן ציור מחיצה אופקית — בכל העמודות", "Shift while drawing a horizontal partition — across every column"],
   keysView: ["חזית דו־ממד / תלת־ממד", "2D elevation / 3D"],
-  keysSearch: ["חיפוש סוג, פריסט או תא", "Search a type, preset or compartment"],
+  keysSearch: ["חיפוש סוג, תבנית או תא", "Search a type, preset or compartment"],
   keysExit: ["יציאה מכלי · ביטול השינויים וסגירה", "Leave a tool · discard changes and close"],
   keysDbl: ["לחיצה כפולה על תא או עמודה — מידה מדויקת", "Double-click a compartment or column — exact size"],
   keysHelp: ["הצגת החלון הזה", "Show this panel"],
@@ -174,10 +176,11 @@ export var TXT = {
   lock: ["מנעול", "Lock"],
   boards: ["לוחות", "Boards"],
   hwList: ["פרזול ואביזרים", "Hardware & fittings"],
-  total: ["הערכת עלות", "Estimated cost"],
+  total: ['אומדן ייצור כולל עבודה, ללא הובלה ומע"מ', "Build estimate incl. labour, excl. delivery & VAT"],
   qty: ["כמות", "Qty"],
   csv: ["ייצוא כתב כמויות", "Export BOM"],
   cutPlan: ["תוכנית ניסור ותמחור", "Cut plan & quote"],
+  workshopTools: ["כלי נגרייה", "Workshop tools"],
   stock: ["חומר גלם", "Sheet material"],
   stCarcass: ["גוף ומדפים", "Carcass"],
   stFront: ["חזיתות", "Fronts"],
@@ -219,18 +222,18 @@ export var TXT = {
   snap_round: ["· מידה עגולה", "· round"],
   partial: ["נוספה ב-$1 מתוך $2 עמודות", "Added in $1 of $2 columns"],
   newCab: ["ארון חדש מאפס", "New cabinet from scratch"],
-  searchPh: ["חיפוש סוג, פריסט, תא, פרזול…", "Search a type, preset, compartment…"],
+  searchPh: ["חיפוש סוג, תבנית, תא, פרזול…", "Search a type, preset, compartment…"],
   clear: ["נקה", "Clear"],
   noHits: ["אין תוצאות", "Nothing matches"],
   moreOpts: ["עוד אפשרויות ($1)", "More options ($1)"],
   lessOpts: ["הצג פחות", "Show less"],
   jumpTo: ["מעבר אל", "Go to"],
   g_design: ["עיצוב", "Design"],
-  g_mine: ["הפריסטים שלי", "My presets"],
+  g_mine: ["התבניות שלי", "My presets"],
   g_edit: ["עריכה", "Edit"],
   g_review: ["בקרה וייצוא", "Review & export"],
   loadPreset: ["טעינת עיצוב שמור", "Load a saved design"],
-  inspTab: ["התא / העמודה הנבחרים", "Properties"],
+  inspTab: ["מאפיינים", "Properties"],
   snapOn: ["עיגול מידות", "Snap sizes"],
   snapOff: ["מידה חופשית", "Free sizes"],
   snapTip: [
@@ -265,9 +268,12 @@ export var TXT = {
     "Drag to orbit · pinch to zoom",
   ],
   hintT: [
-    "הקישו על תא לעריכה · גררו מחיצה · הקשה כפולה = מידה מדויקת",
-    "Tap a compartment · drag a divider · double-tap for an exact size",
+    "הקישו על תא · גררו מחיצה",
+    "Tap a compartment · drag a divider",
   ],
+  hintPanelT: ["הקישו על לוח לבחירה", "Tap a board to select it"],
+  hintVT: ["הקישו למיקום המחיצה", "Tap to place divider"],
+  hintEraseT: ["הקישו למחיקת מחיצה", "Tap a divider to delete it"],
   hintHT: [
     "הקישו בגובה המדף",
     "Tap at the shelf height",
@@ -302,6 +308,9 @@ export var TXT = {
   productionConvention: ["מוסכמת ייצור", "Production convention"],
   productionConventionNone: ["לא תועדה — יש לבחור ידני או תבנית", "Not recorded — choose Manual or a preset"],
   openProductionSetup: ["הגדרת ייצור", "Production setup"],
+  site: ["אתר ורצף", "Site & run"],
+  clientPage: ["דף ללקוח", "Client page"],
+  installation: ["שרטוט התקנה", "Installation drawing"],
   sizeRejected: ["לא ניתן לשנות למידה הזו", "That dimension cannot be changed"],
 };
 export function T(k) {
@@ -435,6 +444,8 @@ export function select(opts, cur, cb) {
     s.appendChild(op);
   });
   s.value = cur;
+  // the closed box is narrow: a Hebrew choice must lose its end, not its start
+  if (/[\u05d0-\u05ea]/.test(s.textContent)) s.dir = "rtl";
   s.addEventListener("change", function () {
     cb(this.value);
   });

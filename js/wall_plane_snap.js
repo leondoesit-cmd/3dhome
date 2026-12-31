@@ -13,6 +13,7 @@
    u the unit tangent, n the unit face normal pointing into the room (the
    `frame` shape js/fit_cabinet.js findWallGap returns). */
 import { rotFacing } from "./fit_cabinet.js";
+import { embedDepth, placementFootprint } from "./item_embedding.js";
 
 export const WALL_SNAP_DEFAULTS = Object.freeze({
   tol: 8, // cm; the caller passes 8 px / scale
@@ -40,11 +41,15 @@ export function rayToWallPlane(ray, f, depthOffset) {
    the face, front (local +Z) along n. x, z = centre of the footprint; rot in
    degrees, js/item_orient.js's convention (front = (-sin rot, cos rot)),
    exact, via fit_cabinet.js rotFacing; elev = y (the piece's bottom). */
-export function wallPlanePose(f, s, y, depth) {
-  var half = Math.max(0, num(depth, 0)) / 2;
+export function wallBackClearance(item, thickness) {
+  const bounds = placementFootprint(item);
+  return bounds.d / 2 - bounds.offsetZ - Math.min(thickness, embedDepth(item, "wall", bounds.d));
+}
+
+export function wallPlanePose(f, s, y, depth, backClearance = Math.max(0, num(depth, 0)) / 2) {
   return {
-    x: f.ox + f.ux * s + f.nx * half,
-    z: f.oz + f.uz * s + f.nz * half,
+    x: f.ox + f.ux * s + f.nx * backClearance,
+    z: f.oz + f.uz * s + f.nz * backClearance,
     rot: rotFacing(f.nx, f.nz),
     elev: num(y, 0),
   };
@@ -105,8 +110,8 @@ function yCandidates(r, wall, items, openings, points) {
     if (p.y > 0.5) add(p.y - h / 2, p.y, "point", { lo: p.s, hi: p.s }, p.id);
   });
   var run = { lo: Number.isFinite(wall.left) ? wall.left : r.s - r.w / 2, hi: Number.isFinite(wall.right) ? wall.right : r.s + r.w / 2 };
-  add(0, 0, "floor", run);
-  if (Number.isFinite(wall.top)) add(wall.top - h, wall.top, "ceiling", run);
+  add(wall.floor, 0, "floor", run);
+  if (Number.isFinite(wall.top)) add(wall.top - h + wall.insetTop, wall.top, "ceiling", run);
   items.forEach(function (it) {
     var B = it.y, T = it.y + it.h, ref = { lo: it.s - it.w / 2, hi: it.s + it.w / 2 };
     add(T, T, "item-top", ref, it.id); // standing on it / hung just above it
@@ -212,7 +217,8 @@ function dimsFor(s, y, w, h, wall, items, openings) {
 export function snapOnWall(o) {
   o = o || {};
   var r = o.rect || {}, wl = o.wall || {};
-  var wall = { left: num(wl.left, -Infinity), right: num(wl.right, Infinity), top: num(wl.top, Infinity) };
+  var wall = { left: num(wl.left, -Infinity), right: num(wl.right, Infinity), top: num(wl.top, Infinity),
+    floor: 0 - num(wl.floorInset, 0), insetTop: num(wl.ceilingInset, 0) };
   var w = Math.max(0, num(r.w, 0)), h = Math.max(0, num(r.h, 0));
   var items = (o.items || []).filter(function (it) { return it && (r.id == null || it.id !== r.id); }).map(function (it) {
     return { s: num(it.s, 0), y: num(it.y, 0), w: Math.max(0, num(it.w, 0)), h: Math.max(0, num(it.h, 0)), id: it.id };
@@ -236,8 +242,7 @@ export function snapOnWall(o) {
     return Math.max(wall.left + w / 2, Math.min(wall.right - w / 2, v));
   }
   function clampY(v) {
-    if (h >= wall.top) return 0;
-    return Math.max(0, Math.min(wall.top - h, v));
+    return Math.max(wall.floor, Math.min(wall.top - h + wall.insetTop, v));
   }
   s = clampS(s);
   if (wl.topAt) wall.top = num(wl.topAt(s-w/2, s+w/2), Infinity);

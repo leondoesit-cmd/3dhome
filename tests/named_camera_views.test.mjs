@@ -14,7 +14,7 @@ const frame={origin:{x:3,y:9,z:5},xAxis:{x:1,y:0,z:0},yAxis:{x:0,y:1,z:0},normal
 function viewport(centerY=8){
  const p=new PerspectiveCamera(45,2,.1,5000),o=new OrthographicCamera(-1,1,1,-1,.1,5000),view={az:.7,el:.4,dist:32,target:new Vector3(2,3,4),render(){}};
  const esrc=fs.readFileSync(new URL('../js/editor_view.js',import.meta.url),'utf8');
- const a=esrc.indexOf('view.lookAtFrame ='),b=esrc.indexOf('// Keep every zoom entry',a);
+ const a=esrc.indexOf('view.lookAtFrame ='),b=esrc.indexOf('view.zoomBy =',a);
  new Function('view','opts','orbitTargetFromFrame','frameTargetFromOrbit','switchEditorCamera','perspectiveCam','normalCam','THREE','bigZoom',`let cam=perspectiveCam,grid=null,orbitProjection='perspective';view.cam=cam;${esrc.slice(a,b)}`)(view,{center:()=>centerY,normalToOrthographic:true},orbitTargetFromFrame,frameTargetFromOrbit,switchEditorCamera,p,o,{},()=>1);
  return view;
 }
@@ -47,7 +47,8 @@ test('invalid pose or stored metadata fails before viewport or document mutation
 function formHarness(type='part'){
  const doc=type==='part'?{id:'p',history:['boss'],features:[{id:'boss'}]}:{id:'a',components:[{id:'leaf'}],mates:[]};
  const E={docType:type,def:type==='part'?doc:null,assembly:type==='assembly'?doc:null,pv:viewport()},state={node:7,undos:0,dirty:0,form:null},S={idc:6478};
- const actualUid=new Function('S',sourceFunctionText(stateSource,'uid')+';return uid;')(S);assert.equal(typeof actualUid(),'number');
+ const allocator=sourceFunctionText(stateSource,'allocatePlanId');
+ const actualUid=new Function('S','let guestIds, reservedThrough=0;const previewIds=new WeakMap();'+allocator+';'+sourceFunctionText(stateSource,'uid')+';return uid;')(S);assert.equal(typeof actualUid(),'number');
  const bindings={E,currentHistoryNode:()=>state.node,captureNamedCameraPose:named.captureNamedCameraPose,namedCameraCenterY:()=>type==='part'?8:0,flash:m=>{state.message=m;},closeChromeOverlays(){},openQuickForm:f=>{state.form=f;},cloneData:v=>JSON.parse(JSON.stringify(v)),addNamedCameraView:named.addNamedCameraView,pushUndo:()=>{state.undos++;state.node++;if(type==='part')E.def=JSON.parse(JSON.stringify(E.def));else E.assembly=JSON.parse(JSON.stringify(E.assembly));},uid:actualUid,scheduleModelerDraft(){},syncDirty:()=>state.dirty++,syncUndoButtons(){}};
  new Function(...Object.keys(bindings),sourceFunctionText(src,'openNamedCameraViewForm')+';openNamedCameraViewForm();')(...Object.values(bindings));return {E,state,doc};
 }
@@ -63,12 +64,12 @@ test('ordinary menu exposes capture, current-record recall and delete for both d
  const css=stylesSource();assert.match(css,/md-vgroup:not\(\.md-projection\)/);
 });
 test('real menu recalls current stored record, deletes normalized live document and preserves stale owner',()=>{
- const node=()=>({children:[],appendChild(child){this.children.push(child);},addEventListener(type,fn){this.click=fn;},set innerHTML(value){this.children=[];}}),host=node();
+ const node=()=>({children:[],setAttribute(){},focus(){},querySelector(){return this;},appendChild(child){this.children.push(child);},addEventListener(type,fn){this.click=fn;},set innerHTML(value){this.children=[];}}),host=node();
  const E={docType:'assembly',assembly:{id:'a',components:[{id:'part'}],mates:[]},overlays:{},pv:viewport(0)},pose=named.captureNamedCameraPose(E.pv,0);
  named.addNamedCameraView(E.assembly,{id:'saved',name:'Study',pose});let undos=0,snapshot,dirty=0,message;
- const bindings={E,root:{querySelector:()=>host},closeChromeOverlays(){},t:v=>v,VIEW_PRESETS:[],el:()=>node(),btn:(label,fn)=>({...node(),label,click:fn}),openNamedCameraViewForm(){},namedCameraViews:named.namedCameraViews,restoreNamedCameraPose:named.restoreNamedCameraPose,namedCameraCenterY:()=>0,flash:m=>message=m,pushUndo(){snapshot=JSON.parse(JSON.stringify(E.assembly));E.assembly=JSON.parse(JSON.stringify(E.assembly));undos++;},removeNamedCameraView:named.removeNamedCameraView,scheduleModelerDraft(){},syncDirty(){dirty++;},syncUndoButtons(){},syncViewButtons(){},drawSketch(){}};
+ const bindings={E,viewsOpener:null,document:{activeElement:null},getLang:()=>'he',root:{querySelector:()=>host},closeChromeOverlays(){},t:v=>v,VIEW_PRESETS:[],el:()=>node(),btn:(label,fn)=>({...node(),label,click:fn}),openNamedCameraViewForm(){},namedCameraViews:named.namedCameraViews,restoreNamedCameraPose:named.restoreNamedCameraPose,namedCameraCenterY:()=>0,flash:m=>message=m,pushUndo(){snapshot=JSON.parse(JSON.stringify(E.assembly));E.assembly=JSON.parse(JSON.stringify(E.assembly));undos++;},removeNamedCameraView:named.removeNamedCameraView,scheduleModelerDraft(){},syncDirty(){dirty++;},syncUndoButtons(){},syncViewButtons(){},drawSketch(){}};
  const show=new Function(...Object.keys(bindings),sourceFunctionText(src,'showViewSelector')+';return showViewSelector;')(...Object.values(bindings));show();
- const row=host.children.at(-1),recall=row.children[0],remove=row.children[1];E.assembly.metadata.namedCameraViews[0].pose.dist=51;recall.click();assert.equal(E.pv.dist,51);
+ const row=host.children.at(-1),recall=row.children[0],remove=row.children[1];assert.equal(recall.textContent,'Study');assert.equal(remove.textContent,'מחיקת Study');E.assembly.metadata.namedCameraViews[0].pose.dist=51;recall.click();assert.equal(E.pv.dist,51);
  const old=E.assembly;remove.click();assert.equal(undos,1);assert.equal(dirty,1);assert.deepEqual(named.namedCameraViews(E.assembly),[]);assert.equal(named.namedCameraViews(old).length,1);assert.equal(named.namedCameraViews(snapshot).length,1);
  E.assembly=snapshot;show();const staleDelete=host.children.at(-1).children[1];E.assembly={id:'other',components:[]};staleDelete.click();assert.equal(undos,1);assert.equal(message,'The view owner changed');assert.equal(E.assembly.metadata,undefined);
 });

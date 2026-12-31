@@ -2,7 +2,7 @@
    split out of drawing_sheet.js, split out of js/modeler/drawing_sheet.js. It
    shares the editor's state through live imports from ./drawing_sheet.js. */
 import { SHEET_SIZES, STANDARD_SCALES, defaultViewLabel, effectiveViewSource, scaleLabel, viewSourceOwner } from "../cad_sheet.js";
-import { setSheetTitleSource, sheetTitleMeta } from "../core/custom_properties.js";
+import { setDocumentProperty, setSheetTitleSource, sheetTitleMeta } from "../core/custom_properties.js";
 import { lengthToDocument } from "../core/document_length_units.js";
 import { decodeDrawingImage } from "../core/drawing_image.js";
 import { importDrawingProjectImage } from "../core/drawing_project_image.js";
@@ -10,11 +10,15 @@ import { drawingViewScaleControl } from "../core/drawing_scale_control.js";
 import { SECTION_HATCH_PATTERNS, sectionHatchCaption } from "../core/section_hatch.js";
 import { bindDetailTagControls, bindSectionPositionControls, bindSectionTagControls } from "../modeler_drawing.js";
 import { t, tf } from "../modeler_strings.js";
+import { assemblyDrawingText } from "./assembly_drawing_text.js";
+import { exportDrawingSvg, showDrawingPreview } from "./document_io.js";
+import { hebrewText } from "./hebrew_texts.js";
 import { E, root } from "../modeler.js";
 import { openQuickForm } from "./command_manager.js";
 import { pushUndo } from "./document_history.js";
 import { syncTools } from "./document_save.js";
 import { drawSketch, drawingDocument, drawingSheet } from "./drawing_sheet_render.js";
+import { mountDrawingReviewControls } from "./drawing_review.js";
 import { btn, el, namedButton } from "./editor_dom.js";
 import { syncHead } from "./library_io.js";
 import { modelLengthUnit } from "./sketch_workflow.js";
@@ -163,6 +167,11 @@ function bindTitleField(input, key) {
     if (!opened) { pushUndo(t("opSheetTitle")); opened = true; }
     var doc = drawingDocument();
     doc.title[key] = input.value;
+    if (E.docType === "assembly") {
+      const property = {title:"Description", number:"Number", revision:"Revision", author:"DrawnBy", company:"CompanyName", date:"DrawnDate"}[key];
+      if (property) setDocumentProperty(E.assembly, property, input.value);
+      if (key === "title") syncHead();
+    }
     drawSketch();
   });
 }
@@ -191,6 +200,7 @@ function buildSheetPanel(host) {
   headActions.appendChild(collapseBtn);
   head.appendChild(headActions);
   host.appendChild(head);
+  mountDrawingReviewControls(host);
 
   /* A dangling dimension is drawn in red on the paper, but the paper may be
      scrolled away from it — so the sheet panel is where it can be acted on. */
@@ -200,6 +210,16 @@ function buildSheetPanel(host) {
   host.appendChild(dangling);
 
   var setup = sheetGroup(host, t("sheetSetup"),true,'setup');
+  if (E.docType === "assembly") {
+    setup.appendChild(btn(t("drawExportSvg"), exportDrawingSvg, "md-sheet-btn"));
+    setup.appendChild(btn(hebrewText("Drawing preview"), showDrawingPreview, "md-sheet-btn"));
+    const notes = el("textarea", "md-sheet-notes");
+    notes.id = "mdSheetNotes";
+    notes.rows = 4;
+    notes.value = doc.notes.find(note => note.id === "sheet-user-notes")?.sourceText || "";
+    notes.addEventListener("change", () => sheet.setSheetOption("sheetNotes", notes.value));
+    sheetRow(setup, assemblyDrawingText("notes"), notes);
+  }
   sheetRow(setup, t("sheetSize"), sheetSelect(Object.keys(SHEET_SIZES).map(function (key) {
     return { value: key, label: SHEET_SIZES[key].label + "  " + Math.round(SHEET_SIZES[key].w) + "×" + Math.round(SHEET_SIZES[key].h) };
   }), doc.size, function (value) { sheet.setSheetOption("size", value); drawSketch(); })).id = "mdSheetSize";
@@ -216,13 +236,13 @@ function buildSheetPanel(host) {
     { value: "mm", label: "mm" }, { value: "cm", label: "cm" }, { value: "m", label: "m" }, { value: "in", label: "in" },
   ], doc.units, function (value) { sheet.setSheetOption("units", value); drawSketch(); })).id = "mdSheetUnits";
   if(E.docType==='assembly'&&E.assembly){
-    setup.appendChild(btn('Auto component balloons',function(){sheet.autoComponentBalloons();drawSketch();},'md-sheet-btn'));
+    setup.appendChild(btn(assemblyDrawingText("balloons"),function(){sheet.autoComponentBalloons();drawSketch();},'md-sheet-btn'));
     sheetRow(setup,t('drawingBOMScope'),sheetSelect([{value:'partsOnly',label:t('drawingBOMPartsOnly')},{value:'indented',label:t('drawingBOMIndented')}],E.assembly.drawingSettings?.bomScope==='indented'?'indented':'partsOnly',function(value){
       pushUndo(t('opSheetSetup'));E.assembly.drawingSettings ||= {};E.assembly.drawingSettings.bomScope=value==='indented'?'indented':'partsOnly';
       sheet.invalidateLayout();drawSketch();syncHead();
     })).id='mdSheetBOMScope';
   }
-  sheetRow(setup,t("sheetDraftingStandard"),sheetSelect([{value:"custom",label:t("sheetCustomStandard")},{value:"ANSI",label:"ANSI · inch / third angle"},{value:"ISO",label:"ISO · mm / first angle"}],doc.draftingStandard||"custom",function(value){
+  sheetRow(setup,t("sheetDraftingStandard"),sheetSelect([{value:"custom",label:t("sheetCustomStandard")},{value:"ANSI",label:"ANSI · in"},{value:"ISO",label:"ISO · mm"}],doc.draftingStandard||"custom",function(value){
     sheet.setSheetOption("draftingStandard",value);
     /* A drawing's drafting convention and display units are independent of
        the part's modelling units. ANSI style is also used for MMGS parts; do
@@ -260,7 +280,7 @@ function buildSheetPanel(host) {
          view is selected: a sheet mixing two models must read as one. */
       var sourceTag=el('small','md-sheet-view-source');
       sourceTag.textContent=sourceState.name+(sourceState.status==='missing'?' (missing)':'');
-      sourceTag.title=(sourceState.source.kind==='assembly'?'Assembly: ':'Part: ')+sourceTag.textContent;
+      sourceTag.title=(sourceState.source.kind==='assembly'?t('shAssembly'):t('shPart'))+sourceTag.textContent;
       sourceTag.setAttribute('data-view-source',sourceState.source.kind+':'+sourceState.source.key);
       sourceTag.style.cssText='max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'+(sourceState.status==='missing'?';color:var(--danger)':'');
       name.insertBefore(sourceTag,name.lastChild);
@@ -294,7 +314,7 @@ function buildSheetPanel(host) {
     if(selectedView.section) {
       var sectionTagInput=el('input','');
       sectionTagInput.type='text';sectionTagInput.value=selectedView.section.tag || 'A';
-      sectionTagInput.maxLength=8;sectionTagInput.setAttribute('aria-label','Section tag');
+      sectionTagInput.maxLength=8;sectionTagInput.setAttribute('aria-label',t('shSecTag'));
       sheetRow(views,'Section tag',sectionTagInput);
       var sectionTagApply=el('button','md-sheet-btn','Apply Section tag');sectionTagApply.type='button';
       bindSectionTagControls(sectionTagInput,sectionTagApply,sheet,selectedView.id,drawSketch);
@@ -313,7 +333,7 @@ function buildSheetPanel(host) {
     if(selectedView.detail) {
       var detailTagInput=el('input','');
       detailTagInput.type='text';detailTagInput.value=selectedView.detail.tag || 'A';
-      detailTagInput.maxLength=8;detailTagInput.setAttribute('aria-label','Detail tag');
+      detailTagInput.maxLength=8;detailTagInput.setAttribute('aria-label',t('shDetTag'));
       sheetRow(views,'Detail tag',detailTagInput);
       var detailTagApply=el('button','md-sheet-btn','Apply Detail tag');detailTagApply.type='button';
       bindDetailTagControls(detailTagInput,detailTagApply,sheet,selectedView.id,drawSketch);
@@ -342,7 +362,7 @@ function buildSheetPanel(host) {
       sheetRow(views,select.disabled ? 'Assembly state (from parent)' : 'Assembly state',select);
     }
     if(E.docType==='part'&&(E.def.configurations||[]).length>1&&resolveDrawingViewSource(selectedView).status==='host'){
-      sheetRow(views,"Configuration",sheetSelect([{value:"active",label:"Active model"}].concat(E.def.configurations.map(function(cfg){
+      sheetRow(views,t("shConfig"),sheetSelect([{value:"active",label:t("shActiveModel")}].concat(E.def.configurations.map(function(cfg){
         return {value:cfg.id,label:cfg.name};
       })),selectedView.configurationId||"active",function(value){
         sheet.setSheetOption("viewConfiguration",value);
@@ -353,7 +373,7 @@ function buildSheetPanel(host) {
       var hatchPicker=sheetSelect(SECTION_HATCH_PATTERNS,selectedView.hatchPattern || 'uniform',function(value){
         sheet.setSheetOption('viewHatchPattern',value);drawSketch();
       });
-      hatchPicker.setAttribute('aria-label','Section hatch pattern');
+      hatchPicker.setAttribute('aria-label',t('shHatch'));
       sheetRow(views,'Section hatch pattern',hatchPicker);
       views.appendChild(el('small','md-note','Drafting pattern only; does not assign or certify material.'));
     }
@@ -373,10 +393,10 @@ function buildSheetPanel(host) {
       sheet.setSheetOption("viewHidden", value === "sheet" ? "sheet" : value === "on");
       drawSketch();
     }));
-    sheetRow(views, "Display style", sheetSelect([
-      {value:"edges",label:"Hidden line drawing"},
-      {value:"shaded",label:"Shaded"},
-      {value:"shadedEdges",label:"Shaded with edges"},
+    sheetRow(views, t("shDisplayStyle"), sheetSelect([
+      {value:"edges",label:t("shHidden")},
+      {value:"shaded",label:t("shShaded")},
+      {value:"shadedEdges",label:t("shShadedEdges")},
     ], selectedView.displayStyle || "edges", function(value) {
       sheet.setSheetOption("viewDisplayStyle",value);
       drawSketch();
@@ -403,14 +423,14 @@ function buildSheetPanel(host) {
     if (["title", "number"].includes(field[0])) {
       var picker = el("select", "");
       picker.setAttribute("data-title-source", field[0]);
-      picker.setAttribute("aria-label", field[0] === "title" ? "Title source" : "Drawing number source");
-      if (!source) { var legacy = el("option", "", "Existing behavior"); legacy.value = "legacy"; legacy.disabled = true; picker.appendChild(legacy); }
-      var choices = [["manual", "Manual text"], ...(field[0] === "title" ? [["description", "Model Description"]] : []), ["name", field[0] === "title" ? "Model name" : "Model name (file-name equivalent)"]];
+      picker.setAttribute("aria-label", field[0] === "title" ? t("mdTitleSrc") : t("mdNumSrc"));
+      if (!source) { var legacy = el("option", "", t("shLegacy")); legacy.value = "legacy"; legacy.disabled = true; picker.appendChild(legacy); }
+      var choices = [["manual", t("shManual")], ...(field[0] === "title" ? [["description", t("shModelDesc")]] : []), ["name", field[0] === "title" ? t("shModelName") : t("shModelNameFile")]];
       choices.forEach(function (choice) { var option = el("option", "", choice[1]); option.value = choice[0]; picker.appendChild(option); });
       picker.value = source || "legacy";
-      picker.title = "Choosing a source creates a persistent link. Missing source values display blank. Model name is this app's file-name equivalent; no suffix is removed. Existing fields keep their legacy behavior until you choose a source.";
+      picker.title = t("shSourceHint");
       bindTitleSource(picker, field[0], host);
-      sheetRow(title, field[0] === "title" ? "Title source" : "Drawing number source", picker);
+      sheetRow(title, field[0] === "title" ? t("mdTitleSrc") : t("mdNumSrc"), picker);
     }
   });
   host.setAttribute("data-views", doc.views.map(function (view) { return view.id; }).join(","));
@@ -423,6 +443,8 @@ function buildSheetPanel(host) {
 /* Which dimensions no longer measure anything, and a way to reach each one.
    Built from the scene, so it can never disagree with what the paper shows. */
 function syncDanglingDims(host) {
+  var driving = host?.querySelector('#mdSheetDrivingDimension');
+  if(driving)driving.hidden=drawingSheet().selection()?.kind!=='dim';
   var box = host && host.querySelector("#mdSheetDangling");
   if (!box) return;
   var sheet = drawingSheet(), issues = sheet.danglingDims();

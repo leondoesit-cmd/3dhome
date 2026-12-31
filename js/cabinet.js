@@ -245,7 +245,7 @@ const MAT_PRICE = { carcass: 95, front: 210, top: 480, lacquer: 480, glass: 620,
 /* Fittings priced per unit. The appliance and the television themselves are
    deliberately absent: a joiner builds the niche, the customer buys the machine,
    and putting a fridge on the joinery quote would be wrong. */
-const EXTRA_PRICE = { led: 130, mirrorInside: 220, safe: 620, hamper: 180, trouser: 160, basket: 95, slidingKit: 380, lock: 90, bracket: 34, tvBracket: 240, grommet: 22, leg: 18 };
+const EXTRA_PRICE = { led: 130, mirrorInside: 220, safe: 620, hamper: 180, trouser: 160, basket: 95, slidingKit: 380, lock: 90, bracket: 34, tvBracket: 240, grommet: 22, leg: 18, ventGrille: 35 };
 
 /* ========================= corner units =========================
 
@@ -340,9 +340,11 @@ function sameRun(a, b) {
 /* Where this unit sits in its run. A unit on its own is a run of one, which is
    the old behaviour exactly. Cheap enough to call per layout: the scan is over
    the modular cabinets in the plan, of which there are never many. */
-export function cabRun(it, items) {
+/* The units of a run, left to right. */
+export function cabRunGroup(it, items) {
   var list = (items || S.items || []).filter(function (x) {
-    return x && x.cab && x !== it;
+    // a working copy of a piece (production, checks) does not stand beside its original
+    return x && x.cab && x !== it && (it.id == null || x.id !== it.id);
   });
   var group = [it];
   // grow the run outwards until nothing else touches it
@@ -363,6 +365,16 @@ export function cabRun(it, items) {
   group.sort(function (a, b) {
     return alongOf(a).u - alongOf(b).u;
   });
+  return group;
+}
+/* What belongs to the run rather than to one unit (its trim, the measured
+   opening) is kept on one of its units; any unit may be asked for it. */
+export function runSetting(group, key) {
+  var owner = group.find(function (x) { return x.cab && x.cab[key]; });
+  return owner ? owner.cab[key] : undefined;
+}
+export function cabRun(it, items) {
+  var group = cabRunGroup(it, items);
   var idx = group.indexOf(it),
     span = group.reduce(function (s, x) {
       return s + x.w;
@@ -376,6 +388,9 @@ export function cabRun(it, items) {
     last: idx === group.length - 1,
     span: span, // the whole run's width
     before: before, // how much of it lies before this unit
+    worktopCutouts: group[0].cab?.worktopCutouts,
+    trim: runSetting(group, "trim"), // the run's cornice, light rail and end panels
+    fit: runSetting(group, "wallFit"), // and the measured opening it is fitted into
     key: group
       .map(function (x) {
         return Math.round(alongOf(x).u) + ":" + Math.round(x.w);
@@ -415,7 +430,7 @@ export const SEC_FIT = {
   laundry: { w: 30, h: 45, d: 40 },
   safe: { w: 30, h: 25, d: 30 },
   tv: { w: 55, h: 32, d: 12 },
-  appl: { w: 45, h: 35, d: 40 },
+  appl: { w: 45, h: 28, d: 27 }, // the shallowest class is a hood in a wall unit; each class checks its own
 };
 
 /* Relevance is a separate question from possibility. A television niche fits a
@@ -429,7 +444,7 @@ export const SEC_FAM = {
   walkin: ["hang", "hang2", "hangS", "shelves", "drawers", "box", "open", "shoe", "trouser", "pullout", "safe"],
   hall: ["shelves", "hangS", "drawers", "shoe", "open", "box", "laundry"],
   kitchenBase: ["drawers", "shelves", "pullout", "open", "appl", "box"],
-  kitchenUpper: ["shelves", "open", "box"],
+  kitchenUpper: ["shelves", "open", "box", "appl"],
   kitchenTall: ["shelves", "drawers", "pullout", "appl", "open", "box"],
   vanity: ["drawers", "shelves", "open", "pullout", "laundry"],
   bookcase: ["shelves", "open", "box", "tv", "drawers"],
@@ -1056,7 +1071,7 @@ export const OPEN_SEC = { open: 1, tv: 1, appl: 1 };
 export const BOARD_ROLES = [
   "plinth", "side", "bottom", "top", "back", "worktop", "divider", "fixedShelf",
   "shelf", "door", "doorPanel", "batten", "glazing", "filler", "drawerFront",
-  "drawerBox", "drawerBottom", "tvPanel",
+  "drawerBox", "drawerBottom", "tvPanel", "cornice", "pelmet", "endPanel",
 ];
 // Fronts: the roles a front style makes more expensive to machine.
 const FRONT_ROLES = ["door", "doorPanel", "batten", "drawerFront", "filler"];

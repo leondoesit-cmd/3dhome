@@ -72,7 +72,7 @@ test("CAD command search: highlighted matches, ribbon place, key caps, recent co
   assert.deepEqual(line.bold, ["line"], "the typed letters, as the label spells them");
   assert.ok(line.boldWeight >= 700, "matched letters are bold: " + line.boldWeight);
   // the place on the ribbon the default layout shows (the pro ribbon)
-  assert.equal(line.where, "Sketch › Draw");
+  assert.equal(line.where, "Sketch"); // a main tool of the task
   assert.deepEqual(line.keys, ["L"]);
 
   await search("extru");

@@ -1,17 +1,45 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
-test("stdio MCP adapter advertises live read and preview tools without execute", async (t) => {
-  const child = spawn(process.execPath, ["server/agent_mcp.mjs"], { cwd: new URL("..", import.meta.url), stdio: ["pipe", "pipe", "pipe"] });
-  t.after(() => child.kill("SIGTERM"));
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const replies = [];
-  lines.on("line", (line) => replies.push(JSON.parse(line)));
-  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }) + "\n");
-  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
-  for (let i = 0; i < 50 && replies.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+test("compact stdio exposes five tools and resolves program schemas offline", async () => {
+  const execution = promisify(execFile)(process.execPath, ["server/agent_mcp.mjs", "--compact"], {
+    cwd: new URL("..", import.meta.url), timeout: 15_000, env: { ...process.env, HOME3D_AGENT_BRIDGE_TOKEN: "" },
+  });
+  const requests = [
+    ["initialize", {}], ["tools/list", {}], ["tools/call", { name: "describe_tools" }],
+    ["tools/call", { name: "describe_tools", arguments: { names: ["preview_model_command", "query_objects"] } }],
+    ["tools/call", { name: "describe_tools", arguments: { names: ["manage_tasks"] } }],
+    ["tools/call", { name: "query_objects", arguments: { kind: "items" } }],
+  ];
+  execution.child.stdin.end(requests.map(([method, params], id) => JSON.stringify({ jsonrpc: "2.0", method, params, id })).join("\n") + "\n");
+  const replies = (await execution).stdout.trim().split(/\r?\n/).map(JSON.parse).sort((a, b) => a.id - b.id);
+  assert.match(replies[0].result.instructions, /describe_tools/);
+  assert.deepEqual(replies[1].result.tools.map((tool) => tool.name), ["describe_tools", "get_plan_snapshot", "run_program", "wait_for", "manage_tasks"]);
+  const names = replies[2].result.structuredContent.names;
+  assert.ok(names.includes("preview_model_command") && !names.includes("run_program"));
+  const { AGENT_TOOLS } = await import("../js/agent/tool_defs.js");
+  const schemas = replies[3].result.structuredContent.tools;
+  assert.equal(schemas.length, 2);
+  for (const tool of schemas) assert.deepEqual(tool.inputSchema, AGENT_TOOLS.find((entry) => entry.function.name === tool.name).function.parameters);
+  assert.equal(replies[4].result.isError, true);
+  assert.equal(replies[5].error.code, -32602);
+});
+
+test("stdio MCP adapter advertises live read and preview tools without execute", async () => {
+  const execution = promisify(execFile)(process.execPath, ["server/agent_mcp.mjs"], {
+    cwd: new URL("..", import.meta.url),
+    timeout: 15_000,
+  });
+  const requests = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+  ];
+  execution.child.stdin.end(requests.map(request => JSON.stringify(request)).join("\n") + "\n");
+  const { stdout } = await execution;
+  const output = stdout.trimEnd();
+  const replies = output ? output.split(/\r?\n/).map(line => JSON.parse(line)) : [];
   assert.equal(replies.length, 2);
   const tools = replies.find((entry) => entry.id === 2).result.tools;
   assert.ok(tools.some((entry) => entry.name === "get_project_summary"));
@@ -24,16 +52,13 @@ test("stdio MCP adapter advertises live read and preview tools without execute",
 });
 
 
-test("the profiler is offered to agents as a read-only tool in every place a tool must be named", async () => {
-  // Wiring Node cannot run (agent_runtime imports the 3D view): the tool is
-  // declared for the in-app agent, dispatched, allowed through the bridge and
-  // advertised read-only by the MCP adapter.
+test("every host reads the one tool list, and every tool in it is dispatched", async () => {
   const { readFile } = await import("node:fs/promises");
-  const [runtime, relay, mcp, bridge] = await Promise.all(["js/agent_runtime.js", "server/relay.mjs", "server/agent_mcp.mjs", "js/agent_external_bridge.js"].map(path => readFile(new URL("../" + path, import.meta.url), "utf8")));
-  assert.ok(runtime.includes('tool("get_performance_trace", '), "declared for the in-app agent");
-  assert.ok(runtime.includes('if (name === "get_performance_trace") return performanceTrace(args);'), "dispatched");
-  assert.ok(runtime.includes('if (!api) return { ok: false, reason: "PROFILER_UNAVAILABLE" };'), "a page without the profiler refuses, never throws");
-  assert.match(relay, /AGENT_TOOL_NAMES = new Set\(\[[^\]]*"get_performance_trace"/, "allowed through the bridge");
-  assert.match(mcp, /name: "get_performance_trace"[^\n]*readOnlyHint: true/, "advertised read-only over MCP");
-  assert.ok(bridge.includes("result = await executeAgentTool("), "the bridge waits for an asynchronous tool");
+  const { AGENT_TOOLS, AGENT_TOOL_NAMES } = await import("../js/agent/tool_defs.js");
+  assert.equal(new Set(AGENT_TOOL_NAMES).size, AGENT_TOOLS.length);
+  assert.ok(AGENT_TOOL_NAMES.includes("get_performance_trace"));
+  assert.ok(AGENT_TOOLS.every((entry) => entry.readOnly), "no tool changes the project by itself");
+  // Node cannot run the page side with a live document here
+  const runtime = await readFile(new URL("../js/agent_runtime.js", import.meta.url), "utf8");
+  for (const name of AGENT_TOOL_NAMES) assert.ok(runtime.includes('if (name === "' + name + '") return'), name + " is dispatched");
 });

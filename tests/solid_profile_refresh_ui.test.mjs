@@ -10,6 +10,7 @@ import {shapeMassProperties,validateBrepForExport} from '../js/cad_kernel.js';
 import {synchronizeSketchExtrusionFrames,extrusionPreviewDirection} from '../js/core/extrusion_projection.js';
 import {createHistory} from '../js/edit_history.js';
 import {sourceFunctionText} from './helpers/source_function.mjs';
+import {hebrewText} from '../js/modeler/hebrew_texts.js';
 
 const source=modelerSource();
 const fixture=()=>JSON.parse(readFileSync(new URL('../artifacts/planchard/ADVANCED-Q1-rear-four-fillet-refresh-browser-2026-10-09.mforge',import.meta.url),'utf8')).mainModel;
@@ -18,7 +19,7 @@ function callbackText(){let callback;function visit(n){if(!n||typeof n!=='object
 const callback=callbackText();
 function context(document){
  const E={def:document,authoring:{}},status={attributes:{},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];}};
- const noop=()=>{},bindings={E,refreshedExtrudeProfile,contourStatus:status,cloneData:structuredClone,synchronizeSketchExtrusionFrames,extrusionPreviewDirection,
+ const noop=()=>{},bindings={E,hebrewText,refreshedExtrudeProfile,contourStatus:status,cloneData:structuredClone,synchronizeSketchExtrusionFrames,extrusionPreviewDirection,
   transitionExtrudeProjection:()=>[],markLiveDirtyPart:noop,scheduleExactMesh:noop,closeFeaturePanel:noop,refreshAll:noop,flash:noop,t:k=>k};
  bindings.syncProjectionFromFeature=load('syncProjectionFromFeature',bindings);
  return {E,status,bindings,refresh:feature=>new Function(...Object.keys({...bindings,feature}),'return ('+callback+');')(...Object.values({...bindings,feature}))()};

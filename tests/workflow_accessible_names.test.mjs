@@ -12,7 +12,7 @@ test('Part workflow accessible names follow current history and sketch status af
  const nodes=Object.fromEntries(['Context','Reference','Sketch','Feature','History'].map((key,i)=>['#mdWorkflow'+key,buttons[i].detail]));
  const root={querySelectorAll:()=>buttons,querySelector:key=>nodes[key],classList:{toggle(){}}};
  const sketch={id:'sketch6',entities:[{}],constraints:[]},E={docType:'part',def:{context:{units:{length:'mm'}},history:Array.from({length:12},()=>({kind:'feature'}))},authoring:{phase:'model'}};
- const context={root,E,PART_WORKFLOW:keys,t:value=>value,currentWorkflowStep:()=> 'history',getDomainUnit:()=> 'mm',ensureSketch:()=>sketch,solveSketch:()=>({status:'fully-constrained',degreesOfFreedom:0}),sketchPlaneCaption:()=> 'Front',closedSketchProfile:()=>true,syncCoach(){}};
+ const context={root,E,editorCount:(count,key)=>count+" "+key,PART_WORKFLOW:keys,t:value=>value,currentWorkflowStep:()=> 'history',getDomainUnit:()=> 'mm',ensureSketch:()=>sketch,solveSketch:()=>({status:'fully-constrained',degreesOfFreedom:0}),sketchPlaneCaption:()=> 'Front',closedSketchProfile:()=>true,syncCoach(){}};
  const sync=new Function(...Object.keys(context),syncAuthoringWorkflowSource+';return syncAuthoringWorkflow;')(...Object.values(context));
  sync();assert.equal(buttons[4].attrs['aria-label'],'History · 12 wfEditableSteps');assert.equal(buttons[2].attrs['aria-label'],'Sketch · wfFullyDefined');
  E.def.history.push({kind:'feature'});E.solveInfo={status:'under-constrained',degreesOfFreedom:2};sync();

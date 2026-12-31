@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 
 const main = await readFile(new URL("../js/main.js", import.meta.url), "utf8");
 const settings = await readFile(new URL("../js/ui_site.js", import.meta.url), "utf8");
@@ -15,6 +16,44 @@ test("AI helper has a distinct launcher, settings tab, and boot path", () => {
   assert.match(settings, /buildAgentSettingsPane/);
   assert.match(settings, /showPane\("agent"\)/);
   assert.match(ui, /id = "agent-dock"/);
+});
+
+test("the bridge boots immediately and two cold clicks load and open one panel", async t => {
+  const button = {};
+  // the panel shows at once and says so; the module takes the same element over
+  const on = new Set(), dock = { classList: { add: c => on.add(c), contains: c => on.has(c) } };
+  globalThis.document = { getElementById: id => id === "agentBtn" ? button : id === "agent-dock" ? dock : null };
+  globalThis.window = new EventTarget();
+  // Exercise the real launcher with just its two browser-only dependencies stubbed.
+  const modules = {
+    "agent_runtime.js": "export function installAgentBridge() { window.bridge = true; }",
+    "ui_agent.js": `
+      window.loads++;
+      export function initAgent() { window.initializations++; }
+      export function openAgent() { window.open = true; }
+      export function toggleAgent() { window.open = !window.open; }
+    `,
+  };
+  const hooks = registerHooks({ load(url, context, next) {
+    const source = modules[url.split("/").at(-1)];
+    return source ? { format: "module", source, shortCircuit: true } : next(url, context);
+  } });
+  t.after(() => { hooks.deregister(); delete globalThis.window; delete globalThis.document; });
+  window.loads = window.initializations = 0;
+  const { initAgent } = await import("../js/agent_launch.js");
+  initAgent();
+  assert.equal(window.bridge, true);
+  assert.equal(window.loads, 0);
+  button.onclick();
+  assert.ok(on.has("on"), "the first click opens the panel before its code arrives");
+  button.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(window.loads, 1);
+  assert.equal(window.initializations, 1);
+  assert.equal(window.open, true);
+  button.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(window.open, false);
 });
 
 test("model mutations stop at preview until the user explicitly confirms", () => {

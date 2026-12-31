@@ -2,6 +2,8 @@ import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { treeIssueText } from '../js/tree_issue_strings.js';
+import { copyBodies } from '../js/core/layout_copies.js';
 import {createExactPublicationDraft} from '../js/core/exact_publication_draft.js';
 import {createExactRebuildQueue} from '../js/core/exact_rebuild_queue.js';
 
@@ -27,7 +29,7 @@ const [
 
 function fixture(){
  const part={id:1},st={},E={docType:'part',mode:'3d',def:{parts:[part]},coreRun:{issues:[],bodies:[{}]}};
- const bindings={E,root:{querySelector:()=>st},t:key=>key,activeParts:def=>def.parts,
+ const bindings={E,treeIssueText,copyBodies,cutTargetFeatureId:part=>part.featureId,root:{querySelector:()=>st},t:key=>key,activeParts:def=>def.parts,
   inferAuthoringMode:()=> 'parametric',nativeSolidSummary:()=>({known:true,count:1}),hasSingleToolboxKernelRecipe:()=>false,
   topologyStatusCaption:()=>'',documentDirty:()=>true};
  const names=['displayedCoreIssues','modelRebuildPending','rebuildStatusCaption','syncStatusLine'];
@@ -37,7 +39,7 @@ function fixture(){
 test('support edit retains old healthy core run but cannot report success or its solid counts while exact restore is pending',()=>{
  const f=fixture();f.api.syncStatusLine();assert.match(f.st.innerHTML,/rebuildOk/);assert.match(f.st.innerHTML,/Native solids: 1/);
  f.E.exactRestoring=true;f.api.syncStatusLine();assert.match(f.st.innerHTML,/rebuildPending/);
- assert.doesNotMatch(f.st.innerHTML,/rebuildOk|Native solids:|1 parts/);
+ assert.doesNotMatch(f.st.innerHTML,/rebuildOk|Native solids:|1 body/);
  f.E.exactRestoring=false;f.api.syncStatusLine();assert.match(f.st.innerHTML,/rebuildOk/);assert.match(f.st.innerHTML,/Native solids: 1/);
 });
 test('native busy and per-part mesh builds mask previous success, then failures remain visible',()=>{
@@ -50,7 +52,7 @@ test('native busy and per-part mesh builds mask previous success, then failures 
 });
 // Execute the production functions with deferred worker/mesh results so status
 // and ownership can be checked on either side of their awaits.
-const production=[regenerateExactModelNowSource, publishExactBodiesSource, queueExactMeshSource].join('\n');
+const production=[...modelerFunctionTexts(['carriesFusedCopies']), regenerateExactModelNowSource, publishExactBodiesSource, queueExactMeshSource].join('\n');
 function exactFixture(){
  const f=fixture(),{E,part}=f,work=Promise.withResolvers();
  const commandStates=[],statuses=[],released=[],messages=[],errors=[];

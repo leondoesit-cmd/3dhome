@@ -62,6 +62,7 @@ function floorStack() {
     var fsGroup = null, fsEntries = new Map(), fsActive = null, fsActiveFor = null;
     var groundPlaneRef = null, siteDressRef = null;
     const has3D = () => true, getMainScene = () => main, cutH = () => Infinity;
+    const daylightOverviewActive = () => S.workspace.daylightOverview === true;
     const storeyWallTop = () => 270, storedWallTop = () => 270, slabDepth = () => 30;
     const riseAbove = () => 300, liveRooms = () => [{}];
     const buildStorey = () => { const g = new THREE.Group(); g.userData.storeyLight = {}; return g; };

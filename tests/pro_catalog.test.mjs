@@ -10,7 +10,7 @@ import { PRO_CATALOG, PRO_EDITORS, proTools, parseBinding } from "../js/pro_cata
 import { buildCommandCatalog } from "../js/modeler_commands.js";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-const cabinetSrc = ["ui_cabinet.js", "ui_cabinet_view.js", "ui_cabinet_inspect.js"].map((f) => readFileSync(new URL("../js/" + f, import.meta.url), "utf8")).join("\n");
+const cabinetSrc = ["ui_cabinet.js", "ui_cabinet_view.js", "ui_cabinet_inspect.js", "ui_cabinet_sections.js"].map((f) => readFileSync(new URL("../js/" + f, import.meta.url), "utf8")).join("\n");
 const mepUi = readFileSync(new URL("../js/ui_mep.js", import.meta.url), "utf8");
 const mepCore = moduleSource("js/mep.js");
 const modelerSrc = modelerSource();
@@ -19,7 +19,7 @@ const relationIds = (modelerSrc.match(/var RIBBON_RELATIONS = \[([^\]]*)\]/) || 
 const nestSrc = readFileSync(new URL("../js/ui_nest.js", import.meta.url), "utf8") + readFileSync(new URL("../js/ui_cabinet_production.js", import.meta.url), "utf8");
 const uiSrc = moduleSource("js/ui.js");
 const gapsDoc = readFileSync(new URL("../docs/PRO_TOOL_GAPS.md", import.meta.url), "utf8");
-const jsIds = (id) => html.includes('id="' + id + '"') || [..."ui_survey.js ui_mep.js planner_3d.js".split(" ")].some((f) => { const src = readFileSync(new URL("../js/" + f, import.meta.url), "utf8"); return src.includes("id='" + id + "'") || src.includes('id="' + id + '"') || src.includes(".id = '" + id + "'") || src.includes('.id = "' + id + '"'); });
+const jsIds = (id) => html.includes('id="' + id + '"') || [..."ui_survey.js ui_mep.js planner_3d.js cabinet_launch.js".split(" ")].some((f) => { const src = readFileSync(new URL("../js/" + f, import.meta.url), "utf8"); return src.includes("id='" + id + "'") || src.includes('id="' + id + '"') || src.includes(".id = '" + id + "'") || src.includes('.id = "' + id + '"'); });
 const constraintIds = [...(modelerSrc.match(/CONSTRAINT_DEFS = \[([\s\S]*?)\];/) || ["", ""])[1].matchAll(/id: "([a-z]+)"/g)].map((m) => m[1]);
 const proActionsSrc = readFileSync(new URL("../js/pro_actions.js", import.meta.url), "utf8");
 const furnMetaSrc = readFileSync(new URL("../js/furniture_meta.js", import.meta.url), "utf8");
@@ -43,13 +43,14 @@ test("every binding resolves to a real control, action or command", () => {
     if (!b) continue;
     let ok = false;
     if (b.kind === "tool") ok = html.includes('data-tool="' + b.value + '"');
-    else if (b.kind === "act") ok = html.includes('data-act="' + b.value + '"');
+    else if (b.kind === "act") ok = html.includes('data-act="' + b.value + '"') || uiSrc.includes('act === "' + b.value + '"');
     else if (b.kind === "click" || b.kind === "reveal") ok = /^#[\w-]+$/.test(b.value) && jsIds(b.value.slice(1));
     else if (b.kind === "pro") ok = new RegExp("^  " + b.value + "(?:\\s*[:,])", "m").test(proActionsSrc);
     else if (b.kind === "lib") ok = furnMetaSrc.includes('id: "' + b.value + '"');
     else if (b.kind === "meng") ok = modelerSrc.includes('engineeringButton("' + b.value + '"');
     else if (b.kind === "run") ok = uiSrc.includes('act === "' + b.value + '"');
     else if (b.kind === "mclick") ok = /^#[\w-]+$/.test(b.value) && modelerSrc.includes('id="' + b.value.slice(1) + '"');
+    else if (b.kind === "mtab") ok = modelerSrc.includes('tab("' + b.value + '",');
     else if (b.kind === "mcon") ok = constraintIds.includes(b.value);
     else if (b.kind === "planned") ok = /^[a-z0-9-]+$/.test(b.value);
     else if (b.kind === "left") ok = html.includes('data-left-tab="' + b.value + '"');
@@ -111,7 +112,7 @@ test("every planner key hint is the key that really runs that tool", () => {
   real.set("E", "tool:erase");
   real.set("L", "act:lockStruct");
   for (const [key, act] of [["F", "frame"], ["W", "walk"], ["P", "photo"]]) {
-    const at = uiSrc.indexOf('e.key === "' + key.toLowerCase() + '"');
+    const at = uiSrc.indexOf('key === "' + key.toLowerCase() + '"');
     assert.ok(at > 0 && uiSrc.slice(at, at + 160).includes('runAction("' + act + '")'), key + " runs " + act);
     real.set(key, "act:" + act);
   }

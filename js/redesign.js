@@ -1,3 +1,4 @@
+import { sceneLists } from "./floor_scene.js";
 // Baselines are immutable floor snapshots, never a second editable wall graph.
 // Permissions apply to generated proposals only. Manual capture stays editable.
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -13,9 +14,8 @@ export function newDocumentKey() {
   return "doc-" + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + "-" + Math.random().toString(36).slice(2));
 }
 export function baselineScene(scene) {
-  const spatial = scene?.spatial || scene || {};
-  return { nodes: spatial.nodes || [], walls: spatial.walls || [], openings: spatial.openings || [],
-    items: spatial.instances || spatial.items || [] };
+  const { nodes, walls, openings, items } = sceneLists(scene);
+  return { nodes, walls, openings, items };
 }
 export function normalizeBaselines(value) {
   if (!Array.isArray(value)) return Object.freeze([]);
@@ -58,7 +58,7 @@ export function redesignPolicy(state) {
 export function generatedChangePermission(state, commandId, params = {}) {
   const policy = redesignPolicy(state);
   if (!policy) return { ok: true };
-  if (["item.move", "item.place", "item.duplicate"].includes(commandId)) return { ok: true };
+  if (["item.move", "item.place", "item.duplicate", "item.replace"].includes(commandId)) return { ok: true };
   const allowed = new Set(policy.allowedWallIds || []);
   const protectedWalls = (state.walls || []).filter((wall) => !allowed.has(String(wall.id)));
   if (commandId === "opening.place") {
@@ -67,7 +67,7 @@ export function generatedChangePermission(state, commandId, params = {}) {
   if(commandId==='room.resize_exact')return Array.isArray(params.wallIds)&&params.wallIds.every(id=>allowed.has(String(id)))?{ok:true}:{ok:false,reason:'PROTECTED_STRUCTURE'};
   // Whole-layout writers require explicit permission for every existing wall.
   // Localized layout generation is deferred until it can prove spatial isolation.
-  if (["wall.draw", "room.create", "room.stamp", "document.generate_apartment", "document.import_blueprint"].includes(commandId)) {
+  if (["wall.draw", "room.create", "room.resize", "room.stamp", "document.generate_apartment", "document.import_blueprint"].includes(commandId)) {
     return protectedWalls.length ? { ok: false, reason: "PROTECTED_STRUCTURE", wallIds: protectedWalls.map((wall) => wall.id) } : { ok: true };
   }
   return { ok: false, reason: "PROTECTED_STRUCTURE" };

@@ -67,6 +67,10 @@ export function mergeNumberLines(lines,numbers){
 /* Tesseract over the canvas for the given passes ({ rotated, language }),
    lines in the canvas's pixels. useWorker hands the worker out so a cancel
    can terminate it. */
+function textSurface(){
+  return typeof document==='undefined'?new OffscreenCanvas(1,1):document.createElement('canvas');
+}
+
 async function tesseractLines(canvas,passes,{aborted,abort,cancelled,useWorker}){
   const {default:Tesseract}=await import('../vendor/tesseract/tesseract.esm.min.js');
   const {createWorker}=Tesseract;
@@ -82,7 +86,7 @@ async function tesseractLines(canvas,passes,{aborted,abort,cancelled,useWorker})
   // Small listing images often contain 6–10 px type. Enlarge before OCR,
   // then return all boxes to the original image coordinate system.
   const factor=Math.min(3,Math.max(1,1600/Math.max(canvas.width,canvas.height)));
-  const textCanvas=document.createElement('canvas');textCanvas.width=Math.round(canvas.width*factor);textCanvas.height=Math.round(canvas.height*factor);
+  const textCanvas=textSurface();textCanvas.width=Math.round(canvas.width*factor);textCanvas.height=Math.round(canvas.height*factor);
   textCanvas.getContext('2d').drawImage(canvas,0,0,textCanvas.width,textCanvas.height);
   let language=passes[0].language;
   for(const pass of passes){
@@ -94,9 +98,9 @@ async function tesseractLines(canvas,passes,{aborted,abort,cancelled,useWorker})
       await Promise.race([worker.setParameters({tessedit_pageseg_mode:'11'}),abort]);
     }
     let input=textCanvas;
-    if(rotated){input=document.createElement('canvas');input.width=textCanvas.height;input.height=textCanvas.width;
+    if(rotated){input=textSurface();input.width=textCanvas.height;input.height=textCanvas.width;
       const ctx=input.getContext('2d');ctx.translate(textCanvas.height,0);ctx.rotate(Math.PI/2);ctx.drawImage(textCanvas,0,0);}
-    const result=await Promise.race([worker.recognize(input,{}, {blocks:true,text:true}),abort]);
+    const result=await Promise.race([worker.recognize(input.convertToBlob?await input.convertToBlob():input,{}, {blocks:true,text:true}),abort]);
     for(const block of result.data.blocks || [])for(const paragraph of block.paragraphs || [])for(const line of paragraph.lines || []){
       const words=(line.words||[]).filter(word=>/[A-Za-z0-9֐-׿]/.test(word.text));
       if(!words.length)continue;
@@ -129,7 +133,7 @@ async function recoverHebrewHeaders(canvas,lines,readPlanText,aborted){
   if(!targets.length)return lines;
   const scale=3.5,source=canvas.ocrSource||canvas,k=source.width/canvas.width;
   const strips=targets.slice(0,8).map(t=>({...t,x:Math.max(0,t.x),y:Math.max(0,t.y)}));
-  const montage=document.createElement('canvas');
+  const montage=textSurface();
   montage.width=Math.ceil(Math.max(...strips.map(t=>t.w))*scale+24);
   montage.height=strips.reduce((sum,t)=>sum+Math.ceil(t.h*scale)+24,0)+12;
   const ctx=montage.getContext('2d',{willReadFrequently:true});
@@ -161,6 +165,10 @@ async function recoverHebrewHeaders(canvas,lines,readPlanText,aborted){
 
 /* engine: 'auto' (plan OCR + Tesseract's English, merged), 'plan' (plan OCR
    alone) or 'tesseract' (the old path: English, turned English, Hebrew). */
+function scaleNumbers(numbers,k){
+  return numbers.map(n=>k===1?n:{...n,bbox:{x0:n.bbox.x0*k,y0:n.bbox.y0*k,x1:n.bbox.x1*k,y1:n.bbox.y1*k}});
+}
+
 export async function readBlueprintText(canvas,walls,{signal,onProgress,onTextLines,onPartialLines,returnLines=false,engine='auto'}={}){
   let worker=null,aborted=false;
   const cancelled=()=>{const error=new Error('Image analysis cancelled.');error.name='AbortError';return error;};
@@ -196,6 +204,9 @@ export async function readBlueprintText(canvas,walls,{signal,onProgress,onTextLi
       if(planLines&&engine==='plan')return finish(planLines);
       if(planLines){
         onPartialLines?.(planLines);
+        numbers.then(read=>{
+          if(!aborted)onPartialLines?.(mergeNumberLines(planLines,scaleNumbers(read,canvas.width/source0.width)));
+        });
         const hebrewPlan=returnLines&&planLines.filter(line=>line.confidence>=70&&HEBREW.test(line.text)&&blueprintRoomKind(line.text)).length>=2;
         const headers=hebrewPlan?recoverHebrewHeaders(canvas,planLines,readPlanText,()=>aborted).catch(()=>planLines):Promise.resolve(planLines);
         let latin=[];
@@ -203,7 +214,7 @@ export async function readBlueprintText(canvas,walls,{signal,onProgress,onTextLi
         catch(error){if(error.name==='AbortError')throw error;console.warn('Tesseract English pass failed',error);}
         if(aborted)throw cancelled();
         const k0=canvas.width/source0.width;
-        const read=(await Promise.race([numbers,abort])).map(n=>k0===1?n:{...n,bbox:{x0:n.bbox.x0*k0,y0:n.bbox.y0*k0,x1:n.bbox.x1*k0,y1:n.bbox.y1*k0}});
+        const read=scaleNumbers(await Promise.race([numbers,abort]),k0);
         if(aborted)throw cancelled();
         return finish(mergeNumberLines(mergeLatinLines(await Promise.race([headers,abort]),latin),read));
       }

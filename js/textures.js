@@ -505,7 +505,9 @@ function drawHex(ctx, x, y, r) {
 // --- RICH BUILT-IN TEXTURE PRESETS ---
 export const TEXTURE_CATEGORIES = [
   { id: "all", name: { he: "הכל", en: "All" }, icon: "ph-squares-four" },
-  { id: "fav", name: { he: "⭐ מועדפים", en: "⭐ Favorites" }, icon: "ph-star" },
+  { id: "fav", name: { he: "מועדפים", en: "Favorites" }, icon: "ph-star" },
+  { id: "recent", name: { he: "אחרונים", en: "Recent" }, icon: "ph-clock-counter-clockwise" },
+  { id: "paint", name: { he: "צבע ולכה", en: "Paint & Lacquer" }, icon: "ph-paint-bucket" },
   { id: "wood", name: { he: "עץ ופרקט", en: "Wood & Parquet" }, icon: "ph-tree-structure" },
   { id: "stone", name: { he: "שיש ואבן", en: "Marble & Stone" }, icon: "ph-mountains" },
   { id: "tiles", name: { he: "אריחים וקרמיקה", en: "Tiles & Ceramics" }, icon: "ph-grid-nine" },

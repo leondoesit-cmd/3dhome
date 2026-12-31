@@ -11,8 +11,8 @@ const handler=source.slice(start+'inp.addEventListener("change", function () {'.
 for(const resolves of [true,false])test(`inspector dimension ${resolves?'commit supersedes':'refusal retains'} a matching active popover`,()=>{
  const con={id:'diameter',value:3.4},sketch={constraints:[con]},E={def:{},dimEditor:{sketch,constraint:con,before:{value:3.4}}};
  const dismiss=new Function('E','hideDimensionEditor',helper+';return dismissCommittedDimensionEditor;')(E,()=>{E.dimEditor=null;});
- const run=new Function('inp','con','sketch','E','parseSketchDimensionEntry','modelLengthUnit','collectSymbols','pushUndo','t','resolveSketch','explainSketchConflict','H','showSketchRefusal','relationSubjects','sketchInstanceNames','instanceLabels','detachDrivenSketchDimension','dismissCommittedDimensionEditor','refreshAll',handler);
- run({value:'1.18'},con,sketch,E,()=>({value:1.18,expr:null}),()=> 'cm',()=>new Map(),()=>{},x=>x,()=>resolves,()=>({}),{discard(){}},()=>{},()=>[],()=>({}),()=>({}),()=>{},dismiss,()=>{});
+ const run=new Function('inp','con','sketch','E','parseSketchDimensionEntry','modelLengthUnit','collectSymbols','pushUndo','t','resolveSketch','explainSketchConflict','cloneData','H','showSketchRefusal','relationSubjects','sketchInstanceNames','instanceLabels','detachDrivenSketchDimension','dismissCommittedDimensionEditor','refreshAll',handler);
+ run({value:'1.18'},con,sketch,E,()=>({value:1.18,expr:null}),()=> 'cm',()=>new Map(),()=>{},x=>x,()=>resolves,()=>({}),structuredClone,{discard(){}},()=>{},()=>[],()=>({}),()=>({}),()=>{},dismiss,()=>{});
  assert.equal(con.value,resolves?1.18:3.4);
  assert.equal(E.dimEditor===null,resolves);
  // Finish sketch applies an open popover's captured value. Successful inline

@@ -89,3 +89,16 @@ export function createPlanner3DStartup({
 }
 
 export const plannerStartup = createPlanner3DStartup();
+
+/** The notice of picture_watch.js: "late" (a frame is on its way), "empty"
+    (nothing helped, with buttons) or null. */
+export function showPictureNotice(state, element = startupElement) {
+  const box = element("v3dPicture");
+  if (!box) return;
+  box.hidden = !state;
+  if (!state) return;
+  box.classList.toggle("is-empty", state === "empty");
+  const text = element("v3dPictureText"), key = state === "empty" ? "view3d_empty" : "view3d_late";
+  text.setAttribute("data-i18n", key);
+  text.textContent = t(key);
+}

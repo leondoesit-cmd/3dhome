@@ -1,5 +1,7 @@
+import { inRoom, roomsAtWall } from "./geometry/room_boundary.js";
 import {segmentCross} from "./room_graph.js";
-import {itemCorners, placementBatchFitsScene, polygonsOverlap} from './placement_resolver.js';
+import {itemCorners, physicalCorners, placementBatchFitsScene, polygonsOverlap} from './placement_resolver.js';
+import {isKitchenRunUnit, placementFootprint} from './item_embedding.js';
 import {LAYOUT_ACCESS} from './layout_preferences.js';
 import {FRONT_CLEARANCE, OVERLAY, WALL_BACKED} from './apartment_rules.js';
 import {layoutSetId, setLayoutSetId} from './group_frame.js';
@@ -26,7 +28,7 @@ export function inside(point,poly){
  }
  return value;
 }
-function contained(poly,room){return poly.every(p=>inside(p,room.pts))&&!poly.some((a,i)=>room.pts.some((c,j)=>segmentCross(a,poly[(i+1)%poly.length],c,room.pts[(j+1)%room.pts.length],1e-6)));}
+function contained(poly,room){return poly.every(p=>inRoom(room,p.x,p.z))&&!poly.some((a,i)=>room.pts.some((c,j)=>segmentCross(a,poly[(i+1)%poly.length],c,room.pts[(j+1)%room.pts.length],1e-6)));}
 function hitsWalls(poly,scene){
  return scene.walls.some(w=>w.physical!==false&&w.points.slice(1).some((b,i)=>{const a=w.points[i],length=Math.hypot(b.x-a.x,b.z-a.z)||1,dx=-(b.z-a.z)/length*w.thickness/2,dz=(b.x-a.x)/length*w.thickness/2;return convexOverlap(poly,[{x:a.x+dx,z:a.z+dz},{x:b.x+dx,z:b.z+dz},{x:b.x-dx,z:b.z-dz},{x:a.x-dx,z:a.z-dz}]);}));
 }
@@ -39,6 +41,21 @@ function operatingZones(item,snapshot){
 const DEPTH=LAYOUT_ACCESS;
 function vertical(a,b){return Math.min((a.elev||0)+(a.h??200),(b.elev||0)+(b.h??200))>Math.max(a.elev||0,b.elev||0)+0.1;}
 function accessDepth(snapshot,item){return snapshot.preferences?.[item.type]??DEPTH[item.type]??FRONT_CLEARANCE[item.type]??0;}
+// What a report calls a problem: the least usable depth, not the comfortable one a new layout aims for.
+function leastDepth(snapshot,item){return snapshot.preferences?.[item.type]??Math.min(accessDepth(snapshot,item),FRONT_CLEARANCE[item.type]??Infinity);}
+// A worktop's lip or a curtain rail reaches a centimetre past the piece's nominal
+// size, and a window's trim another: a piece flush against the wall is not inside it.
+const LIP=2.5;
+function withoutLip(item){
+ const f=item.footprint??placementFootprint(item);
+ return {...item,footprint:{...f,w:Math.max(1,f.w-2*LIP),d:Math.max(1,f.d-2*LIP)}};
+}
+// A curtain hangs flat on its wall, and what stands on a partner is part of it.
+function leavesAccess(item,other,items){
+ if(other.type==='curtain'||usesPartnerSpace(item,other))return true;
+ const host=other.on!=null&&items.find(i=>String(i.id)===String(other.on));
+ return !!host&&(host.id===item.id||usesPartnerSpace(item,host));
+}
 function bedSideAccess(item,room,scene){
  const a=(item.rot||0)*Math.PI/180,c=Math.cos(a),s=Math.sin(a);
  const head=Math.min(item.d,45), d=item.d-head;
@@ -49,18 +66,21 @@ function bedSideAccess(item,room,scene){
      other.blocksPlacement!==false&&vertical(item,other)&&convexOverlap(zone,footprint(other)));
  });
 }
-export function checkRoomFit(snapshot,items=snapshot.scene.items){
+/** The pieces of a room that do not fit or cannot be used. `report`: what to tell
+ *  a person about a finished room, rather than what a new layout must reach. */
+export function checkRoomFit(snapshot,items=snapshot.scene.items,{report=false}={}){
  const room=snapshot.scene.rooms.find(r=>r.key===snapshot.roomKey),issues=[];
  if(!room)return [{kind:'missing-room'}];
  const scene={...snapshot.scene,items};
- for(const item of items.filter(i=>inside(i,room.pts))){
+ for(const item of items.filter(i=>inRoom(room,i.x,i.z))){
   if(item.blocksPlacement===false)continue;
-  if(!placementBatchFitsScene(scene,[{itemId:item.id,x:item.x,z:item.z,rot:item.rot}]))issues.push({kind:'physical',itemId:item.id});
-  const polygon=footprint(item),depth=accessDepth(snapshot,item);
+  const fitScene=report?{...scene,items:items.map(i=>i===item?withoutLip(i):i)}:scene;
+  if(!placementBatchFitsScene(fitScene,[{itemId:item.id,x:item.x,z:item.z,rot:item.rot}]))issues.push({kind:'physical',itemId:item.id});
+  const polygon=footprint(item),depth=(report?leastDepth:accessDepth)(snapshot,item);
   if((['bed','bunk'].includes(item.type)&&!bedSideAccess(item,room,scene))||
     (snapshot.access?.voids||[]).some(voidPoly=>convexOverlap(polygon,voidPoly)))issues.push({kind:'access',itemId:item.id});
   const zone=footprint(item,depth);
-  if(depth>0&&(!contained(zone,room)||hitsWalls(zone,scene)||items.some(other=>other.id!==item.id&&other.blocksPlacement!==false&&vertical(item,other)&&!usesPartnerSpace(item,other)&&convexOverlap(zone,footprint(other)))))issues.push({kind:'access',itemId:item.id});
+  if(depth>0&&(!contained(zone,room)||hitsWalls(zone,scene)||items.some(other=>other.id!==item.id&&other.blocksPlacement!==false&&vertical(item,other)&&!leavesAccess(item,other,items)&&convexOverlap(zone,footprint(other)))))issues.push({kind:'access',itemId:item.id});
   for(const operation of operatingZones(item,snapshot))if(!contained(operation.points,room)||hitsWalls(operation.points,scene)||items.some(other=>other.id!==item.id&&other.blocksPlacement!==false&&vertical(operation,other)&&convexOverlap(operation.points,footprint(other))))issues.push({kind:'operation',itemId:item.id});
   for(const swing of snapshot.doorSwings||[])if(vertical(item,swing)&&convexOverlap(polygon,swing.points))issues.push({kind:'door',itemId:item.id,openingId:swing.id});
  }
@@ -76,7 +96,7 @@ export function roomDoorGrid(floor, doors, origin) {
  const first=(lo,axis)=>origin[axis]+5+step*Math.ceil((lo+radius-origin[axis]-5)/step);
  const x0=first(floor.x0,'x'),z0=first(floor.z0,'z');
  const nx=1+Math.floor((floor.x1-radius-x0)/step),nz=1+Math.floor((floor.z1-radius-z0)/step);
- if(nx<1||nz<1||doors.length<2)return null;
+ if(nx<1||nz<1||!doors.length)return null;
  const portals=doors.map(door=>{
    const alongX=Math.abs(door.tx)>.5,cellIds=[];
    for(let iz=0;iz<nz;iz++)for(let ix=0;ix<nx;ix++){
@@ -122,7 +142,7 @@ export function layoutWalkableRooms(snapshot,items=snapshot.scene.items){
  const access=snapshot.access;
  if(!access?.doors?.length)return null;
  const entranceId=access.entranceId??access.doors.find(door=>
-   snapshot.scene.rooms.filter(room=>(room.wallIds||String(room.key).split(',')).map(String).includes(String(door.wall))).length===1
+   roomsAtWall(snapshot.scene.rooms,door.wall).length===1
  )?.id;
  if(entranceId==null)return null;
  return reviewAccess({...access,scene:{...snapshot.scene,items},entranceId}).walkable;
@@ -130,7 +150,7 @@ export function layoutWalkableRooms(snapshot,items=snapshot.scene.items){
 export function suggestRoomLayout(snapshot,mode){
  const room=snapshot.scene.rooms.find(r=>r.key===snapshot.roomKey);
  if(!room)return {ok:false,reason:'missing-room'};
- const existing=snapshot.scene.items,targets=mode==='rearrange'?existing.filter(i=>inside(i,room.pts)&&!fixedLayoutItem(i,snapshot)&&i.blocksPlacement!==false):[];
+ const existing=snapshot.scene.items,targets=mode==='rearrange'?existing.filter(i=>inRoom(room,i.x,i.z)&&!fixedLayoutItem(i,snapshot)&&i.blocksPlacement!==false):[];
  const additions=mode==='furnish'?(snapshot.required||[]).map((item,index)=>({...item,id:'new-'+index,rot:0,x:room.cx,z:room.cz,elev:0,blocksPlacement:true})):[];
  const optional=mode==='furnish'?(snapshot.optional||[]).map((item,index)=>({...item,id:'optional-'+index,optional:true,rot:0,x:room.cx,z:room.cz,elev:0,blocksPlacement:true})):[];
  const dining=additions.some(i=>i.type==='table'||i.type==='roundTable');
@@ -147,12 +167,16 @@ export function suggestRoomLayout(snapshot,mode){
  const fixed=existing.filter(item=>!targets.includes(item));
  if(checkRoomFit(snapshot,fixed).length)return {ok:false,reason:'no-fit',blockedItems:[...new Set(movable.map(i=>i.type))]};
  const previousWalkable=snapshot.previousWalkable??layoutWalkableRooms(snapshot);
- for(let variant=0;variant<3;variant++){
+ const kitchenFits=[...additions,...optional].filter(i=>isKitchenRunUnit(i.type)).length>1?[true,false]:[false];
+ for(let variant=0;variant<3;variant++)for(const fittedKitchen of kitchenFits){
   let placed=[...fixed],failed=null;
   const moves=[],omitted=[];
-  for(const item of movable){
-   const candidates=candidatePoses(item,room,snapshot,placed.filter(p=>inside(p,room.pts)))
-    .filter(p=>inside(p,room.pts)).map(p=>({...p,score:variant===1?p.x+p.z:variant===2?-p.x+p.z:
+  for(const source of movable){
+   const item=fittedKitchen&&isKitchenRunUnit(source.type)
+    ?{...source,configuration:{...source.configuration,fittedKitchen:true}}
+    :source;
+   const candidates=candidatePoses(item,room,snapshot,placed.filter(p=>inRoom(room,p.x,p.z)))
+    .filter(p=>inRoom(room,p.x,p.z)).map(p=>({...p,score:variant===1?p.x+p.z:variant===2?-p.x+p.z:
       Math.hypot(p.x-item.x,p.z-item.z)+(p.rot===(item.rot||0)?0:30)}))
     .sort((a,b)=>a.priority-b.priority||(a.priority===0?(a.error||0)-(b.error||0):0)||
       (a.score+2*(a.error||0))-(b.score+2*(b.error||0)));
@@ -164,13 +188,16 @@ export function suggestRoomLayout(snapshot,mode){
    if(!best){if(item.optional){omitted.push(item.type);continue;}blockedItems.add(item.type);failed=item.id;break;}
    placed.push(best);moves.push(best);
   }
-  if(!failed&&moves.length&&!checkRoomFit(snapshot,placed).length){
+  if(!failed&&moves.length){
+   if(fittedKitchen)keepJoinedKitchenUnits(moves);
+   if(checkRoomFit(snapshot,placed).length)continue;
    if(previousWalkable?.length){
     const walkable=layoutWalkableRooms(snapshot,placed)||[];
     if(previousWalkable.some(key=>!walkable.includes(key)))continue;
    }
    const signature=JSON.stringify(moves.map(i=>[i.id,i.x,i.z,i.rot]));
    if(!options.some(o=>o.signature===signature))options.push({signature,moves,omitted,issues:[]});
+   break;
   }
  }
  const leastOmitted=Math.min(...options.map(o=>o.omitted.length));
@@ -181,7 +208,7 @@ export function suggestRoomLayout(snapshot,mode){
 export function suggestRoomSize(snapshot){
  const bounds=snapshot.interiorBounds,room=snapshot.scene.rooms.find(r=>r.key===snapshot.roomKey);
  if(!bounds||!room)return {ok:false,reason:'size-geometry'};
- const items=snapshot.scene.items.filter(i=>inside(i,room.pts));
+ const items=snapshot.scene.items.filter(i=>inRoom(room,i.x,i.z));
  if(!items.length)return {ok:false,reason:'no-items'};
  const points=items.flatMap(item=>[...footprint(item),...footprint(item,accessDepth(snapshot,item))]);
  if(points.some(p=>p.x<bounds.x0||p.z<bounds.z0))return {ok:false,reason:'size-edge'};
@@ -189,7 +216,6 @@ export function suggestRoomSize(snapshot){
  return {ok:true,size:{width:Math.max(20,width),depth:Math.max(20,depth)}};
 }
 
-const kitchen = new Set(['base','fridge','sink','cooktop','oven','dishwasher']);
 const seats = new Set(['chair','officeChair','barstool']);
 const seatHosts = new Set(['desk','table','roundTable','island']);
 const screens = new Set(['tv','tvWall','tvunit']);
@@ -205,12 +231,37 @@ function usesPartnerSpace(a, b) {
   const [seat, host] = seats.has(a.type) ? [a,b] : [b,a];
   if (!seats.has(seat.type) || !seatHosts.has(host.type)) return false;
   const angle = seat.rot * Math.PI/180, dx = host.x-seat.x, dz = host.z-seat.z;
-  return -Math.sin(angle)*dx + Math.cos(angle)*dz >= 0.9*Math.hypot(dx,dz);
+  // straight at the host's middle, or anywhere along its edge as at a long table
+  return -Math.sin(angle)*dx + Math.cos(angle)*dz >= 0.9*Math.hypot(dx,dz) ||
+    convexOverlap(footprint({...seat,w:seat.w/2},60), footprint(host));
 }
 
 function localPose(host, x, z, turn) {
   const angle = (host.rot || 0)*Math.PI/180, c=Math.cos(angle), s=Math.sin(angle);
   return {x:host.x+x*c-z*s, z:host.z+x*s+z*c, rot:((host.rot||0)+turn+360)%360};
+}
+
+function backReach(item) {
+  const {d,offsetZ}=item.footprint??placementFootprint(item);
+  return d/2-offsetZ;
+}
+
+function kitchenSidePoses(item, host) {
+  const side=(host.w+item.w)/2, z=backReach(item)-backReach(host);
+  return [localPose(host,side,z,0),localPose(host,-side,z,0)];
+}
+
+function keepJoinedKitchenUnits(moves) {
+  const candidates=moves.filter(it=>it.configuration?.fittedKitchen);
+  const joined=candidates.filter(it=>candidates.some(host=>host!==it&&
+    Math.cos((it.rot-host.rot)*Math.PI/180)>1-1e-8&&
+    kitchenSidePoses(it,host).some(p=>Math.hypot(it.x-p.x,it.z-p.z)<.001)));
+  for(const item of candidates){
+    if(joined.includes(item))continue;
+    const {fittedKitchen,...configuration}=item.configuration;
+    if(Object.keys(configuration).length)item.configuration=configuration;
+    else delete item.configuration;
+  }
 }
 
 function facesViewPartner(item, placed) {
@@ -247,9 +298,8 @@ function partnerPoses(item, placed) {
       poses.push(localPose(host,side,z,0),localPose(host,-side,z,0));
     } else if (item.type==='coffee' && host.type==='sofa') {
       poses.push(localPose(host,0,front+40,0));
-    } else if (kitchen.has(item.type) && kitchen.has(host.type)) {
-      const side=(host.w+item.w)/2, z=(item.d-host.d)/2;
-      poses.push(localPose(host,side,z,0),localPose(host,-side,z,0));
+    } else if (isKitchenRunUnit(item.type) && isKitchenRunUnit(host.type)) {
+      poses.push(...kitchenSidePoses(item,host));
     }
   }
   return poses;
@@ -270,7 +320,7 @@ export function linkFurnishedSets(items, allocateId) {
       for(const member of [host,...partners])setLayoutSetId(member,id);
     }
   }
-  const remaining=new Set(fresh.filter(it=>kitchen.has(it.type)));
+  const remaining=new Set(fresh.filter(it=>isKitchenRunUnit(it.type)));
   while(remaining.size){
     const first=remaining.values().next().value,run=[first];
     remaining.delete(first);
@@ -298,17 +348,20 @@ function gridNeighbors(pose) {
 
 function wallPoses(item, walls, stride) {
   const poses=[];
+  const kitchenUnit=isKitchenRunUnit(item.type),back=kitchenUnit?backReach(item):item.d/2;
+  const corners=kitchenUnit?physicalCorners:itemCorners;
   for (const wall of walls) {
+    const {points,thickness}=item.configuration?.fittedKitchen?wall.material||wall:wall;
     const solids=[];
-    for(let i=1;i<wall.points.length;i++){
-      const a=wall.points[i-1], b=wall.points[i], length=Math.hypot(b.x-a.x,b.z-a.z);
+    for(let i=1;i<points.length;i++){
+      const a=points[i-1], b=points[i], length=Math.hypot(b.x-a.x,b.z-a.z);
       if(!length)continue;
-      const nx=-(b.z-a.z)/length,nz=(b.x-a.x)/length,half=wall.thickness/2;
+      const nx=-(b.z-a.z)/length,nz=(b.x-a.x)/length,half=thickness/2;
       solids.push([a,b].map(p=>({x:p.x+nx*half,z:p.z+nz*half}))
         .concat([b,a].map(p=>({x:p.x-nx*half,z:p.z-nz*half}))));
     }
-    for (let i=1;i<wall.points.length;i++) {
-      const a=wall.points[i-1], b=wall.points[i], dx=b.x-a.x, dz=b.z-a.z, length=Math.hypot(dx,dz);
+    for (let i=1;i<points.length;i++) {
+      const a=points[i-1], b=points[i], dx=b.x-a.x, dz=b.z-a.z, length=Math.hypot(dx,dz);
       if (!length || (!wall.curved && item.w>length)) continue;
       const count=Math.max(1,Math.ceil(length/stride));
       for (const side of [-1,1]) {
@@ -318,9 +371,9 @@ function wallPoses(item, walls, stride) {
           // A wide flat back on a curved wall touches at the center or at an
           // outer corner. Test all the wall's chords, including adjacent ones.
           for(let extra=0;extra<=(wall.curved?item.w/2:0);extra+=1){
-            const offset=(wall.thickness+item.d)/2+extra;
+            const offset=thickness/2+back+extra;
             const pose={x:cx+nx*offset,z:cz+nz*offset,rot};
-            if(wall.curved && solids.some(p=>polygonsOverlap(itemCorners(item,pose.x,pose.z,rot),p)))continue;
+            if(wall.curved && solids.some(p=>polygonsOverlap(corners(item,pose.x,pose.z,rot),p)))continue;
             poses.push(pose);break;
           }
         }
@@ -333,18 +386,20 @@ function wallPoses(item, walls, stride) {
 function candidatePoses(item, room, snapshot, placed) {
   const stride=Math.max(10,snapshot.searchStep||20);
   const partners=partnerPoses(item,placed);
-  const run=placed.filter(p=>kitchen.has(p.type));
+  const kitchenUnit=isKitchenRunUnit(item.type);
+  const toCandidates=item.configuration?.fittedKitchen?pose=>[pose]:gridNeighbors;
+  const run=placed.filter(p=>isKitchenRunUnit(p.type));
   const fridge=run.find(p=>p.type==='fridge');
-  const preferred=partners.flatMap(gridNeighbors).map(p=>{
-    const fridgeEnd=kitchen.has(item.type)&&fridge&&run.length>1&&Math.hypot(p.x-fridge.x,p.z-fridge.z)<
+  const preferred=partners.flatMap(toCandidates).map(p=>{
+    const fridgeEnd=kitchenUnit&&fridge&&run.length>1&&Math.hypot(p.x-fridge.x,p.z-fridge.z)<
       (item.w+fridge.w)/2+4;
     return {...p,priority:fridgeEnd?1:0};
   });
-  if(partners.length && !kitchen.has(item.type))return preferred;
+  if(partners.length && !kitchenUnit)return preferred;
   const wallIds=new Set(room.wallIds?.map(String));
   const walls=snapshot.scene.walls.filter(w=>w.physical!==false&&(!wallIds.size||wallIds.has(String(w.id))));
   if(walls.length && (WALL_BACKED.has(item.type)||screens.has(item.type)||item.type==='sofa'||item.type==='washer')){
-    return preferred.concat(wallPoses(item,walls,stride).flatMap(gridNeighbors).map(p=>({...p,priority:2})))
+    return preferred.concat(wallPoses(item,walls,stride).flatMap(toCandidates).map(p=>({...p,priority:2})))
       .filter(p=>facesViewPartner({...item,...p},placed));
   }
   const xs=room.pts.map(p=>p.x),zs=room.pts.map(p=>p.z);

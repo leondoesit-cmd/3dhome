@@ -182,7 +182,7 @@ test("uikit adds no element to the document and tags only what it borrowed", opt
     "menu:history", "menu:more", "more:agent",
     "more:autoGenerate", "more:friends", "more:lava",
     "more:openModeler", "more:openTextureGallery", "more:photo",
-    "more:rc", "more:toggleLegacy", "more:uikitCustomize",
+    "more:rc", "more:uikitCustomize",
     "more:walk", "more:zombies", "n:app",
     "n:left", "n:pt-bottom", "n:pt-bottom-left",
     "n:pt-bottom-right", "n:pt-left", "n:pt-right",
@@ -195,7 +195,7 @@ test("uikit adds no element to the document and tags only what it borrowed", opt
     "panel:tree", "panel:warnings", "pt:layers",
     "pt:rooms", "pt:status", "pt:tools", "pt:walls",
     "sep:edit-1", "sep:edit-2", "sep:file-1",
-    "sep:more-1", "sep:more-2", "tab:home", "tab:library", "tab:project", "tab:structure",
+    "sep:more-1", "tab:home", "tab:library", "tab:project", "tab:structure",
     "tab:tree",
   ], "every node in the document, and nothing else");
 });

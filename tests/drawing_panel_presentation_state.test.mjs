@@ -5,6 +5,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {createSheetDoc,ensureSheetDoc,SHEET_SIZES,STANDARD_SCALES,scaleLabel} from '../js/cad_sheet.js';
 import {setSheetTitleSource,sheetTitleMeta} from '../js/core/custom_properties.js';
+import {setDocumentProperty} from '../js/core/custom_properties.js';
+import {ensureAssemblyDrawingDoc} from '../js/core/assembly_drawing_settings.js';
+import {createDrawingController} from '../js/modeler_drawing.js';
+import {assemblyDrawingText} from '../js/modeler/assembly_drawing_text.js';
 
 const modelerDeclarationNames = [
   "sheetRow",
@@ -33,12 +37,46 @@ function fixture(){
   const sheet={selection:()=>null,availableViews:()=>[],scene:()=>({views:[],scale:1})};
   const context={E:{docType:'part',mode:'drawing',def},root:{querySelector:()=>host},document:{activeElement:null},el:element,t:k=>k,
     drawingDocument:()=>ensureSheetDoc(context.E.def),drawingSheet:()=>sheet,SHEET_SIZES,STANDARD_SCALES,scaleLabel,
-    namedButton:x=>x,btn:()=>element('button'),setSheetTitleSource,sheetTitleMeta,syncDanglingDims(){},
+    namedButton:x=>x,btn:()=>element('button'),setSheetTitleSource,sheetTitleMeta,syncDanglingDims(){},mountDrawingReviewControls(){},
     drawSketch(){},pushUndo(){history.push(JSON.stringify(context.E.def));context.E.def=JSON.parse(JSON.stringify(context.E.def));}};
   vm.createContext(context);
   for(const name of ['sheetRow','sheetSelect','sheetToggle','sheetGroup','bindTitleField','bindTitleSource','buildSheetPanel'])vm.runInContext(modelerDeclarations.get(name),context);
   return {host,context,history,group:key=>host.querySelector('[data-sheet-group="'+key+'"]'),picker:key=>host.querySelector('[data-title-source="'+key+'"]')};
 }
+
+test('assembly sheet controls edit the saved sheet and expose preview and SVG export',()=>{
+  const {host,context:c}=fixture();
+  const assembly={name:'Table',drawingSettings:{notes:'Old note'},components:[]};
+  const doc=ensureAssemblyDrawingDoc(assembly);
+  doc.views=[];
+  Object.assign(c.E,{docType:'assembly',assembly});
+  const actions=[];
+  const sheet=createDrawingController({doc:()=>doc,bodies:()=>[],bodiesToken:()=>1,canvas:()=>null,width:()=>900,height:()=>700,
+    pushUndo(){},t:key=>key,markDirty(){},refresh(){},flash(){}});
+  Object.assign(c,{drawingDocument:()=>doc,drawingSheet:()=>sheet,assemblyDrawingText,setDocumentProperty,defaultViewLabel:dir=>dir,
+    pushUndo(){},syncHead(){},hebrewText:text=>text,exportDrawingSvg:()=>actions.push('svg'),
+    showDrawingPreview:()=>actions.push('preview'),btn:(label,click)=>Object.assign(element('button','',label),{click})});
+  c.buildSheetPanel(host);
+  for(const [id,value] of [['Size','A2'],['Units','cm'],['Scale','1:5'],['Projection','third'],['BOMScope','indented']]){
+    const control=host.querySelector('#mdSheet'+id);
+    control.value=value;control.fire('change');
+  }
+  assert.deepEqual([doc.size,doc.units,Array.from(doc.scale),doc.projection,assembly.drawingSettings.bomScope],
+    ['A2','cm',[1,5],'third','indented']);
+  for(const field of ['title','number','revision','author','company','date','material','finish','mass']){
+    const input=host.querySelector('[data-title-field="'+field+'"]');
+    input.value=field+' value';input.fire('input');
+    assert.equal(doc.title[field],input.value);
+  }
+  const notes=host.querySelector('#mdSheetNotes');
+  assert.equal(notes.value,'Old note');
+  notes.value='Cut oak\nRound edges';notes.fire('change');
+  const restored=ensureAssemblyDrawingDoc(JSON.parse(JSON.stringify(assembly)));
+  assert.equal(restored.notes[0].sourceText,notes.value);
+  assert.match(sheet.svg(),/Round edges/);
+  for(const label of ['drawExportSvg','Drawing preview'])host.querySelectorAll('*').find(n=>n.textContent===label).click();
+  assert.deepEqual(actions,['svg','preview']);
+});
 
 test('actual source selectors retain open Title and closed Setup/Views, scroll and exact source-history mutation',()=>{
   const f=fixture();f.context.buildSheetPanel(f.host);

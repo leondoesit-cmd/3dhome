@@ -1,6 +1,8 @@
 /* The 3D view's window cloth, see-through fades, warm fade pipelines, dollhouse
    cutaway and framing, split out of js/view3d.js. It shares the editor's state
    through live imports from ../view3d.js. */
+import { phaseWalls } from "../phase_view.js";
+import { frameDistance } from "./frame_distance.js";
 import { ceilingHeight } from "../elevation.js";
 import { contentBounds, jointContext, roomByKey, wallById, wallGeom } from "../geometry.js";
 import { spawnHangingCloth } from "../physics_facade.js";
@@ -12,6 +14,7 @@ import { cutH, makeShadowOnly, shadowCopy } from "../view3d/site_cutaway.js";
 import { buildWall } from "../view3d/wall_build.js";
 import { nearSideWall } from "../wall_cut.js";
 import { wallThickness } from "../wall_types.js";
+import { wholeWallTexture } from "../wall_face_finish.js";
 import { FADE_LEVEL, STUB_HEIGHT, cutStyle, nearCutOn } from "../wall_view.js";
 import {
   DEFr, SEE_FADE_MS, camera, dyn, extTick, framedInterior, navFwd, navHit,
@@ -20,7 +23,7 @@ import {
   set_framedInterior, set_navFwd, set_navHit, set_navPlane, set_navRay,
   set_navRight, set_navUp, set_needsRender, set_overviewRadiusLimit, set_phi,
   set_radius, set_seeAimV, set_structureRoot, set_stubBuildH, set_tgtTween,
-  set_theta, set_userMoved, set_warmGeo, set_warmQueued, set_warmRoot,
+  set_theta, set_userMoved, set_viewPlaced, set_warmGeo, set_warmQueued, set_warmRoot,
   shadowRoot, shadowStandIns, structureRoot, stubRoot, sun, tgt, theta, walk,
   wallBuildArgs, warmGeo, warmKeys, warmQueued, warmRoot,
 } from "../view3d.js";
@@ -214,11 +217,11 @@ function stubFor(g, stubBuild) {
   var w = g.userData.wall;
   if (!stubRoot || !w) return null;
   var keepRoot = structureRoot, doorCount = scene.doors ? scene.doors.length : 0;
-  var tmp = new THREE.Group(), args = wallBuildArgs[w.id] || [S.wallColor, w.tex];
+  var tmp = new THREE.Group(), args = wallBuildArgs[w.id] || [S.wallColor, wholeWallTexture(w)];
   set_structureRoot(tmp);
   set_stubBuildH(STUB_HEIGHT);
   try {
-    buildWall(w, args[0], args[1], stubBuild.joints ||= jointContext());
+    buildWall(w, args[0], args[1], stubBuild.joints ||= jointContext(undefined, phaseWalls()));
   } finally {
     set_stubBuildH(0);
     set_structureRoot(keepRoot);
@@ -454,25 +457,41 @@ export function frameDollhouse() {
   upd();
 }
 
+/* The pane's own shape: right after a change of view the camera still has the old one. */
+function paneAspect() {
+  const pane = document.getElementById("view-3d");
+  return pane?.clientWidth && pane.clientHeight ? pane.clientWidth / pane.clientHeight : camera.aspect || 1;
+}
+
 export function frameView() {
   if (!ready3D) return;
-  set_overviewRadiusLimit(4000);
-  var bb = contentBounds();
-  var diag = Math.hypot(bb.w, bb.d);
+  set_viewPlaced(false);
+  var bb = contentBounds(), height = ceilingHeight();
   var compact = plannerCompact();
+  // a single small room is taller than it is wide: its walls count too
+  var diag = Math.hypot(bb.w, bb.d, compact ? 0 : height);
   set_framedInterior(compact);
   /* Phone 3D is a look INTO the room, not a dollhouse from above. Keep the
      shallower polar angle, but aim near the upper wall line: aiming at 80 cm
      made the sightline hit the near wall below its top, so Frame showed almost
      nothing except the exterior wall it was meant to look over. */
-  var targetY = compact
+  // the new phone layout shows the whole home first; the near walls are cut
+  var whole = compact && document.body.classList.contains("st-phone");
+  var targetY = whole ? 90 : compact
     ? clamp(ceilingHeight() * 0.78, 180, 230)
     : Math.min(120, bb.d * 0.2 + 60);
   tgt.set(bb.cx, targetY, bb.cz);
   sun.target.position.set(bb.cx, 0, bb.cz);
-  set_radius(clamp(diag * (compact ? 1.08 : 1.15) + (compact ? 180 : 220), 200, 4000));
   set_theta(compact ? 0.78 : 0.92);
-  set_phi(compact ? 1.05 : 0.95);
+  set_phi(whole ? 0.72 : compact ? 1.05 : 0.95);
+  const near = clamp(diag * (compact ? 1.08 : 1.15) + (compact ? 180 : 220), 200, 4000);
+  // a narrow Split pane must not cut the walls off; a phone looks into the room on purpose
+  const distance = compact && !whole ? near : frameDistance({
+    w: bb.w, d: bb.d, height, targetY, theta, phi,
+    aspect: paneAspect(), fov: camera.fov || 55, minimum: near,
+  });
+  set_overviewRadiusLimit(Math.max(4000, distance));
+  set_radius(distance);
   set_userMoved(true);
   set_tgtTween(null);
   upd();

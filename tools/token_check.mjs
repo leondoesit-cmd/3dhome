@@ -135,6 +135,34 @@ export function contrastIssues(css, pairs = PAIRS, requiredThemes = EXPECTED_THE
   return rows;
 }
 
+// ---- studio looks -----------------------------------------------------------
+// css/studio_tokens.css: `html[data-look="x"][data-theme="light|dark"] body:is(.studio, .st-phone)`,
+// on top of that theme's own tokens. Each look holds the same pairs, and the
+// fills only the studio layout draws.
+const LOOK_FILE = "css/studio_tokens.css";
+export const LOOK_PAIRS = [
+  ["--st-on-ink", "--st-on", 4.5, "label of the open task"],
+  ["--st-share-ink", "--st-share", 4.5, "Share"],
+  ["--st-mark", "--bg-panel", 3, "selection mark on a panel"],
+  ["--text-muted", "--btn-bg", 4.5, "secondary text on a control"],
+];
+export function lookContrast(css, lookCss, looks = ["studio", "precision", "friendly"]) {
+  const blocks = themeBlocks(css), base = blocks.find(b => b.names.includes("light")).tokens, rows = [];
+  for (const look of looks) for (const theme of ["light", "dark"]) {
+    const match = lookCss.match(new RegExp(`html\\[data-look="${look}"\\]\\[data-theme="${theme}"\\] body:is\\(\\.studio, \\.st-phone\\) \\{([^{}]*)\\}`));
+    if (!match) throw new Error(`no ${theme} tokens for the ${look} look in ${LOOK_FILE}`);
+    const own = Object.fromEntries([...match[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)].map(m => [m[1], m[2].trim()]));
+    const under = theme === "light" ? {} : blocks.find(b => b.names.includes(theme)).tokens;
+    const color = resolveTheme(base, { ...under, ...own });
+    for (const [fg, bg, min, what] of [...PAIRS, ...LOOK_PAIRS]) {
+      const fore = color(fg), back = color(bg);
+      const ratio = fore && back ? contrastRatio(fore.a < 1 ? composite(fore, back) : fore, back) : null;
+      rows.push({ theme: look + "/" + theme, fg, bg, min, what, ratio: ratio && Math.round(ratio * 100) / 100, ok: ratio >= min });
+    }
+  }
+  return rows;
+}
+
 // ---- colour-vision palettes -------------------------------------------------
 // Overlay blocks `:root[data-palette="x"][data-theme="t"]` (no theme = light).
 export function paletteBlocks(css) {
@@ -214,7 +242,8 @@ export function paletteIssues(css, palette, pairs = PAIRS) {
 export function literalColorCount(css) {
   let text = css.replace(/\/\*[\s\S]*?\*\//g, "");
   for (const block of themeBlocks(text).sort((a, b) => b.start - a.start)) text = text.slice(0, block.start) + text.slice(block.end);
-  // palette overlays define tokens too
+  // palette overlays and the studio looks define tokens too
+  text = text.replace(/html\[data-look[^{}]*\{[^{}]*\}/g, "");
   text = text.replace(/[^{}]*data-palette="[a-z]+"[^{}]*\{[^{}]*\}/g, "");
   const literals = text.match(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(/g) || [];
   return literals.length;
@@ -230,6 +259,7 @@ const STATUS_PAIR = row => STATUS_TOKENS.includes(row.fg) || STATUS_TOKENS.inclu
 export function measure(root = ROOT) {
   const css = readFileSync(join(root, BASE), "utf8");
   const contrast = contrastIssues(css);
+  contrast.push(...lookContrast(css, readFileSync(join(root, LOOK_FILE), "utf8")));
   const literals = Object.fromEntries(stylesheets().map(file => [file, literalColorCount(readFileSync(join(root, file), "utf8"))]));
   let palette = null;
   try {

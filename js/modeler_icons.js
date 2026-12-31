@@ -18,7 +18,12 @@ function colorPath(d, fill, stroke, sw, extra) {
   return '<path d="' + d + '" fill="' + (fill || "none") + '" stroke="' + (stroke || "currentColor") + '" stroke-width="' + (sw || 1.35) + '" stroke-linecap="round" stroke-linejoin="round"' + (extra || "") + '/>';
 }
 
+import { CADFLOW_ICONS } from "./cadflow_icons.js";
+import { DRAWING_ANNOTATION_ICONS } from "./drawing_annotation_icons.js";
+
 export const CAD_ICONS = {
+  ...DRAWING_ANNOTATION_ICONS,
+  ...CADFLOW_ICONS,
   // Paper annotations have their own simple outlines; no feature/constraint marks.
   sheetline: () => l("M3 16 L17 4",1.8) + '<circle cx="3" cy="16" r="1.2" fill="currentColor"/><circle cx="17" cy="4" r="1.2" fill="currentColor"/>',
   sheetpolyline: () => l("M2 15 L7 5 L12 13 L18 4",1.8) + '<circle cx="7" cy="5" r="1.3" fill="currentColor"/><circle cx="12" cy="13" r="1.3" fill="currentColor"/>',
@@ -39,6 +44,7 @@ export const CAD_ICONS = {
   breakview: () => l("M2 5 H7 L5 8 L8 11 L5 14 L7 16 H2 Z M18 5 H12 L14 8 L11 11 L14 14 L12 16 H18 Z",1.5),
   layeranalysis: () => p("M3 5 L10 2 L17 5 L10 8 Z", .2) + l("M3 9 L10 12 L17 9 M3 13 L10 16 L17 13 M10 8 V16") + l("M5 5 H15", .9),
   fffslice: () => p("M7 2 H13 V6 L11 9 H9 L7 6 Z", .25) + l("M10 9 V11 M3 17 H17 M4 14 H16 M4 12 H8 M12 12 H16 M4 14 V17 M16 14 V17"),
+  componentcopies: () => p("M2 2 H9 V9 H2 Z", .35) + l("M11 11 H18 V18 H11 Z M12 5 H17 V8 M5 12 V17 H8"),
   componentpattern: () => p("M2 2 H6 V6 H2 Z", .45) + p("M10 2 H14 V6 H10 Z M2 10 H6 V14 H2 Z M10 10 H14 V14 H10 Z", .15) + l("M7 4 H9 M4 7 V9 M15 16 H19 M17 14 V18"),
   editcomponentpattern: () => p("M2 2 H6 V6 H2 Z M10 2 H14 V6 H10 Z M2 10 H6 V14 H2 Z", .2) + l("M8 17 L10 12 L16 6 L19 9 L13 15 Z M15 7 L18 10"),
   removecomponentpattern: () => p("M2 2 H6 V6 H2 Z M10 2 H14 V6 H10 Z M2 10 H6 V14 H2 Z", .15) + l("M11 11 L18 18 M18 11 L11 18"),
@@ -121,8 +127,8 @@ export const CAD_ICONS = {
       // Dashed centerline axis
       colorPath("M6 1.5 L6 18.5", "none", "#2684c7", 1.2, ' stroke-dasharray="2.5 1.5"') +
       // Revolved half-cylinder profile
-      p("M6 4 L14 4 A4 1.8 0 0 1 14 16 L6 16 Z", 0.28, 1.3) +
-      p("M14 4 A4 1.8 0 0 1 14 16 A4 1.8 0 0 1 14 4 Z", 0.45, 1.2) +
+      p("M6 4 L14 4 A1.8 6 0 0 1 14 16 L6 16 Z", 0.28, 1.3) +
+      p("M14 4 A1.8 6 0 0 1 14 16 A1.8 6 0 0 1 14 4 Z", 0.45, 1.2) +
       // Circular revolve arrow
       colorPath("M3 10 A4.5 4.5 0 1 1 15 13.5", "none", "#e89a24", 1.5) +
       colorPath("M16 11 L15 14 L12 13", "none", "#e89a24", 1.4)
@@ -1132,6 +1138,22 @@ export const CAD_ICONS = {
       colorPath("M10 2 L10 5 M8.5 3.5 L11.5 3.5", "none", "#d0342c", 1.4)
     );
   },
+
+  matejog: () => p("M6 10 H14 V15 H6 Z", .24) +
+    l("M2 14 H6 M14 14 H18 M2 17 H18 M3 5 H17 M3 5 L5 3 M3 5 L5 7 M17 5 L15 3 M17 5 L15 7"),
+  insertioncheck: () => l("M13 3 H18 V17 H13 M13 3 V6 M13 17 V14 M7 10 H15 M12 7 L15 10 L12 13") +
+    p("M2 7 H7 V13 H2 Z", .24),
+  tolerancestack: () => l("M2 12 V17 M8 11 V17 M13 11 V17 M18 12 V17 M2 15 H18 M3 6 H9 M6 3 V9 M12 6 H18"),
+  cutterreach: () => p("M8 2 H12 V10 L10 12 L8 10 Z", .24) +
+    l("M3 9 V17 H17 V9 M3 9 H6 M14 9 H17 M8 7 L12 5 M8 10 L12 8 M10 14 V16", 1.2),
+
+  distance: () => p("M2 4 H6 V16 H2 Z", .24) + p("M14 4 H18 V16 H14 Z", .24) + l("M6 10 H14 M8 8 L6 10 L8 12 M12 8 L14 10 L12 12"),
+  sectionprops: () => p("M4 3 H16 V6 H12 V14 H16 V17 H4 V14 H8 V6 H4 Z", .24) + l("M1.5 10 H18.5 M10 1 V19", 1),
+  draftcheck: () => p("M6 4 H14 L17 16 H3 Z", .24) + l("M17 16 V4 M14 4 H17 M10 13 V7 M8 9 L10 7 L12 9", 1.2),
+  thickness: () => p("M3 5 H17 V9 H7 V17 H3 Z", .24) + l("M12 1.5 V5 M10.5 3.5 L12 5 L13.5 3.5 M12 12.5 V9 M10.5 10.5 L12 9 L13.5 10.5", 1.2),
+  overhang: () => p("M7 17 V9 H2 V4 H12 V17 Z", .24) + l("M3 17 V11 M5 17 V11 M1 18.5 H18 M16 14 V6 M14 8 L16 6 L18 8", 1.2),
+  meshin: () => p("M10 8 L17 12 L10 17 L3 12 Z", .24) + l("M10 8 V17 M3 12 H17 M10 1 V6 M8 4 L10 6 L12 4"),
+  refmeshes: () => p("M10 2 L18 7 V14 L10 18 L2 14 V7 Z", .18) + l("M2 7 L10 11 L18 7 M10 11 V18 M2 14 L10 11 L18 14", 1.1),
 
   // Bill of Materials: engineering parts list table
   bom: function () {

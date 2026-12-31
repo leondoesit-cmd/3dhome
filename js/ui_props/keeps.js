@@ -2,7 +2,7 @@
    (js/item_keep_edit.js), each with what it is kept to, its value and an
    Unlock button. Filled from js/ui_props/cons.js fillProps' item branch;
    hidden when the piece keeps none. */
-import { fmtLen } from "../display_units.js";
+import { canvasUnits, fmtLen } from "../display_units.js";
 import { distanceText, num as ltrNum } from "../distance_strings.js";
 import { keepItem, keepScene } from "../item_keep_scene.js";
 import { keepName, removeKeep } from "../item_keep_edit.js";
@@ -42,7 +42,7 @@ export function fillKeeps(it) {
     what.setAttribute("dir", "auto");
     what.textContent = (s.keep.axis === "y" ? (s.keep.sign > 0 ? "↑ " : "↓ ") : "") + keepName(s.keep);
     val.className = "item-keeps-val";
-    val.textContent = ltrNum(fmtLen(s.keep.value, { domain: "furniture" }));
+    val.textContent = ltrNum(canvasUnits(fmtLen(s.keep.value, { domain: "furniture" })));
     btn.type = "button";
     btn.className = "item-keeps-unlock";
     btn.title = distanceText("unlock");

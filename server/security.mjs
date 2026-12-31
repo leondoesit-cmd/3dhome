@@ -174,7 +174,7 @@ export function requestPinned(target, address, options = {}) {
               ok: true,
               status: res.statusCode || 0,
               headers: res.headers,
-              body: Buffer.concat(chunks, size).toString("utf8"),
+              body: options.binary ? Buffer.concat(chunks, size) : Buffer.concat(chunks, size).toString("utf8"),
             }),
           );
           // Reaching the byte cap intentionally destroys the response stream.
@@ -184,7 +184,7 @@ export function requestPinned(target, address, options = {}) {
                 ok: true,
                 status: res.statusCode || 0,
                 headers: res.headers,
-                body: Buffer.concat(chunks, size).toString("utf8"),
+                body: options.binary ? Buffer.concat(chunks, size) : Buffer.concat(chunks, size).toString("utf8"),
               });
             else finish({ ok: false, error: new Error("response closed before end") });
           });
@@ -222,7 +222,9 @@ export async function safeHttpGet(raw, options = {}) {
     maxRedirects: options.maxRedirects == null ? 5 : options.maxRedirects,
     timeoutMs: options.timeoutMs || 12000,
     headers: options.headers || {},
+    binary: options.binary === true, // the answer carries `bytes` in place of `text`
   };
+  const accept = options.accept || /text\/html|application\/xhtml|text\/plain|json/i;
   let current = raw;
   for (let redirects = 0; redirects <= cfg.maxRedirects; redirects++) {
     if (cfg.signal?.aborted) return { ok: false, error: cfg.signal.reason };
@@ -256,13 +258,14 @@ export async function safeHttpGet(raw, options = {}) {
     if (
       response.status >= 200 &&
       response.status < 300 &&
-      !/text\/html|application\/xhtml|text\/plain|json/i.test(contentType)
+      !accept.test(contentType)
     )
       return { ok: false, status: 415, text: "", url: target.url.href };
     return {
       ok: response.status >= 200 && response.status < 300,
       status: response.status,
-      text: response.body,
+      text: cfg.binary ? "" : response.body,
+      ...(cfg.binary && { bytes: response.body }),
       url: target.url.href,
     };
   }

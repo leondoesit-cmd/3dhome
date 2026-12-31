@@ -17,6 +17,7 @@
 
    Same contract as the universal sheet: model cm from the bounds' top-left,
    +z down the page, paper sizes via `mm()`. */
+import { meshOutline } from "../mesh_models.js";
 import { symbolPrims, localToWorld } from "../plan_symbols.js";
 import { dimensionFormatter, formatLevel } from "../drafting_standards.js";
 import { PENS, PEN_INK, PEN_FACE, textSizes } from "./pens.js";
@@ -53,10 +54,12 @@ function itemsSVG(items, ctx) {
   (items || []).forEach((it) => {
     const fixture = isFixture(it);
     const heavyW = mm(fixture ? PENS.medium : PENS.fine), lightW = mm(fixture ? PENS.fine : PENS.fine * 0.8);
-    const W2 = (lx, lz) => localToWorld(it, lx, lz);
+    const W2 = (lx, lz) => localToWorld(it, it.mirrored ? -lx : lx, lz);
     const corners = [W2(-it.w / 2, -it.d / 2), W2(it.w / 2, -it.d / 2), W2(it.w / 2, it.d / 2), W2(-it.w / 2, it.d / 2)];
     outlines.push({ poly: corners.map((c) => ({ x: X(c.x), y: Y(c.z) })) });
-    symbolPrims(it.type, it.w, it.d, it).forEach((p) => {
+    const loops = meshOutline(it.type);
+    const prims = loops?.length ? loops.map((l) => ({ k: "poly", closed: true, pts: l.map(([x, z]) => ({ x: x * it.w, z: z * it.d })) })) : symbolPrims(it.type, it.w, it.d, it);
+    prims.forEach((p) => {
       const sw = `stroke-width="${p.weight === "heavy" ? heavyW : lightW}"`, dash = p.dash ? ` stroke-dasharray="${mm(1.5)} ${mm(1)}"` : "";
       if (p.k === "rect") out.push(`<polygon points="${pts([W2(p.x, p.z), W2(p.x + p.w, p.z), W2(p.x + p.w, p.z + p.d), W2(p.x, p.z + p.d)])}" ${sw}${dash}/>`);
       else if (p.k === "line") { const a = W2(p.x1, p.z1), c = W2(p.x2, p.z2); out.push(`<line x1="${X(a.x)}" y1="${Y(a.z)}" x2="${X(c.x)}" y2="${Y(c.z)}" ${sw}${dash}/>`); }
@@ -157,8 +160,17 @@ export function proPlanParts(snap, opts) {
   items.outlines.forEach((ob) => obstacles.push(ob));
   // the exterior strings too: a label sent outside its room must not land on them
   inner.lines.concat(ext.lines).forEach((l) => obstacles.push(segPoly(l, X, Y)));
-  ext.texts.forEach((tx) => { const h = mm(sizes.dim) * 0.6, w = dimTextWidth(fmt, sizes.dim, k)(tx.len) / 2; const v = tx.along === "z"; obstacles.push({ x0: X(tx.x) - (v ? h : w), x1: X(tx.x) + (v ? h : w), y0: Y(tx.z) - (v ? w : h), y1: Y(tx.z) + (v ? w : h) }); });
-  inner.texts.forEach((tx) => { const h = mm(sizes.dim) * 0.6, w = dimTextWidth(fmt, sizes.dim, k)(tx.len) / 2; const v = tx.along === "z"; obstacles.push({ x0: X(tx.x) - (v ? h : w), x1: X(tx.x) + (v ? h : w), y0: Y(tx.z) - (v ? w : h), y1: Y(tx.z) + (v ? w : h) }); });
+  const dimWidth = dimTextWidth(fmt, sizes.dim, k), dimHalfHeight = mm(sizes.dim) * 0.6;
+  ext.texts.concat(inner.texts).forEach((tx) => {
+    const w = dimWidth(tx.len) / 2, h = dimHalfHeight, vertical = tx.along === "z";
+    let dx = vertical ? h : w, dy = vertical ? w : h;
+    if (tx.rotation != null) {
+      const angle = tx.rotation * Math.PI / 180;
+      const c = Math.abs(Math.cos(angle)), s = Math.abs(Math.sin(angle));
+      dx = w * c + h * s; dy = w * s + h * c;
+    }
+    obstacles.push({ x0: X(tx.x) - dx, x1: X(tx.x) + dx, y0: Y(tx.z) - dy, y1: Y(tx.z) + dy });
+  });
   const labels = buildLabels(snap, std, ctx);
   // leaders never cross a dimension line, inside or out
   const segments = ext.lines.concat(inner.lines).map((l) => ({ a: { x: X(l.a.x), y: Y(l.a.z) }, b: { x: X(l.b.x), y: Y(l.b.z) } }));

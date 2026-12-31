@@ -113,9 +113,9 @@ function bootstrap(saved = {}, protocol = "http:") {
 
 test("boot preloads only the selected locale and normalized icon theme", () => {
   for (const [saved, expected] of [
-    [{}, ["js/icon_themes/lucide.js", "js/i18n/en.js", "js/i18n/en_import.js"]],
-    [{home3d_lang:"he", home3d_icon_theme:"technical"}, ["js/icon_themes/tabler.js", "js/i18n/he.js", "js/i18n/he_import.js"]],
-    [{home3d_lang:"invalid", home3d_icon_theme:"invalid"}, ["js/icon_themes/lucide.js", "js/i18n/en.js", "js/i18n/en_import.js"]],
+    [{}, ["js/icon_themes/lucide.js", "js/i18n/en.js", "js/i18n/en_import.js", "js/i18n/en_ui2.js"]],
+    [{home3d_lang:"he", home3d_icon_theme:"technical"}, ["js/icon_themes/tabler.js", "js/i18n/he.js", "js/i18n/he_import.js", "js/i18n/he_ui2.js"]],
+    [{home3d_lang:"invalid", home3d_icon_theme:"invalid"}, ["js/icon_themes/lucide.js", "js/i18n/en.js", "js/i18n/en_import.js", "js/i18n/en_ui2.js"]],
   ]) {
     const {preloads} = bootstrap(saved);
     assert.deepEqual(preloads.map(node => node.href), expected);

@@ -1,3 +1,4 @@
+import { inRoom, roomsOnSides } from "./geometry/room_boundary.js";
 // Apartment rulebook: one place that says what a "correct" generated (or
 // hand-drawn) apartment is, as checks that return concrete violations rather
 // than a pass/fail flag. The generator is held to zero errors by
@@ -7,13 +8,16 @@
 // Plan units are centimetres. Item rotations are orthogonal: rot 0 puts the
 // back of a piece toward -z and its front toward +z.
 import { S, WALL_T } from "./state.js";
-import { detectRooms, wallGeom, pointInPoly, wallPointAt, wallTangentAt } from "./geometry.js";
+import { detectRoomCycles, detectRooms, wallGeom, wallPointAt, wallTangentAt } from "./geometry.js";
 import { canonicalPlacementWall, itemCorners, polygonInsideRoom, polygonsOverlap, wallSolidOverlap } from "./placement_resolver.js";
+import { roomDisplayName } from "./generator/room_names.js";
 import { roomTypeOf } from "./room_types.js";
+import { codeText } from "./code_check_strings.js";
 
 export const HABITABLE = new Set(["living", "livingKitchen", "kitchen", "dining", "bedroom", "masterBedroom", "kidsRoom", "office"]);
 export const SLEEPING = new Set(["bedroom", "masterBedroom", "kidsRoom"]);
 const WET = new Set(["bathroom", "ensuite", "wc"]);
+const OUTDOOR = new Set(["balcony", "serviceBalcony", "terrace"]);
 const CIRCULATION = new Set(["corridor", "entry", "landing", "hall"]);
 const PUBLIC = new Set(["living", "livingKitchen", "dining", "corridor", "entry", "landing", "hall"]);
 
@@ -131,17 +135,20 @@ function openingGeometry(op, walls) {
   if (!c || !along) return null;
   return { wall: w, g, c, n: { x: -along.z, z: along.x }, along };
 }
-function roomAt(rooms, x, z) {
-  return rooms.find(r => pointInPoly(x, z, r.pts)) || null;
-}
+
 // Which rooms (or "outside") an opening joins.
 export function openingSides(op, walls, rooms) {
   let geo = openingGeometry(op, walls);
   if (!geo) return null;
   let probe = WALL_T / 2 + 12;
-  let a = roomAt(rooms, geo.c.x + geo.n.x * probe, geo.c.z + geo.n.z * probe);
-  let b = roomAt(rooms, geo.c.x - geo.n.x * probe, geo.c.z - geo.n.z * probe);
-  return { geo, a, b };
+  return { geo, ...roomsOnSides(rooms, geo.wall, geo.c, geo.n, probe) };
+}
+
+// An opening faces out from one particular room. The reverse side of a
+// balcony window, for example, looks into the dwelling.
+export function facesOutside(sides, room, meta) {
+  const other = sides.a === room ? sides.b : sides.a;
+  return !other || OUTDOOR.has(roomTypeOf(meta[other.key]));
 }
 // Clear floor on both faces of a door: the leaf's swing and the approach.
 export function doorClearZones(op, walls, depth) {
@@ -158,7 +165,7 @@ export function doorClearZones(op, walls, depth) {
 }
 
 function blocking(it) {
-  return !OVERLAY.has(it.type) && it.supportId == null && !it.mounted;
+  return !OVERLAY.has(it.type) && it.supportId == null && it.on == null && !it.mounted;
 }
 export function partnersOf(a, b) {
   return (PARTNERS[a.type] || []).includes(b.type) ||
@@ -173,6 +180,7 @@ export function partnersOf(a, b) {
 export function auditApartment(state = S, options = {}) {
   let walls = state.walls || [], openings = state.openings || [], items = state.items || [];
   let rooms = options.rooms || detectRooms();
+  const enclosures = state === S ? detectRoomCycles() : rooms;
   const solids = walls.map(w => canonicalPlacementWall(w, { wallGeom, wallPointAt })).filter(Boolean);
   const footprint = it => itemCorners(it, it.x, it.z, it.rot);
   const onFloor = (poly, room) => polygonInsideRoom(poly, room) && !solids.some(w => wallSolidOverlap(w, poly));
@@ -181,8 +189,8 @@ export function auditApartment(state = S, options = {}) {
     violations.push({ rule, severity, room: room ? room.key : null, roomName: room ? nameOf(room) : null, message, items: itemIds });
   let meta = state.roomMeta || {};
   let typeOf = room => roomTypeOf(meta[room.key]) || null;
-  let nameOf = room => (meta[room.key] && meta[room.key].name) || typeOf(room) || "room";
-  let inRoom = room => items.filter(it => pointInPoly(it.x, it.z, room.pts));
+  let nameOf = room => roomDisplayName(meta[room.key]) || typeOf(room) || "room";
+  let roomItems = room => items.filter(it => inRoom(room, it.x, it.z));
 
   // ---- the room graph: doors and passages joining rooms ----
   let graph = new Map(rooms.map(r => [r.key, new Set()]));
@@ -255,14 +263,15 @@ export function auditApartment(state = S, options = {}) {
     if (HABITABLE.has(type)) {
       let glazing = 0;
       openings.filter(op => op.type === "window").forEach(op => {
-        let sides = openingSides(op, walls, rooms);
-        if (sides && (sides.a === room || sides.b === room)) glazing += op.width * op.height / 10000;
+        let sides = openingSides(op, walls, enclosures);
+        if (sides && (sides.a === room || sides.b === room) && facesOutside(sides, room, meta))
+          glazing += op.width * op.height / 10000;
       });
-      if (!glazing) add("daylight", "error", room, nameOf(room) + " has no window");
-      else if (glazing < area * 0.1 - 1e-6) add("daylight", "warn", room, nameOf(room) + " glazing is under 10% of its floor area");
+      if (!glazing) add("daylight", "error", room, codeText("noExteriorWindow", { room: nameOf(room) }));
+      else if (glazing < area * 0.1 - 1e-6) add("daylight", "warn", room, codeText("lowDaylight", { room: nameOf(room) }));
     }
 
-    let here = inRoom(room), floor = here.filter(blocking);
+    let here = roomItems(room), floor = here.filter(blocking);
     let has = t => here.some(it => it.type === t);
 
     const footprints = new Map(floor.map(it => [it, footprint(it)]));
@@ -279,7 +288,7 @@ export function auditApartment(state = S, options = {}) {
       let sides = openingSides(op, walls, rooms);
       if (!sides || (sides.a !== room && sides.b !== room)) return;
       if (op.type === "door" || op.type === "passage") {
-        let depth = op.type === "door" ? Math.min(op.width, 90) : 60;
+        let depth = op.isSliding || op.isPocket ? 45 : op.type === "door" ? Math.min(op.width, 90) : 60;
         doorClearZones(op, walls, depth).forEach(zone => floor.forEach(it => {
           if (boxesOverlap(itemBox(it), zone)) add("door-clearance", "error", room, it.type + " blocks a doorway", [it.id]);
         }));
@@ -292,7 +301,7 @@ export function auditApartment(state = S, options = {}) {
     });
     // ---- every piece can be used ----
     floor.forEach(it => {
-      let depth = FRONT_CLEARANCE[it.type];
+      let depth = it.configuration?.cornerUnit ? 0 : FRONT_CLEARANCE[it.type]; // a blind corner opens from the side
       if (!depth) return;
       const f = frontVector(it.rot), off = (it.d + depth)/2;
       const zone = footprint({ ...it, d: depth, x: it.x + f.x*off, z: it.z + f.z*off });
@@ -350,8 +359,10 @@ export function auditApartment(state = S, options = {}) {
       let chairs = here.filter(c => c.type === "chair" && c.facesId === table.id);
       if (chairs.length < 2) add("dining", "error", room, "The dining table has fewer than two chairs", [table.id]);
       chairs.forEach(c => {
-        let f = frontVector(c.rot), dx = table.x - c.x, dz = table.z - c.z, L = Math.hypot(dx, dz) || 1;
-        if ((dx * f.x + dz * f.z) / L < 0.98) add("dining", "error", room, "A chair does not face the table", [c.id]);
+        let f = frontVector(c.rot), dx = table.x - c.x, dz = table.z - c.z;
+        // along a long side a chair faces its own place, not the table's centre
+        const T = frontVector(table.rot), reach = Math.abs(f.x * T.z - f.z * T.x) > 0.5 ? table.d / 2 : table.w / 2;
+        if (dx * f.x + dz * f.z <= 0 || Math.abs(dx * f.z - dz * f.x) > reach) add("dining", "error", room, "A chair does not face the table", [c.id]);
       });
     });
 
@@ -370,14 +381,15 @@ export function auditApartment(state = S, options = {}) {
       }
     }
     if (WET.has(type) && type !== "wc") {
-      ["toilet", "shower"].forEach(t => { if (!has(t)) add("bathroom", "error", room, "The bathroom has no " + t); });
+      if (!has("toilet")) add("bathroom", "error", room, "The bathroom has no toilet");
+      if (!has("shower") && !has("bathtub")) add("bathroom", "error", room, "The bathroom has no shower or bath");
       if (!has("vanity") && !has("sink")) add("bathroom", "warn", room, "The bathroom has no washbasin");
     }
 
     // Lighting: a general light in every room, plus task/accent light where
     // people sit, read, cook or eat.
     let lights = here.filter(it => LIGHTS.has(it.type));
-    if (!lights.some(it => it.type === "ceilingLight" || it.type === "pendant" || it.type === "trackLight"))
+    if (!OUTDOOR.has(type) && !lights.some(it => it.type === "ceilingLight" || it.type === "pendant" || it.type === "trackLight"))
       add("lighting", "error", room, nameOf(room) + " has no ceiling light");
     if (area > 16 && lights.length < 2) add("lighting", "warn", room, nameOf(room) + " relies on a single light");
     if (SLEEPING.has(type) && has("bed") && !has("tableLamp")) add("lighting", "warn", room, "No bedside lamp");

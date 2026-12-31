@@ -20,10 +20,12 @@
    neighbour nor within a small tolerance of its boundary. Pure: no DOM, no
    three. */
 import { S } from "./state.js";
-import { pointInPoly, wallBandOutline, wallNodeGeom, wallOutline, wallSolidAtNode } from "./geometry.js";
-import { sameAssembly, wallAssemblyLayers, wallCoreClass } from "./wall_junctions.js";
+import { jointContext, pointInPoly, wallBandOutline, wallNodeGeom, wallOutline, wallSolidAtNode } from "./geometry.js";
+import { branchEnd, sameAssembly, wallAssemblyLayers, wallCoreClass } from "./wall_junctions.js";
 import { wallLayerBands, wallPhase } from "./wall_types.js";
-import { normalizeWallKind } from "./wall_curves.js";
+import { normalizeWallGeometry, normalizeWallKind, wallNodePoints } from "./wall_curves.js";
+import { wallCoresAt } from "./wall_cores.js";
+import { jointCuts, jointDependencies } from "./wall_dependencies.js";
 
 const ON_TOL = 0.05; // cm: a piece this close to a neighbour's boundary is on it
 const MIN_PIECE = 1e-4;
@@ -39,7 +41,7 @@ export function wallInkClass(w) {
 
 /* The walls standing at a node of `w` it may merge with, and how:
    [{ wall, node, mode: "area" | "ends" }]. */
-function mergeNeighbours(w, armsAt) {
+function mergeNeighbours(w, armsAt, context) {
   var cls = wallInkClass(w), out = [];
   if (!cls) return out;
   var single = wallAssemblyLayers(w).length <= 1;
@@ -53,6 +55,30 @@ function mergeNeighbours(w, armsAt) {
       else if (!single && !otherSingle && sameAssembly(w, ow, node)) out.push({ wall: ow, node: node, mode: "ends" });
     });
   });
+  // The two sides of a bevel contact share an edge but no node. Record
+  // both directions so neither side inks an internal seam.
+  if (single) {
+    const cuts=jointCuts(context,undefined,w.a);
+    if (!cuts.contacts) {
+      const contacts=cuts.contacts=new Map();
+      function link(a,b) {
+        if (!contacts.has(a)) contacts.set(a,new Set());
+        contacts.get(a).add(b);
+      }
+      for (const [node,ends] of cuts.branches) for (const arm of ends.keys()) {
+        const end=branchEnd(arm,node,undefined,context);
+        if (!end || !wallSolidAtNode(arm,node,undefined,context)) continue;
+        for (const other of end.walls) {
+          link(arm,other);
+          link(other,arm);
+        }
+      }
+    }
+    for (const other of cuts.contacts.get(w) || []) {
+      if (wallInkClass(other)===cls && wallAssemblyLayers(other).length<=1 && !out.some(n=>n.wall===other))
+        out.push({wall:other,mode:"area"});
+    }
+  }
   return out;
 }
 
@@ -102,6 +128,7 @@ function cutParams(e, others) {
    the walls at a node (defaults to a scan of S.walls); `bands` are the wall's
    layer bands ({ start, end }) when the caller has them. */
 export function wallInk(w, armsAt, bands, context) {
+  context ||= jointContext();
   armsAt = armsAt || function (node) {
     return S.walls.filter(function (ow) { return ow.a === node || ow.b === node; });
   };
@@ -109,11 +136,19 @@ export function wallInk(w, armsAt, bands, context) {
   if (!outline || outline.length < 3) return { outline: outline, segments: [], paths: [], layers: [], arc: false };
   var g = wallNodeGeom(w), arc = g.kind === "arc", mine = edgesOf(outline);
   if (arc) return { outline: outline, segments: mine, paths: [{ pts: outline.slice(), closed: true }], layers: [], arc: true };
-  var nbs = mergeNeighbours(w, armsAt).map(function (n) {
+  var nbs = mergeNeighbours(w, armsAt, context).map(function (n) {
     var poly = wallOutline(n.wall, undefined, context) || [], edges = edgesOf(poly), ng = wallNodeGeom(n.wall);
     return { mode: n.mode, poly: poly, edges: edges,
       ends: edges.filter(function (e) { return !alongWall(e, ng); }) };
   }).filter(function (n) { return n.poly.length > 2; });
+  // the middle of a corner is part of the wall that owns it, and of the walls
+  // that merge with that one: no line between them (js/wall_cores.js)
+  var cls = wallInkClass(w);
+  wallCoresAt(w, undefined, context).forEach(function (core) {
+    if (core.owner !== w && (!cls || wallInkClass(core.owner) !== cls)) return;
+    var edges = edgesOf(core.points);
+    nbs.push({ mode: "ends", poly: core.points, edges: edges, ends: edges });
+  });
   var segments = [];
   mine.forEach(function (e) {
     var isEnd = !alongWall(e, g),
@@ -186,20 +221,21 @@ function layerLines(w, bands, context) {
 
 /* ---- memoised for a repaint ------------------------------------------------
    Every wall is inked on every repaint, so the result is kept per wall under a
-   key that changes with anything it reads: the wall and every wall within two
-   nodes of it (their ends, nodes, thickness, assembly, phase, kind, height,
+   key that changes with anything it reads: the local outlines and their shared cuts
+   (ends, nodes, thickness, assembly, phase, kind, height,
    join, location line, curve) and the openings on them. */
 var inkCache = new WeakMap();
 const KEY_FIELDS = ["id", "a", "b", "thickness", "height", "kind", "phase", "renovationPhase", "wallTypeId",
-  "layersReversed", "reverseLayers", "loc", "dimSide", "datum", "halfHeight", "capHeight", "curbHeight", "baseHeight"];
+  "layersReversed", "reverseLayers", "loc", "dimSide", "datum", "coreFace", "halfHeight", "capHeight", "curbHeight", "baseHeight"];
 function wallKey(w) {
   var o = {};
   KEY_FIELDS.forEach(function (k) { if (w[k] !== undefined) o[k] = w[k]; });
-  o.layers = wallAssemblyLayers(w).map(function (l) { return [l.material, l.thickness, !!l.main, !!l.structural]; });
+  o.layers = wallAssemblyLayers(w).map(function (l) { return [l.material, l.thickness, l.role, !!l.main, !!l.structural]; });
   o.join = w.join || null;
-  o.geometry = w.geometry || w.curve || w.bulge || null;
-  o.na = S.nodes[w.a] ? [S.nodes[w.a].x, S.nodes[w.a].z] : null;
-  o.nb = S.nodes[w.b] ? [S.nodes[w.b].x, S.nodes[w.b].z] : null;
+  // the arc as measured: it can be written as a centre, a radius or a bulge
+  const g = normalizeWallGeometry(w,S.nodes);
+  o.arc = g?.kind === "arc" ? [g.cx, g.cz, g.r, g.sweep] : null;
+  o.nodes = wallNodePoints(w,S.nodes);
   return JSON.stringify(o);
 }
 /* Ink for each of `walls`, as a Map wall -> wallInk(...). Options: `pool`,
@@ -224,8 +260,9 @@ export function wallInkPass(opts) {
     const armsAt = node => context.arms.get(node);
     return (w, keys, paintedBands) => wallInk(w, armsAt, opts.bandsOf ? opts.bandsOf(w) : paintedBands, context);
   }
-  var bandsOf = opts && opts.bandsOf, at = new Map();
-  ((opts && opts.pool) || S.walls || []).forEach(function (w) {
+  const pool = opts?.pool || S.walls || [], shared = opts?.joints;
+  var bandsOf = opts && opts.bandsOf, at = shared?.walls === pool ? shared.arms : new Map();
+  if (at !== shared?.arms) pool.forEach(function (w) {
     [w.a, w.b].forEach(function (n, i) {
       if (i === 1 && w.b === w.a) return;
       if (!at.has(n)) at.set(n, []);
@@ -246,18 +283,14 @@ export function wallInkPass(opts) {
     return key;
   }
   function armsAt(n) { return at.get(n) || []; }
+  const joints = shared || jointContext();
+  const visible = pool === joints.walls ? null : new Set(pool);
   return function (w, keys, paintedBands) {
-    var near = new Set([w]);
-    [w.a, w.b].forEach(function (n) {
-      armsAt(n).forEach(function (ow) {
-        near.add(ow);
-        armsAt(ow.a).concat(armsAt(ow.b)).forEach(function (x) { near.add(x); });
-      });
-    });
-    var key = Array.from(near, function (ow) { return keyFor(ow, keys); }).sort().join("\n"),
-      hit = inkCache.get(w);
+    const near=jointDependencies(w,joints,true);
+    const key=Array.from(near,arm=>(visible && !visible.has(arm) ? "-" : "+")+keyFor(arm,keys)).sort().join("\n");
+    const hit = inkCache.get(w);
     if (!bandsOf && hit && hit.key === key) return hit.ink;
-    var ink = wallInk(w, armsAt, bandsOf ? bandsOf(w) : paintedBands);
+    var ink = wallInk(w, armsAt, bandsOf ? bandsOf(w) : paintedBands, joints);
     if (!bandsOf) inkCache.set(w, { key: key, ink: ink });
     return ink;
   };

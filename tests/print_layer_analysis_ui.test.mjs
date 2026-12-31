@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,7 +31,7 @@ function harness(onMesh){
     flash:(text)=>messages.push(text),downloadBytes:(bytes,name,type)=>downloads.push({bytes,name,type}),btn:(name,click)=>{buttons.push({name,click});return {};},
     root:{querySelector:()=>({before:()=>{}})},openQuickForm:value=>{spec=value;E.quickAction=value.action;inputs={layerHeightMm:{value:.2},layer:{value:1}};return inputs;}
   };
-  vm.runInNewContext(handler+'; globalThis.open = openPrintLayerAnalysis;',context);
+  context.hebrewText=(text)=>text;vm.runInNewContext(handler+'; globalThis.open = openPrintLayerAnalysis;',context);
   return {E,doc,downloads,messages,buttons,nodes,open:context.open,get spec(){return spec;},get inputs(){return inputs;},get validated(){return validated;}};
 }
 test('actual UI handler uses oriented native closed mesh and exports genuine contours without CAD writes',async()=>{

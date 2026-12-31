@@ -203,15 +203,13 @@ test("a room bounded by face-located walls encloses what those walls enclose", (
   });
   const inner = detectRooms()[0];
   assert.ok(inner, "and so is the face-located one");
-  /* 420x320 less the four corner steps: consecutive walls' own lines no longer
-     meet at a point, so each corner is a 10x10 step and gives up half of it.
-     That step is the truth of the model, not an approximation of a mitre. */
-  const step = 4 * (20 / 2) * (20 / 2) / 2;
+  /* Consecutive walls' own lines pass the shared node on different sides, and
+     the corner is where they cross: the outline the walls are drawn with. */
   assert.ok(
-    Math.abs(Math.abs(inner.area) - (420 * 320 - step)) < 1,
+    Math.abs(Math.abs(inner.area) - 420 * 320) < 1,
     `the room followed the re-hung walls, got ${Math.abs(inner.area).toFixed(0)}`,
   );
-  assert.equal(inner.pts.length, 8, "and it is honestly eight corners now");
+  assert.equal(inner.pts.length, 4, "and it still has the four corners it was drawn with");
 });
 
 /* "face" needs a face to hang on, and an arc cannot be offset by translating it

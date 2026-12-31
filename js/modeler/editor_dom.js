@@ -6,11 +6,12 @@ import { cadIcon } from "../modeler_icons.js";
 import { t } from "../modeler_strings.js";
 import { pushUndo, syncUndoButtons } from "../modeler/document_history.js";
 import { CONSTRAINT_DEFS, root } from "../modeler.js";
+import { hebrewText } from "./hebrew_texts.js";
 
 function el(tag, cls, html) {
   var e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (html != null) e.innerHTML = html;
+  if (html != null) e.innerHTML = hebrewText(html);
   return e;
 }
 function btn(label, cb, cls) {

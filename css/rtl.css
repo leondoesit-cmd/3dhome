@@ -1,0 +1,106 @@
+/* Right-to-left languages (js/text_dir.js sets data-text-dir on <html>).
+   The frame of the app, the drawings and the status bars keep their places;
+   every menu, panel, form and dialog reads from the right. A new panel joins
+   the list below instead of getting a rule for one language. A listed panel that
+   is placed over the page takes left/right, never inset-inline, or its place
+   would turn with its text. Loaded last. */
+html[data-text-dir="rtl"] :is(
+  #left-sidebar, #right-inspector, .dropdown-menu, #ctx-menu, .bp-modal, dialog, .toast, .pro-toast,
+  .cad-chip, .settings-tabs, .tool-search-results, .start-card, .empty-plan, .agent-dock, .layer-pop, .ps-left-menu, .md-view-flyout,
+  #plan-wall-palette, #plan-room-palette, #planner-workflow, #plan-hint, #workflowDone, #psLayersChip, .fitcab-plan-hint,
+  #modeler :is(#mdLeftPanel, #mdRightPanel, #mdParts, #mdQuickSettings, .md-context-menu, .md-coach, .md-workflow, .md-breadcrumb, .md-welcome-card, .md-decision, .md-tour-card, #mdReport, #mdProps, .md-side, .md-right, .md-left),
+  #cabdes :is(.cb-left, .cb-right, .cb-pane, .cb-cons, .cb-context-bar), #nestplan .nz-side
+) { direction: rtl; }
+
+/* A size beside its name ("200 cm", "W1") is a piece of its own and never turns round. */
+html[data-text-dir="rtl"] :is(#left-sidebar, #right-inspector, .dropdown-menu, #ctx-menu, .bp-modal, dialog, #modeler, #cabdes) :is(span, b, strong, em, small, bdi, output, option) { unicode-bidi: plaintext; }
+
+/* Text goes to the start of its line; a label with its icon keeps the icon first. */
+html[data-text-dir="rtl"] :is(#left-sidebar, #right-inspector, .dropdown-menu, #ctx-menu, .bp-modal, dialog,
+  #modeler :is(#mdLeftPanel, #mdRightPanel, #mdQuickSettings, .md-context-menu, .md-welcome-card), #cabdes :is(.cb-left, .cb-right))
+  :is(h2, h3, h4, h5, p, label, small, li, summary, .hint) { text-align: start; }
+
+/* Numbers, codes, file names and addresses keep their own order, at the end where they stand. */
+html[data-text-dir="rtl"] :is(#left-sidebar, #right-inspector, .dropdown-menu, .bp-modal, dialog, #plan-wall-palette, #plan-room-palette, #planner-workflow, #modeler, #cabdes)
+  :is(input[type="number"], input[inputmode="decimal"], input[inputmode="numeric"], input[type="url"], input[type="email"], code, kbd, pre, output) { direction: ltr; }
+html[data-text-dir="rtl"] :is(#left-sidebar, #right-inspector, .bp-modal, dialog, #plan-wall-palette, #plan-room-palette, #planner-workflow, #modeler, #cabdes) :is(input[type="number"], input[inputmode="decimal"], input[inputmode="numeric"], input[type="url"], input[type="email"]) { text-align: right; }
+html[data-text-dir="rtl"] :is(#left-sidebar, #right-inspector, .dropdown-menu, .bp-modal, dialog, #modeler, #cabdes) :is(svg, canvas) { direction: ltr; }
+/* width × depth keeps its order; only its place turns */
+html[data-text-dir="rtl"] .rp-size { direction: ltr; text-align: right; }
+html[data-text-dir="rtl"] #roomPaletteToggle .ph-caret-left { transform: scaleX(-1); }
+/* a path runs from the right, and its arrows with it */
+html[data-text-dir="rtl"] #modeler .md-breadcrumb :is(span, i) { unicode-bidi: normal; }
+/* the shortcut stands at the far end of its row */
+html[data-text-dir="rtl"] .dropdown-menu .menu-kbd { margin-left: 0; margin-right: auto; padding-inline: 6px; }
+/* the plan readout: a name, then a size in its own order */
+html[data-text-dir="rtl"] [id="cad-status"] .cad-main { direction: rtl; }
+html[data-text-dir="rtl"] [id="cad-status"] .cad-main > * { unicode-bidi: isolate; }
+html[data-text-dir="rtl"] [id="cad-status"] [id="cadDetail"] { direction: ltr !important; }
+html[data-text-dir="rtl"] [id="cad-status"] .cad-main [id="cadDetail"]:not(:empty)::before { content: none !important; }
+html[data-text-dir="rtl"] [id="cad-status"] [id="cadName"]:has(+ [id="cadDetail"]:not(:empty))::after { content: " · "; }
+
+/* ---- the mirrored frame (js/text_dir.js, data-mirror) ----
+   Rows of the frame run from the right, so the task bar and the panels change
+   sides; what is drawn or shown in 3D keeps its own left and right. */
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) :is(#topbar, #workspace, #psPlanBar, #modeler :is(.md-head, .md-body, .md-status, .md-foot), #cabdes :is(.cb-head, .cb-head-main, .cb-body, .cb-bottombar, .cb-statusbar)) { direction: rtl; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) :is(#center-canvas, #modeler .md-mid, #cabdes .cb-stage, #cabdes .cb-mid) { direction: ltr; }
+html[data-mirror="1"] body.studio .st-rail { margin-right: var(--st-gap); margin-left: 0; }
+html[data-mirror="1"] body.studio .st-dock:not([hidden]) { left: auto; right: calc(var(--st-rail) + 2 * var(--st-gap)); }
+html[data-mirror="1"] body.studio :not(.st-float) > .st-dock.pinned:not([hidden]) { right: auto; margin: var(--st-gap); margin-left: 0; }
+html[data-mirror="1"] body.studio #right-inspector { right: auto; left: var(--st-gap); transform: translateX(calc(-100% - var(--st-gap) - 4px)); }
+html[data-mirror="1"] body.studio.st-insp-open #right-inspector { transform: none; }
+html[data-mirror="1"] body.studio.st-insp-pinned #workspace:not(.st-float) > #right-inspector { left: auto; margin: var(--st-gap); margin-right: 0; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) .agent-dock { right: auto; left: 16px; }
+html[data-mirror="1"] body.studio:is(.st-insp-open, .st-insp-pinned) :is(.agent-dock, #chat-dock) { right: auto; left: calc(var(--st-insp) + 2 * var(--st-gap) + 16px); }
+.ps-look-check .ps-look-dot { border-radius: 4px; }
+.ps-look-check[aria-checked="true"] .ps-look-dot { border-width: 4px; }
+/* the model editor: search under the tree, the state of the part beside it; each panel's button on its panel's side */
+html[data-mirror="1"] body.pro-skin:not(.compact-nav, .pro-compact) #modeler .md-mid > .ps-cmdbar,
+html[data-mirror="1"] body.studio #modeler .md-mid > .ps-cmdbar { left: auto; right: 8px; }
+html[data-mirror="1"] body.pro-skin:not(.compact-nav, .pro-compact) #modeler .md-mid > .md-status,
+html[data-mirror="1"] body.studio #modeler .md-mid > .md-status { left: 0; right: calc(min(500px, 46%) + 16px); }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler .md-mid > .md-panel-toggle-left { left: auto; right: 12px; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler .md-mid > .md-panel-toggle-right { right: auto; left: 12px; }
+/* pictures of a side turn with the frame; an arrow turns only where it means "onward" or "back",
+   never where it moves something left or right in the drawing */
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler .md-panel-toggle-left i { transform: scaleX(-1); }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler .md-panel-toggle-right i { transform: none; }
+html[data-text-dir="rtl"] #modeler #mdCoach .ph-arrow-right,
+html[data-text-dir="rtl"] :is(.ph-arrow-u-up-left, .ph-arrow-u-up-right) { transform: scaleX(-1); }
+/* phone: the first task stands on the right */
+html[data-mirror="1"] body.st-phone .st-tabs { direction: rtl; }
+html[data-mirror="0"] body.st-phone .st-tabs { direction: ltr; }
+/* the chat keeps off the task bar */
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #chat-dock { right: auto; left: 14px; }
+html[data-text-dir="rtl"] #chat-dock { direction: rtl; }
+html[data-mirror="0"] #chat-dock { left: auto; right: 14px; }
+/* a number and its unit are one size: "2400 mm" */
+html[data-text-dir="rtl"] #cabdes .cb-number { direction: ltr; unicode-bidi: isolate; }
+/* over the plan: floors and layers under the tasks, the compass and the view buttons across from them */
+html[data-mirror="1"] body.pro-skin:not(.compact-nav, .pro-compact) .pt-panel:has(> #floor-tabs) { left: auto !important; right: -4px !important; }
+html[data-mirror="1"] body.pro-skin:not(.compact-nav, .pro-compact) :is(#view-2d, #view-3d) > .ps-layers-chip { left: auto; right: 12px; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) .plan-style-btn { right: auto; left: 52px; }
+html[data-mirror="1"] body.pro-skin:not(.compact-nav, .pro-compact) #view-3d > .planner-navigation { right: auto; left: 12px; justify-content: flex-start; }
+/* over the model: the view strip under the tree's side, the cube and the move directions across */
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler .md-views { left: auto; right: 12px; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler .md-views [data-tip]:hover::after { left: auto; right: calc(100% + 8px); }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler .md-view-cube { right: auto; left: 10px; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #modeler:has(.md-view-cube:not([hidden])) .md-rail-end { right: auto; left: 100px; }
+html[data-mirror="1"] body.studio #modeler.md-assembly .md-status-row { left: auto; right: 52px; }
+/* tablets: the model's column stands on the side the room was made for (js/side_mirror.js) */
+html[data-text-dir="rtl"] body.compact-nav.dock-rail #modeler #md-sheet { left: auto; right: 0; }
+html[data-text-dir="rtl"] body.compact-nav.dock-rail #modeler #md-sheet:not(.on) { transform: translateX(100%); }
+html[data-text-dir="rtl"] body.compact-nav.dock-rail.side-mirror #modeler #md-sheet { left: 0; right: auto; }
+html[data-text-dir="rtl"] body.compact-nav.dock-rail.side-mirror #modeler #md-sheet:not(.on) { transform: translateX(-100%); }
+.ps-look-check span b, .ps-look-check span small { display: block; }
+.ps-look-check span b { font-weight: 500; }
+.ps-look-check span small { max-width: 220px; color: var(--text-muted); font-size: 12px; line-height: 1.35; white-space: normal; }
+:is(.st-menu, .st-sheet) .ps-look-check { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 14px; border: 0; background: transparent; color: var(--text-main); font-size: var(--st-fs); text-align: start; box-shadow: none; }
+html[data-text-dir="rtl"] body :is(.st-menu, .st-sheet, .dropdown-menu) .ps-look-check small { direction: rtl; unicode-bidi: isolate; }
+html[data-mirror="1"] body.pro-skin:not(.compact-nav, .pro-compact) #view-2d > .plan-style-btn { right: auto !important; left: 52px !important; }
+/* the 3D view wears the same corners */
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #view-3d > .view-max-btn { right: auto; left: 8px; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #view-3d > .view-dollhouse-btn { right: auto; left: 48px; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) #view-3d > .view-drawing-btn { right: auto; left: 168px; }
+html[data-mirror="1"] body.pro-skin:not(.compact-nav, .pro-compact) #view-3d #plan-tools .pt-panel[data-panel="floors"] { left: auto !important; right: -4px !important; }
+html[data-mirror="1"] body:not(.compact-nav, .pro-compact) .pt-panel > #floor-tabs { direction: rtl; margin-left: auto; }

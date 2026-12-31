@@ -7,8 +7,7 @@ import { wallGeom, wallPointAt, wallProject } from "../js/geometry.js";
 import { wallCurveGeom } from "../js/wall_curves.js";
 import { detachRoomSeam } from "../js/room_graph.js";
 import { clipTrianglesBelowY } from "../js/wall_cut.js";
-import { NET } from "../js/net.js";
-import { rebaseStructure, syncStructureIfChanged } from "../js/plan_sync.js";
+import { readPlan, diffPlans } from "../js/plan_sync/changes.js";
 import { scanReconciliation } from "../js/survey_alignment.js";
 import { conResiduals, planDof } from "../js/wall_dof.js";
 import { insetScan } from "../js/room_scan.js";
@@ -30,7 +29,7 @@ test("rectangular room bitmap paints in the rotated screen frame and blits once 
     plan: { width: 800, height: 400 }, roomsTopologyKey: () => "", detectRooms: () => [],
     roomLayer: {}, set_roomLayer: value => { env.roomLayer = value; },
     planStyle: () => "", userLayerKey: () => "", hiddenSets: () => ({}),
-    document: { createElement: () => canvas }, paintRooms: () => painted.push(raster.transform),
+    document: { createElement: () => canvas }, paintRooms: () => painted.push(raster.transform), tracingPicture: () => null,
   });
   vm.runInContext(drawCachedRoomsSource, env);
   env.drawCachedRooms();
@@ -102,20 +101,19 @@ test("connected inspector field edits trigger exactly one structure update", () 
   S.walls = [{id:1,a:0,b:1,layers:[{thickness:5}]}];
   S.openings = [{id:2,wall:1,s:80,width:60,slideDir:"1"}];
   S.roomMeta = { room: {floorTex:"data:abc"} };
-  const was = NET.connected;
-  NET.connected = true;
-  try {
-    rebaseStructure();
+  S.nodes.forEach((n,i) => n.vid = "v"+i);
+  let before = readPlan(S);
     for (const edit of [
       () => { S.walls[0].layers[0].thickness++; },
       () => { S.openings[0].slideDir = "-1"; },
       () => { S.roomMeta.room.floorTex = "data:def"; },
     ]) {
       edit();
-      assert.equal(syncStructureIfChanged(), true);
-      assert.equal(syncStructureIfChanged(), false);
+      const after = readPlan(S,before);
+      assert.equal(diffPlans(before,after).length,1);
+      assert.deepEqual(diffPlans(after,readPlan(S,after)),[]);
+      before = after;
     }
-  } finally { NET.connected = was; }
 });
 
 test("reconciling a reversed sliding door flips explicit strings and preserves automatic operation", () => {

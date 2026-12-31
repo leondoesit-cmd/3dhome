@@ -75,7 +75,6 @@ function keptPill3D(c, q, text, ok, alpha) {
   c.fillStyle = "#fff"; c.textAlign = "center";
   c.fillText(text, q.x, q.y);
   c.restore();
-  return tw;
 }
 function textWidth(c, font, text) {
   c.save(); c.font = font;
@@ -84,13 +83,19 @@ function textWidth(c, font, text) {
   return w;
 }
 
+/* Where the pane puts a tag anchored at `q` (planner_3d.js place): in the
+   pane and clear of the other tags. */
+function placed3D(o, q, tw) { return o.place ? o.place(q, tw) : q; }
+
 /** A distance label in the 3D pane: drawn (kept look when it is kept) and
- *  registered for clicks when `it` is given. */
+ *  registered for clicks, where it was drawn, when `it` is given. */
 export function pill3D(o, pos, text, it, src) {
   var q = o.project ? o.project(pos) : null, k = it ? keptMatch("3d", it, src) : null;
-  if (!k || !q) { o.label(pos, text); if (!q) return; }
-  var shown = k ? LOCK + " " + text : text, tw = k ? keptPill3D(o.context, q, shown, k.ok, 1) : textWidth(o.context, "12px system-ui", shown);
-  if (it) addPill("3d", { x: q.x, y: q.y - 5, w: tw + 10, h: 22, itemId: it.id, src: src, kept: k ? k.index : null });
+  if (!q) { o.label(pos, text, true); return; }
+  var shown = k ? LOCK + " " + text : text, tw = textWidth(o.context, "12px system-ui", shown), at;
+  if (k) { at = placed3D(o, q, tw); keptPill3D(o.context, at, shown, k.ok, 1); }
+  else at = o.label(pos, text, true) || q;
+  if (it) addPill("3d", { x: at.x, y: at.y - 5, w: tw + 10, h: 22, itemId: it.id, src: src, kept: k ? k.index : null });
 }
 
 /** A distance label on the plan (js/plan2d/constraints.js label): kept look
@@ -171,7 +176,8 @@ export function paintKeeps3D(o) {
     c.globalAlpha = e.alpha; c.strokeStyle = col; c.lineWidth = 2; c.setLineDash([5, 3]);
     c.beginPath(); c.moveTo(pa.x, pa.y); c.lineTo(pb.x, pb.y); c.stroke();
     c.restore();
-    var q = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 }, tw = keptPill3D(c, q, text, e.s.ok, e.alpha);
+    var tw = textWidth(c, "12px system-ui", text), q = placed3D(o, { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 }, tw);
+    keptPill3D(c, q, text, e.s.ok, e.alpha);
     addPill("3d", { x: q.x, y: q.y - 5, w: tw + 10, h: 22, itemId: e.it.id, src: { keep: e.s.keep, index: e.s.index }, kept: e.s.index });
   });
 }

@@ -13,7 +13,9 @@ import {
 import { floorAbove, addSlabOpeningToFloor, configureFloorIO } from "../js/floors.js";
 import { convertCadToWalls } from "../js/cad_to_walls.js";
 import { scaleScan, longestScanEdge, roomScanFromPoints, RoomScanError, insetScan, scanBounds } from "../js/room_scan.js";
-import { applyPlanOp, itemMovePlanOps } from "../js/plan_sync.js";
+import {readPlan,diffPlans,diffStates,rows} from "../js/plan_sync/changes.js";
+import {applyBatch} from "../js/plan_sync/batches.js";
+import {writePlan} from "../js/plan_sync/scene.js";
 import { titleBlockSVG, wrapPlanSVG, sheetLayout, PAPER_SIZES } from "../js/sheet_print.js";
 
 function reset() {
@@ -156,78 +158,21 @@ test("slab opening corners and room hole assignment", () => {
   assert.equal(openingFromRect({ x: 0, z: 0 }, { x: 10, z: 10 }), null);
 });
 
-test("plan ops move items and voids without a DOM", () => {
-  const st = {
-    items: [{ id: 5, x: 10, z: 20, rot: 0 }],
-    openings: [{ id: 8, s: 100, width: 90 }],
-    slabOpenings: [{ id: 3, x: 0, z: 0, w: 100, d: 200 }],
-    nodes: [{ x: 0, z: 0 }],
-  };
-  assert.equal(applyPlanOp({ type: "itemMove", id: 5, x: 40, z: 50, elev: 90, on: 7,
-    hold: { wall: 11, gap: 0, side: 1 }, rotUser: 1 }, st), true);
-  assert.deepEqual(st.items[0], { id: 5, x: 40, z: 50, rot: 0, elev: 90, on: 7,
-    hold: { wall: 11, gap: 0, side: 1 }, rotUser: 1 });
-  assert.equal(applyPlanOp({ type: "openingSet", id: 8, fields: { s: 140 } }, st), true);
-  assert.equal(st.openings[0].s, 140);
-  assert.equal(applyPlanOp({ type: "slabMove", id: 3, x: 12, z: 9 }, st), true);
-  assert.equal(st.slabOpenings[0].x, 12);
-  assert.equal(applyPlanOp({ type: "bogus" }, st), false);
-});
-
-test("item-move senders serialize full state for selected roots and carried descendants", () => {
-  const parent = { id: 50, x: 100, z: 200, rot: 90, elev: 15,
-    hold: { wall: 3, gap: 0, side: 1 }, rotUser: 1 };
-  const child = { id: 51, x: 110, z: 200, rot: 90, elev: 105, on: 50 };
-  const other = { id: 52, x: 300, z: 400, rot: 0 };
-  assert.deepEqual(itemMovePlanOps([parent, child, other], [parent, child, other]), [
-    { type: "itemMove", id: 50, x: 100, z: 200, rot: 90, elev: 15, on: null,
-      hold: { wall: 3, gap: 0, side: 1 }, keep: null, rotUser: 1 },
-    { type: "itemMove", id: 51, x: 110, z: 200, rot: 90, elev: 105, on: 50,
-      hold: null, keep: null, rotUser: null },
-    { type: "itemMove", id: 52, x: 300, z: 400, rot: 0, elev: null, on: null,
-      hold: null, keep: null, rotUser: null },
-  ]);
-});
-
-// kept distances (js/item_keep.js) travel with the move, and an op without them clears them
-test("item-move ops carry the piece's kept distances", () => {
-  const keep = [{ axis: { x: 0, z: -1 }, sign: 1, ref: { kind: "wall", id: 3, side: 1 }, value: 60 }];
-  const op = itemMovePlanOps([{ id: 60, x: 1, z: 2, rot: 0, keep }], [])[0];
-  assert.deepEqual(op.keep, keep);
-  assert.notEqual(op.keep, keep, "a copy, not the piece's own array");
-  const st = { items: [{ id: 60, x: 0, z: 0 }] };
-  assert.equal(applyPlanOp(op, st), true);
-  assert.deepEqual(st.items[0].keep, keep);
-  assert.equal(applyPlanOp(Object.assign({}, op, { keep: null }), st), true);
-  assert.equal(st.items[0].keep, undefined);
-});
-
-/* JSON.parse makes `__proto__` a real own enumerable key, so a blind
-   key copy runs the Object.prototype setter and swaps the opening's
-   prototype. Only known opening fields may cross the wire. */
-test("openingSet only accepts whitelisted fields", () => {
-  const st = { openings: [{ id: 8, s: 100, width: 90 }] };
-  const hostile = JSON.parse('{"__proto__":{"polluted":1},"s":140,"evil":"x"}');
-  assert.equal(applyPlanOp({ type: "openingSet", id: 8, fields: hostile }, st), true);
-  assert.equal(st.openings[0].s, 140, "the legitimate field still applies");
-  assert.equal(st.openings[0].evil, undefined, "unknown fields are dropped");
-  assert.equal(Object.getPrototypeOf(st.openings[0]), Object.prototype,
-    "the opening's prototype must be untouched");
-  // nothing but unknown keys is not an edit
-  assert.equal(applyPlanOp({ type: "openingSet", id: 8, fields: { nope: 1 } }, st), false);
-});
-
-/* Node ops address corners by array index, and wall creation is not synced,
-   so a peer whose node array has grown must refuse rather than move the
-   wrong corner. */
-test("nodeMove refuses when the peers' node arrays have diverged", () => {
-  const st = { nodes: [{ x: 0, z: 0 }, { x: 100, z: 0 }] };
-  assert.equal(applyPlanOp({ type: "nodeMove", index: 1, n: 2, x: 50, z: 5 }, st), true);
-  assert.equal(st.nodes[1].x, 50);
-  assert.equal(applyPlanOp({ type: "nodeMove", index: 1, n: 7, x: 999, z: 999 }, st), false);
-  assert.equal(st.nodes[1].x, 50, "a stale index must not move anything");
-  // an op without a count still works, for older peers
-  assert.equal(applyPlanOp({ type: "nodeMove", index: 0, x: 3, z: 4 }, st), true);
+test("a batch moves furniture, openings and slab voids without a DOM", () => {
+  const state = {idc:10,workspace:{activeFloor:"g",floors:[{id:"g"}]},nodes:[{vid:"a",x:0,z:0},{vid:"b",x:300,z:0}],
+    walls:[{id:1,a:0,b:1}],openings:[{id:8,wall:1,s:80,width:60}],slabOpenings:[{id:3,x:10,z:10,w:50,d:50}],
+    items:[{id:5,type:"chair",x:10,z:10,w:10,d:10,h:10}]};
+  const after = structuredClone(state);
+  Object.assign(after.items[0],{x:40,z:50,elev:90,keep:[{axis:"y",ref:{kind:"floor"}}]});
+  after.openings[0].s=140;
+  after.slabOpenings[0].x=12;
+  const result = applyBatch(readPlan(state),diffStates(state,after));
+  assert.ok(!result.reason,result.reason);
+  writePlan(state,result.plan,result.changes);
+  assert.deepEqual(state,after);
+  const invalid = [{floor:"g",kind:"opening",id:8,field:"__proto__",now:{bad:true}}];
+  assert.ok(applyBatch(result.plan,invalid).reason);
+  assert.equal(Object.prototype.bad,undefined);
 });
 
 test("title block SVG names the sheet and the scale", () => {

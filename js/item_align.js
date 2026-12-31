@@ -21,11 +21,12 @@
    Rotation is aligned too ("same rotation"), because a row of chairs at
    subtly different angles is the most common thing that looks wrong in a
    render and the hardest to spot in plan. */
-import { S } from "./state.js";
+import { S } from "./wall_context.js";
 import { wallById, wallGeom, wallProject } from "./geometry.js";
 import { carryChildren, releaseLockedRiders } from "./stack.js";
 import { markManualRot, wallContactOffset } from "./item_orient.js";
 import { refLocked } from "./user_layers.js";
+import { manuallyLocked } from "./layers.js";
 
 /* The axis-aligned half-size of a piece's footprint, taking its rotation into
    account — the same measure the drag snap uses, so an aligned edge and a
@@ -161,7 +162,7 @@ export function holdToWall(it, wall, gap) {
   // "on the wall" (dragged on the wall plane, js/item_orient.js isOnWall) is
   // the user's choice about the piece, not about this wall: it survives a new hold
   var onWall = it.hold && it.hold.onWall ? 1 : 0;
-  it.hold = { wall: wall.id, gap: Number(gap) || 0, side: side };
+  it.hold = { wall: wall.id, gap: Math.max(0, Number(gap) || 0), side: side };
   if (onWall) it.hold.onWall = 1;
   return true;
 }
@@ -171,36 +172,36 @@ export function releaseHold(it) {
   return true;
 }
 
-/* Re-seat every held piece against its wall. Called after the plan's geometry
-   settles, for the same reason solveWallCons is: a piece that was flush before
-   the wall moved must be flush after it. A piece whose wall is gone quietly
-   releases — a hold that points at nothing is worse than no hold, because it
-   would keep reporting about geometry the user cannot see. */
-export function reseatHeldItems() {
+// Preserve the position along the wall and restore the requested face gap.
+export function heldItemPosition(it) {
+  if (!it?.hold) return null;
+  const w = wallById(it.hold.wall);
+  if (!w || w.physical === false) return null;
+  const g = wallGeom(w);
+  if (!g || !Number.isFinite(g.L) || g.L <= 0) return null;
+  const hit = wallProject(w, it.x, it.z);
+  if (!hit) return null;
+  const side = it.hold.side === -1 ? -1 : 1;
+  const off = wallContactOffset(it, w, g, hit, side, S) + Math.max(0, Number(it.hold.gap) || 0);
+  if (!Number.isFinite(off)) return null;
+  return { x: hit.x - hit.tangent.z * side * off, z: hit.z + hit.tangent.x * side * off };
+}
+
+// Re-seat after geometry changes and release holds whose wall disappeared.
+export function reseatHeldItems(wallIds) {
   var moved = 0;
   (S.items || []).forEach(function (it) {
-    if (!it || !it.hold) return;
+    if (!it || !it.hold || (wallIds && !wallIds.has(it.hold.wall))) return;
+    if (manuallyLocked(S,"item",it)) return;
     var w = wallById(it.hold.wall);
     if (!w || w.physical === false) {
       delete it.hold;
       return;
     }
-    var g = wallGeom(w);
-    if (!g || !isFinite(g.L) || g.L <= 0) return;
-    // where the piece sits ALONG the wall is left alone; only its distance
-    // from the wall is restored, which is what "flush" actually means
-    var hit = wallProject(w, it.x, it.z);
-    if (!hit) return;
-    var nx = -hit.tangent.z, nz = hit.tangent.x;
-    // recorded when the hold was made — see holdToWall
-    var side = it.hold.side === -1 ? -1 : 1;
-    /* The piece's reach toward the wall is its OWN footprint projected on the
-       normal. halfSpan's axis-aligned box projected instead put a 200×90 sofa
-       turned 45° against a 45° wall 145 cm out, not 45. */
-    var off = wallContactOffset(it, w, g, hit, side) + (Number(it.hold.gap) || 0);
-    if (!Number.isFinite(off)) return;
-    var wantX = hit.x + nx * side * off, wantZ = hit.z + nz * side * off;
-    if (refLocked(it) || Math.hypot(wantX - it.x, wantZ - it.z) < 1e-6) return;
+    const target = heldItemPosition(it);
+    if (!target) return;
+    const { x: wantX, z: wantZ } = target;
+    if (Math.hypot(wantX - it.x, wantZ - it.z) < 1e-6) return;
     releaseLockedRiders(it);
     carryChildren(it, wantX - it.x, wantZ - it.z, new Set([it]));
     it.x = wantX;

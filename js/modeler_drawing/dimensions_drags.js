@@ -2,6 +2,9 @@
    handling, lifted out of createDrawingController, split out of
    js/modeler_drawing.js. It shares the editor's state through live imports from
    ../modeler_drawing.js. */
+import { isAnnotationTool } from "../drawing_annotation_commands.js";
+import { setOrdinateOffset } from "../core/drawing_datum_dims.js";
+import { annotationDrag, draggedNote } from "./annotation_tools.js";
 import { edgeAngleRefs, effectiveViewSource, hasHostDimensionReference, measureDim, projectedDimensionBinding, resolveDimAnchor, sheetPaper } from "../cad_sheet.js";
 import { canAlignedSectionParent } from "../core/drawing_aligned_section.js";
 import { canBreakOutView } from "../core/drawing_broken_out.js";
@@ -14,7 +17,7 @@ import { num } from "../modeler_drawing.js";
 function drawingDimensionsAndDrags(
   host, projectionFor, state, dimRef, touchPointers, toSheetMm, editPaperImage, invalidateLayout,
   scene, pointNearBox, hitTest, createAuxiliary, commitPrimitive, snapAt, bindAnchor, previewDim,
-  placeNote, invalidate, commitAlternatePosition, commitBreak,
+  placeNote, invalidate, commitAlternatePosition, commitBreak, annotationTools,
 ) {
   function signedOffset(a, b, cursor) {
     const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy) || 1;
@@ -25,7 +28,7 @@ function drawingDimensionsAndDrags(
   /* One dimension onto the paper. No undo of its own: a run places several and
      the whole run is one step (see the run tools), so the step is opened by
      whoever owns the gesture. */
-  function pushDim(dim) {
+  function placeDim(dim) {
     const doc = host.doc();
     const view = doc.views.find(entry => entry.id === dim.viewId);
     const source = effectiveViewSource(doc, view);
@@ -37,6 +40,10 @@ function drawingDimensionsAndDrags(
     doc.dims.push(Object.assign({ id: "d" + Math.random().toString(36).slice(2, 9) }, dim));
     const placed = doc.dims[doc.dims.length - 1];
     state.selection = { kind: "dim", id: placed.id };
+    return placed;
+  }
+  function pushDim(dim) {
+    const placed = placeDim(dim);
     host.markDirty();
     return placed;
   }
@@ -97,13 +104,19 @@ function drawingDimensionsAndDrags(
   function restoreLayout(drag) {
     const doc = host.doc();
     const target = drag.mode === "view" ? doc.views.find((entry) => entry.id === drag.id)
-      : drag.mode === "note" ? (doc.notes || []).find((entry) => entry.id === drag.id)
+      : drag.mode === "note" ? draggedNote(doc, drag)
         : (doc.dims || []).find((entry) => entry.id === drag.id);
     if (!target) return false;
     const raw = drag.raw || {};
+    if (drag.annotation) {
+      const changed = drag.keys.some((key) => target[key] !== raw[key]);
+      Object.assign(target, raw);
+      if (changed) state.scene = null;
+      return changed;
+    }
     if(drag.balloon){const changed=target.dx!==raw.dx||target.dy!==raw.dy||target.autoBalloon!==raw.autoBalloon;target.dx=raw.dx;target.dy=raw.dy;target.autoBalloon=raw.autoBalloon;if(changed)state.scene=null;return changed;}
     const was = drag.mode === "dim" ? [target.offset, target.angle] : [target.x, target.y];
-    if (drag.mode === "dim") { target.offset = raw.offset; target.angle = raw.angle; }
+    if (drag.mode === "dim") { if (target.type === "ordinate") setOrdinateOffset(doc, target, raw.offset); target.offset = raw.offset; target.angle = raw.angle; }
     else { target.x = raw.x; target.y = raw.y; }
     const now = drag.mode === "dim" ? [target.offset, target.angle] : [target.x, target.y];
     if (was[0] === now[0] && was[1] === now[1]) return false;
@@ -161,6 +174,7 @@ function drawingDimensionsAndDrags(
     if(geometryOnly) {
       host.flash(host.topologyRefusal?.(geometryOnly.view) || 'Named configuration views support native geometry only; associative tools require per-view topology');return true;
     }
+    if (isAnnotationTool(state.tool) && event.button === 0 && !event.altKey && !event.spaceKey) return annotationTools.pointerDown(sheetPoint);
     if(state.tool==='alignedsection' && event.button===0 && !event.altKey && !event.spaceKey) {
       const doc=host.doc(),built=scene(),draft=state.draft;
       const hit=draft?.kind==='alignedsection'?{id:draft.viewId}:hitTest(sheetPoint);
@@ -380,6 +394,9 @@ function drawingDimensionsAndDrags(
       state.drag = { mode: "dim", id: hit.id, x, y, offset: num(dim.offset, 10), angle: num(dim.angle, -Math.PI / 4),
         raw: { offset: dim.offset, angle: dim.angle } };
       beginLayout("opMoveDim");
+    } else if (hit?.kind === "annotation") {
+      state.drag = { mode: "note", id: hit.id, x, y, ...annotationDrag(host.doc(), scene(), hit.id) };
+      beginLayout("opMoveNote");
     } else if (hit?.kind === "note") {
       const note = host.doc().notes.find((entry) => entry.id === hit.id);
       const live=scene().notes.get(note.id)?.note || note;
@@ -453,7 +470,7 @@ function drawingDimensionsAndDrags(
     }
     return null;
   }
-  return { signedOffset, commitLayout, cancelLayout, beginPinch, endPinch, pointerDown };
+  return { placeDim, signedOffset, commitLayout, cancelLayout, beginPinch, endPinch, pointerDown };
 }
 
 export { drawingDimensionsAndDrags };

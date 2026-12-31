@@ -1,4 +1,7 @@
-import { S } from "./state.js";
+import { settleBeforeRead } from "./wall_protection.js";
+import { canEditPlan, syncProjectRole, S } from "./state.js";
+
+import { hasSharedPlan, schedulePlanCommit } from "./plan_sync.js";
 
 let network = null, listening = false;
 function commentId() { return "comment-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -32,15 +35,18 @@ export async function initCollaboration(onUpdate) {
     network.on("data", ({ from, data }) => {
       if (!data || !network.sameProject(S.workspace.id, data.projectId) ||
           !network.acceptRemote(data.k, from, network.remoteContext())) return;
+      if (typeof hasSharedPlan !== "undefined" && hasSharedPlan()) return;
       const comment = data.k === "project_comment" ? cleanRemoteComment(data.comment) : null;
       if (comment && !S.workspace.comments.some((c) => c.id === comment.id)) {
         S.workspace.comments.push(comment); onUpdate?.();
-      } else if (data.k === "project_present" && data.scene && S.workspace.role === "viewer") {
+      } else if (data.k === "project_present" && data.scene && !canEditPlan() && data.scene.workspace?.documentKey === S.workspace.documentKey) {
         import("./ui.js").then((ui) => {
           if (!network.sameProject(S.workspace.id, data.projectId) ||
               !network.acceptRemote(data.k, from, network.remoteContext())) return;
           try {
-            Promise.resolve(ui.applyData(data.scene)).catch(function (err) {
+            if (canEditPlan() || S.workspace.documentKey !== data.scene.workspace?.documentKey) return;
+            const scene = {...data.scene, workspace:{...data.scene.workspace, role:S.workspace.role}};
+            Promise.resolve(ui.applyData(scene)).catch(function (err) {
               // A malformed present payload is expected and ignorable, but a
               // failed builder fetch leaves the viewer on a blank plan with no
               // clue why. Still do not blank the plan; just say what happened.
@@ -65,22 +71,32 @@ export async function addComment(text, onUpdate) {
   const net = await initCollaboration(onUpdate);
   const comment = { id: commentId(), text: value, author: net.NET.name || net.NET.code, at: Date.now(), target: targetForSelection(), resolved: false };
   S.workspace.comments.push(comment);
-  net.sendData({ k: "project_comment", projectId: S.workspace.id, comment });
+  if (hasSharedPlan()) schedulePlanCommit();
+  else net.sendData({ k: "project_comment", projectId: S.workspace.id, comment });
   return comment;
 }
 
 export function toggleResolved(id) {
   const comment = S.workspace.comments.find((c) => c.id === id);
-  if (comment) comment.resolved = !comment.resolved;
+  if (comment) {
+    comment.resolved = !comment.resolved;
+    schedulePlanCommit();
+  }
 }
 
 export async function presentScene() {
   const net = await initCollaboration();
   const { sceneObject } = await import("./ui.js");
+  settleBeforeRead(S);
   return net.sendData({ k: "project_present", projectId: S.workspace.id, scene: sceneObject(false) });
 }
 
+export function canChooseRole(state = S) {
+  return !state.sharedViewOnly && !state.joiningPlan;
+}
+
 export function setRole(role) {
+  if (!canChooseRole()) return syncProjectRole();
   S.workspace.role = ["owner", "editor", "viewer"].includes(role) ? role : "viewer";
-  document.body.dataset.projectRole = S.workspace.role;
+  syncProjectRole();
 }

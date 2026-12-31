@@ -30,8 +30,10 @@ import { wallProject, wallTangentAt, wallGeom } from "./geometry.js";
 import { itemVSpan } from "./furniture_api.js";
 import { descendantsOf, withStackIndex } from "./stack.js";
 import { footReach, resolveItemDrag } from "./item_wall_snap.js";
-import { wallDatumOffset } from "./wall_types.js";
+import { embedDepth, placementBottom, placementFootprint } from "./item_embedding.js";
+import { wallReferenceOffset } from "./wall_types.js";
 import { SEAT_TYPES, SEAT_TARGETS } from "./placement_resolver.js";
+import { wallFaceSegments } from "./wall_gap.js";
 export { SEAT_TYPES, SEAT_TARGETS };
 
 function norm(deg) {
@@ -70,7 +72,7 @@ export var RUN_TYPES = {
    be respected. */
 export var HUNG_TYPES = {
   tvWall: 1, art: 1, mirror: 1, wallMirror: 1, clock: 1, curtain: 1,
-  whiteboard: 1, wallShelf: 1, wallLamp: 1, ac: 1, towelRail: 1,
+  whiteboard: 1, wallShelf: 1, wallHooks: 1, wallLamp: 1, ac: 1, towelRail: 1,
   waterHeater: 1, radiator: 1, soundbar: 1, monitor: 1,
 };
 
@@ -211,15 +213,19 @@ export function backToWallFit(it, x, z, reach, requiredRot) {
 // Centre distance from the reference line for contact with a finished face.
 // Inside a circular wall the back corners touch first. Their radial distances
 // must both fit the inner radius even when the footprint is oblique.
-export function wallContactOffset(it, wall, geom, hit, side) {
-  const datum = wall.datum && wall.datum !== "center" ? wallDatumOffset(wall, S) : 0;
-  const face = num(wall.thickness)/2 - side*datum;
+export function wallContactOffset(it, wall, geom, hit, side, state = S) {
+  const datum = wall.datum && wall.datum !== "center" ? wallReferenceOffset({ ...wall }, { wallTypes: state.wallTypes, walls: [] }) : 0;
+  const bounds = placementFootprint(it), angle = num(it.rot)*Math.PI/180;
+  const c = Math.cos(angle), s = Math.sin(angle);
   const tx = hit.tangent.x, tz = hit.tangent.z, nx = -tz*side, nz = tx*side;
-  let offset = face + footReach(it, nx, nz);
+  const reach = footReach({ w: bounds.w, d: bounds.d, rot: it.rot }, nx, nz);
+  const inset = Math.min(num(wall.thickness), embedDepth(it, "wall", 2 * reach));
+  const face = num(wall.thickness)/2 - side*datum - inset;
+  const center = (bounds.offsetX*c-bounds.offsetZ*s)*nx + (bounds.offsetX*s+bounds.offsetZ*c)*nz;
+  let offset = face + reach - center;
   if (!geom.curve || Math.sign(geom.curve.sweep) !== side) return offset;
   const radius = geom.curve.radius, inner = radius - face;
-  const a = num(it.rot)*Math.PI/180, c = Math.cos(a), s = Math.sin(a);
-  for (const u of [-it.w/2,it.w/2]) for (const v of [-it.d/2,it.d/2]) {
+  for (const u of [bounds.offsetX-bounds.w/2,bounds.offsetX+bounds.w/2]) for (const v of [bounds.offsetZ-bounds.d/2,bounds.offsetZ+bounds.d/2]) {
     const dx = u*c-v*s, dz = u*s+v*c, tangent = dx*tx+dz*tz;
     if (Math.abs(tangent) >= inner) return Infinity;
     offset = Math.max(offset, radius-Math.sqrt(inner*inner-tangent*tangent)-dx*nx-dz*nz);
@@ -369,17 +375,20 @@ export function refaceItem(it, ctx) {
    The plan's walls as the plain segments resolveItemDrag takes: a straight
    wall on its own line (wallGeom, so a face-located wall is where it is
    drawn), an arc as its chords. */
-function passableOpenings(subject) {
-  const gaps = new Map();
-  if (!subject || !S.openings?.length) return gaps;
-  const apertures = S.openings.filter(o => o.type === "passage" || (o.type === "door" && o.open === true));
-  if (!apertures.length) return gaps;
+function placementSpans(subject, state) {
+  if (!subject) return [];
   const roots = Array.isArray(subject) ? subject : [subject];
-  const spans = withStackIndex(() => {
+  if (state !== S) return roots.map(it => ({lo: placementBottom(it), hi: placementBottom(it) + (it.h ?? Infinity)}));
+  return withStackIndex(() => {
     const seen = new Set(roots), pieces = roots.slice();
     for (const root of roots) descendantsOf(root, seen, pieces);
-    return pieces.map(itemVSpan);
+    return pieces.map(it => it.h == null ? {lo: 0, hi: Infinity} : itemVSpan(it));
   });
+}
+function passableOpenings(spans, state) {
+  const gaps = new Map();
+  if (!spans.length) return gaps;
+  const apertures = (state.openings || []).filter(o => o.type === "passage" || (o.type === "door" && o.open === true));
   for (const o of apertures) {
     const sill = Number(o.sill) || 0, head = sill + Number(o.height);
     if (!spans.every(span => span.lo >= sill && span.hi <= head)) continue;
@@ -390,40 +399,9 @@ function passableOpenings(subject) {
   return gaps;
 }
 
-export function wallSnapSegments(subject) {
-  var out = [];
-  const gaps = passableOpenings(subject);
-  (S.walls || []).forEach(function (w) {
-    var g = wallGeom(w);
-    if (!g || !isFinite(g.L) || g.L <= 0) return;
-    var t = num(w.thickness), phys = w.physical !== false;
-    const datum = w.datum && w.datum !== "center" ? wallDatumOffset(w, S) : 0;
-    const curve = g.curve;
-    function point(s) {
-      if (!curve) return { x: g.a.x + g.ux*s + g.uz*datum, z: g.a.z + g.uz*s - g.ux*datum };
-      const angle = curve.startAngle + curve.sweep * s / g.L;
-      const radius = curve.radius + Math.sign(curve.sweep) * datum;
-      return { x: curve.center.x + Math.cos(angle)*radius, z: curve.center.z + Math.sin(angle)*radius };
-    }
-    const holes = gaps.get(String(w.id)) || [];
-    if (!curve && !holes.length) {
-      out.push({ id: w.id, a: {x:g.a.x + g.uz*datum, z:g.a.z - g.ux*datum},
-        b: {x:g.b.x + g.uz*datum, z:g.b.z - g.ux*datum}, t, physical: phys });
-      return;
-    }
-    const steps = curve ? Math.max(4, Math.min(48, Math.ceil(g.L / 40))) : 1;
-    const cuts = Array.from({ length: steps + 1 }, (_, i) => g.L * i / steps);
-    for (const [a,b] of holes) cuts.push(Math.max(0,a), Math.min(g.L,b));
-    cuts.sort((a,b) => a-b);
-    for (let i = 1; i < cuts.length; i++) {
-      const a = cuts[i-1], b = cuts[i], mid = (a+b)/2;
-      if (a < 0 || b > g.L || b <= a || holes.some(([lo,hi]) => lo < mid && mid < hi)) continue;
-      const seg = { id: w.id, a: point(a), b: point(b), t, physical: phys };
-      if (curve) Object.assign(seg, { station: a, endStation: b });
-      out.push(seg);
-    }
-  });
-  return out;
+export function wallSnapSegments(subject, state = S, measuredSpans) {
+  const spans = measuredSpans ?? placementSpans(subject, state);
+  return wallFaceSegments(state, spans, passableOpenings(spans, state));
 }
 
 /* A new library piece dropped at (x, z) — the click (js/ui.js placeFurnAt)
@@ -437,11 +415,12 @@ export function seatNewPiece(it, x, z, ctx) {
   var p = flushToWall(it, x, z, ctx) || { x: x, z: z };
   var onHost = !!(ctx && ctx.host && ctx.host !== it);
   var r = resolveItemDrag({
-    item: { type: it.type, w: it.w, d: it.d, rot: it.rot, x: p.x, z: p.z },
-    target: p, walls: wallSnapSegments(it), mode: orientMode(it.type),
+    item: { ...it, x: p.x, z: p.z },
+    target: p, walls: ctx?.walls ?? wallSnapSegments(it), mode: orientMode(it.type),
     free: !!S.orientHold, snap: S.snapObj !== false && !onHost && !it.locked,
   });
-  it.x = Math.round(r.x * 10) / 10;
-  it.z = Math.round(r.z * 10) / 10;
+  // Rounding a flush pose can push an oblique or asymmetric edge into plaster.
+  it.x = r.x;
+  it.z = r.z;
   return r;
 }

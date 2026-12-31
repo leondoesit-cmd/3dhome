@@ -12,7 +12,7 @@ import "./core/revolve_geometry.js";
 import "./core/topology.js";
 import "./core/frame.js";
 import { isSegmentProfile } from "./core/profile_curves.js";
-import { traced } from "./core/trace_spans.js";
+import { timeKernelLoad, traced } from "./core/trace_spans.js";
 import "./core/rib_profile.js";
 import "./core/extrude_extent.js";
 import {
@@ -158,7 +158,7 @@ export function loadCadKernel() {
     kernelPromise = typeof window === "undefined" && typeof self === "undefined"
       ? import("opencascade.js/dist/node.js").then(({ default: factory }) => factory())
       : browserFactory().then(compressedBrowserKernel);
-    kernelPromise = kernelPromise.then(oc=>(kernelInstance=oc)).catch((error) => {
+    kernelPromise = timeKernelLoad(kernelPromise).then(oc=>(kernelInstance=oc)).catch((error) => {
       kernelPromise = null;
       throw error;
     });

@@ -16,9 +16,9 @@
    selected piece is clickable (js/keep_paint.js registers it for
    js/distance_edit.js); a kept distance is drawn in the constraint colour. */
 import { S } from "../state.js";
-import { fmtLen } from "../display_units.js";
+import { canvasUnits, fmtLen } from "../display_units.js";
 import { isOnWall } from "../item_orient.js";
-import { labelSpots } from "../clearance.js";
+import { labelSpots, sideHits } from "../clearance.js";
 import { liveClearances, liveGroupClearances, verticalReach } from "../measure_cache.js";
 import { groupLead } from "../group_frame.js";
 import { itemOutline } from "../item_outline.js";
@@ -27,6 +27,8 @@ import { reachName, wallPlaneText } from "../wall_plane_strings.js";
 import { wallPlaneView } from "./wall_plane_drag.js";
 import { beginPaint, paintKeeps2D, paintKeeps3D, pill3D, startAfter2D, wallPill2D } from "../keep_paint.js";
 
+// a distance pill is ~24 px tall and ~60-130 px wide: labels closer than this in both axes overlap
+var PILL_H = 24, PILL_W = 84;
 var GUIDE = "#e0457b", DIM = "#2f80ed", FLOOR_DIM = "#b45309", OPEN_DIM = "#0d8060", END_DIM = "rgba(47,128,237,.55)";
 
 /** Which wall distances to show: left, right, down, up (the nearest piece
@@ -65,7 +67,7 @@ function paintWall3D(o, v, it) {
     pill3D(o, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 }, dimText(d), it, { dim: d, frame: f, wall: v.wallId });
   });
   var kind = v.dragging && (snap.snapped.s || snap.snapped.y);
-  if (kind) o.label(onFace(f, snap.s, snap.y + v.ext.h + 14), wallPlaneText(kind));
+  if (kind) o.label(onFace(f, snap.s, snap.y + v.ext.h + 14), wallPlaneText(kind), true);
 }
 
 function isEndDim(d) { return d.kind === "left-end" || d.kind === "right-end"; }
@@ -88,15 +90,17 @@ function thinPath(o, a, b) {
 function floorHits(it) { return liveClearances(it); }
 
 // one rounding for every distance pill here: the furniture domain's unit and precision
-function gapText(cm) { return fmtLen(cm, { domain: "furniture" }); }
+function gapText(cm) { return canvasUnits(fmtLen(cm, { domain: "furniture" })); }
 
 function paintFloor3D(o, it, group) {
-  var y = 1, got = group || floorHits(it), hits = got.hits; // just over the floor; `group`: a set's (liveGroupClearances)
+  var y = 1, got = group || floorHits(it), hits = sideHits(got.hits); // just over the floor; `group`: a set's (liveGroupClearances)
   var proj = o.project ? function (p) { return o.project({ x: p.x, y: p.y == null ? y : p.y, z: p.z }); } : function () { return null; };
-  var at = labelSpots(hits, proj), placed = [];
+  var at = labelSpots(hits, proj, PILL_H, PILL_W), placed = [];
+  // every line first, so that none of them runs across a label
+  hits.forEach(function (h) {
+    o.path([{ x: h.from.x, y: y, z: h.from.z }, { x: h.to.x, y: y, z: h.to.z }], h.kind === "wall" ? DIM : h.kind === "opening" ? OPEN_DIM : FLOOR_DIM);
+  });
   hits.forEach(function (h, i) {
-    var a = { x: h.from.x, y: y, z: h.from.z }, b = { x: h.to.x, y: y, z: h.to.z };
-    o.path([a, b], h.kind === "wall" ? DIM : h.kind === "opening" ? OPEN_DIM : FLOOR_DIM);
     var what = h.kind === "opening" ? h.what : h.facing;
     pill3D(o, { x: at[i].x, y: y, z: at[i].z }, gapText(h.gap) + (what ? " · " + reachName(what) : ""), it, h);
     var q = proj(at[i]);
@@ -114,7 +118,7 @@ function paintVertical3D(o, it, vhits, proj, placed) {
   var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), z0 = Math.min.apply(null, zs), z1 = Math.max.apply(null, zs);
   vhits.forEach(function (h) {
     var my = (h.from.y + h.to.y) / 2, c0 = proj({ x: h.from.x, y: my, z: h.from.z });
-    function clear(q) { return !q || placed.every(function (p) { return Math.hypot(p.x - q.x, p.y - q.y) >= 18; }); }
+    function clear(q) { return !q || placed.every(function (p) { return Math.abs(p.x - q.x) >= PILL_W || Math.abs(p.y - q.y) >= PILL_H; }); }
     var spot = { x: h.from.x, z: h.from.z }, q = c0;
     if (!clear(c0)) {
       var corners = [{ x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 }].map(function (p) {

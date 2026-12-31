@@ -1,5 +1,5 @@
 import { wallCurveGeom, wallNodePoints, normalizeWallKind } from './wall_curves.js';
-import { wallLayerBands } from './wall_types.js';
+import { wallLayerBands, wallLocationOffset } from './wall_types.js';
 
 // A private copy of a wall for the normalizers below, without its uploaded
 // image data (wall.tex can be a data URL of hundreds of KB): nothing here
@@ -41,7 +41,13 @@ function measurementKey(state, room, walls, wallPool) {
 }
 // a copy per caller: a cached answer must not be changed through one of them
 function copyMeasurement(m) {
-  return { ...m, interior: m.interior && { ...m.interior }, ...(m.interiorBounds ? { interiorBounds: { ...m.interiorBounds } } : {}) };
+  return {
+    ...m,
+    interior: m.interior && { ...m.interior },
+    ...(m.interiorBounds ? { interiorBounds: { ...m.interiorBounds } } : {}),
+    ...(m.interiorFrame ? { interiorFrame: { ...m.interiorFrame, bounds: { ...m.interiorFrame.bounds } } } : {}),
+    ...(m.referenceBounds ? { referenceBounds: { ...m.referenceBounds } } : {}),
+  };
 }
 
 // Face-to-face dimensions only when all four inner faces form a rectangle.
@@ -60,38 +66,127 @@ export function roomMeasurements(state, room, wallPool) {
   return copyMeasurement(m);
 }
 
-// the uncached measurement (exported for the cache's equivalence tests)
-export function measureRoom(state, room, wallPool) {
-  const xs=room.pts.map(p=>p.x), zs=room.pts.map(p=>p.z);
-  const x0=Math.min(...xs), x1=Math.max(...xs), z0=Math.min(...zs), z1=Math.max(...zs);
-  const result={referenceWidth:x1-x0,referenceDepth:z1-z0,interior:null};
-  const ids=new Set(String(room.key).split(','));
-  const walls=(wallPool || state.walls).filter(w=>ids.has(String(w.id)));
-  if (!walls.length || Math.abs(room.area-(x1-x0)*(z1-z0))>0.01) return result;
+const FACE_EPS = 1e-6;
+
+function boundsOf(pts) {
+  const xs = pts.map(p => p.x), zs = pts.map(p => p.z);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) };
+}
+
+function rectangleFrame(points) {
+  const origin = points[0];
+  const end = points.find(p => Math.hypot(p.x - origin.x, p.z - origin.z) > FACE_EPS);
+  if (!end) return null;
+  const dx = end.x - origin.x, dz = end.z - origin.z;
+  if (Math.abs(dx) <= FACE_EPS || Math.abs(dz) <= FACE_EPS) return null;
+  // The local width follows the axis closest to global x, as on an unrotated plan.
+  // Use the same positive axis for a reversed or perpendicular room edge.
+  const length = Math.hypot(dx, dz);
+  const diff = (Math.abs(dx) - Math.abs(dz)) / length;
+  const followsEdge = Math.abs(diff) < 1e-12 ? dx * dz > 0 : diff > 0;
+  const [x, z] = followsEdge ? [dx, dz] : [-dz, dx];
+  return { x: origin.x, z: origin.z, ux: Math.abs(x) / length, uz: Math.sign(x) * z / length };
+}
+
+export function pointToRoomFrame(point, frame) {
+  if (!frame) return point;
+  const dx = point.x - frame.x, dz = point.z - frame.z;
+  return { x: dx * frame.ux + dz * frame.uz, z: dz * frame.ux - dx * frame.uz };
+}
+
+export function pointFromRoomFrame(point, frame) {
+  if (!frame) return point;
+  return {
+    x: frame.x + point.x * frame.ux - point.z * frame.uz,
+    z: frame.z + point.x * frame.uz + point.z * frame.ux,
+  };
+}
+
+export function roomInteriorCorners(m) {
+  const frame = m?.interiorFrame;
+  const bounds = frame?.bounds || m?.interiorBounds;
+  if (!bounds) return null;
+  const { x0, x1, z0, z1 } = bounds;
+  return [{ x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 }]
+    .map(p => pointFromRoomFrame(p, frame));
+}
+
+function continuousFace(segments, low, high) {
+  if (!segments.length) return false;
+  let covered = low;
+  for (const segment of segments.sort((a, b) => a.from - b.from)) {
+    if (segment.from > covered + FACE_EPS || Math.abs(segment.face - segments[0].face) > FACE_EPS) return false;
+    covered = Math.max(covered, segment.to);
+  }
+  return covered >= high - FACE_EPS;
+}
+
+// The uncached measurement (exported for the cache's equivalence tests).
+export function measureRoom(state, room, wallPool, { enclosure = false } = {}) {
+  const world = boundsOf(room.pts);
+  const result = { referenceWidth: world.x1 - world.x0, referenceDepth: world.z1 - world.z0, interior: null };
+  const ids = new Set(String(room.key).split(','));
+  const walls = (wallPool || state.walls).filter(w => ids.has(String(w.id))).map(original => {
+    const wall = JSON.parse(JSON.stringify(original, withoutImages));
+    return { wall, geom: wallCurveGeom(wall, state.nodes) };
+  });
+  if (!walls.length || walls.some(({ wall, geom }) => !geom || geom.kind !== 'line' ||
+    // Drawing checks the extent of every boundary band, even when its
+    // kind deliberately supplies no finished floor-area measurement.
+    (!enclosure && ['roomDivider', 'railing', 'half'].includes(normalizeWallKind(wall))) ||
+    (!wallPool && ['demolition', 'demolish'].includes(wall.phase)))) return result;
+  // The room trace follows each centreline separately. Face-located walls
+  // can leave small diagonal cap steps in that trace, while the connected
+  // authored wall axes and the four continuous inner faces form a rectangle.
+  const faceLocated = walls.some(({ wall }) => wall.loc === 'face' && Math.abs(wall.dimSide) === 1);
+  const references = faceLocated ? walls.flatMap(({ geom }) => [geom.a, geom.b]) : room.pts;
+  const frame = rectangleFrame(references);
+  const local = p => pointToRoomFrame(p, frame);
+  const outline = references.map(local);
+  const referenceBounds = frame || faceLocated ? boundsOf(outline) : world;
+  const { x0, x1, z0, z1 } = referenceBounds;
+  const referenceWidth = x1 - x0, referenceDepth = z1 - z0;
+  if (!(referenceWidth > 0 && referenceDepth > 0)) return result;
+  if (!faceLocated && !(Math.abs(room.area - referenceWidth * referenceDepth) <= 0.01)) return result;
+  const near = (a, b) => Math.abs(a - b) < FACE_EPS;
+  if (outline.some(p => !near(p.x, x0) && !near(p.x, x1) && !near(p.z, z0) && !near(p.z, z1))) return result;
   const catalog=JSON.parse(JSON.stringify({wallTypes:state.wallTypes||[],walls:[]}));
   const sides={left:[],right:[],top:[],bottom:[]};
-  for(const original of walls){
-    const w=JSON.parse(JSON.stringify(original,withoutImages)),g=wallCurveGeom(w,state.nodes);
-    if(!g || g.kind!=='line' || ['roomDivider','railing','half'].includes(normalizeWallKind(w)) || (!wallPool && ['demolition','demolish'].includes(w.phase))) return result;
+  for(const { wall: w, geom: g } of walls){
     const bands=wallLayerBands(w,catalog);
     const low=Math.min(...bands.map(b=>b.start)),high=Math.max(...bands.map(b=>b.end));
-    const offset=w.loc==='face' && Math.abs(w.dimSide)===1 ? -w.dimSide*w.thickness/2 : 0;
-    const nx=-g.uz,nz=g.ux,ax=g.a.x+nx*offset,az=g.a.z+nz*offset;
-    if(Math.abs(g.a.x-g.b.x)<1e-6){
-      const left=Math.abs(g.a.x-x0)<1e-6,right=Math.abs(g.a.x-x1)<1e-6;
+    const offset=wallLocationOffset(w,catalog);
+    const a = local(g.a), b = local(g.b);
+    const nx = -(b.z - a.z) / g.length, nz = (b.x - a.x) / g.length;
+    const ax = a.x + nx * offset, az = a.z + nz * offset;
+    const thickness = high-low;
+    if(near(a.x,b.x)){
+      const left=near(a.x,x0),right=near(a.x,x1);
       if(!left&&!right)return result;
-      sides[left?'left':'right'].push(ax+(left?Math.max(nx*low,nx*high):Math.min(nx*low,nx*high)));
-    }else if(Math.abs(g.a.z-g.b.z)<1e-6){
-      const top=Math.abs(g.a.z-z0)<1e-6,bottom=Math.abs(g.a.z-z1)<1e-6;
+      sides[left?'left':'right'].push({ thickness, face: ax+(left?Math.max(nx*low,nx*high):Math.min(nx*low,nx*high)), from: Math.min(a.z,b.z), to: Math.max(a.z,b.z) });
+    }else if(near(a.z,b.z)){
+      const top=near(a.z,z0),bottom=near(a.z,z1);
       if(!top&&!bottom)return result;
-      sides[top?'top':'bottom'].push(az+(top?Math.max(nz*low,nz*high):Math.min(nz*low,nz*high)));
+      sides[top?'top':'bottom'].push({ thickness, face: az+(top?Math.max(nz*low,nz*high):Math.min(nz*low,nz*high)), from: Math.min(a.x,b.x), to: Math.max(a.x,b.x) });
     }else return result;
   }
-  if(Object.values(sides).some(values=>!values.length||Math.max(...values)-Math.min(...values)>1e-6))return result;
-  const width=sides.right[0]-sides.left[0],depth=sides.bottom[0]-sides.top[0];
+  if (!continuousFace(sides.left, z0, z1) || !continuousFace(sides.right, z0, z1) ||
+      !continuousFace(sides.top, x0, x1) || !continuousFace(sides.bottom, x0, x1)) return result;
+  const bounds = { x0: sides.left[0].face, x1: sides.right[0].face, z0: sides.top[0].face, z1: sides.bottom[0].face };
+  const width = bounds.x1 - bounds.x0, depth = bounds.z1 - bounds.z0;
   if(width>0&&depth>0){
-    result.interior={width,depth};
-    result.interiorBounds={x0:sides.left[0],x1:sides.right[0],z0:sides.top[0],z1:sides.bottom[0]};
+    Object.assign(result, { referenceWidth, referenceDepth, interior: { width, depth } });
+    if (enclosure) {
+      const band = side => Math.max(...side.map(s => s.thickness));
+      result.outside = {
+        width: width + band(sides.left) + band(sides.right),
+        depth: depth + band(sides.top) + band(sides.bottom),
+      };
+    }
+    // Axis-specific edit tools use interiorBounds as world coordinates.
+    if (frame) result.interiorFrame = { ...frame, bounds };
+    else result.interiorBounds = bounds;
+    if (faceLocated) result.referenceBounds = referenceBounds;
   }
   return result;
 }

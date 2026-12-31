@@ -62,6 +62,7 @@ export function createDefinition(options = {}) {
   return {
     schemaVersion: PARAMETRIC_SCHEMA_VERSION,
     id,
+    definitionId: id,
     key: options.key || id,
     name: options.name || "Untitled object",
     kind: options.kind || "object",

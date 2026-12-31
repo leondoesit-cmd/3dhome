@@ -51,9 +51,9 @@ test("the group box snaps flush to a wall like one piece", () => {
   ];
   const box = groupProxy(run, 90);
   const west = { id: 9, a: { x: 0, z: 0 }, b: { x: 0, z: 400 }, t: 10 }; // inner face x 5
-  const r = resolveItemDrag({ item: Object.assign({ type: "base" }, box), target: { x: 55, z: box.z }, walls: [west], mode: "run" });
+  const r = resolveItemDrag({ item: box, target: { x: 55, z: box.z }, walls: [west], mode: "run" });
   assert.equal(r.flush, true);
-  assert.ok(Math.abs(r.x - 35) < 1e-6, "back flush to the face at x 5 (half depth 30)");
+  assert.ok(Math.abs(r.x - box.d / 2 - 5) < 1e-6, "cabinet group including hardware is flush to the face at x 5");
 });
 
 test("liveGroupClearances: a chair is not measured to its own table; the set reads its walls", () => {

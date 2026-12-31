@@ -6,6 +6,8 @@
 import { jointContext, wallOutline } from "../geometry.js";
 import { sx, sz } from "../plan_view.js";
 import { wallInkAll, wallInkPass } from "../wall_ink.js";
+import { phaseWalls } from "../phase_view.js";
+import { ownedCores } from "../wall_cores.js";
 import { S } from "../state.js";
 import { pc } from "../plan2d.js";
 import { wallBandPolygon } from "./walls.js";
@@ -29,9 +31,10 @@ function tracePoly(pts) {
    antialiased seam two equal fills would otherwise show along a hidden joint
    (a wrap corner's diagonal). A translucent fill is not: the doubled edge
    would read as a line. */
-function fillWallBands(w, bands, demolish, col, polygon = wallBandPolygon) {
-  bands.forEach(function (band) {
-    var out = polygon(w, band.start, band.end), fill = demolish ? DEMOLITION_FILL : (band.color || col);
+function fillWallBands(w, bands, demolish, col, polygon = wallBandPolygon, cores = ownedCores(w)) {
+  var main = bands.find(function (band) { return band.main; }) || bands[0];
+  function paint(out, band) {
+    var fill = demolish ? DEMOLITION_FILL : (band.color || col);
     if (!out || out.length < 3) return;
     pc.fillStyle = fill;
     tracePoly(out);
@@ -41,7 +44,9 @@ function fillWallBands(w, bands, demolish, col, polygon = wallBandPolygon) {
       pc.lineWidth = 0.75;
       pc.stroke();
     }
-  });
+  }
+  bands.forEach(function (band) { paint(polygon(w, band.start, band.end), band); });
+  if (main) cores.forEach(function (core) { paint(core.points, main); });
 }
 function opaque(c) {
   return typeof c === "string" && (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c) || /^rgb\(/i.test(c));
@@ -65,10 +70,17 @@ function drawPlanWalls(walls, pool, paintKey) {
     modelBands = new WeakMap();
   }
   let pass, bandJoints;
+  const standing = phaseWalls();
+  // Dimensions always use the whole document, including on phase sheets.
+  const dimensions = S.showDims && S.SC > 0.32 ? jointContext() : undefined;
+  if (standing === S.walls) bandJoints = dimensions;
   const keys = new Map();
   function inkFor(w, bands) {
     if (modelInk.has(w)) return modelInk.get(w);
-    if (!pass) pass = wallInkPass({ pool });
+    if (!pass) {
+      bandJoints ||= jointContext(undefined, standing);
+      pass = wallInkPass(standing === S.walls ? { pool, joints:bandJoints } : { context:bandJoints });
+    }
     const ink = pass(w, keys, bands);
     modelInk.set(w, ink);
     return ink;
@@ -77,23 +89,30 @@ function drawPlanWalls(walls, pool, paintKey) {
     let shapes = modelBands.get(w);
     if (!shapes) { shapes = new Map(); modelBands.set(w, shapes); }
     const key = from + "," + to;
-    if (!shapes.has(key)) shapes.set(key, wallBandPolygon(w, from, to, bandJoints ||= jointContext()));
+    if (!shapes.has(key)) shapes.set(key, wallBandPolygon(w, from, to, bandJoints ||= jointContext(undefined, standing)));
     return shapes.get(key);
   }
-  walls.forEach(function (w) { drawWall(w, "fill", null, bandPolygon); });
-  walls.forEach(function (w) { drawWall(w, "ink", inkFor); });
+  function coresOf(w) {
+    let shapes = modelBands.get(w);
+    if (!shapes) { shapes = new Map(); modelBands.set(w, shapes); }
+    if (!shapes.has("cores")) shapes.set("cores", ownedCores(w, undefined, bandJoints ||= jointContext(undefined, standing)));
+    return shapes.get("cores");
+  }
+  walls.forEach(function (w) { drawWall(w, "fill", null, bandPolygon, coresOf); });
+  walls.forEach(function (w) { drawWall(w, "ink", inkFor, null, null, dimensions); });
 }
 
 /* Ink only the walls drawWall actually strokes, after its normalization,
    retaining the HUD's fill/ink order and the full default neighbour pool. */
 function drawHUDWalls(walls, hidden) {
   let pass;
+  const dimensions = S.showDims && S.SC > 0.32 ? jointContext() : undefined;
   function inkFor(w, bands) {
-    if (!pass) pass = wallInkPass();
+    if (!pass) pass = wallInkPass({ joints:dimensions });
     return pass(w, undefined, bands);
   }
   for (const w of walls) {
-    if (S.walls.indexOf(w) !== -1 && !hidden[w.id]) drawWall(w, undefined, inkFor);
+    if (S.walls.indexOf(w) !== -1 && !hidden[w.id]) drawWall(w, undefined, inkFor, null, null, dimensions);
   }
 }
 

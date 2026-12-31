@@ -167,7 +167,7 @@ assign("casework", ["wardrobe", "dresser", "bookshelf", "sideboard", "pantry", "
 assign("kitchenModule", ["base", "tall", "upper"]);
 assign("appliance", ["fridge", "oven", "dishwasher", "washer", "dryer", "wineFridge", "microwave"]);
 assign("wallPanel", ["tv", "tvWall", "mirror", "wallMirror", "floorMirror", "art", "whiteboard"]);
-assign("decor", ["rug","plant","clock","curtain","piano","aquarium","fireplace","coatRack","laundryBasket"]);
+assign("decor", ["rug","plant","clock","curtain","piano","aquarium","fireplace","coatRack","laundryBasket","wallHooks","umbrellaStand","floorVase","oliveTree","roomDivider","parasol"]);
 assign("plumbing", ["sink","pedestalSink","toilet","bidet","bathtub","shower","towelRail","waterHeater"]);
 assign("hvac", ["ac","acCassette","acDucted","acDiffuser","acReturn","acOutdoor","radiator"]);
 assign("lighting", ["ceilingLight","pendant","chandelier","ceilingFan","trackLight","floorLamp","wallLamp","tableLamp","lightStrip","led_grow_light"]);

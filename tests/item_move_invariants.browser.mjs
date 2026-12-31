@@ -11,6 +11,11 @@ test("command pose commit carries and rotates descendants, releases markers, and
     const result = await page.eval(async () => {
       const state = await import("/js/state.js");
       const interaction = await import("/js/interaction.js");
+      // This test owns the held wall and the free space through which the
+      // stack is carried. Welcome-scene furniture and walls vary by project.
+      const {applyData} = await import("/js/ui.js");
+      await applyData({nodes:[{x:0,z:0},{x:500,z:0}],walls:[{id:1,a:0,b:1,height:270,thickness:10}],
+        items:[],openings:[],markers:[],roomMeta:{},idc:2});
       const parent = { id: state.S.idc++, type: "base", x: 100, z: 100, w: 80, d: 60, h: 90, rot: 0,
         hold: { wall: state.S.walls[0].id, gap: 0, side: 1 } };
       const child = { id: state.S.idc++, type: "plant", x: 110, z: 100, w: 20, d: 20, h: 30,
@@ -172,7 +177,7 @@ test("an identical resolved pose has the same 3D-drop and agent-command domain e
   }
 });
 
-test("a real 2D item drop emits full sync state for the item and its rider", opts, async () => {
+test("single and group drops keep a rider attached at its offset and height", opts, async () => {
   const page = await openPage({ width: 1000, height: 720, lang: "en", mobile: false, touch: false });
   try {
     const result = await page.eval(async () => {
@@ -188,8 +193,9 @@ test("a real 2D item drop emits full sync state for the item and its rider", opt
       state.S.nodes = []; state.S.walls = []; state.S.openings = []; state.S.items = [parent, child, other];
       state.S.markers = []; state.S.sel = null;
       interaction.setTool("select"); plan2d.fitView(); plan2d.render2DNow();
-      const canvas = document.getElementById("plan"), ops = [];
-      window.addEventListener("planner-plan-op-requested", (event) => ops.push(event.detail));
+      const canvas = document.getElementById("plan");
+      const poses = () => state.S.items.map(({ id, x, z, elev, rot, rotUser, on }) =>
+        [id, Math.round(x * 1e6) / 1e6, Math.round(z * 1e6) / 1e6, elev ?? 0, rot, rotUser ?? 0, on ?? null]);
       const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       function send(type, x, z) {
         const rect = canvas.getBoundingClientRect(), X = plan2d.sx(x), Z = plan2d.sz(z);
@@ -203,21 +209,21 @@ test("a real 2D item drop emits full sync state for the item and its rider", opt
       send("pointerdown", 70, 100); await frame();
       send("pointermove", 170, 100); await frame();
       send("pointerup", 170, 100); await frame();
-      const singleOps = ops.filter((op) => op.type === "itemMove");
-      ops.length = 0;
+      const single = poses();
       ui.select({ kind: "items", refs: [parent, other] }); plan2d.render2DNow();
       send("pointerdown", parent.x - 30, parent.z); await frame();
-      send("pointermove", parent.x + 70, parent.z); await frame();
-      send("pointerup", parent.x + 70, parent.z); await frame();
+      const endX = parent.x + 70;
+      send("pointermove", endX, parent.z); await frame();
+      send("pointerup", endX, parent.z); await frame();
       return { parentId: parent.id, childId: child.id, otherId: other.id,
-        singleOps, multiOps: ops.filter((op) => op.type === "itemMove") };
+        single, group: poses() };
     });
-    assert.deepEqual(result.singleOps.map((op) => op.id), [result.parentId, result.childId]);
-    assert.deepEqual(Object.keys(result.singleOps[0]).sort(),
-      ["elev", "hold", "id", "keep", "on", "rot", "rotUser", "type", "x", "z"].sort());
-    assert.equal(result.singleOps[1].on, result.parentId);
-    assert.ok(result.singleOps[1].x > 120, "the rider's emitted pose follows the dragged parent");
-    assert.deepEqual(result.multiOps.map((op) => op.id),
-      [result.parentId, result.childId, result.otherId]);
+    const expected = (x, chairX) => [
+      [result.parentId, x, 100, 10, 0, 1, null],
+      [result.childId, x + 20, 100, 100, 0, 0, result.parentId],
+      [result.otherId, chairX, 100, 0, 0, 0, null],
+    ];
+    assert.deepEqual(result.single, expected(200, 300));
+    assert.deepEqual(result.group, expected(300, 400));
   } finally { await page.close(); }
 });

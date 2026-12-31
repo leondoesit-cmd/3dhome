@@ -22,17 +22,11 @@ const opts = chrome ? {} : { skip: "no Chrome found (set CHROME_PATH)" };
    lives in localStorage and is read at boot, so switching it means one reload,
    not one browser. */
 let shared = null;
-// These tests are about the classic compact chrome — the five-slot navigation
-// and the sheets measured against it. The Round-6 phone chrome replaces it by
-// default (tests/pro_compact.browser.mjs covers that), so they ask for the
-// classic one with localStorage mf.proSkin = "0".
 async function freshCtx({ width = 375, height = 812, lang = "en" } = {}) {
   if (!chrome) return null;
   if (!shared) {
     shared = await openPage({ width, height, lang });
     shared.lang = lang;
-    await shared.eval(() => localStorage.setItem("mf.proSkin", "0"));
-    await shared.goto("/");
   } else {
     await shared.resize(width, height);
     if (shared.lang !== lang) {
@@ -64,7 +58,7 @@ async function openEditor(page) {
   await page.waitUntil(() => {
     const el = document.getElementById("modeler");
     return !!el && getComputedStyle(el).display !== "none";
-  }, { what: "the model editor to open" });
+  }, { ms: 60000, what: "the model editor to open" });
   await page.eval(() => {
     const c = document.querySelector('#mdWelcome [data-welcome-start="continue"]');
     if (c) c.click();
@@ -408,7 +402,7 @@ test("model editor @ 375px: mobile tutorial card docks above bottom chrome and l
   }
 });
 
-test("model editor @ 375px: welcome primary is Touch CAD, Blank part, Blank assembly", opts, async () => {
+test("model editor @ 375px: welcome starts are Blank part, Open a file, Blank assembly, Touch CAD", opts, async () => {
   const page = await ctx({ width: 375, height: 812 });
   {
     await page.eval(() => document.querySelector('[data-mdnav="more"]').click());
@@ -433,10 +427,11 @@ test("model editor @ 375px: welcome primary is Touch CAD, Blank part, Blank asse
         ),
       };
     });
-    assert.equal(welcome.tiles.length, 3, "three primary welcome tiles");
-    assert.match(welcome.tiles[0], /Touch CAD|מחוות/);
-    assert.match(welcome.tiles[1], /Blank part|חלק ריק/);
+    assert.equal(welcome.tiles.length, 4, "four primary welcome tiles");
+    assert.match(welcome.tiles[0], /Blank part|חלק ריק/);
+    assert.match(welcome.tiles[1], /Open a file|פתיחת קובץ/);
     assert.match(welcome.tiles[2], /Blank assembly|הרכבה ריקה/);
+    assert.match(welcome.tiles[3], /Touch CAD|מחוות/);
     assert.equal(welcome.extraHasAssembly, false, "blank assembly stays on the primary list");
     assert.equal(welcome.extraHasContinue, true, "Open editor sits in More starting points");
   }
@@ -456,7 +451,7 @@ test("the welcome guides survive a compact layout being torn down", opts, async 
     await page.waitUntil(() => {
       const el = document.getElementById("modeler");
       return !!el && getComputedStyle(el).display !== "none";
-    }, { what: "the model editor to open" });
+    }, { ms: 60000, what: "the model editor to open" });
   };
   const cards = () => page.eval(() => ({
     guides: !!document.querySelector("#mdWelcomeGuides"),
@@ -468,7 +463,7 @@ test("the welcome guides survive a compact layout being torn down", opts, async 
   await page.waitUntil(() => {
     const el = document.getElementById("modeler");
     return !!el && getComputedStyle(el).display !== "none";
-  }, { what: "the model editor to open" });
+  }, { ms: 60000, what: "the model editor to open" });
   const compact = await cards();
   assert.equal(compact.guides, true, "the guides grid is present on a phone");
   assert.ok(compact.guideTiles > 0, "and it has guided tracks in it");
@@ -495,88 +490,62 @@ test("the welcome guides survive a compact layout being torn down", opts, async 
   await shared.resize(375, 812, { mobile: true, touch: true });
 });
 
-test("mobile Add sheet launches an interactive editor without inerting unknown integrations", opts, async () => {
+test("the phone's editor switch opens an interactive editor without inerting unknown integrations", opts, async () => {
   const page = await freshCtx({ width: 390, height: 844 });
   {
-    const add = await page.eval(() => {
+    await page.eval(async () => {
       const sentinel = document.createElement("div");
       sentinel.id = "browser-integration-sentinel";
       document.body.appendChild(sentinel);
-      document.querySelector('[data-mnav="add"]').click();
-      const launch = document.getElementById("openModelerBtn");
-      const r = launch && launch.getBoundingClientRect();
-      return { visible: !!(r && r.width > 0 && r.height > 0), label: launch?.innerText || "" };
+      (await import("/js/pro_shell.js")).switchEditor("model");
     });
-    assert.equal(add.visible, true, "Model editor launch is not visible in Add");
-    assert.match(add.label, /Model editor|עורך מודלים/);
-
-    await page.eval(() => document.getElementById("openModelerBtn").click());
-    /* js/modeler.js loads on first open, so a fixed sleep lost the race on a
-       busy machine. Wait for the editor and its nav, then for the open to settle. */
-    await page.waitUntil(() => {
-      const editor = document.getElementById("modeler"), nav = document.getElementById("md-nav");
-      return !!(editor && getComputedStyle(editor).display !== "none" && nav && nav.getBoundingClientRect().width > 0);
-    }, { ms: 20000, what: "the model editor to open from Add" }).catch(() => {});
-    await page.eval(() => new Promise((r) => setTimeout(r, 300)));
+    await page.waitUntil(() => document.querySelector('#modeler .st-tabs[data-editor="model"] > button')?.offsetWidth > 0,
+      { ms: 40000, what: "the model editor and its tasks" });
     const opened = await page.eval(() => {
-      const editor = document.getElementById("modeler");
-      const nav = document.getElementById("md-nav");
       const sentinel = document.getElementById("browser-integration-sentinel");
-      const nr = nav && nav.getBoundingClientRect();
       return {
-        editorVisible: !!(editor && getComputedStyle(editor).display !== "none"),
-        navVisible: !!(nr && nr.width > 0 && nr.height > 0),
+        editorVisible: getComputedStyle(document.getElementById("modeler")).display !== "none",
         plannerInert: document.getElementById("app").inert,
         integrationInert: sentinel.inert,
         integrationHidden: sentinel.getAttribute("aria-hidden"),
       };
     });
-    assert.equal(opened.editorVisible, true, "editor did not open from Add");
-    assert.equal(opened.navVisible, true, "mobile editor navigation did not initialize");
+    assert.equal(opened.editorVisible, true, "editor did not open");
     assert.equal(opened.plannerInert, true, "planner remains exposed behind modal editor");
     assert.equal(opened.integrationInert, false, "unknown body child was made inert");
     assert.equal(opened.integrationHidden, null, "unknown body child was hidden from accessibility");
-
-    await page.eval(() => {
-      document.querySelector('[data-mdnav="cmd"]').click();
-    });
-    await page.eval(() => new Promise((r) => setTimeout(r, 250)));
-    const responsive = await page.eval(() => document.getElementById("md-sheet").classList.contains("on"));
-    assert.equal(responsive, true, "editor navigation stopped responding after launch");
+    await page.waitUntil(() => { // the welcome lies over the editor until a start is chosen
+      if (!document.getElementById("modeler").classList.contains("md-welcome-open")) return true;
+      document.querySelector('#mdWelcome [data-welcome-start="continue"], #mdWelcome .md-welcome-close')?.click();
+      return false;
+    }, { what: "the welcome to close" });
+    await page.waitUntil(() => document.getElementById("mdEmptyStart")?.offsetHeight > 0, { what: "the plane card" });
+    await page.eval(() => new Promise((r) => setTimeout(r, 400)));
+    await page.eval(() => document.querySelector('#modeler .st-tabs[data-editor="model"] > button').click());
+    await page.waitUntil(() => document.querySelector(".st-sheet")?.offsetHeight > 0, { what: "a task's tools" });
   }
 });
 
-test("model editor @ 344px: all nav destinations retain visible names and icons", opts, async () => {
+test("model editor @ 344px: all tasks retain visible names and icons", opts, async () => {
   const page = await ctx({ width: 344, height: 882 });
   {
     const nav = await page.eval(() => {
-      const g = document.querySelector('[data-mdnav="view"] .md-nav-glyph');
-      const buttons = [...document.querySelectorAll('#md-nav button')].map((button) => {
-        const r = button.getBoundingClientRect();
-        const label = button.querySelector('span:not(.md-nav-glyph)');
-        const icon = button.querySelector('i, .md-nav-glyph');
-        const ir = icon && icon.getBoundingClientRect();
+      const row = document.querySelector('#modeler .st-tabs[data-editor="model"]');
+      const buttons = [...row.children].filter((button) => button.offsetWidth).map((button) => {
+        const label = button.querySelector("span"), icon = button.querySelector("i, svg");
         return {
-          aria: button.getAttribute("aria-label"),
-          w: Math.round(r.width),
-          h: Math.round(r.height),
-          labelShown: !!label && getComputedStyle(label).display !== "none",
-          iconShown: !!(ir && getComputedStyle(icon).display !== "none" && ir.width > 0 && ir.height > 0),
+          name: button.getAttribute("aria-label") || button.textContent.trim(),
+          w: button.offsetWidth, h: button.offsetHeight,
+          labelShown: !!label?.offsetWidth && label.scrollWidth <= label.clientWidth + 1,
+          iconShown: icon?.getBoundingClientRect().width > 0,
         };
       });
-      const gr = g && g.getBoundingClientRect();
-      return {
-        glyphShown: !!(gr && getComputedStyle(g).display !== "none" && gr.width > 0 && gr.height > 0),
-        buttons,
-        overflows: document.getElementById("md-nav").scrollWidth > document.getElementById("md-nav").clientWidth + 1,
-      };
+      return { buttons, overflows: row.scrollWidth > row.clientWidth + 1 };
     });
-    assert.equal(nav.glyphShown, true, "Fold cover hid the View mode glyph");
-    assert.equal(nav.buttons.length, 5, "expected every navigation destination");
-    assert.ok(nav.buttons.every((button) => button.aria && button.iconShown), "a destination lost its icon or accessible name");
-    assert.ok(nav.buttons.every((button) => button.w >= TAP && button.h >= TAP), "a destination fell below the touch floor");
-    assert.ok(nav.buttons.every((button) => button.labelShown), "Fold cover hid a navigation caption");
-    assert.equal(nav.overflows, false, "icon navigation overflows the viewport");
+    assert.ok(nav.buttons.length >= 4, "the tasks and More: " + JSON.stringify(nav.buttons));
+    assert.ok(nav.buttons.every((button) => button.name && button.iconShown && button.labelShown), JSON.stringify(nav.buttons));
+    assert.ok(nav.buttons.every((button) => button.w >= TAP && button.h >= TAP), "a task fell below the touch floor: " + JSON.stringify(nav.buttons));
+    assert.equal(nav.overflows, false, "the tasks overflow the viewport");
   }
 });
 

@@ -63,16 +63,15 @@ test("Tab cycles a wall-end drag through Stretch, Rotate and Move", chrome ? { t
       r.moveLen = Math.hypot(B2.x - A2.x, B2.z - A2.z) - stretchedLength;
       r.moveShiftA = { x: A2.x - A1.x, z: A2.z - A1.z };
       r.moveShiftB = { x: B2.x - B1.x, z: B2.z - B1.z };
-      const moved = [];
-      window.addEventListener("planner-plan-op-requested", (e) => {
-        if (e.detail.type === "nodeMove") moved.push(e.detail.index);
-      });
+      const corners = (a, b) => [a.x, a.z, b.x, b.z];
+      r.preview = corners(A2, B2);
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
       fire(canvas, "pointerup", { x: grab.x + 80, y: grab.y + 60 });
       await paint();
       r.chipAfter = !chip || chip.hidden;
       r.actionAfter = S.action;
-      r.movedBoth = moved.includes(wall.a) && moved.includes(wall.b);
+      const committed = S.walls.find(w => w.id === wall.id);
+      r.released = corners(S.nodes[committed.a], S.nodes[committed.b]);
       return r;
     });
     console.log(JSON.stringify(out));
@@ -86,7 +85,9 @@ test("Tab cycles a wall-end drag through Stretch, Rotate and Move", chrome ? { t
     assert.match(out.chipMove || "", /^Move/);
     assert.ok(Math.abs(out.moveLen) < 1e-6, "move keeps the length");
     assert.ok(Math.hypot(out.moveShiftA.x, out.moveShiftA.z) > 1, "move slides the far end too");
-    assert.equal(out.movedBoth, true, "release after Tab publishes both moved corners");
+    assert.ok(Math.hypot(out.moveShiftA.x - out.moveShiftB.x, out.moveShiftA.z - out.moveShiftB.z) < 1e-6,
+      "Move translates both ends equally");
+    assert.deepEqual(out.released, out.preview, "release after Tab keeps both moved corners");
     assert.equal(out.chipAfter, true, "the chip goes with the gesture");
   } finally { await page.close(); }
 });

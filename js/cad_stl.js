@@ -6,8 +6,9 @@ import { prepareNativePrintPositions } from './core/print_setup.js';
 export const STL_FINE_MESH = Object.freeze({ deflection: 0.02, angle: 0.08 });
 export function stlMeshOptions(settings) {
   if (!settings || settings.quality === 'fine') return { ...STL_FINE_MESH };
+  if (settings.quality === 'normal') return { deflection: 0.05, angle: Math.PI / 18 };
   if (settings.quality === 'coarse') return { deflection: 0.1, angle: Math.PI / 9 };
-  if (settings.quality !== 'custom') throw new Error('Choose Coarse, Fine or Custom STL resolution');
+  if (settings.quality !== 'custom') throw new Error('Choose Draft, Normal, Fine or Custom STL resolution');
   const deviation = Number(settings.deviationMm), angle = Number(settings.angleDegrees);
   if (!Number.isFinite(deviation) || deviation < 0.0001 || deviation > 100) throw new Error('STL deviation must be between 0.0001 and 100 mm');
   if (!Number.isFinite(angle) || angle < 0.1 || angle > 45) throw new Error('STL angle must be between 0.1 and 45 degrees');
@@ -74,11 +75,8 @@ export async function exportBinaryStl(brep, name = "model", settings) {
   const meshOptions = stlMeshOptions(settings);
   await validateBrepForExport(brep);
   const mesh = await shapeToMeshData(brep, { ...meshOptions, manufacturing:true });
-  var positions=prepareNativePrintPositions(mesh.positions,settings?.printSetup);
-  if(settings?.printSetup) {
-    const zUp=new Float64Array(positions.length);
-    for(let i=0;i<positions.length;i+=3){zUp[i]=positions[i];zUp[i+1]=-positions[i+2];zUp[i+2]=positions[i+1];}
-    positions=zUp;
-  }
-  return binaryStlFromPositions(positions, name);
+  const positions=prepareNativePrintPositions(mesh.positions,settings?.printSetup), zUp=new Float64Array(positions.length);
+  // slicers, the 3MF export and the app's own mesh import all take Z as up
+  for(let i=0;i<positions.length;i+=3){zUp[i]=positions[i];zUp[i+1]=-positions[i+2];zUp[i+2]=positions[i+1];}
+  return binaryStlFromPositions(zUp, name);
 }

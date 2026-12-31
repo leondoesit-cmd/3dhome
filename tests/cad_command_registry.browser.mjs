@@ -20,7 +20,7 @@ test("search_app_tools finds CAD commands with their ribbon place", chrome ? { t
     });
     console.log(JSON.stringify(out));
     assert.ok(out.ids.includes("cad.extrude"), JSON.stringify(out.ids));
-    assert.match(out.location, /^Model editor › .+ › .+/, "tab and group");
+    assert.match(out.location, /^Model editor › .+/, "the task that holds it");
     assert.match(out.help, /closed sketch profile/);
     assert.equal(out.depth.type, "number");
     assert.equal(typeof out.keywords, "string");

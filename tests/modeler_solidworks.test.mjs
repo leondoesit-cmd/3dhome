@@ -209,3 +209,8 @@ test("an Instant3D handle only appears where it has something to hold on to", ()
   // hovering the arrow says so, rather than silently starting an orbit
   assert.match(modelerSource, /canvas\.style\.cursor = E\.facePick \? "crosshair" : overHandle \? "grab" : "";/);
 });
+
+test("a selected sub-assembly is named once in the breadcrumb, not as a feature and body too", () => {
+  const pair = { id: 7, kind: "assembly", name: "Pair" };
+  assert.deepEqual(selectionBreadcrumb({ part: pair, component: pair }).map((crumb) => [crumb.kind, crumb.label]), [["component", "Pair"]]);
+});

@@ -8,7 +8,7 @@ test('merge preview preserves geometry and apply reconciles identity with one un
   const {S}=await import('/js/state.js');const {stampClosedLoop}=await import('/js/room_graph.js');
   const {detectRooms,reconcileRoomMeta}=await import('/js/geometry.js');const {select}=await import('/js/ui_props.js');
   const {openPlanningGuide,renderPlanningGuide}=await import('/js/ui_planning_guide.js');const {undo}=await import('/js/history.js');
-  document.querySelector('[data-start="recreate"]').click();
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
   const poly=x=>[{x,z:0},{x:x+400,z:0},{x:x+400,z:300},{x,z:300}];
   stampClosedLoop(S,poly(0),{});stampClosedLoop(S,poly(400),{});
   const rooms=detectRooms();rooms.forEach((room,i)=>{S.roomMeta[room.key]={hid:'room'+i,name:'Room '+i,roomType:'bedroom'};});reconcileRoomMeta();

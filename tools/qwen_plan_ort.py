@@ -122,7 +122,8 @@ class PlanORT:
         self.embed = session(directory / f"embed_tokens_{variant}.onnx")
         self.vision = session(directory / f"vision_encoder_{variant}.onnx")
         source = directory / f"decoder_model_merged_{variant}.onnx"
-        self.temporary = TemporaryDirectory(prefix="qwen-ort-",dir=model.parent) if specialize else None
+        scratch = os.environ.get("QWEN_ORT_SCRATCH",model.parent)
+        self.temporary = TemporaryDirectory(prefix="qwen-ort-",dir=scratch) if specialize else None
         if self.temporary:
             staged = Path(self.temporary.name)
             for file in directory.glob(source.name+"_data*"):
@@ -146,12 +147,16 @@ class PlanORT:
             if not any(name.startswith(prefix) for name in cache_names):
                 raise ValueError(f"Decoder is missing {prefix} inputs")
 
+    def encode_vision(self, inputs):
+        return run(self.vision, {"pixel_values":inputs.pixel_values.numpy(),
+                                 "image_grid_thw":inputs.image_grid_thw.numpy()})["image_features"]
+
     def prepare(self, inputs):
         ids = inputs.input_ids.numpy()
         grid = inputs.image_grid_thw.numpy()
         image_id = self.config["image_token_id"]
         positions, next_position = vision_positions(ids,grid,image_id,self.config["vision_config"]["spatial_merge_size"])
-        features = run(self.vision, {"pixel_values":inputs.pixel_values.numpy(),"image_grid_thw":grid})["image_features"]
+        features = self.encode_vision(inputs)
         embeds, = run(self.embed,{"input_ids":ids}).values()
         embeds = embeds.copy()
         flat_features = features.reshape(-1,embeds.shape[-1])

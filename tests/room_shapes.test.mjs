@@ -7,6 +7,16 @@ import {polygonDifferenceArea} from '../js/polygon_area.js';
 import {roomShapeEditCommand} from '../js/commands/room_shape_edit.js';
 const blank=()=>({nodes:[],walls:[],openings:[],items:[],roomMeta:{},workspace:{},idc:1});
 const params={type:'L',x:0,z:0,width:400,depth:400,arm:150,roomType:'living'};
+test("a room shape cannot add walls on a locked user layer or split a wall there", () => {
+  const state = blank();
+  state.workspace.userLayers = [{id:"blue",locked:true}];
+  const env = {state,services:{detectRooms:()=>[]}};
+  const spec = {thickness:10,height:270,ulayer:"blue"};
+  assert.equal(roomShapeCommand.prepare({...params,spec},env).reason,"ROOM_LOCKED");
+  state.nodes = [{x:-100,z:0},{x:500,z:0}];
+  state.walls = [{id:1,a:0,b:1,...spec}];
+  assert.equal(roomShapeCommand.prepare(params,env).ok,false);
+});
 test('L T U are single simple closed boundaries without internal rectangle seams',()=>{
  for(const type of ['L','T','U']){
   const state=blank(),points=shapePoints(type,params);assert.equal(validLoop(points),true);

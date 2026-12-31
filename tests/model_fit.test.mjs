@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-const [fitPreviewSource] = modelerFunctionTexts(["fitPreview"]);
+const fitPreviewSource = modelerFunctionTexts(["joinBounds", "fitPreview"]).join("\n");
 
 const bounds={x0:7,x1:11,y0:2,y1:8.62,z0:-2.8,z1:2.8};
 function fixture({fixedFrame=null,sketchBox=null}={}){
@@ -14,7 +14,7 @@ function fixture({fixedFrame=null,sketchBox=null}={}){
       {x:target.x,y:target.y+(bounds.y0+bounds.y1)/2,z:target.z};}};
   const E={pv:view,def:{},docType:'part'};
   const fit=new Function('E','activeSketchWorldBounds','renderedParts','defBounds',
-    fitPreviewSource+';return fitPreview;')(E,()=>sketchBox,()=>[{}],()=>bounds);
+    'var referenceMeshBounds=()=>null;'+fitPreviewSource+';return fitPreview;')(E,()=>sketchBox,()=>[{}],()=>bounds);
   return {view,fit};
 }
 

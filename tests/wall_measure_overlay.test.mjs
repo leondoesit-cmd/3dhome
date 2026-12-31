@@ -15,18 +15,19 @@ test("the wall tool tracks a live preview point before the first click", () => {
      sit between the two, so rewording a comment failed a test about a call. */
   assert.match(
     stripComments(interactionSource),
-    /if \(S\.tool === "wall"\) \{[\s\S]*?snapPoint\(px, pz, null\)/,
+    /if \(editable && S\.tool === "wall"\) \{[\s\S]*?snapPoint\(px, pz, null\)/,
   );
   assert.match(interactionSource, /S\.tool === "arcwall"\) \{\s*var ap = snapPoint\(px, pz, null\)/);
-  assert.match(interactionSource, /S\.tool === "rect" \|\| S\.tool === "slabvoid"\) \{\s*var rrp = snapPoint\(px, pz, null\)/);
+  assert.match(interactionSource, /S\.tool === "rect" \|\| S\.tool === "slabvoid"\)\) \{\s*var rrp = snapPoint\(px, pz, null\)/);
 });
 
 test("the plan overlay measures from the wall-tool cursor even before drawing", () => {
   const overlay = sourceFunctionText(planSource, "drawMeasureOverlay");
   assert.match(
     overlay,
-    /\(S\.tool === "wall" \|\| S\.tool === "arcwall" \|\| S\.tool === "rect" \|\| S\.tool === "slabvoid"\) && S\.previewPt/,
+    /\(S\.tool === "wall" \|\| S\.tool === "arcwall" \|\| S\.tool === "rect" \|\| S\.tool === "slabvoid"\) && liveDraftPoint\(\)/,
   );
+  assert.match(sourceFunctionText(planSource, "liveDraftPoint"), /return S\.previewPt;/);
   assert.doesNotMatch(overlay, /S\.drawing && S\.previewPt/);
   assert.match(planSource, /function drawLiveMeasureCross\(/);
   assert.match(

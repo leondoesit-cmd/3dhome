@@ -7,6 +7,32 @@ const CLEAN_KEY = 'home3d_clean';
 const LIVE_KEY = 'home3d_live';
 let fixtureId = 0;
 
+for (const action of ['restore', 'delete']) {
+  test('recovery consumes the old session marker on ' + action, async context => {
+    const f = origin(context);
+    const snap = {id:'old:["project","home"]', session:'old', at:1000, kept:true, json:'{}'};
+    f.db.set(snap.id, snap);
+    f.local.set(AUTO_KEY + ':old', JSON.stringify({session:'old', at:1000, indexedDB:true}));
+    const tab = await f.tab();
+    await tab.choose(action);
+    assert.equal(f.db.has(snap.id), false);
+    assert.equal(f.local.has(AUTO_KEY + ':old'), false);
+  });
+}
+
+test('failed cleanup retains the clean session for a document-specific record across startups', async context => {
+  const f = origin(context);
+  const id = 'closed:["project","home"]:2';
+  f.db.set(id, {id, session:'closed', at:1000, json:'{}'});
+  const clean = Object.fromEntries(Array.from({length:42}, (_, i) => ['session'+i, 2000+i]));
+  f.local.set(CLEAN_KEY, JSON.stringify({...clean, closed:1100}));
+  f.denyDBWrites = true;
+  assert.equal((await f.tab()).offers, undefined);
+  assert.ok(f.db.has(id));
+  assert.equal((await f.tab()).offers, undefined);
+  assert.equal(JSON.parse(f.local.get(CLEAN_KEY)).closed, 1100);
+});
+
 function origin(context) {
   const local = new Map();
   const db = new Map();
@@ -47,7 +73,8 @@ function origin(context) {
       visibilityState: 'hidden',
       getElementById: () => null,
       addEventListener: (type, listener) => active.events.set(type, listener),
-      createElement: () => ({ addEventListener(_type, fn) { this.click = fn; }, focus() {} }),
+      createElement: () => ({ children: [], appendChild(child) { this.children.push(child); },
+        addEventListener(_type, fn) { this.click = fn; }, focus() {} }),
     },
     indexedDB: {
       open() {
@@ -99,10 +126,10 @@ function origin(context) {
       active = tab;
       now++;
       const before = new Set(Object.keys(JSON.parse(local.get(LIVE_KEY) ?? '{}')));
-      const { initPersistence, markDirty } = await import(`../js/persist.js?multitab=${++fixtureId}`);
+      const { initPersistence, markDirty, markSaved } = await import(`../js/persist.js?multitab=${++fixtureId}`);
       initPersistence({
         serialize: () => tab.json,
-        applyData(data) { tab.applied.push(data); return apply; },
+        applyData(data) { tab.applied.push(data); if (apply) tab.json = JSON.stringify(data); return apply; },
         flash: (_message, level) => tab.warnings.push(level),
         openModal() {
           tab.offers = (tab.offers ?? 0) + 1;
@@ -125,6 +152,7 @@ function origin(context) {
           context.mock.timers.tick(1500);
           await flush();
         },
+        save() { active = tab; markSaved(); },
         crash() { tab.channel.close(); },
         async close() {
           active = tab;
@@ -132,16 +160,38 @@ function origin(context) {
           tab.events.get('pagehide')();
           await flush();
         },
-        async choose(action) {
+        async choose(action, waitForAutosave = true) {
           active = tab;
           assert.ok(tab.modal, 'a plan is offered');
-          tab.modal.actions[action === 'restore' ? 1 : 0].click();
+          const actions = tab.modal.body.find(el => el.children.length).children.find(el => el.children.length).children;
+          actions[action === 'restore' ? 1 : 0].click();
           await flush();
+          if (action === 'restore' && apply && waitForAutosave) {
+            context.mock.timers.tick(1500);
+            await flush();
+          }
         },
       });
     },
   };
 }
+
+test('B2 Restore retains the ordinary crash until the next successful autosave', async context => {
+  const f = origin(context);
+  const a = await f.tab();
+  await a.edit('P');
+  a.crash();
+  const next = await f.tab();
+  next.json = a.json;
+  await next.choose('restore', false);
+  assert.equal(f.db.get(a.id)?.json, a.json);
+  f.denyDBWrites = f.denyLocalWrites = true;
+  await next.edit('P');
+  assert.equal(f.db.get(a.id)?.json, a.json);
+  f.denyDBWrites = f.denyLocalWrites = false;
+  await next.edit('P');
+  assert.deepEqual([...f.db.keys()], [next.id]);
+});
 
 for (const action of ['restore', 'start fresh']) {
   test(`two interleaved crashed tabs survive and ${action} consumes only the newest`, async context => {
@@ -174,6 +224,7 @@ test('startup skips the newest live peer and a clean exit to recover an older cr
   const live = await f.tab();
   await crashed.edit('crashed');
   await clean.edit('closed normally');
+  clean.save();
   await clean.close();
   await live.edit('still editing');
   crashed.crash();
@@ -302,6 +353,7 @@ test('pagehide preserves its own snapshot and marker even when the marker limit 
   const newerMarkers = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['other-' + i, snap.at + 100 + i]));
   f.local.set(CLEAN_KEY, JSON.stringify(newerMarkers));
 
+  tab.save();
   await tab.close();
   const clean = JSON.parse(f.local.get(CLEAN_KEY));
   assert.equal(Object.keys(clean).length, 40);
@@ -395,4 +447,18 @@ test('startup cleanup preserves copies replaced while probing', async context =>
   assert.equal(restart.modal, undefined);
   assert.deepEqual(f.db.get(snap.session), { id: snap.session, ...replacement });
   assert.deepEqual(JSON.parse(f.local.get(key)), replacement);
+});
+
+test('unsaved work is offered back after an ordinary close, saved work is not', async context => {
+  const f = origin(context);
+  const phone = await f.tab();
+  await phone.edit('measured on site');
+  await phone.close(); // a phone never asks before it leaves
+  const next = await f.tab();
+  await next.choose('restore');
+  assert.deepEqual(next.applied, [{ label: 'measured on site' }]);
+  next.save();
+  await next.close();
+  const later = await f.tab();
+  assert.equal(later.offers, undefined);
 });

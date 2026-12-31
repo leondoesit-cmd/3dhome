@@ -85,7 +85,7 @@ for (const c of CASES) {
 
 test("hebrew docked modeler sheet can open (specificity vs parked off-screen)", async () => {
   const css = stylesSource();
-  assert.match(css, /html\[lang="he"\] body\.dock-rail #md-sheet\.on/);
+  assert.match(css, /html\[data-text-dir="rtl"\] body\.dock-rail #md-sheet\.on/);
   assert.match(css, /body\.dock-rail #cabdes\.cb-compact \.cb-panel/);
 });
 

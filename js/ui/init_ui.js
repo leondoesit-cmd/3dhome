@@ -1,20 +1,24 @@
 /* The planner's initUI: the top-level UI wiring of toolbars, panels, menus and
    their handlers, split out of js/ui.js. It shares the editor's state through
    live imports from ../ui.js. */
+import { sayWallLocked } from "../interaction/wall_edit.js";
+import { manuallyLocked } from "../layers.js";
+import { startMsg } from "../studio_shell/start_strings.js";
 import "../blueprint_trace.js";
 import { convertCadToWalls } from "../cad_to_walls.js";
 import { windowChromePosture } from "../chrome_posture.js";
 import "../commands/index.js";
 import "../constraint_engine.js";
 import "../core/project_store.js";
-import { rebuildProject } from "../core/project.js";
+import { normalizePlanningGuide } from "../planning_guide.js";
+import { detectRooms } from "../geometry.js";
+import { captureFloor } from "../floors.js";
 import "../demo_house.js";
 import "../display_units.js";
 import "../dropdown_menus.js";
 import "../elevation.js";
 import "../export_delivery.js";
 import "../floors.js";
-import { FURN } from "../furniture.js";
 import { convertGeoJsonToWalls } from "../geojson_to_walls.js";
 import "../geometry.js";
 import { pushHistory } from "../history.js";
@@ -30,28 +34,27 @@ import "../persist.js";
 import "../physics_facade.js";
 import "../plan_style.js";
 import "../plan_sync.js";
-import { fitView, render2D } from "../plan2d.js";
+import { render2D } from "../plan2d.js";
 import "../pro_shell.js";
 import "../room_summary.js";
 import "../slab_openings.js";
 import "../smarthome_connect.js";
 import "../smarthome.js";
 import "../stack.js";
-import { S } from "../state.js";
+import { canEditPlan, S, uid } from "../state.js";
 import "../survey.js";
 import "../ui_libpick.js";
 import "../ui_mep.js";
 import "../ui_params.js";
 import "../ui_planning_guide.js";
 import { roomMetaFor, select } from "../ui_props.js";
-import { refreshTree, updateCost } from "../ui_tree.js";
 import "../ui_warn.js";
+import { importProject } from "../ui/project_import.js";
 import "../view3d.js";
 import "../wall_constraints.js";
 import "../wall_curves.js";
 import "../wall_draw.js";
-import { ensureWallTypes } from "../wall_types.js";
-import { applyData, flash } from "../ui.js";
+import { flash, prepareProjectImport, sceneRequestGuard } from "../ui.js";
 import {
   wireItemAndRoomInputs, wireWalkTogglesAndWallInputs,
 } from "./wall_inputs.js";
@@ -63,6 +66,7 @@ import {
 } from "./mobile_chrome.js";
 import { runAction } from "./run_action.js";
 import { showShortcuts, wireKeyboardShortcuts } from "./keyboard.js";
+import { COLOURS, openLookMenu } from "../studio_shell/look_menu.js";
 import { uiLocals } from "./ui_locals.js";
 
 export function initUI() {
@@ -81,6 +85,7 @@ export function initUI() {
       reader.onload = function(ev) {
         var img = new Image();
         img.onload = function() {
+          if (!canEditPlan()) return;
           var canvas = document.createElement("canvas");
           var maxS = 512;
           var w = img.width, h = img.height;
@@ -93,6 +98,7 @@ export function initUI() {
           var dataUrl = canvas.toDataURL("image/jpeg", 0.8);
           
           if (uiLocals.currentTexTarget === "wall" && S.sel && S.sel.kind === "wall") {
+            if (manuallyLocked(S,"wall",S.sel.ref)) return sayWallLocked();
             pushHistory();
             S.sel.ref.tex = dataUrl;
             S.dirty3D = true;
@@ -117,14 +123,14 @@ export function initUI() {
 
   wireDisplayAndPointInspector();
 
-  // "classic" is the legacy light palette; "light" wears the Round-6 one in that layout
-  const themes = ["light", "classic", "soft", "mid", "dark", "chrome"];
+  const themes = COLOURS;
   /* The inline bootstrap in index.html has already resolved and applied the
      starting theme, and with nothing stored that answer comes from the
      browser's prefers-color-scheme. Re-deriving it from localStorage alone
      here would overwrite that with light on every dark-mode boot, so an
      explicit stored choice wins first and the bootstrap's answer second. */
-  var curTheme = localStorage.getItem("home3d_theme");
+  var curTheme = null;
+  try { curTheme = localStorage.getItem("home3d_theme"); } catch { /* storage blocked: the page's own answer */ }
   if (!themes.includes(curTheme)) curTheme = document.documentElement.getAttribute("data-theme");
   if (!themes.includes(curTheme)) curTheme = "light";
 
@@ -133,9 +139,9 @@ export function initUI() {
     if (!btn) return;
     const icon = btn.querySelector("i");
     if (icon) {
-      icon.className = theme === "chrome" ? "ph ph-google-chrome-logo" : (theme === "dark" ? "ph ph-moon" : (theme === "mid" ? "ph ph-cloud-sun" : (theme === "soft" ? "ph ph-cloud" : (theme === "classic" ? "ph ph-sun-dim" : "ph ph-sun"))));
+      icon.className = theme === "chrome" ? "ph ph-google-chrome-logo" : (theme === "dark" ? "ph ph-moon" : (theme === "mid" ? "ph ph-cloud-sun" : (theme === "soft" ? "ph ph-cloud" : "ph ph-sun")));
     }
-    var label = t("theme_" + theme) + " · " + t("theme_click");
+    var label = t("theme_toggle") + " · " + t("theme_" + theme);
     btn.title = label;
     btn.setAttribute("aria-label", label);
   };
@@ -144,7 +150,7 @@ export function initUI() {
     if (!themes.includes(theme)) theme = "light";
     curTheme = theme;
     document.documentElement.setAttribute("data-theme", theme);
-    if (persist !== false) localStorage.setItem("home3d_theme", theme);
+    if (persist !== false) try { localStorage.setItem("home3d_theme", theme); } catch { /* this visit only */ }
     updateThemeIcon(theme);
     if (persist === false) return;
     window.dispatchEvent(new CustomEvent("themechange", { detail: { theme: theme } }));
@@ -153,13 +159,11 @@ export function initUI() {
   }
 
   applyTheme(curTheme, false);
+  // a theme picked from the list in More (js/studio_shell/look_menu.js)
+  window.addEventListener("choose-theme", (event) => applyTheme(event.detail.theme));
   onLangChange(function () { updateThemeIcon(curTheme); });
 
-  document.getElementById("themeToggle").addEventListener("click", function () {
-    let idx = themes.indexOf(curTheme);
-    if (idx === -1) idx = 0;
-    applyTheme(themes[(idx + 1) % themes.length]);
-  });
+  document.getElementById("themeToggle").addEventListener("click", (event) => openLookMenu(event.currentTarget));
 
   wireMobileDrawers();
 
@@ -289,47 +293,41 @@ export function initUI() {
     var f = this.files && this.files[0];
     this.value = "";
     if (!f) return;
+    prepareProjectImport({});
+    const current = sceneRequestGuard();
     var rd = new FileReader();
     rd.onload = function () {
+      if (!current()) return;
       try {
         var d = JSON.parse(rd.result);
-        pushHistory();
         /* A bare geometry is GeoJSON too (the converter takes it); routed to
            applyData it read as an empty project and cleared the plan. */
         var geo = (d && (d.type === "FeatureCollection" || Array.isArray(d.features) || d.type === "Feature" ||
           ["Polygon", "MultiPolygon", "LineString", "GeometryCollection"].indexOf(d.type) >= 0)) ? d : null;
         var cad = d.cadEntities || d.cad || ((d.lines || d.arcs) ? d : null);
-        if (geo) {
-          var convertedGeo = convertGeoJsonToWalls(geo, { height: 300, firstId: S.idc });
-          if (!convertedGeo.walls.length) { flash(t("f_badFile"), "error"); return; }
-          S.nodes = convertedGeo.nodes; S.walls = convertedGeo.walls; S.openings = convertedGeo.openings;
-          S.items = []; S.markers = []; S.annotations = []; S.roomMeta = convertedGeo.roomMeta || {}; S.idc = convertedGeo.nextId || S.walls.length + 1;
-          ensureWallTypes(S); rebuildProject(S, FURN); S.sel = null; S.dirty3D = true;
-          render2D(); fitView(); refreshTree(); updateCost();
-          flash(t("f_imported"), "success");
-        } else if (cad && (Array.isArray(cad.lines) || Array.isArray(cad.arcs))) {
-          var converted = convertCadToWalls(cad, {
+        const drawing = geo || (cad && (Array.isArray(cad.lines) || Array.isArray(cad.arcs)));
+        if (drawing) {
+          const converted = geo ? convertGeoJsonToWalls(geo, { height: 300, allocate: uid }) : convertCadToWalls(cad, {
             wallTypeByLayer: d.wallTypeByLayer || cad.wallTypeByLayer || {},
             singleLineWalls: !!(d.singleLineWalls || cad.singleLineWalls),
             defaultThickness: Number(d.defaultThickness || cad.defaultThickness) || 10,
             height: Number(d.height || cad.height) || 270,
-            firstId: S.idc,
+            allocate: uid,
           });
-          S.nodes = converted.nodes; S.walls = converted.walls; S.openings = converted.openings;
-          S.items = []; S.markers = []; S.annotations = []; S.roomMeta = {}; S.idc = converted.nextId;
-          ensureWallTypes(S); rebuildProject(S, FURN); S.sel = null; S.dirty3D = true;
-          render2D(); fitView(); refreshTree(); updateCost();
-          flash(t("f_imported"), "success");
-        } else {
-          // The imported file is the one path that routinely carries custom
-          // models this browser has never seen; wait for the builder.
-          Promise.resolve(applyData(d)).then(function (applied) {
-            if (!applied) { flash(t("f_badFile"), "error"); return; }
-            flash(t("f_imported"), "success");
-          }, function () { flash(t("f_badFile"), "error"); });
+          if (!converted.walls.length) { flash(t("f_badFile"), "error"); return; }
+          d = { ...converted, idc: S.idc };
         }
+        importProject(d).then(function (applied) {
+          if (!applied) { flash(t("f_badFile"), "error"); return; }
+          if (drawing) {
+            S.workspace.guidance = normalizePlanningGuide({ enabled: detectRooms().length > 0, intention: "explore" });
+            captureFloor();
+            render2D();
+          }
+          flash(t("f_imported"), "success");
+        }, function () { flash(t("f_badFile"), "error"); });
       } catch (err) {
-        flash(t("f_badFile"), "error");
+        flash(startMsg("badProject"), "error");
       }
     };
     rd.onerror = function () {

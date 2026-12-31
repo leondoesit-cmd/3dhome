@@ -18,6 +18,7 @@ export function recordIssues(record) {
   const issues = [];
   if (record?.error) issues.push({ severity: "error", message: String(record.error) });
   for (const issue of record?.diagnostics || []) {
+    if (issue?.severity === "info") continue;
     const message = String(issue?.message || issue?.code || "");
     if (!message || issues.some(item => item.message === message)) continue;
     issues.push({ severity: issue.severity === "error" ? "error" : "warning", message });
@@ -58,8 +59,10 @@ export function formatBuildTime(ms) {
 // severity, then the build time. A folder with problems inside says how many.
 export function issueTooltip(node, t = key => key) {
   const lines = [node.detail && node.detail !== node.name ? node.name + " · " + node.detail : node.name];
-  for (const issue of node.issues || []) lines.push((issue.severity === "error" ? t("treeIssueError") : t("treeIssueWarning")) + ": " + issue.message);
-  const nested = (node.issueCount || 0) - (node.issues || []).length;
+  // Assembly rows carry the occurrence path in error, without a feature issues array.
+  const issues = node.issues ?? recordIssues(node);
+  for (const issue of issues) lines.push((issue.severity === "error" ? t("treeIssueError") : t("treeIssueWarning")) + ": " + issue.message);
+  const nested = (node.issueCount || 0) - issues.length;
   if (nested > 0) lines.push(t("treeIssuesInside") + ": " + nested);
   const built = formatBuildTime(node.buildMs);
   if (built) lines.push(t("treeBuiltIn") + " " + built);
@@ -81,13 +84,29 @@ export function issueClipboardText(node) {
 // Per-feature build times from a worker run, by authoring feature: lowered
 // steps ("boss:tool" and "boss") add up to "boss"; sketch markers
 // ("feature:sketch:…") are not features and are left out.
-export function authoringBuildTimes(buildMs) {
-  if (!buildMs || typeof buildMs !== "object") return null;
-  const times = {};
-  for (const [id, ms] of Object.entries(buildMs)) {
-    if (!Number.isFinite(ms) || id.startsWith("feature:")) continue;
-    const owner = id.split(":")[0];
-    times[owner] = (times[owner] || 0) + ms;
+export function authoringFeatureId(id, featureIds) {
+  const step = String(id);
+  if (step.startsWith('feature:sketch:')) return null;
+  if (!featureIds?.size && !featureIds?.length) return step.startsWith('feature:') ? null : step.split(':')[0];
+  const known = featureIds instanceof Set ? featureIds : new Set(featureIds);
+  let prefix = step;
+  while (!known.has(prefix)) {
+    const end = prefix.lastIndexOf(':');
+    if (end < 0) return null;
+    prefix = prefix.slice(0, end);
   }
-  return Object.keys(times).length ? times : null;
+  return prefix;
+}
+
+export function authoringBuildTimes(buildMs, featureIds) {
+  if (!buildMs || typeof buildMs !== "object") return null;
+  const known = new Set(featureIds);
+  const times = new Map();
+  for (const [id, ms] of Object.entries(buildMs)) {
+    if (!Number.isFinite(ms) || ms<0) continue;
+    const owner = authoringFeatureId(id, known);
+    if(!owner)continue;
+    times.set(owner, (times.get(owner) || 0) + ms);
+  }
+  return times.size ? Object.fromEntries(times) : null;
 }

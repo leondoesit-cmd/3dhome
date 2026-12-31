@@ -59,7 +59,7 @@ test('actual history Undo/Redo hides stale exact mass before replacing the docum
   const context={E,root:{querySelector:()=>card},createHistory,historySnapshots:createHistorySnapshotCodec(["meshData","exactTopologyCache"]),
     snapDoc:()=>JSON.stringify({d:E.def,a:E.assembly}),scanDoc:()=>[],docSubtree:()=>[],
     syncUndoButtons(){},syncHead(){},invalidateDrawing(){},invalidateInterference(){},resolveSketch(){},
-    endMeasure(){throw Error('mass restore must not stop a measurement');},
+    endEvaluateTool(){},endMeasure(){throw Error('mass restore must not stop a measurement');},
     cancelInterferenceCheck(){throw Error('mass restore must not cancel interference');},
     refreshAll(){assert.equal(card.hidden,true);assert.equal(E.evalCard,null);},syncSheetPanel(){}};
   vm.createContext(context);

@@ -2,14 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage } from '../tools/browser_harness.mjs';
 
-test('agent UI initializes synchronously on first use while bridge is available at boot', async () => {
+test('agent UI loads once on demand while the bridge is available at boot', async () => {
   const page=await openPage({width:1280,height:900});
   if(!page)throw new Error('Browser required');
   try {
     assert.deepEqual(await page.eval(()=>({dock:!!document.getElementById('agent-dock'),bridge:!!window.ModelForgeAgent})),{dock:false,bridge:true});
-    assert.equal(await page.eval(()=>{document.getElementById('agentBtn').click();return !!document.querySelector('#agent-dock.on');}),true);
+    await page.eval(()=>{const launch=document.getElementById('agentBtn');launch.click();launch.click();});
     await page.waitUntil(()=>!!document.querySelector('#agent-dock.on'));
     assert.equal(await page.eval(()=>document.querySelectorAll('#agent-dock').length),1);
+    assert.equal(await page.eval(()=>{document.getElementById('agentBtn').click();return !!document.querySelector('#agent-dock.on');}),false);
+    assert.equal(await page.eval(()=>{document.getElementById('agentBtn').click();return !!document.querySelector('#agent-dock.on');}),true);
     await page.eval(async()=>{(await import('/js/ui_agent.js')).closeAgent();(await import('/js/ui_agent.js')).openAgent();});
     assert.equal(await page.eval(()=>document.querySelectorAll('#agent-dock').length),1);
     await page.eval(async()=>{(await import('/js/ui_site.js')).openSettings('agent');});

@@ -1,9 +1,17 @@
-// Hebrew (he) strings of the import dialogs (DXF, PDF plan), spread into
+// Hebrew (he) strings for DXF and PDF imports and PNG exports, spread into
 // js/i18n/he.js. Keep the key set identical to the other locale's file.
 export default {
+  png_sheet_untitled: "ללא שם",
+  png_sheet_note: "אין למדוד מהשרטוט. יש לאמת מידות באתר.",
+  png_sheet_scale: "קנה מידה",
+  png_sheet_date: "תאריך",
+  png_sheet_number: "גיליון",
+  png_sheet_nts: "ללא קנ״מ",
   // PDF plan import (js/ui_pdf_plan_import.js)
   pdfplan_reading: "קורא את תוכנית ה-PDF…",
   pdfplan_page: "ב-PDF הזה יש {n} עמודים. באיזה עמוד התוכנית?",
+  pdfplan_page_invalid: "יש להזין מספר עמוד שלם בין 1 ל־{n}, או לבטל.",
+  pdfplan_target_lost: "הפרויקט הוחלף או שהקומה שאליה ייבאתם הוסרה.",
   pdfplan_windows: "מזהה חלונות…",
   pdfplan_none: "לא נמצאו קירות. זה עובד על PDF וקטורי שיוצא מ-CAD; לסריקה או לתמונה השתמשו ב-Blueprint AI.",
   pdfplan_no_models: "(מודלי החלונות לא זמינים כאן, לכן החלונות לפי קווי הזיגוג בשרטוט.)",

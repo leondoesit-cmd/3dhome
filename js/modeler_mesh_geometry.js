@@ -15,6 +15,7 @@ import { holeSpan } from "./core/hole_span.js";
 import { fin } from "./state.js";
 import { meshFeatureEdges, meshSmoothFaces } from "./core/mesh_projection.js";
 import { framePoint } from "./core/frame.js";
+import { faceInPatch } from "./core/flat_faces.js";
 import { cutWallTopology, fitProfileCircle, mergeSmoothTopology, pointWithinCylinderArc } from "./core/topology.js";
 import { curveSegments } from "./sketch_profiles.js";
 import { ellipseEdgePoints } from "./sketch_intersection.js";
@@ -123,6 +124,28 @@ export function smoothFacesForMesh(mesh) {
   var grouped = data ? meshSmoothFaces(data) : { faces: [], faceOfTriangle: new Int32Array(0) };
   meshSmoothFaceCache.set(mesh.geometry, grouped);
   return grouped;
+}
+
+/* Every triangle of the face a click landed in, by its number in the geometry:
+   the kernel's own face where the mesh carries one, else the smooth patch
+   between creases. `ids` are the faces the pick merged into one wall. A round
+   `surface` is its whole patch; any other patch may join flat faces over drawn
+   roundings (core/flat_faces.js). Null when the click names no one face. */
+export function displayFaceTriangles(mesh, triangle, ids, surface) {
+  if (!(triangle >= 0)) return null;
+  var ranges = mesh.userData.cadFaceRanges, inRange = function (range) { return triangle >= range.triangleStart && triangle < range.triangleStart + range.triangleCount; };
+  var hit = Array.isArray(ranges) && ranges.find(inRange), out = [];
+  if (hit) {
+    var merged = ids && ids.includes(hit.persistentId) ? ids : [hit.persistentId];
+    ranges.forEach(function (range) {
+      if (range === hit || range.persistentId && merged.includes(range.persistentId)) for (var i = 0; i < range.triangleCount; i++) out.push(range.triangleStart + i);
+    });
+    return out;
+  }
+  var groups = smoothFacesForMesh(mesh).faceOfTriangle, own = triangle < groups.length ? groups[triangle] : -1;
+  if (own < 0) return null;
+  groups.forEach(function (group, index) { if (group === own) out.push(index); });
+  return ["cylinder", "cone", "sphere", "torus"].includes(surface) ? out : faceInPatch(geometryToMeshData(mesh.geometry).positions, out, triangle);
 }
 
 export function profilePointToWorld(part, u, v, w, frame) {

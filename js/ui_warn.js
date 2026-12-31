@@ -4,19 +4,19 @@
    (S.warnSel) and brings the offending corner into view. Nothing in this file
    repairs anything — the whole point of the engine is that the user decides
    what to do about a loose joint, and "Ignore" is one of the valid answers. */
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { t, onLangChange } from "./i18n.js";
 import { wallById, wallGeom } from "./geometry.js";
 import { render2D, centerOn, isOnScreen, warnLabel } from "./plan2d.js";
 import {
-  jointWarnings, activeWarnings, ignoreWarning, unignoreWarning, clearIgnored,
+  acceptAngles, addAngleDimensions, jointWarnings, activeWarnings, ignoreWarning, unignoreWarning, clearIgnored,
 } from "./constraint_engine.js";
 import {
-  conIssues, conLabelText, conUnit, conCurrent, conSatisfied, wallCons,
+  angleConflicts, conIssues, conLabelText, conUnit, conCurrent, conSatisfied, wallCons,
   anchorPos, openingById, openingPos,
 } from "./wall_constraints.js";
 import { planDof } from "./wall_dof.js";
-import { select, flash, squareJoint, squaredMsg } from "./ui.js";
+import { select, flash, squareJoint } from "./ui.js";
 import { pushHistory } from "./history.js";
 import { fmtLen } from "./display_units.js";
 
@@ -46,7 +46,7 @@ function detailText(wr) {
       if (!w) return null;
       return t("cw_wallLen", {
         id: id,
-        L: fmtLen(wallGeom(w).L),
+        L: fmtLen(wallGeom(w).L, { suffix:false }),
       });
     })
     .filter(Boolean);
@@ -74,6 +74,7 @@ function rowFor(wr) {
   txt.className = "warnTxt";
   var ttl = document.createElement("b");
   ttl.textContent = wr.kind === "con" ? wr.title : warnLabel(wr);
+  if (wr.reviewed) ttl.textContent += " · " + t("cw_reviewed");
   var det = document.createElement("span");
   det.textContent = wr.kind === "con" ? wr.detail : detailText(wr);
   txt.appendChild(ttl);
@@ -109,12 +110,13 @@ function rowFor(wr) {
 
   if (wr.kind === "angle") {
     var btnFix = document.createElement("button");
-    btnFix.className = "warnAck warnFix";
-    btnFix.title = t("cw_squareJoint");
-    btnFix.innerHTML = '<i class="ph ph-corners"></i>';
+    btnFix.className = "warnAck warnFix warnSquare";
+    btnFix.title = t("cw_squareJointPreview");
+    btnFix.setAttribute("aria-label", btnFix.title);
+    btnFix.textContent = "90°…";
     btnFix.onclick = function (e) {
       e.stopPropagation();
-      pushHistory();
+      if (!canEditPlan()) return;
       fixAngleWarning(wr);
     };
     row.appendChild(btnFix);
@@ -130,6 +132,7 @@ function rowFor(wr) {
   btn.onclick = function (e) {
     e.stopPropagation();
     // an acknowledgement is an edit to the design, so it is undoable
+    if (!canEditPlan()) return;
     pushHistory();
     if (wr.ignored) unignoreWarning(wr.key);
     else {
@@ -166,9 +169,8 @@ export function fixAngleWarning(wr) {
     w2 = wallById(wr.walls[1]);
   if (!w1 || !w2) return;
   var ni = wr.node != null ? wr.node : (w1.a === w2.a || w1.a === w2.b ? w1.a : w1.b);
-  var sq = squareJoint(ni, w1, w2);
-  if (sq) flash(squaredMsg(sq));
-  else flash(t("f_squareBlocked"), "error");
+  return squareJoint(ni, w1, w2);
+
 }
 
 /* Picking a message selects what it is about in the plan: the wall, so the
@@ -220,7 +222,9 @@ export function setConstraintHover(c) {
    happened to mention them — so "what is wrong with this drawing?" had two
    answers in two panels and neither one was complete. */
 function conRows() {
+  const conflicts = angleConflicts();
   return conIssues().map(function (issue) {
+    const conflict = conflicts.find(pair => pair.ids.includes(issue.con.id));
     var c = issue.con, unit = conUnit(c),
       pos = conPos(c);
     return {
@@ -231,7 +235,7 @@ function conRows() {
       x: pos ? pos.x : 0,
       z: pos ? pos.z : 0,
       title: conLabelText(c, t),
-      detail: t("wc_outBy", {
+      detail: conflict ? t("wall_angle_conflict", { wall: conflict.wall, ids: conflict.ids.join(", ") }) : t("wc_outBy", {
         v: fmtErr(issue.error, unit),
         tol: fmtErr(unit === "deg" ? 0.15 : 0.3, unit),
       }),
@@ -347,8 +351,8 @@ export function renderWarnPanel(force) {
     (showIgnored ? "i" : "-") + S.warnSel + "|" +
     all
       .map(function (w) {
-        return w.key + (w.ignored ? "!" : "") + (w.angle ? w.angle.toFixed(1) : "") +
-          (w.detail || "");
+        return w.key + (w.reviewed ? "✓" : "") + (w.ignored ? "!" : "") + (w.angle ? w.angle.toFixed(1) : "") +
+          (w.detail || "") + (w.from ?? "") + (w.class || "");
       })
       .join(";");
   /* The state line is refreshed BEFORE the early return. Adding a satisfied
@@ -379,10 +383,12 @@ export function renderWarnPanel(force) {
     });
 
   if (countEl) {
-    countEl.textContent = live.length ? String(live.length) : "";
-    countEl.classList.toggle("on", live.length > 0);
+    var warnings = live.filter(w => !w.reviewed && w.class !== "oblique").length;
+    countEl.textContent = warnings ? String(warnings) : "";
+    countEl.classList.toggle("on", warnings > 0);
   }
   if (emptyEl) emptyEl.style.display = live.length ? "none" : "";
+  drawAngleActions(live);
   if (ignoredWrap) {
     ignoredWrap.style.display = off.length ? "" : "none";
     var tog = document.getElementById("warnShowIgnored");
@@ -393,8 +399,28 @@ export function renderWarnPanel(force) {
   }
 }
 
+/* Corners drawn at another angle, settled together. Neither button moves a
+   wall, and neither says the tracing is right. */
+function obliqueKeys() {
+  return jointWarnings().filter(w => w.kind === "angle" && w.class === "oblique" && !w.ignored && !w.reviewed).map(w => w.key);
+}
+function drawAngleActions(live) {
+  const row = document.getElementById("warnAngles"), n = live.filter(w => w.class === "oblique" && !w.reviewed).length;
+  if (!row) return;
+  row.hidden = !n;
+  row.querySelector("#warnAnglesMeant span").textContent = t(n === 1 ? "cw_angleMeant" : "cw_anglesMeant", { n });
+}
+function settleAngles(run, message) {
+  const done = run(obliqueKeys());
+  renderWarnPanel(true);
+  render2D();
+  if (done.length) flash(t(message, { n: done.length }));
+}
+
 export function initWarnPanel() {
   if (!els()) return;
+  document.getElementById("warnAnglesMeant")?.addEventListener("click", () => settleAngles(acceptAngles, "f_anglesMeant"));
+  document.getElementById("warnAnglesMeasure")?.addEventListener("click", () => settleAngles(addAngleDimensions, "f_anglesMeasured"));
   var tog = document.getElementById("warnShowIgnored");
   if (tog)
     tog.addEventListener("click", function () {
@@ -405,6 +431,7 @@ export function initWarnPanel() {
   if (restore)
     restore.addEventListener("click", function () {
       if (!S.ignoredWarnings || !Object.keys(S.ignoredWarnings).length) return;
+      if (!canEditPlan()) return;
       pushHistory();
       clearIgnored();
       renderWarnPanel(true);

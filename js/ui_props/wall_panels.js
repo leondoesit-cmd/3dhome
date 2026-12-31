@@ -2,20 +2,23 @@
    of js/ui_props.js. It shares the editor's state through live imports from
    ../ui_props.js. */
 import { fmtLen, parseLen, unitLabel } from "../display_units.js";
-import { wallClearLength } from "../geometry.js";
+import { wallById, wallClearLength, wallGeom } from "../geometry.js";
+import { facingFaces } from "../ui/wall_distance_dialog.js";
+import { applyWallPlan, settleRelation } from "../ui/wall_edit_actions.js";
 import { pushHistory } from "../history.js";
 import { t } from "../i18n.js";
 import { previewUrlFor } from "../material_library.js";
 import { render2D } from "../plan2d.js";
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import { fillProps } from "../ui_props/cons.js";
 import { fillWallHead, fillWallSection, fillWallStats, fmtCm, focusOpening, m2, matLabel, openingFocused, openingTypeKey, wallOpeningArea, wallOpeningsOf, wallSolidHeight } from "../ui_props/wall_tabs.js";
 import { refreshTree } from "../ui_tree.js";
 import { renderWarnPanel, setConstraintHover } from "../ui_warn.js";
 import { flash } from "../ui.js";
-import { CON_TOL_A, CON_TOL_L, anchorLabel, conError, conSatisfied, flipConDirection, removeCon, setConFaces, setConSuppressed, setConValue, solveWallCons } from "../wall_constraints.js";
+import { CON_TOL_A, CON_TOL_L, anchorLabel, conError, conSatisfied, flipConDirection, removeCon, setConFaces, setConSuppressed } from "../wall_constraints.js";
 import { normalizeWallKind, normalizeWallProfile, verticalSegments, wallProfileHeight } from "../wall_curves.js";
 import { wallLayerBands, wallLayers, wallTypeById } from "../wall_types.js";
+import { fillWallZones } from "../ui_wall_zones.js";
 import {
   conCanFlip, conHasValue, conIsAngular, conRowLabel, inspectorLen, select,
   set_wallDiagramBound, wallDiagramBound,
@@ -180,6 +183,7 @@ function fillWallJoins(w) {
    custom texture if one has been dropped on it; then the quantities that come
    off THIS wall, which the project-wide schedule could only give as a total. */
 function fillWallFinish(w) {
+  fillWallZones(w);
   var host = document.getElementById("w_swatches");
   var clear = document.getElementById("w_clearTex");
   if (clear) clear.hidden = !w.tex;
@@ -361,15 +365,10 @@ function conRow(c) {
       inp.addEventListener("change", function () {
         var v = c.type === "angle" ? parseFloat(inp.value) : parseLen(inp.value, "plan");
         if (!isFinite(v)) return;
-        pushHistory();
-        setConValue(c.id, v);
-        var result = solveWallCons();
-        S.dirty3D = true;
-        render2D();
-        fillProps();
-        refreshTree();
-        renderWarnPanel(true);
-        if (result.unresolved) flash(t("wc_unresolved", { n: result.unresolved }), "error");
+        if (!canEditPlan()) return;
+        applyWallPlan({ dimension: { id: c.id, value: v } }, { mode: "whole" });
+        if (c.type === "offset" || c.type === "dist")
+          inp.value = fmtLen(c.value, { suffix:false, domain:"plan" });
       });
       row.appendChild(inp);
       var unit = document.createElement("span");
@@ -398,11 +397,12 @@ function conRow(c) {
       fl.innerHTML = '<i class="ph ph-arrows-left-right"></i>';
       fl.title = c.a && c.b
         ? t("wc_flip", { a: anchorLabel(c.hold === "b" ? c.b : c.a) })
-        : "Swap reference and driven geometry";
+        : t("cf_swap");
       fl.addEventListener("click", function () {
+        if (!canEditPlan()) return;
         pushHistory();
         if (!flipConDirection(c.id)) return flash(t("wc_flipFail"), "error");
-        var result = solveWallCons();
+        var result = settleRelation(c.id);
         S.dirty3D = true;
         render2D();
         fillProps();
@@ -415,14 +415,13 @@ function conRow(c) {
     var off = document.createElement("button");
     off.className = "con-btn";
     off.innerHTML = '<i class="ph ' + (c.off ? "ph-play" : "ph-pause") + '"></i>';
-    off.title = c.off ? "Enable relation" : "Suppress relation";
+    off.title = t(c.off ? "cf_on" : "cf_off");
     off.addEventListener("click", function () {
+      if (!canEditPlan()) return;
       pushHistory();
       setConSuppressed(c.id, !c.off);
-      var result = !c.off ? solveWallCons() : { unresolved: 0 };
       S.dirty3D = true;
       render2D(); fillProps(); renderWarnPanel(true);
-      if (result.unresolved) flash(t("wc_unresolved", { n: result.unresolved }), "error");
     });
     row.appendChild(off);
 
@@ -430,35 +429,34 @@ function conRow(c) {
       ["wallFace", "refFace"].forEach(function (key) {
         var face = document.createElement("select");
         face.className = "con-face-select";
-        [[0, "Axis"], [-1, "Face −"], [1, "Face +"]].forEach(function (entry) {
-          var opt = document.createElement("option");
-          opt.value = entry[0]; opt.textContent = entry[1]; face.appendChild(opt);
-        });
+        fillFaces(face, c.wall, c.ref, key);
         face.value = String(c[key] || 0);
-        face.title = key === "wallFace" ? "Driven wall measurement face" : "Reference wall measurement face";
+        face.title = t(key === "wallFace" ? "cf_moves" : "cf_stays");
+        face.setAttribute("aria-label", face.title);
         face.addEventListener("change", function () {
-          pushHistory();
-          setConFaces(c.id,
-            key === "wallFace" ? Number(face.value) : c.wallFace,
-            key === "refFace" ? Number(face.value) : c.refFace);
-          var result = solveWallCons();
+          if (!canEditPlan()) return;
+          var result = applyWallPlan({ offset: { id:c.id, [key]:Number(face.value) } });
           render2D(); fillProps(); renderWarnPanel(true);
-          if (result.unresolved) flash(t("wc_unresolved", { n: result.unresolved }), "error");
+          if (!result.ok) face.value = String(c[key] || 0);
         });
-        row.appendChild(face);
+        // on screen as well as in the tooltip: which of the two walls this side belongs to
+        var side = document.createElement("label");
+        side.className = "con-face";
+        side.append(t(key === "wallFace" ? "cf_movesShort" : "cf_staysShort"), face);
+        row.appendChild(side);
       });
     }
     if (c.type === "pointWallDist") {
       var refFace = document.createElement("select");
       refFace.className = "con-face-select";
-      [[0, "Axis"], [-1, "Face −"], [1, "Face +"]].forEach(function (entry) {
-        var opt = document.createElement("option"); opt.value = entry[0]; opt.textContent = entry[1]; refFace.appendChild(opt);
-      });
+      fillFaces(refFace);
       refFace.value = String(c.refFace || 0);
-      refFace.title = "Reference wall measurement face";
+      refFace.title = t("cf_stays");
+      refFace.setAttribute("aria-label", refFace.title);
       refFace.addEventListener("change", function () {
+        if (!canEditPlan()) return;
         pushHistory(); setConFaces(c.id, 0, Number(refFace.value));
-        var result = solveWallCons();
+        var result = settleRelation(c.id);
         render2D(); fillProps(); renderWarnPanel(true);
         if (result.unresolved) flash(t("wc_unresolved", { n: result.unresolved }), "error");
       });
@@ -470,6 +468,7 @@ function conRow(c) {
     del.innerHTML = '<i class="ph ph-x"></i>';
     del.title = t("del");
     del.addEventListener("click", function () {
+      if (!canEditPlan()) return;
       pushHistory();
       removeCon(c.id);
       render2D();
@@ -486,3 +485,12 @@ export {
   conRow, fillWallDiagrams, fillWallElevation, fillWallFinish, fillWallJoins,
   fillWallTakeoff, openWallTypes,
 };
+
+/* Which line of a wall a held distance is measured from. */
+function fillFaces(select, wallId, refId, key) {
+  const wall = wallById(wallId), ref = wallById(refId);
+  // two walls: the side that looks at the other wall, and the one behind it
+  const facing = wall && ref ? facingFaces(wallGeom(wall), wallGeom(ref))[key] : 0;
+  const name = side => (facing ? (side === facing ? "cf_facing" : "cf_far") : side < 0 ? "cf_minus" : "cf_plus");
+  for (const [value, label] of [[facing || -1, name(facing || -1)], [0, "cf_axis"], [-facing || 1, name(-facing || 1)]]) select.append(new Option(t(label), value));
+}

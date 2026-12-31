@@ -11,7 +11,10 @@ import { fillProps, select } from "../ui_props.js";
 import { refreshTree } from "../ui_tree.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { flash } from "../ui.js";
-import { addOpeningCentre, addOpeningFromCorner, addOpeningSpacing, conLabelText, solveWallCons } from "../wall_constraints.js";
+import { afterWallEdit, protectedOpening } from "../wall_protection.js";
+import { guardedWallTool, sayWallLocked } from "../interaction/wall_edit.js";
+import { settleRelation } from "./wall_edit_actions.js";
+import { addOpeningCentre, addOpeningFromCorner, addOpeningSpacing, conLabelText } from "../wall_constraints.js";
 
 export const RUN_OPENING_ACTIONS = new Set([
   "keepAutoOpen", "customAutoOpen", "closeAutoOpen", "flipSwing", "openwall", "addWallDoor",
@@ -21,6 +24,11 @@ export const RUN_OPENING_ACTIONS = new Set([
 
 // split out of runAction()
 async function runOpeningAction(act, ev) {
+  if (S.sel?.kind === "opening" && protectedOpening(S,S.sel.ref)) return sayWallLocked();
+  if (S.sel?.kind === "room") {
+    const ids = S.roomMeta[S.sel.ref]?.autoOpenings;
+    if (ids && S.openings.some(o=>ids.includes(o.id) && protectedOpening(S,o))) return sayWallLocked();
+  }
   if (act === "keepAutoOpen") {
     if (S.sel && S.sel.kind === "room") {
       var rMeta = S.roomMeta[S.sel.ref];
@@ -102,7 +110,7 @@ async function runOpeningAction(act, ev) {
     S.dirty3D = true;
     fillProps();
     render2D();
-    flash(t("f_swingNow", { dir: t("d_" + swOp.swingDir.toLowerCase()) }));
+    afterWallEdit(S,()=>flash(t("f_swingNow", { dir: t("d_" + swOp.swingDir.toLowerCase()) })));
   } else if (act === "openwall") openWall();
   else if (act === "addWallDoor" || act === "addWallWindow" || act === "addWallPassage") {
     var openingType = act === "addWallDoor" ? "door" : act === "addWallWindow" ? "window" : "passage";
@@ -139,15 +147,16 @@ async function runOpeningAction(act, ev) {
         .map(function (q) { return q.id; });
       if (run.length < 3) return void flash(t("wc_openNeed3"), "error");
     }
-    pushHistory();
-    var opMade = act === "opCentre" ? addOpeningCentre(op.id)
-      : act === "opSpacing" ? addOpeningSpacing(run)
-        : addOpeningFromCorner(op.id, act === "opFromB" ? "b" : "a", null);
-    if (!opMade) return void flash(t("wc_failed"), "error");
-    solveWallCons();
-    S.dirty3D = true;
-    fillProps(); render2D(); refreshTree(); renderWarnPanel(true);
-    flash(t("wc_added", { v: conLabelText(opMade, t) }));
+    guardedWallTool(()=>{
+      var opMade = act === "opCentre" ? addOpeningCentre(op.id, pushHistory)
+        : act === "opSpacing" ? addOpeningSpacing(run, pushHistory)
+          : addOpeningFromCorner(op.id, act === "opFromB" ? "b" : "a", null, pushHistory);
+      if (!opMade) return void flash(t("wc_failed"), "error");
+      settleRelation(opMade.id);
+      S.dirty3D = true;
+      fillProps(); render2D(); refreshTree(); renderWarnPanel(true);
+      afterWallEdit(S,()=>flash(t("wc_added", { v: conLabelText(opMade, t) })));
+    });
   }
 }
 

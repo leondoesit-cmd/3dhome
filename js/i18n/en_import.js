@@ -1,9 +1,17 @@
-// English (en) strings of the import dialogs (DXF, PDF plan), spread into
+// English (en) strings for DXF and PDF imports and PNG exports, spread into
 // js/i18n/en.js. Keep the key set identical to the other locale's file.
 export default {
+  png_sheet_untitled: "Untitled",
+  png_sheet_note: "Do not scale drawing. Verify dimensions on site.",
+  png_sheet_scale: "SCALE",
+  png_sheet_date: "DATE",
+  png_sheet_number: "SHEET",
+  png_sheet_nts: "NTS",
   // PDF plan import (js/ui_pdf_plan_import.js)
   pdfplan_reading: "Reading the PDF plan…",
   pdfplan_page: "This PDF has {n} pages. Which page is the floor plan?",
+  pdfplan_page_invalid: "Enter a whole page number between 1 and {n}, or cancel.",
+  pdfplan_target_lost: "The project changed or the import floor was removed.",
   pdfplan_windows: "Finding windows…",
   pdfplan_none: "No walls found. This works on vector PDFs exported from CAD; for a scan or photo use Blueprint AI.",
   pdfplan_no_models: "(Window models are not available here, so windows follow the drawing's glazing lines.)",

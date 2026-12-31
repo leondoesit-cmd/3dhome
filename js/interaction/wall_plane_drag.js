@@ -24,14 +24,18 @@ import { wallElevationSamples } from "../elevation.js";
 import { normalizeWallProfile } from "../wall_curves.js";
 import { findWallGap, rotFacing } from "../fit_cabinet.js";
 import { itemVSpan, knownVSpan } from "../furniture.js";
+import { embedDepth } from "../item_embedding.js";
+import { constrainItemElevation, constrainItemPosition } from "../item_surface_limits.js";
+import { resolveItemDrag, wallPoseFits } from "../item_wall_snap.js";
 import { holdToWall } from "../item_align.js";
+import { gapAt } from "../wall_gap.js";
 import { itemOutline, outlineExtent } from "../item_outline.js";
 import { isOnWall, onWallByType, wallSnapSegments } from "../item_orient.js";
 import { attachToMarker, markers } from "../markers.js";
 import { inputIs3D, inputScale, plannerInputView } from "../planner_input.js";
 import { attach as stackAttach, descendantsOf, detach as stackDetach, findSupport, releaseLockedRiders, reseat as stackReseat, rotateWith } from "../stack.js";
 import { refLocked } from "../user_layers.js";
-import { rayToWallPlane, snapOnWall, wallPlanePose } from "../wall_plane_snap.js";
+import { rayToWallPlane, snapOnWall, wallPlanePose, wallBackClearance } from "../wall_plane_snap.js";
 
 // 2D: another wall takes the piece when the pointer is this much nearer to its face (cm)
 export var SWITCH_MARGIN = 25;
@@ -105,7 +109,7 @@ export function runLimits(segs, g, frame, s, depth) {
     });
   if (!gap || !gap.ok) return { left: 0, right: g.L };
   var off = (gap.frame.ox - frame.ox) * frame.ux + (gap.frame.oz - frame.oz) * frame.uz;
-  return { left: gap.left + off, right: gap.right + off };
+  return { left: gap.left + off, right: gap.right + off, limits: gap.limits };
 }
 
 /** The other pieces on a face as snapOnWall rects { s, y, w, h, id }: those
@@ -198,7 +202,7 @@ function chordOf(segs, id, x, z) {
 export function solveWallDrag(o) {
   var segs = wallSegs(o.walls), it = o.item || {};
   if (!segs.length) return null;
-  var depth = Math.max(0, num(it.d, 0)), h = Math.max(0, num(it.h, 0)),
+  var depth = Math.max(0, num(it.d, 0)), h = Math.max(0, num(o.solidHeight ?? it.h, 0)),
     memo = o.memo ? Object.assign({}, o.memo) : null, cur = null;
   if (memo) cur = segs.find(function (g) { return g.key === memo.key; }) || null;
   var point = o.point || { x: num(it.x, 0), z: num(it.z, 0) };
@@ -206,7 +210,7 @@ export function solveWallDrag(o) {
   function cursorOn(g, side, keepY) {
     var f = wallFaceFrame(g, side);
     if (o.is3D && o.ray) {
-      var hit = rayToWallPlane(o.ray, f, depth / 2);
+      var hit = rayToWallPlane(o.ray, f, wallBackClearance(it, g.t));
       if (hit && !(o.aim == null && hit.y < -FLOOR_DIP)) return { s: hit.s, y: hit.y, ray: true };
     }
     return { s: (point.x - f.ox) * f.ux + (point.z - f.oz) * f.uz, y: keepY, ray: false };
@@ -264,7 +268,8 @@ export function solveWallDrag(o) {
       cur.station + a*(cur.endStation-cur.station)/cur.L, cur.station + b*(cur.endStation-cur.station)/cur.L) : null;
   var snap = snapOnWall({
     rect: { s: want.s + off, y: want.y, w: wAlong, h: h, id: it.id },
-    wall: { left: run.left, right: run.right, top: num(o.top, Infinity), topAt },
+    wall: { left: run.left, right: run.right, top: num(o.top, Infinity), topAt,
+      floorInset: embedDepth(it, "floor", h), ceilingInset: embedDepth(it, "ceiling", h) },
     items: wallRects(typeof o.others === "function" ? o.others(cur, frame) : o.others, cur, side, frame),
     openings: runOpenings(o.openings, segs, cur, frame, run),
     points: wallPoints(o.points, cur, frame),
@@ -272,9 +277,20 @@ export function solveWallDrag(o) {
     lockAxis: o.is3D ? (o.lock ? true : null) : "s",
     start: o.is3D ? { s: memo.start.s + off, y: memo.start.y } : { s: want.s + off, y: memo.y },
   });
-  var pose = wallPlanePose(frame, snap.s - off, snap.y, depth);
+  var pose = wallPlanePose(frame, snap.s - off, snap.y, depth, wallBackClearance(it, cur.t));
   memo.y = snap.y;
+  const blocked = want.s + off - wAlong / 2 < run.left - 1e-6 || want.s + off + wAlong / 2 > run.right + 1e-6;
+  const info = { blocked, reason: null, wallIds: [], gap: null, need: null };
+  if (blocked) {
+    const hit = gapAt({ walls: segs }, pose, { x: frame.ux, z: frame.uz });
+    const both = run.limits?.left === "wall" && run.limits?.right === "wall" && hit.ok;
+    info.reason = both && wAlong > hit.gap + 1e-6 ? "gap" : "wall";
+    info.wallIds = hit.ok ? hit.wallIds : [cur.id];
+    info.gap = both ? hit.gap : null;
+    info.need = wAlong;
+  }
   return {
+    ...info,
     x: pose.x, z: pose.z, rot: pose.rot, elev: pose.elev, wallId: cur.id, side: side,
     frame: frame, snap: snap, ext: { off: off, w: wAlong, h: h }, memo: memo,
   };
@@ -288,7 +304,7 @@ export function onWallFit(it, walls, reach) {
   if (!f || f.gap - num(it.d, 0) / 2 > (reach == null ? 220 : reach)) return null;
   var frame = wallFaceFrame(f.g, f.side),
     s = (num(it.x, 0) - frame.ox) * frame.ux + (num(it.z, 0) - frame.oz) * frame.uz,
-    pose = wallPlanePose(frame, Math.max(0, Math.min(f.g.L, s)), 0, num(it.d, 0));
+    pose = wallPlanePose(frame, Math.max(0, Math.min(f.g.L, s)), 0, it.d, wallBackClearance(it, f.g.t));
   return { x: pose.x, z: pose.z, rot: pose.rot, wallId: f.g.id, side: f.side };
 }
 
@@ -355,7 +371,7 @@ export function wallPlaneDrag(it, nx, nz, hooks) {
     [drag.aim.nx, drag.aim.nz, drag.aim.x, drag.aim.z].every(function (v) { return Number.isFinite(Number(v)); }) ? drag.aim : null;
   var scale = num(inputScale(), 1) || 1;
   var r = solveWallDrag({
-    item: { id: it.id, type: it.type, variant: it.variant, w: it.w, d: it.d, x: it.x, z: it.z, y: span ? span.lo : num(it.elev, 0), h: h },
+    item: { ...it, y: span ? span.lo : num(it.elev, 0) }, solidHeight: h,
     walls: wallSnapSegments(),
     others: (wall, frame) => wallNeighbors(skip, wall, frame),
     openings: S.openings, points: markers(),
@@ -367,6 +383,17 @@ export function wallPlaneDrag(it, nx, nz, hooks) {
     tol: Math.max(1, Math.min(30, 8 / scale)), lock: !!S.orthoHold, free: S.snapObj === false,
   });
   if (!r) return false;
+  r.elev = constrainItemElevation(it, r.elev, r.x, r.z, { height: h });
+  const target = { ...it, rot: r.rot, elev: r.elev, x: r.x, z: r.z };
+  const walls = wallSnapSegments(target);
+  const collision = resolveItemDrag({ item: target, target, walls, snap: false });
+  if (collision.blocked) {
+    if (!wallPoseFits(target, collision.x, collision.z, walls)) {
+      return { ...collision, x: it.x, z: it.z, rot: it.rot, elev: span.lo };
+    }
+    Object.assign(r, { x: collision.x, z: collision.z, blocked: true, reason: collision.reason,
+      wallIds: collision.wallIds, gap: collision.gap, need: collision.need });
+  }
   live = { id: it.id, token: S.dragOff, wallId: r.wallId, memo: r.memo };
   var delta = norm(r.rot - norm(num(it.rot, 0)));
   var turns = delta > 1e-6 && delta < 360 - 1e-6;
@@ -382,7 +409,7 @@ export function wallPlaneDrag(it, nx, nz, hooks) {
     var k = r.snap.snapped;
     hooks.flash(it, k.s || k.y ? "wallplane:" + r.wallId + ":" + k.s + ":" + k.y : null);
   }
-  return true;
+  return r;
 }
 
 function applyPose(it, r, hooks, delta) {
@@ -391,7 +418,7 @@ function applyPose(it, r, hooks, delta) {
     rotateWith(it, delta, new Set([it])).forEach(function (c) { touchItem3D(c, "move"); });
   }
   if (it.on != null) stackDetach(it); // hung at a chosen height, not standing on a host
-  it.elev = r1(r.elev);
+  it.elev = r.elev;
   stackReseat(it);
   descendantsOf(it, new Set([it]), []).forEach(function (c) { touchItem3D(c, "move"); });
   if (hooks && hooks.apply) hooks.apply(it, r.x, r.z, { resolveSupport: false, trackDragState: true, touch3D: true });
@@ -453,6 +480,7 @@ export function toggleOnWall(it) {
   var span = itemVSpan(it), keep = span ? span.lo : num(it.elev, 0);
   var fit = onWallFit(it, wallSnapSegments());
   if (!fit) return "nowall";
+  Object.assign(fit, constrainItemPosition({ ...it, rot: fit.rot, x: fit.x, z: fit.z }, fit.x, fit.z));
   var w = wallById(fit.wallId);
   if (!w) return "nowall";
   releaseLockedRiders(it);
@@ -462,7 +490,7 @@ export function toggleOnWall(it) {
   var dx = fit.x - it.x, dz = fit.z - it.z;
   it.x = fit.x; it.z = fit.z;
   descendantsOf(it, new Set([it]), []).forEach(function (c) { c.x += dx; c.z += dz; });
-  it.elev = r1(keep);
+  it.elev = constrainItemElevation(it, keep);
   holdToWall(it, w, 0);
   it.hold.onWall = 1;
   stackReseat(it);

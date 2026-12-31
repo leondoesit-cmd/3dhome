@@ -217,10 +217,10 @@ body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn,
 body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn) span {
   display: block !important; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px !important;
 }
-body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn):active { background: var(--btn-bg); }
-body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn).on { background: var(--accent-soft); color: var(--accent); }
-body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn).primary { background: var(--pro-ink); color: var(--pro-on-ink); }
-body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn).danger { color: var(--danger, #dc2626); }
+body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn):active:not(.mctx-chip):not(.cbm-chip) { background: var(--btn-bg); }
+body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn).on:not(.mctx-chip):not(.cbm-chip) { background: var(--accent-soft); color: var(--accent); }
+body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn).primary:not(.mctx-chip):not(.cbm-chip) { background: var(--pro-ink); color: var(--pro-on-ink); }
+body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn).danger:not(.mctx-chip):not(.cbm-chip) { color: var(--danger, #dc2626); }
 body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-btn, .cbm-btn):disabled { opacity: 0.4; }
 /* the snaps and other switches as chips */
 body.pro-compact .ps-dock :is(#m-ctx, #md-ctx, #cabdes .cb-m-ctx) :is(.mctx-chip, .cbm-chip) {
@@ -385,8 +385,10 @@ body.pro-compact #m-sheet .m-more-group > summary { font-size: 13px; font-weight
 body.pro-compact :is(.ps-dock, #layer-chips, .ps-head, #psPhoneHead) [hidden] { display: none !important; }
 
 /* ---- Hebrew: the header and the toolbar read from the right ----------------- */
-html[lang="he"] body.pro-compact :is(.ps-head, .ps-dock, .ps-ask-head) { direction: rtl; }
-html[lang="he"] body.pro-compact .ps-title { align-items: flex-start; text-align: start; }
+html[data-mirror="1"] body.pro-compact :is(.ps-head, .ps-dock, .ps-ask-head) { direction: rtl; }
+html[data-text-dir="rtl"] body.pro-compact .ps-title { align-items: flex-start; text-align: start; }
+/* its parts are isolates, so "auto" finds no direction and a long name lost its beginning */
+html[data-text-dir="rtl"] body.pro-compact .ps-title-sub { direction: rtl; unicode-bidi: isolate !important; }
 
 /* the inspector's rows had no side margin: labels ran into the sheet's edge */
 body.pro-compact #right-inspector > .panel-section { padding-inline: 12px !important; }
@@ -416,11 +418,9 @@ body.pro-skin:not(.ps-layers-open) .pt-panel:has(> #layer-chips) { display: none
 body.pro-skin #view-3d > .ps-layers-chip { top: 52px; }
 body.pro-skin.ps-layers-open #view-3d .pt-panel:has(> #layer-chips) { margin-top: 88px; }
 body.pro-skin.ps-layers-open #view-2d .pt-panel:has(> #layer-chips) { margin-top: 46px; }
-.ps-layers-chip.ps-warn { box-shadow: 0 4px 14px rgba(16, 21, 34, 0.1), 0 0 0 1.5px var(--warn, #d97706) !important; }
-.ps-layers-chip.ps-warn::after {
-  content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--warn, #d97706);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn, #d97706) 25%, transparent);
-}
+/* walls a drag can move: an open lock, with the words in the tip */
+.ps-layers-chip:not(.ps-warn) .ps-walls-open { display: none !important; }
+.ps-layers-chip .ps-walls-open { color: var(--text-main); }
 
 /* ---- a fold: the side column runs to the top of the screen ------------------
    As the fold mockup (v6-*-fold7) draws it: the header covers the drawing's
@@ -429,12 +429,12 @@ body.pro-skin.ps-layers-open #view-2d .pt-panel:has(> #layer-chips) { margin-top
 body.pro-compact.dock-rail.show-right { --ps-fold-col: clamp(260px, 32vw, 320px); }
 body.pro-compact.dock-rail.show-right.m-fold-open { --ps-fold-col: clamp(320px, 46vw, 460px); }
 body.pro-compact.dock-rail.show-right #right-inspector {
-  position: fixed !important; top: 0 !important; bottom: 0 !important; inset-inline: auto 0 !important;
+  position: fixed !important; top: 0 !important; bottom: 0 !important; left: auto !important; right: 0 !important;
   width: var(--ps-fold-col) !important; max-width: none; height: auto !important; z-index: 130;
 }
 body.pro-compact.dock-rail.show-right #topbar { margin-inline-end: var(--ps-fold-col); }
 body.pro-compact.dock-rail.show-right #workspace { padding-inline-end: var(--ps-fold-col); box-sizing: border-box; }
-body.pro-compact.dock-rail.side-mirror.show-right #right-inspector { inset-inline: 0 auto !important; }
+body.pro-compact.dock-rail.side-mirror.show-right #right-inspector { left: 0 !important; right: auto !important; }
 body.pro-compact.dock-rail.side-mirror.show-right #topbar { margin-inline: var(--ps-fold-col) 0; }
 body.pro-compact.dock-rail.side-mirror.show-right #workspace { padding-inline: var(--ps-fold-col) 0; }
 /* the model editor's column the same way */

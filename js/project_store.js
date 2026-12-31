@@ -1,43 +1,73 @@
-const DB_NAME = "home3d_projects";
+import { openLegacy, openNamed, storeRequest, transact } from "./core/project_databases.js";
+
 const STORE = "projects";
 const MAX_VERSIONS = 30;
+const MIGRATION = "legacy-projects";
 
-function db() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const database = req.result;
-      if (!database.objectStoreNames.contains(STORE))
-        database.createObjectStore(STORE, { keyPath: "id" });
+function isNamed(record) {
+  return record && typeof record === "object" && record.id != null && typeof record.json === "string";
+}
+
+async function legacyProjects() {
+  const db = await openLegacy();
+  try {
+    if (!db.objectStoreNames.contains(STORE)) return [];
+    const records = await storeRequest(db, STORE, "readonly", store => store.getAll());
+    return records.filter(isNamed);
+  } finally {
+    db.close();
+  }
+}
+
+// Keep the old database readable. The marker commits with the verified copies,
+// so a failed move retries and a later deletion cannot resurrect an old record.
+async function migrate(db) {
+  const done = await storeRequest(db, "migration", "readonly", store => store.get(MIGRATION));
+  if (done) return;
+  const records = await legacyProjects();
+  await transact(db, [STORE, "migration"], "readwrite", tx => {
+    const migration = tx.objectStore("migration");
+    const projects = tx.objectStore(STORE);
+    const check = migration.get(MIGRATION);
+    check.onsuccess = () => {
+      if (check.result) return;
+      let remaining = records.length;
+      if (!remaining) migration.put(true, MIGRATION);
+      for (const record of records) {
+        const existing = projects.get(record.id);
+        existing.onsuccess = () => {
+          if (existing.result === undefined) projects.put(record);
+          const verify = projects.get(record.id);
+          verify.onsuccess = () => {
+            if (JSON.stringify(verify.result) !== JSON.stringify(record)) {
+              tx.abort();
+              return;
+            }
+            if (--remaining === 0) migration.put(true, MIGRATION);
+          };
+        };
+      }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
   });
 }
 
-async function tx(mode, operation) {
-  const database = await db();
+async function withProjects(operation) {
+  const db = await openNamed();
   try {
-    return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE, mode);
-      const store = transaction.objectStore(STORE);
-      const request = operation(store);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-      transaction.onerror = () => reject(transaction.error || new Error("IndexedDB transaction failed"));
-      transaction.onabort = () => reject(transaction.error || new Error("IndexedDB transaction aborted"));
-    });
+    await migrate(db);
+    return await operation(db);
   } finally {
-    // Always close — an error path used to leave the connection open until GC.
-    try {
-      database.close();
-    } catch (_) {}
+    db.close();
   }
+}
+
+function tx(mode, operation) {
+  return withProjects(db => storeRequest(db, STORE, mode, operation));
 }
 
 export async function listProjects() {
   const records = await tx("readonly", (store) => store.getAll());
-  return (records || []).sort((a, b) => b.updatedAt - a.updatedAt);
+  return records.filter(isNamed).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export async function getProject(id) {
@@ -49,12 +79,8 @@ export async function getProject(id) {
    saves (two tabs, a double click) each see the other's version instead of
    both reading the same record and the second write dropping the first's. */
 export async function saveProject(id, name, json, note) {
-  const database = await db();
-  try {
-    return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE, "readwrite");
+  return withProjects(db => transact(db, STORE, "readwrite", (transaction, setResult) => {
       const store = transaction.objectStore(STORE);
-      let record = null;
       const read = store.get(id);
       read.onsuccess = () => {
         const now = Date.now();
@@ -77,7 +103,7 @@ export async function saveProject(id, name, json, note) {
           });
           if (versions.length > MAX_VERSIONS) versions.splice(0, versions.length - MAX_VERSIONS);
         }
-        record = {
+        const record = {
           id,
           name: String(name || "Home project").slice(0, 80),
           createdAt: old ? old.createdAt : now,
@@ -86,17 +112,9 @@ export async function saveProject(id, name, json, note) {
           versions,
         };
         store.put(record);
+        setResult(record);
       };
-      read.onerror = () => reject(read.error);
-      transaction.oncomplete = () => resolve(record);
-      transaction.onerror = () => reject(transaction.error || new Error("IndexedDB transaction failed"));
-      transaction.onabort = () => reject(transaction.error || new Error("IndexedDB transaction aborted"));
-    });
-  } finally {
-    try {
-      database.close();
-    } catch (_) {}
-  }
+  }));
 }
 
 export async function deleteProject(id) {

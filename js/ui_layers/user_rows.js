@@ -6,7 +6,7 @@ import { pushHistory } from "../history.js";
 import { getLang, t } from "../i18n.js";
 import { layerTagKind } from "../layers.js";
 import { markDirty } from "../persist.js";
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import { flash } from "../ui.js";
 import { addUserLayer, assignUserLayer, itemsOnUserLayer, itemOwnUserLocked, nextUserLayerName, removeUserLayer, renameUserLayer, userLayerById, userLayerCounts, userLayerOf, userLayers } from "../user_layers.js";
 import {
@@ -169,7 +169,7 @@ function updateUserRow(r, L, count) {
    a piece locked by the layer it is on stays there: moving it to another
    layer would quietly unlock it. */
 export function layerEditBlocked() {
-  return !!(S.workspace && S.workspace.role === "viewer");
+  return !canEditPlan();
 }
 export function assignable(items) {
   return (items || []).filter(function (it) { return it && !itemOwnUserLocked(it); });

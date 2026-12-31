@@ -95,6 +95,11 @@ var GLYPHS = {
   cyl: function () {
     return cylinder(38, 8, 16, 7, 28) + dim(22, 50, 54, 50) + dim(60, 15, 60, 36);
   },
+  // An open folder with a part coming out of it.
+  open: function () {
+    return '<path d="M20 40V14h12l4 5h22v5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>' +
+      '<path d="M20 40l7-16h36l-7 16z" fill="currentColor" fill-opacity=".1" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>';
+  },
   sph: function () {
     return sphere(40, 24, 16.5) + dim(22, 50, 58, 50);
   },

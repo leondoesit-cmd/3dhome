@@ -1,3 +1,4 @@
+import { COLOURS } from "../js/studio_shell/look_menu.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { stylesSource } from "./helpers/styles_source.mjs";
 import { readI18nSource } from "./helpers/i18n_source.mjs";
@@ -9,8 +10,7 @@ const css = stylesSource();
 const i18n = await readI18nSource();
 const ui = moduleSource("js/ui.js");
 
-// "classic" shares the light block (the legacy light palette)
-const THEMES = ["light", "classic", "soft", "mid", "dark", "chrome"];
+const THEMES = ["light", "soft", "mid", "dark", "chrome"];
 const TOKENS = [
   "--bg-app",
   "--bg-panel",
@@ -93,11 +93,12 @@ test("chrome uses shared tokens instead of leftover per-theme colour overrides",
 });
 
 test("theme switching dispatches a change event and covers all palettes", () => {
-  assert.match(ui, /const themes = \["light", "classic", "soft", "mid", "dark", "chrome"\]/);
+  assert.deepEqual(COLOURS, THEMES);
+  assert.match(ui, /const themes = COLOURS;/);
   assert.match(ui, /function applyTheme\(theme, persist\)/);
   assert.match(ui, /new CustomEvent\("themechange"/);
   assert.match(ui, /t\("theme_" \+ theme\)/);
-  for (const key of ["theme_light", "theme_classic", "theme_soft", "theme_mid", "theme_dark", "theme_chrome", "theme_click"]) {
+  for (const key of ["theme_light", "theme_soft", "theme_mid", "theme_dark", "theme_chrome", "theme_toggle"]) {
     assert.equal((i18n.match(new RegExp(`${key}:`, "g")) || []).length, 2, `${key} in he and en`);
   }
 });
@@ -105,8 +106,8 @@ test("theme switching dispatches a change event and covers all palettes", () => 
 test("the Round-6 layout wears every theme: its own colours are tokens, only light is the mockup palette", async () => {
   const skin = await readFile(new URL("../css/pro_skin.css", import.meta.url), "utf8");
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
-  assert.match(html, /\["light", "classic", "soft", "mid", "dark", "chrome"\]\.indexOf\(theme\)/);
-  assert.match(css, /\[data-theme="light"\],\r?\n\[data-theme="classic"\] \{/);
+  assert.match(html, /if \(theme === "classic"\) theme = "light";[^\n]*\r?\n\s*if \(\["light", "soft", "mid", "dark", "chrome"\]\.indexOf\(theme\)/);
+  assert.match(css, /:root,\r?\n\[data-theme="light"\] \{/);
   // outside the token blocks, no rule paints a literal white or ink
   const rules = skin.slice(skin.indexOf("body.pro-skin { font-family:"));
   assert.doesNotMatch(rules, /:[^;{}]*#(fff|ffffff|111827|101522)\b/);

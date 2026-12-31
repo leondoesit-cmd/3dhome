@@ -1,73 +1,30 @@
 import { sendAgentChat } from "./agent_transport.js";
 import {
-  projectAgentContext, queryAgentObjects, searchAgentTools, getAgentHistorySummary,
-  getAgentObjectHistory, compareAgentHistory, searchAgentCatalog, livePlacementScene,
+  projectAgentContext, planSnapshot, queryAgentObjects, searchAgentTools, getAgentHistorySummary,
+  getAgentObjectHistory, compareAgentHistory, searchAgentCatalog, livePlacementScene, agentSelection, agentPieceNames,
 } from "./agent_context.js";
-import { plannerCommandManifest, plannerCommandParamsGuide } from "./commands/index.js";
+import { plannerCommandManifest } from "./commands/index.js";
 import { previewPlannerCommand } from "./interaction.js";
+import { currentHistoryId } from "./history.js";
 import { normalizeTutorDecision } from "./tutor/policy.js";
 import { buildAgentSystemPrompt, operationsFromAssistantContent, structuredAssistantContent } from "./agent_prompt.js";
-import { placementBatchFitsScene, resolvePlacementIntent } from "./placement_resolver.js";
+import { newPiecesFit } from "./interaction/placement_preview.js";
+import { facingHelp, placementBatchFitsScene, resolvePlacementIntent } from "./placement_resolver.js";
+import { AGENT_TOOLS, NOT_IN_PROGRAMS, PREVIEW_TOOLS, projectToolAllowed } from "./agent/tool_defs.js";
+import { bindAgentWorkspace, agentSession, agentScope, onAgentScopeChange } from "./agent/session.js";
+import { chooseCommand, listCommandMap } from "./agent/command_map.js";
+import { createProgramRunner } from "./agent/programs.js";
+import { live } from "./agent/live.js";
+import { createBrowserChat } from "./agent/browser_turn.js";
+import { S, canEditPlan } from "./state.js";
+import { roomName } from "./geometry.js";
+import { roomTypeOf } from "./room_types.js";
+
+export { AGENT_TOOLS };
 
 /* AI previews skip the work-set rule (layers.js aiCanMove): the owner exempted
    the AI, since every change it proposes is confirmed before it applies. */
 const AI = Object.freeze({ ai: true });
-
-function tool(name, description, parameters, readOnly) {
-  return { type: "function", function: { name: name, description: description, parameters: parameters }, readOnly: !!readOnly };
-}
-const EMPTY_SCHEMA = { type: "object", properties: {}, additionalProperties: false };
-const LIMIT_SCHEMA = { type: "integer", minimum: 1, maximum: 500 };
-const OFFSET_SCHEMA = { type: "integer", minimum: 0 };
-
-export const AGENT_TOOLS = Object.freeze([
-  tool("get_performance_trace", "Read the span profiler: op start clears and records, stop ends recording, dump returns the slowest spans by self time on the page and in the exact CAD worker (kernel, feature, command), status reports whether it records. Read only.", {
-    type: "object", properties: { op: { type: "string", enum: ["start", "stop", "status", "dump"] }, top: LIMIT_SCHEMA }, additionalProperties: false,
-  }, true),
-  tool("get_project_summary", "Read compact live ModelForge state including descriptive walls, item centers/bounds, interaction, warnings, attention, mastery and context budgets.", EMPTY_SCHEMA, true),
-  tool("get_app_context", "Read detailed ModelForge context. Prefer focused read tools when possible.", {
-    type: "object", properties: { includeEntities: { type: "boolean" }, includeHistory: { type: "boolean" }, entityLimit: LIMIT_SCHEMA, historyLimit: LIMIT_SCHEMA }, additionalProperties: false,
-  }, true),
-  tool("query_objects", "Read model objects by kind and optional stable IDs. Walls include from/to in cm; items include label and AABB bounds.", {
-    type: "object", required: ["kind"], properties: { kind: { type: "string", enum: ["nodes", "walls", "openings", "items", "markers", "slabOpenings", "wallConstraints", "roomConstraints", "planVariables", "mepNodes", "mepRuns"] }, ids: { type: "array", items: { anyOf: [{ type: "string" }, { type: "number" }] } }, limit: LIMIT_SCHEMA, offset: OFFSET_SCHEMA }, additionalProperties: false,
-  }, true),
-  tool("search_app_tools", "Search every curated app capability, including help, location, availability and linked model commands.", {
-    type: "object", properties: { query: { type: "string" }, limit: LIMIT_SCHEMA }, additionalProperties: false,
-  }, true),
-  tool("get_history_summary", "Read recent history nodes and their affected objects.", {
-    type: "object", properties: { limit: LIMIT_SCHEMA, offset: OFFSET_SCHEMA }, additionalProperties: false,
-  }, true),
-  tool("get_object_history", "Read history for one object such as wall:42.", {
-    type: "object", required: ["objectId"], properties: { objectId: { anyOf: [{ type: "string" }, { type: "number" }] }, kind: { type: "string" }, limit: LIMIT_SCHEMA, offset: OFFSET_SCHEMA }, additionalProperties: false,
-  }, true),
-  tool("compare_history_nodes", "Compare the objects touched by two history nodes.", {
-    type: "object", required: ["from", "to"], properties: { from: { anyOf: [{ type: "string" }, { type: "number" }] }, to: { anyOf: [{ type: "string" }, { type: "number" }] } }, additionalProperties: false,
-  }, true),
-  tool("search_catalog", "Search the furniture catalog and read placement dimensions.", {
-    type: "object", properties: { query: { type: "string" }, limit: LIMIT_SCHEMA }, additionalProperties: false,
-  }, true),
-  tool("list_model_commands", "List commands that can safely create or modify model entities.", EMPTY_SCHEMA, true),
-  tool("preview_model_command", "Validate and preview one model-changing command. Call once per independent action. Never paste this JSON in chat. It cannot execute; the user must confirm in trusted UI.", {
-    type: "object", required: ["commandId", "params"],
-    properties: {
-      commandId: { type: "string", enum: ["opening.place", "wall.draw", "item.place", "item.duplicate", "item.move", "room.create"] },
-      params: { type: "object", description: "JSON parameters for the chosen command (* = required, cm, plan points are {x,z}):\n" +
-        plannerCommandParamsGuide(["opening.place", "wall.draw", "item.place", "item.duplicate", "item.move", "room.create"]) },
-    }, additionalProperties: false,
-  }, true),
-  tool("preview_item_snap", "Snap or rotate one existing item using live geometry. Use this for wall snaps, beside-item placement, and facing (into-room, west/east/north/south). Omit face on a wall snap to preview both keep-facing and face-into-room. Do not compute x/z yourself.", {
-    type: "object", required: ["itemId"],
-    properties: {
-      itemId: { anyOf: [{ type: "string" }, { type: "number" }] },
-      wall: { type: "string", enum: ["left", "right", "top", "bottom"] },
-      beside: { type: "object", properties: {
-        itemId: { anyOf: [{ type: "string" }, { type: "number" }] },
-        side: { type: "string", enum: ["left", "right", "above", "below"] },
-      }, required: ["itemId", "side"], additionalProperties: false },
-      face: { type: "string", enum: ["keep", "into-room", "both", "west", "east", "north", "south"] },
-    }, anyOf: [{ required: ["wall"] }, { required: ["beside"] }, { required: ["face"] }], additionalProperties: false,
-  }, true),
-]);
 
 function argsOf(call) {
   var raw = call && call.function && call.function.arguments;
@@ -136,6 +93,17 @@ function boundedConversation(conversation, local) {
     return copy;
   });
 }
+function selectedPieceId() {
+  var sel = agentSelection();
+  return sel && sel.kind === "item" ? sel.id != null ? sel.id : (sel.ids || [])[0] : null;
+}
+function browserTurnState(progress) {
+  var scene = Object.assign({}, livePlacementScene(), { openings: S.openings || [] }), meta = S.roomMeta || {};
+  const selected = agentSelection();
+  return { scene: scene, selection: selectedPieceId(), selectionKind: selected?.kind || null, onProgress: progress,
+    selectedRoom: selected?.kind === "room" ? selected.id?.key ?? selected.id : null,
+    rooms: scene.rooms.map(function (room) { return { key: room.key, name: roomName(room.key), type: roomTypeOf(meta[room.key]) }; }) };
+}
 function proposalSignature(proposal) {
   return String(proposal && proposal.commandId || "") + ":" + JSON.stringify(proposal && proposal.plan && proposal.plan.params || {});
 }
@@ -164,6 +132,13 @@ function choiceProposal(proposals) {
     truncatedChoices: Math.max(0, proposals.length - visible.length),
     preview: { kind: "choice-carousel", previews: visible.map(function(entry) { return entry.preview; }) },
   };
+}
+function uniqueProposals(list) {
+  var signatures = new Set();
+  return list.filter(function (proposal) {
+    var signature = proposalSignature(proposal);
+    return !signatures.has(signature) && signatures.add(signature);
+  });
 }
 function assembleProposal(unique) {
   if (!unique.length) return null;
@@ -222,9 +197,10 @@ function validatedPlacementProposal(proposal) {
       rot: params.rotationSpecified ? params.rotation : null };
   });
   if (semantic.length > 1 && !placementBatchFitsScene(livePlacementScene(), semantic)) return null;
+  if (commands.length > 1 && !newPiecesFit(commands, livePlacementScene()).ok) return null;
   return proposal;
 }
-function previewMove(move) {
+function previewMove(move, movingItemIds) {
   var params = { itemId: move.itemId, x: move.x, z: move.z, floorId: move.floorId };
   if (move.rotationSpecified) {
     params.rot = move.rot;
@@ -232,14 +208,21 @@ function previewMove(move) {
   }
   if (move.holdWallId != null) params.holdWallId = move.holdWallId;
   if (move.placementGuard) params.placementGuard = move.placementGuard;
-  var result = previewPlannerCommand("item.move", params, AI);
+  var result = previewPlannerCommand("item.move", params, { ...AI, movingItemIds });
   if (result && result.ok && move.choiceLabelKey) result.choiceLabelKey = move.choiceLabelKey;
   return result;
 }
+function stuckMessage(result) {
+  if (result.reason !== "NO_PLACEMENT_FIT") return "The app refused this step twice (" + (result.reason || result.code || "unknown reason") + "). Please change the request.";
+  var things = (result.blockedBy || []).map(function (x) { return x.type; }).join(", "), sides = (result.facesThatFit || []).join(", ");
+  return "It does not fit there" + (things ? ": in the way is " + things : "") + "." + (sides ? " Facing " + sides + " fits." : "");
+}
 function snapProposal(args, options) {
-  var resolved = resolvePlacementIntent(args, livePlacementScene(), options);
+  var scene = livePlacementScene(), resolved = resolvePlacementIntent(args, scene, options);
+  if (resolved && resolved.reason === "NO_PLACEMENT_FIT") return Object.assign(resolved, facingHelp(args, scene));
   if (!resolved || !resolved.ok) return resolved || { ok: false, reason: "INVALID_ITEM_POSITION" };
-  var proposals = (resolved.moves || []).map(previewMove).filter(function(entry) { return entry && entry.ok; });
+  var leaving = (resolved.moves || []).map(function (move) { return move.itemId; }).concat(options && (options.movingItemIds || options.ignoreItemIds) || []);
+  var proposals = (resolved.moves || []).map(function (move) { return previewMove(move, leaving); }).filter(function(entry) { return entry && entry.ok; });
   if (!proposals.length) return { ok: false, reason: "INVALID_ITEM_POSITION" };
   var proposal = assembleProposal(proposals);
   if ((resolved.moves || []).some(function(move) { return move.hostWallId != null && move.holdWallId == null; })) {
@@ -255,7 +238,42 @@ async function performanceTrace(args = {}) {
   var result = op === "dump" ? await api.dump({ top: args.top || 20 }) : await api[op]();
   return Object.assign({ ok: true, op: op }, result);
 }
-export function executeAgentTool(name, args = {}, contextOptions = {}) {
+function chooseAppCommand(args) {
+  var state = projectAgentContext({ compact: true, includeAttention: false, includeTutorial: false });
+  return chooseCommand(args.request, { state: state, pieces: agentPieceNames(!!agentSession()), params: args.params, limit: args.limit });
+}
+/* A program sees every tool except the ones that start programs. Its previews
+   are collected and shown as one card. */
+bindAgentWorkspace(() => ({ ...S.workspace, role: canEditPlan() ? S.workspace?.role : "viewer" }));
+onAgentScopeChange(() => live.reset());
+var programs = createProgramRunner({
+  current() { const started = agentScope(); return () => started === agentScope(); },
+  live: live, assemble: function (list) { return validatedPlacementProposal(assembleProposal(uniqueProposals(list))); },
+  tools: Object.fromEntries(AGENT_TOOLS.map(function (entry) { return entry.function.name; }).filter(function (name) { return !NOT_IN_PROGRAMS.has(name); })
+    .map(function (name) { return [name, function (args, call) { return executeAgentTool(name, args, {}, call); }]; })),
+  isPreview: function (name) { return PREVIEW_TOOLS.has(name); },
+});
+live.connect({
+  documentVersion: currentHistoryId, selection: agentSelection,
+  show: function (proposal) { window.dispatchEvent(new CustomEvent("agent-external-proposal", { detail: proposal })); },
+});
+/* What an outside agent calls (the relay bridge and WebMCP): a preview is shown
+   to the user and carries the proposalId that wait_for takes. */
+export function executeExternalTool(name, args, call = {}) {
+  const started = agentScope();
+  function finish(result) {
+    if (started !== agentScope() || call.signal?.aborted) return { ok: false, reason: "SESSION_ENDED" };
+    if (PREVIEW_TOOLS.has(name) && result && result.ok) live.show(result);
+    return result;
+  }
+  const value = executeAgentTool(name, args || {}, {}, call);
+  return value?.then ? value.then(finish) : finish(value);
+}
+export function executeAgentTool(name, args = {}, contextOptions = {}, call = {}) {
+  const session = agentSession();
+  if (session && !projectToolAllowed(name, session.preview)) return { ok: false, reason: "TOOL_UNAVAILABLE" };
+  if (session && name === "get_project_summary") return planSnapshot();
+  if (name === "get_plan_snapshot") return planSnapshot(args);
   if (name === "get_project_summary") return projectAgentContext(Object.assign({}, contextOptions, { compact: true }));
   if (name === "get_app_context") return projectAgentContext(Object.assign({}, contextOptions, args || {}, { compact: false }));
   if (name === "query_objects") return queryAgentObjects(args);
@@ -263,20 +281,32 @@ export function executeAgentTool(name, args = {}, contextOptions = {}) {
   if (name === "get_history_summary") return getAgentHistorySummary(args);
   if (name === "get_object_history") return getAgentObjectHistory(args);
   if (name === "compare_history_nodes") return compareAgentHistory(args);
-  if (name === "search_catalog") return searchAgentCatalog(args);
+  if (name === "search_catalog") return searchAgentCatalog(args, !!session);
+  if (name === "search_products") return import("./catalog/app_preset.js").then(function (m) { return m.searchCatalogProducts(args); });
+  if (name === "get_shopping_list") return Promise.all([import("./catalog/app_preset.js"), import("./catalog/plan_products.js")]).then(function (m) { return m[0].agentShoppingList(m[1].planStoreys()); });
   if (name === "list_model_commands") return plannerCommandManifest();
-  if (name === "preview_model_command") return previewPlannerCommand(args.commandId, args.params, AI);
-  if (name === "preview_item_snap") return snapProposal(args);
-  // asynchronous: callers await it (a plain value awaits as itself)
+  if (name === "preview_model_command") return previewPlannerCommand(args.commandId, args.params, { ...AI, movingItemIds: call.movingItemIds });
+  if (name === "preview_item_snap") return snapProposal(args, { movingItemIds: call.movingItemIds });
+  if (name === "choose_command") return chooseAppCommand(args);
+  if (name === "get_command_map") return listCommandMap(Object.assign({}, args, { state: projectAgentContext({ compact: true, includeAttention: false, includeTutorial: false }) }));
+  // asynchronous: callers await them (a plain value awaits as itself)
+  if (name === "wait_for") return live.waitFor(args, call.signal);
+  if (name === "manage_tasks") return live.manage(args);
+  if (name === "run_program") return programs.run(args, call.signal);
   if (name === "get_performance_trace") return performanceTrace(args);
   return null;
 }
 
 export async function runAgentTurn(config, conversation, options = {}) {
+  const started = agentScope(), session = agentSession();
+  function ensureCurrent() {
+    if (started !== agentScope() || options.signal?.aborted) throw new DOMException("Session ended", "AbortError");
+  }
   var contextOptions = {
     includeEntities: config.includeEntities, includeHistory: config.includeHistory,
     includeTutorial: config.includeTutorial, includeAttention: config.includeAttention,
   };
+  if (session) Object.assign(contextOptions, { includeAttention: false, includeTutorial: false, includeHistory: false });
   var context = projectAgentContext(Object.assign({}, contextOptions, config.fullContext === false ? {
     compact: true,
   } : {
@@ -286,22 +316,27 @@ export async function runAgentTurn(config, conversation, options = {}) {
   if (localModel) context = leanLocalContext(context);
   var system = { role: "system", content: buildAgentSystemPrompt(context) };
   var messages = [system].concat(boundedConversation(conversation, localModel));
-  var successfulProposals = [], previewFailures = [], finalMessage = null, loopLimited = true;
+  var successfulProposals = [], previewFailures = [], finalMessage = null, loopLimited = true, refused = new Map(), stuck = null;
   var metrics = { inputTokens: 0, outputTokens: 0, generationMs: 0, timeToFirstTokenMs: null };
   var gemini = config.provider === "gemini" || /generativelanguage\.googleapis\.com/i.test(config.endpoint || "");
   var forceMutationTool = config.provider !== "ollama" && directMutationRequest(conversation);
   function progress(detail) {
     if (typeof options.onProgress === "function") options.onProgress(detail);
   }
-  for (var round = 0; round < 6; round++) {
-    var forceThisRound = forceMutationTool && round < 3 && !successfulProposals.length;
+  var chat = config.provider === "browser" ? createBrowserChat(browserTurnState(progress)) : sendAgentChat;
+  for (var round = 0; round < 6 && !stuck; round++) {
+    ensureCurrent();
+    var forceThisRound = (!session || session.preview) && forceMutationTool && round < 3 && !successfulProposals.length;
     var chatOptions = Object.assign({}, options, {
       toolChoice: forceThisRound ? "required" : "auto",
     });
-    var roundTools = forceThisRound ? initialMutationTools(conversation) : AGENT_TOOLS;
-    var response = await sendAgentChat(config, messages, roundTools.map(function (entry) {
+    var roundTools = forceThisRound ? initialMutationTools(conversation)
+      : localModel ? AGENT_TOOLS.filter(function (entry) { return !entry.advanced; }) : AGENT_TOOLS;
+    if (session) roundTools = roundTools.filter((entry) => projectToolAllowed(entry.function.name, session.preview));
+    var response = await chat(config, messages, roundTools.map(function (entry) {
       return { type: entry.type, function: entry.function };
     }), chatOptions);
+    ensureCurrent();
     if (response.metrics) {
       metrics.inputTokens += response.metrics.inputTokens || 0;
       metrics.outputTokens += response.metrics.outputTokens || 0;
@@ -317,12 +352,17 @@ export async function runAgentTurn(config, conversation, options = {}) {
     var jointSnapTargets = calls.filter(function(call) {
       return call && call.function && call.function.name === "preview_item_snap";
     }).map(function(call) { return argsOf(call).itemId; }).filter(function(id) { return id != null; });
+    var jointMoves = calls.map(argsOf).filter(function (args) { return args && args.commandId === "item.move" && args.params; })
+      .map(function (args) { return args.params.itemId; }).concat(jointSnapTargets);
     for (var i = 0; i < calls.length; i++) {
+      ensureCurrent();
       var call = calls[i], name = call.function && call.function.name, args = argsOf(call), result;
       progress({ phase: "tool", current: i + 1, total: calls.length, name: name || "tool" });
-      if (name === "preview_model_command") {
+      if (session && !projectToolAllowed(name, session.preview)) {
+        result = { ok: false, reason: "TOOL_UNAVAILABLE" };
+      } else if (name === "preview_model_command") {
         hadPreviewCall = true;
-        result = previewPlannerCommand(args.commandId, args.params, AI);
+        result = previewPlannerCommand(args.commandId, args.params, { ...AI, movingItemIds: jointMoves });
         if (result.ok) roundProposals.push({ callId: call.id || "preview-" + round + "-" + i, proposal: result });
         else roundFailures.push({ callId: call.id || "preview-" + round + "-" + i,
           name: name, reason: result.reason || "PREVIEW_FAILED" });
@@ -330,7 +370,7 @@ export async function runAgentTurn(config, conversation, options = {}) {
         hadPreviewCall = true;
         result = snapProposal(args, { ignoreItemIds: jointSnapTargets.filter(function(id) {
           return String(id) !== String(args.itemId);
-        }) });
+        }), movingItemIds: jointMoves });
         if (result && result.ok) {
           var entries = Array.isArray(result.choices) ? result.choices
             : Array.isArray(result.commands) ? result.commands : [result];
@@ -339,9 +379,24 @@ export async function runAgentTurn(config, conversation, options = {}) {
           });
         } else roundFailures.push({ callId: call.id || "snap-" + round + "-" + i,
           name: name, reason: result && result.reason || "PREVIEW_FAILED" });
+      } else if (name === "run_program") {
+        var ran = await programs.runInTurn(args, options.signal);
+        result = ran.result;
+        if (ran.proposals.length) hadPreviewCall = true;
+        ran.proposals.forEach(function (proposal, index) {
+          roundProposals.push({ callId: (call.id || "program") + "-" + index, proposal: proposal });
+        });
       } else {
-        var read = await executeAgentTool(name, args, contextOptions);
+        // the chat is waiting: a wait inside a turn stays short
+        if (name === "wait_for") args = Object.assign({}, args, { timeoutMs: Math.min(Number(args.timeoutMs) || 10000, 20000) });
+        var read = await executeAgentTool(name, args, contextOptions, { signal: options.signal });
         result = read != null ? read : { ok: false, reason: "UNKNOWN_TOOL" };
+      }
+      // the same call refused twice gets the same answer a third time: stop and say why
+      if (result && result.ok === false && /^preview_/.test(name)) {
+        var asked = name + JSON.stringify(args), times = (refused.get(asked) || 0) + 1;
+        refused.set(asked, times);
+        if (times > 1) stuck = { name: name, result: result };
       }
       messages.push({
         role: "tool", tool_call_id: call.id || name + "-" + round + "-" + i,
@@ -361,24 +416,27 @@ export async function runAgentTurn(config, conversation, options = {}) {
       }
     }
   }
-  if (loopLimited) finalMessage = { role: "assistant", content: JSON.stringify({
+  if (stuck && loopLimited) finalMessage = { role: "assistant", content: JSON.stringify({
+    mode: "answer", message: stuckMessage(stuck.result),
+    evidence: [{ type: "tool-refused", detail: stuck.name + ": " + (stuck.result.reason || stuck.result.code || "REFUSED") }], confidence: 0,
+  }) };
+  else if (loopLimited) finalMessage = { role: "assistant", content: JSON.stringify({
     mode: "answer", message: "I could not finish the tool workflow safely. Please narrow the request and try again.",
     evidence: [{ type: "tool-loop-limit", detail: "The model exceeded six tool rounds." }], confidence: 0,
   }) };
-  if (!successfulProposals.length && finalMessage) {
-    operationsFromAssistantContent(contentText(finalMessage && finalMessage.content)).forEach(function (op, index) {
-      var recovered = previewPlannerCommand(op.commandId, op.params, AI);
+  ensureCurrent();
+  if ((!session || session.preview) && !successfulProposals.length && finalMessage) {
+    var ops = operationsFromAssistantContent(contentText(finalMessage && finalMessage.content));
+    var movedOps = ops.filter(function (op) { return op.commandId === "item.move" && op.params; }).map(function (op) { return op.params.itemId; });
+    ops.forEach(function (op, index) {
+      var recovered = previewPlannerCommand(op.commandId, op.params, { ...AI, movingItemIds: movedOps });
       if (recovered && recovered.ok)
         successfulProposals.push({ callId: "recovered-" + index, proposal: recovered });
+      else previewFailures.push({ callId: "recovered-" + index, name: op.commandId, reason: recovered && recovered.reason || "PREVIEW_FAILED" });
     });
   }
   progress({ phase: "preview" });
-  var unique = [], signatures = new Set();
-  successfulProposals.forEach(function(entry) {
-    var proposal = entry.proposal;
-    var signature = proposalSignature(proposal);
-    if (!signatures.has(signature)) { signatures.add(signature); unique.push(proposal); }
-  });
+  var unique = uniqueProposals(successfulProposals.map(function (entry) { return entry.proposal; }));
   var decision = decisionOf(finalMessage);
   var assembledProposal = assembleProposal(unique);
   var proposal = validatedPlacementProposal(assembledProposal);
@@ -422,14 +480,8 @@ export function installAgentBridge() {
         annotations: { readOnlyHint: entry.readOnly, destructiveHint: false, idempotentHint: true },
       };
       try {
-        var execute = function (args) {
-          var result = entry.function.name === "preview_model_command"
-            ? api.preview(args.commandId, args.params)
-            : executeAgentTool(entry.function.name, args || {}, {});
-          if ((entry.function.name === "preview_model_command" || entry.function.name === "preview_item_snap") &&
-              result && result.ok)
-            window.dispatchEvent(new CustomEvent("agent-external-proposal", { detail: result }));
-          return result;
+        var execute = async function (args) {
+          return executeExternalTool(entry.function.name, args);
         };
         /* Current WebMCP hosts read execute from the registration object;
            the second argument keeps older adapters and our embeddable bridge

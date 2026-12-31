@@ -18,7 +18,9 @@
    door, and a wall cabinet the leaf really does hit reads as clear. */
 
 import { S, fin } from "./state.js";
-import { wallById, wallGeom, wallPointAt, wallTangentAt, pointInPoly } from "./geometry.js";
+import { placementBottom } from "./item_embedding.js";
+import { wallById, wallAxisNodes, pointInPoly } from "./geometry.js";
+import { wallCurveGeom, pointAtWall, tangentAtWall } from "./wall_curves.js";
 
 const APPLIANCE = { fridge: 1, wineFridge: 1, dishwasher: 1, oven: 1, washer: 1 };
 /* A leaf clears the floor by a threshold gap, so a rug passes under it and a
@@ -45,7 +47,7 @@ function itemCorners(it) {
 }
 
 export function itemBand(it) {
-  var lo = fin(it && it.elev) ? it.elev : 0;
+  var lo = placementBottom(it);
   return { lo: lo, hi: lo + (Number(it && it.h) || 0) };
 }
 
@@ -123,14 +125,15 @@ export function sectorPoly(hinge, fromDir, toDir, radius, steps) {
 
 function doorSwingSectors(o, walls, nodes) {
   if (!o || o.type !== "door" || o.isSliding || o.isPocket) return null;
-  var wall = wallById(o.wall);
+  var wall = nodes && walls ? null : wallById(o.wall);
   if (!wall && walls) wall = walls.find(function (w) { return String(w.id) === String(o.wall); });
   if (!wall) return null;
-  var gm = wallGeom(wall);
+  var axis = wallAxisNodes(wall, nodes);
+  var gm = wallCurveGeom(wall, axis);
   if (!gm || !(gm.L > 0)) return null;
   var s = clamp(o.s, o.width / 2, gm.L - o.width / 2);
-  var centre = wallPointAt(wall, s);
-  var tangent = wallTangentAt(wall, s);
+  var centre = pointAtWall(wall, s, axis);
+  var tangent = tangentAtWall(wall, s, axis);
   if (!centre || !tangent) return null;
   var hw = o.width / 2;
   if (o.isDouble) {
@@ -194,33 +197,22 @@ function applianceSwingPoly(it) {
   return sectorPoly(hinge, closed, front, it.w, 10);
 }
 
-/* doorSweeps gives pivot + tip, where the tip is the leaf FULLY OPEN
-   (perpendicular to the face). The closed leaf runs from the pivot to the
-   column's other edge — which edge depends on the hinge side, and reading it
-   off the layout is what keeps a left-hung leaf from being mirrored. */
+/* The layout supplies the closed direction, fully open tip and leaf heights. */
 function cabinetSwingPolys(it) {
   if (!it || !it.cab) return [];
   try {
     var cab = cabinetApi();
     if (!cab) return [];
     var L = cab.layoutCab(it);
-    var A = ((it.rot || 0) * Math.PI) / 180, ca = Math.cos(A), sa = Math.sin(A);
-    var base = fin(it.elev) ? it.elev : 0;
-    return cab.doorSweeps(it, L).map(function (sw) {
-      var col = (L.cols || [])[sw.col];
+    var A = ((it.rot || 0) * Math.PI) / 180;
+    var offset = placementBottom(it) - (L.sp.elev || 0);
+    return cab.doorSweeps(it, L, true).map(function (sw) {
+      var closed = { x: Math.cos(A + sw.start), z: Math.sin(A + sw.start) };
       var open = { x: sw.tip.x - sw.pivot.x, z: sw.tip.z - sw.pivot.z };
-      var ol = Math.hypot(open.x, open.z) || 1;
-      open.x /= ol; open.z /= ol;
-      // local +X and −X in world; pick the one pointing back across the column
-      var plusX = { x: ca, z: sa };
-      var localX = (sw.pivot.x - it.x) * ca + (sw.pivot.z - it.z) * sa;
-      var hingeLeft = col ? Math.abs(localX - col.x0) <= Math.abs(localX - col.x1) : true;
-      var closed = hingeLeft ? plusX : { x: -plusX.x, z: -plusX.z };
-      var reach = sw.reach || ol;
       return {
-        poly: sectorPoly(sw.pivot, closed, open, reach, 10),
-        lo: base + (fin(L.yb) ? L.yb : 0),
-        hi: base + (fin(L.yt) ? L.yt : (Number(it.h) || 0)),
+        poly: sectorPoly(sw.pivot, closed, open, sw.reach, 10),
+        lo: sw.y0 + offset,
+        hi: sw.y1 + offset,
       };
     });
   } catch (e) {
@@ -236,7 +228,7 @@ function drawerPullPolys(it) {
     var cab = cabinetApi();
     if (!cab) return [];
     var L = cab.layoutCab(it);
-    var base = fin(it.elev) ? it.elev : 0;
+    var base = placementBottom(it);
     var pull = Math.min(55, Math.max(28, (L.zc - L.zb) * 0.85));
     var A = ((it.rot || 0) * Math.PI) / 180, c = Math.cos(A), s = Math.sin(A);
     function pt(lx, lz) {
@@ -407,7 +399,7 @@ function signature(st) {
     h = hash(h, (it.x || 0) * 16); h = hash(h, (it.z || 0) * 16);
     h = hash(h, (it.rot || 0) * 16); h = hash(h, (it.w || 0) * 16);
     h = hash(h, (it.d || 0) * 16); h = hash(h, (it.h || 0) * 16);
-    h = hash(h, (it.elev || 0) * 16);
+    h = hash(h, placementBottom(it) * 16);
     h = hash(h, it.cab ? (it.cabRev || 1) : 0);
   }
   return h;

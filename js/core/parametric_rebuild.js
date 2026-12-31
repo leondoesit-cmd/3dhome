@@ -1,5 +1,5 @@
 import { isHoleWizardSketch, solveHoleWizardSketch } from "./hole_wizard_sketch_solver.js";
-import { authoringBuildTimes } from "./tree_issue_marks.js";
+import { authoringBuildTimes, authoringFeatureId } from "./tree_issue_marks.js";
 import { materializeCabinetDefinition } from "./cabinet_definition.js";
 import { stableStringify } from "./dependency_graph.js";
 import { bodiesFromResults, rebuildDefinition, resolveParameters } from "./rebuild.js";
@@ -15,6 +15,7 @@ function issueTargets(issue) {
 export function rebuildParametricDocument(source, overrides = {}, options = {}) {
   // Rebuild a snapshot.  A failed feature is never allowed to half-mutate the
   // user's authoring document; callers explicitly publish the returned status.
+  overrides = { ...source.parameterOverrides, ...overrides };
   const parameters = resolveParameters(source, overrides);
   const prepared = parameters.issues.some((issue) => issue.severity === "error") ? source : materializeCabinetDefinition(source, parameters.values);
   const snapshot = ensureParametricDocument(cloneDomain(prepared));
@@ -78,23 +79,30 @@ const coreRuns=new WeakMap();
 export function withKernelFailures(run, kernelRun) {
   if (!run) return run;
   run = coreRuns.get(run) || run;
-  const buildMs = authoringBuildTimes(kernelRun?.buildMs);
+  const featureIds = new Set(run.document?.features?.map(feature => feature.id));
+  const buildMs = authoringBuildTimes(kernelRun?.buildMs, featureIds);
   const exactIssues = [], failed = new Set(), warned = new Set();
   for (const issue of kernelRun?.issues || []) {
     const step = issue.feature || issue.featureId;
-    const failure = issue.code === "regeneration-failed";
+    const failure = issue.code === "regeneration-failed" || issue.severity === "error";
     if (!step || (!failure && issue.severity !== "warning")) continue;
-    const featureId = String(step).split(":")[0];
-    if (failure ? failed.has(featureId) : exactIssues.some((other) => other.featureId === featureId && other.code === issue.code && other.message === issue.message)) continue;
+    const featureId = authoringFeatureId(String(step),featureIds);
+    if(!featureId || exactIssues.some(other=>other.featureId===featureId && other.code===issue.code && other.reference===issue.reference && other.message===issue.message))continue;
     (failure ? failed : warned).add(featureId);
-    exactIssues.push({ featureId, severity: failure ? "error" : "warning", code: issue.code, message: issue.message, source: "kernel" });
+    exactIssues.push({ ...issue, featureId, severity: failure ? "error" : "warning", code: issue.code, message: issue.message, source: "kernel" });
   }
   if (!buildMs && !exactIssues.length) return run;
+  const issues = [...(run.issues || [])];
+  for (const issue of exactIssues) {
+    const identical=issues.findIndex(other=>other.featureId===issue.featureId && other.code===issue.code && other.reference===issue.reference && other.message===issue.message);
+    if(identical>=0)issues[identical]={...issues[identical],...issue};
+    else if(issue.code!=='regeneration-failed' || !issues.some(other=>other.featureId===issue.featureId && other.message===issue.message))issues.push(issue);
+  }
   const decorated = {
     ...run,
     ...(buildMs ? { buildMs } : {}),
     ok: failed.size ? false : run.ok,
-    issues: [...(run.issues || []), ...exactIssues],
+    issues,
     status: (run.status || []).map((entry) => {
       if (entry.state === "suppressed" || entry.state === "failed") return entry;
       if (failed.has(entry.targetId)) return { ...entry, state: "failed" };
@@ -120,9 +128,9 @@ export function publishRebuildStatus(document, run) {
       catch(error){sketch.status='conflicting';sketch.solveResult={status:'conflicting',message:String(error.message || error)};}
       return;
     }
-    const warning = sketchIssues.find((issue) => issue.code === "under-constrained-sketch");
+    const free = sketchIssues.find((issue) => issue.code === "under-constrained-sketch");
     const redundant = sketchIssues.some((issue) => issue.code === "over-constrained-sketch" && issue.severity === "warning");
-    sketch.status = sketchIssues.some((issue) => issue.severity === "error") ? "conflicting" : redundant ? "over-defined" : warning
+    sketch.status = sketchIssues.some((issue) => issue.severity === "error") ? "conflicting" : redundant ? "over-defined" : !sketch.entities?.length && !sketch.points?.length ? "empty" : free
       ? (sketch.constraints || []).some((constraint) => !constraint.suppressed ? true : false) ? "partially-defined" : "under-defined"
       : "fully-defined";
   });

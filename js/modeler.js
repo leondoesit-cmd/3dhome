@@ -1,3 +1,4 @@
+import { syncEvaluateTool } from "./modeler/evaluate_session.js";
 import "./modeler_quick_form.js";
 import "./core/profile_mesh_geometry.js";
 import "./core/section_hatch.js";
@@ -255,7 +256,7 @@ import "./core/mesh_projection.js";
 import "./modeler_commands.js";
 import "./core/custom_properties.js";
 import "./core/finish_preview_proof.js";
-import { modelerDraftKey, modelerDraftOwner, parseModelerDraft, serializeModelerDraft, writeModelerDraft } from "./modeler_draft.js";
+import { draftHasContent, modelerDraftKey, modelerDraftOwner, parseModelerDraft, serializeModelerDraft, writeModelerDraft } from "./modeler_draft.js";
 import {
   validateFeatureInputs, readFeatureParameterForm, renderLoftSectionPicker,
 } from "./modeler_feature_form.js";
@@ -350,7 +351,7 @@ import {
   addShellFaceThicknessControls, addTerminatingFaceChoices,
   addThinExtrudeChainChoices, adoptFinishEdgeSelection, namedSelections,
   queueNewFeaturePreview, readyShellPreviewMatches, registerFeatureForm,
-  rememberFinishAmount, renderFinishEdgeList, restoreNamedSelection,
+  trackFinishAmount, rememberFinishAmount, renderFinishEdgeList, restoreNamedSelection, seedExtrusion,
   runSelectionOperation, syncActiveFeatureSelectionFeedback,
   syncNewFeaturePreview,
 } from "./modeler/finish_preview.js";
@@ -369,8 +370,8 @@ import {
   runCommand, selectedSolid,
 } from "./modeler/part_commands.js";
 import {
-  activeTab, cadSketchSnapshot, closeFeaturePanel, fitSketch,
-  isCanonicalAuthoring, setCommandTab, setSketchNormalTo, setTab, setView,
+  activeTab, cadSketchSnapshot, cancelFacePick, closeFeaturePanel, fitSketch,
+  isCanonicalAuthoring, revealExtrusionDepth, setCommandTab, setSketchNormalTo, setTab, setView,
   syncAuthoringWorkflow, syncFacePrompt, zoomBy,
 } from "./modeler/sketch_workflow.js";
 import { btn, el, namedButton } from "./modeler/editor_dom.js";
@@ -970,6 +971,7 @@ var E = {
   flashUntil: 0,      // while in the future, flash() owns #mdHint and syncHint stands off
   measure: null,      // active Measure command: {mode, picks:[]}
   evalCard: null,     // which command owns the non-modal #mdEvalCard right now
+  evaluateTool: null, // the open analysis, distance or section tool (js/modeler/evaluate_session.js)
   selectedReferenceId: null, // FeatureManager / overlay pick of a datum or helix
   facePick: null,     // {tool} while a new sketch is waiting for a face click in 3D
   hoverTopology: null, // topology reference under the cursor in the 3D viewport
@@ -1084,7 +1086,7 @@ function set_pendingCutController(value) { return pendingCutController = value; 
    Meshes and exact topology caches are pooled: a vanity whose two doors embed
    a rolled hinge snapshot at ~8 MB, nearly all of it these caches, and every
    placement edit used to store another full copy (docs/cad-undo-memory.md). */
-const historySnapshots = createHistorySnapshotCodec(["meshData", "exactTopologyCache"]);
+const historySnapshots = createHistorySnapshotCodec(["meshData", "exactTopologyCache", "meshPayload"]);
 const H = createHistory({
   get: snapDoc,
   editScope: () => E.contextEdit ? "component" : E.docType,
@@ -1092,7 +1094,7 @@ const H = createHistory({
     var o = historySnapshots.parse(s);
     if(E.contextEdit && o.contextComponentId!==undefined && (o.contextComponentId!==E.contextEdit.componentId || JSON.stringify(o.contextComponentPath || [o.contextComponentId])!==JSON.stringify(E.contextEdit.path || [E.contextEdit.componentId]))){flash('This component history belongs to a different occurrence');return;}
     // Evaluation values describe the document being left, including its mass.
-    closeEvalCard();
+    if(E.evalCard!=="times")closeEvalCard();
     E.def = o.d;
     if (!E.contextEdit || o.contextComponentId !== E.contextEdit.componentId || JSON.stringify(o.contextComponentPath || [o.contextComponentId])!==JSON.stringify(E.contextEdit.path || [E.contextEdit.componentId])) {
       // Undo/Redo allocates a new snapshot within the same editing session.
@@ -1148,6 +1150,7 @@ function flushModelerDraft() {
   var payload = { docType: E.docType, def: E.def, assembly: E.assembly,
     dirty:residentDirtyState(), previousDef:E.contextEdit?.previousDef,
     libraryBaseline:libraryOpenBaseline, assemblyBaseline:assemblyOpenBaseline };
+  if (!draftHasContent(payload)) return;
   var parsed = parseModelerDraft(serializeModelerDraft(payload));
   modelerDraftCache = parsed;
   saveModelerDraftRecord(parsed,modelerDraftOwnerId).then(function () {
@@ -1218,6 +1221,7 @@ function destroyDOM() {
 
 var WELCOME_STARTS = [
   { id:"blank", art:"blank", title:"welcomeBlank", desc:"welcomeBlankDesc" },
+  { id:"open", art:"open", title:"welcomeOpen", desc:"welcomeOpenDesc", command:"openfile" },
   { id:"assembly", art:"assembly", title:"welcomeAssemblyDoc", desc:"welcomeAssemblyDocDesc" },
   { id:"box", art:"box", title:"welcomeShapeBox", desc:"welcomeShapeDesc", command:"directbox" },
   { id:"cyl", art:"cyl", title:"welcomeShapeCyl", desc:"welcomeShapeDesc", command:"directcyl" },
@@ -1283,7 +1287,7 @@ window.__modelerHeadState = function () {
   var part = E.sel && Array.isArray(E.def.parts) && E.def.parts.indexOf(E.sel) >= 0 ? E.sel : null;
   return {
     model: (E.docType === "assembly" && E.assembly ? E.assembly.name : E.def.name) || "",
-    sketch: sketch ? sketch.name || planeLabel(sketch.plane) : "",
+    sketch: sketch ? hebrewText(sketch.name) || planeLabel(sketch.plane) : "",
     part: part ? part.name || "" : "",
     tool: E.tool || "",
     mode: E.mode || "",
@@ -1413,12 +1417,12 @@ var FINISH_FEATURES = ["fillet", "chamfer", "shell", "dome", "draft", "thicken"]
 
 /* Which parameter each of these means by "the amount", for repeat-last. */
 var REPEATABLE_AMOUNT = { fillet: "radius", chamfer: "distance", shell: "thickness" };
-
 function openParametricFeature(type, repeatedParams) {
   E.collectingFeature = false;
   if(E.docType!=="part")return;if(E.mode==="drawing")setMode("3d");
   var spec=featureSpec(type);if(!spec){flash(t("unsupportedFeature")+": "+type);return;}
   var host=root && root.querySelector("#mdQuickSettings");if(!host)return;
+  if (E.facePick) cancelFacePick(false);
   dismissProfileOffer();
   E.quickFormInstance?.dismiss();
   if(E.authoring.featureEdit)cancelFeatureParameterEdit(true);
@@ -1460,17 +1464,13 @@ function openParametricFeature(type, repeatedParams) {
     state.params.thinFeature=!revolveContour(state.references.axis);
   }
   if(type==="extrude"||type==="extrudeCut")state.params.thinFeature=!closedSketchProfile();
-  /* Repeat-last: a second fillet reuses the radius the first one was given.
-     Extrude already works this way through E.depth; fillet and chamfer did not,
-     so every edge in a run of identical rounds was retyped. The feature is
-     still a new history node with its own copied params — nothing is shared
-     but the seed. */
-  if(REPEATABLE_AMOUNT[type] && fin(E.lastFinishAmount && E.lastFinishAmount[type])){
-    state.params[REPEATABLE_AMOUNT[type]]=E.lastFinishAmount[type];
-  }
+  state.repeated=!!repeatedParams;
   if(type==="extrude"||type==="extrudeCut"||type==="hole"){
-    state.params.depth=E.depth;state.params.offset=E.baseOff;
+    state.params.offset=E.baseOff;
     var activeFeatureSketch=ensureSketch(E.def);
+    if(type==="extrude"){
+      seedExtrusion(state,activeFeatureSketch);
+    }else state.params.depth=E.depth;
     /* Support-face normals point out of the existing body. A cut should begin
        by travelling into material; the user can still flip it explicitly. */
     if(type==="extrudeCut"&&activeFeatureSketch.frameSpace==="local"&&activeFeatureSketch.support)state.params.direction="reverse";
@@ -1495,6 +1495,7 @@ function openParametricFeature(type, repeatedParams) {
     });
   }
   var controls=renderFeatureParameterForm(host,type,state,function(next){state.params=next.params;state.references={...state.references,...next.references};E.depth=Number(state.params.depth)||E.depth;E.baseOff=Number(state.params.offset)||0;if(type==="fillet")renderFinishEdgeList();if(shellEditor)shellEditor.sync();queueNewFeaturePreview(type,state,liveBadge);});
+  trackFinishAmount(type,state,controls);
   var shellEditor=addShellFaceThicknessControls(host,state,function(){queueNewFeaturePreview(type,state,liveBadge);});
   addTerminatingFaceChoices(host,type,state,liveBadge,controls);
   addThinExtrudeChainChoices(host,type,state,liveBadge,controls);
@@ -1575,7 +1576,7 @@ function openParametricFeature(type, repeatedParams) {
     else if(type==="revolve")ok=createRevolveFeature({...params,axisReference:state.references.axis});
     else if(type==="revolveCut")ok=createRevolveCutFeature({...params,axisReference:state.references.axis});
     else if(type==="sweepCut")ok=createMultiSketchFeature("sweepCut",params);
-    else if(type==="hole")ok=await createHoleFeature(params);
+    else if(type==="hole")ok=await createHoleFeature(params,state.holePlacement);
     else if(type==="helix")ok=createHelixFeature(params);
     else if(type==="thread")ok=createThreadFeature(params);
     else if(type==="knurl")ok=createKnurlFeature(params);
@@ -1605,13 +1606,14 @@ function openParametricFeature(type, repeatedParams) {
       var reusable = {};
       controls.forEach(function(control){ if(control.field.key[0] !== "$" && ["number","boolean","select"].includes(control.field.type)) reusable[control.field.key] = params[control.field.key]; });
       E.lastOperation = {type:type, params:cloneData(reusable)};
-      rememberFinishAmount(type,params);E.authoring.featureType=null;E.authoring.workflowFocus="history";closeFeaturePanel();setMode("3d");setTab("parts");syncAuthoringWorkflow();
+      state.rememberDepth?.(params.depth);
+      rememberFinishAmount(type,params);E.authoring.featureType=null;E.authoring.workflowFocus="history";closeFeaturePanel();setMode("3d", type === "extrude" ? () => revealExtrusionDepth(activeFeatureSketch,params,true) : undefined);setTab("parts");syncAuthoringWorkflow();
       if(restoreExact){if(exactRunIsCurrent(false))E.exactRestoring=false;else scheduleExactRestore();}
     }else{E.exactRestoring=false;coreRunFresh=false;E.authoring.featurePreviewState=state;E.authoring.featurePreviewBadge=liveBadge;syncNewFeaturePreview(type,state,liveBadge);refreshAll();}
     } finally { scope.form.applying=null;releaseApply(); }
   },"md-quick-apply"));host.appendChild(actions);
   syncNewFeaturePreview(type,state,liveBadge);refreshAll();syncAuthoringWorkflow();
-  scope.form.rememberInputs(()=>[state.params,state.references,state.contourKeys,state.thinChainKeys,state.loftSectionIds]);
+  scope.form.rememberInputs(()=>[state.params,state.references,state.contourKeys,state.thinChainKeys,state.loftSectionIds,state.holePlacement?.sketch.points]);
   if (document.body.classList.contains("compact-nav")) revealModelerFeatureForm();
 }
 
@@ -1950,7 +1952,7 @@ function refreshAll(options = {}) {
     syncFacePrompt();
     syncExtrudeButton();
     syncActiveFeatureSelectionFeedback();
-    syncMassPropertiesEvaluation();
+    syncMassPropertiesEvaluation(); syncEvaluateTool();
     syncAuthoringWorkflow();
     syncContextActions();
     updateTourProgress();
@@ -2110,6 +2112,7 @@ export function openModeler(editKey, def, srcItem, discardConfirmed=false) {
   // technology and automation in a control that disappears mid-activation.
   setTimeout(function () { if (E.open) setModelerBackgroundIsolation(true); }, 50);
   E.lastOperation = null;
+  for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
   E.collectingFeature = false;
   E.docType = "part";
   // The previous document's exact solid is native memory and belongs to a
@@ -2553,3 +2556,4 @@ export {
 export {
   closeWelcome, syncCoach, updateTourProgress, welcomeGuideCards,
 } from "./modeler/welcome_coach.js";
+import { hebrewText } from "./modeler/hebrew_texts.js";

@@ -8,7 +8,7 @@ import { render2D } from "../plan2d/paint_requests.js";
 import { S } from "../state.js";
 import { getLang, onLangChange } from "../i18n.js";
 import { currentViewMode } from "../view_modes.js";
-import { northIndicatorDeg, northText, showFlatNorth } from "../plan_north.js";
+import { northIndicatorDeg, northText, showFlatNorth, planGizmoInteractive } from "../plan_north.js";
 import { updatePlanGizmo } from "../plan2d.js";
 import { onAfterRender } from "./overlays.js";
 
@@ -33,6 +33,7 @@ function syncNorthIndicator() {
   if (!northSvg) return;
   var host = northSvg.parentNode;
   if (!host) return;
+  document.documentElement.classList.toggle("plan-drawing", !planGizmoInteractive(S));
   var flat = showFlatNorth(currentViewMode(), S.viewAxis);
   if (host.classList.contains("north-only") !== flat) host.classList.toggle("north-only", flat);
   var deg = northIndicatorDeg(S);
@@ -70,6 +71,8 @@ export function initNorthIndicator() {
   onLangChange(labelNorth);
   onAfterRender(syncNorthIndicator);
   window.addEventListener("plan:view-axis", syncNorthIndicator);
+  window.addEventListener("planner-tool", syncNorthIndicator);
+  window.addEventListener("planner-draw-start", syncNorthIndicator);
   var cc = document.getElementById("center-canvas");
   if (cc && typeof MutationObserver !== "undefined")
     new MutationObserver(syncNorthIndicator).observe(cc, { attributes: true, attributeFilter: ["class"] });

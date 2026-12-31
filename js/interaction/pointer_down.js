@@ -1,17 +1,23 @@
 /* The plan view's pointerDown: what a press starts for every tool, lifted out
    of initInteraction, split out of js/interaction.js. It shares the editor's
    state through live imports from ../interaction.js. */
+import { finishTypedRectangle } from "../cad_hud.js";
 import { executeCommand, openingPlaceCommand } from "../commands/index.js";
 import { fitCabDown } from "../interaction/fit_cabinet_tool.js";
 import { hitWarning } from "../constraint_engine.js";
 import { elevItemGrab, elevOpeningGrab, elevPick, elevWallAt, elevationHit } from "../elevation.js";
 import { hiddenSets, itemsInRoom, roomByKey, wallById, wallGeom, wallProject } from "../geometry.js";
-import { armHistoryGesture, beginHistory, captureHistorySession, prepareHistoryGesture, pushHistory } from "../history.js";
+import { endIdlePress } from "./pointer_up.js";
+import { currentHistoryId, armHistoryGesture, beginHistory, captureHistorySession, prepareHistoryGesture, pushHistory } from "../history.js";
 import { t } from "../i18n.js";
+import { breakAtSize } from "../ui/wall_break_dialog.js";
+import { beginPress } from "../interaction/press_slack.js";
+import { notePointer } from "../interaction/plan_move.js";
+import { openingRefusal } from "../interaction/gesture_helpers.js";
 import { openingDragStation, hitItem, hitNode, hitOpening, hitRoom, hitWall, planPickSurface, tolCm } from "../interaction/hit_test.js";
 import { beginMEPDrag, commitPaintWall, commitRectFromTo, commitRoute, finishDraw, handleBreakClick, handleJoinClick, handleOffsetClick, handleReverseClick, setTool, wallPoint } from "../interaction/mep_tools.js";
 import { arcWallPoint, commitRoomStamp, commitSlabFromTo, disarmRoomStamp, pickRoomEdge, roomEdgeLimit, updateRoomGhost } from "../interaction/room_tools.js";
-import { agentCommandEnvironment, blockedDrag, endConPick, finishConPick, pickErase, wallHalfAt } from "../interaction/wall_edit.js";
+import { agentCommandEnvironment, blockedDrag, endConPick, finishConPick, pickErase, wallHalfAt, sayWallLocked, startWallGesture } from "../interaction/wall_edit.js";
 import { snapPoint, snapWallPoint } from "../interaction/wall_snap.js";
 import { canDrag, layerRank } from "../layers.js";
 import { addMarker, hitMarker } from "../markers.js";
@@ -22,7 +28,7 @@ import { render2DItemSelection } from "../plan2d/paint_requests.js";
 import { inputBounds, inputIs3D, inputScale, plannerInputView, wx, wz } from "../planner_input.js";
 import { itemRotateDown } from "../interaction/item_rotate.js";
 import { hitSlabOpening } from "../slab_openings.js";
-import { S, WALL_H, clamp, fin, uid } from "../state.js";
+import { canEditPlan, validateDraftTargets, S, WALL_H, clamp, fin, uid } from "../state.js";
 import { planTouchPrecisionKind } from "../touch_precision.js";
 import { syncWallEnd } from "../ui_props.js";
 import { renderWarnPanel, syncWarnHighlight } from "../ui_warn.js";
@@ -41,26 +47,49 @@ function furniturePickAt(px, pz) {
 }
 
 // lifted out of initInteraction()
+function guardedPointerDown(e) {
+  const previous = interactionLocals.wallGesture;
+  if (previous) {
+    const fingers = interactionLocals.pointers;
+    previous.cancel();
+    if (e.pointerType === "touch") interactionLocals.pointers = fingers;
+  }
+  const pinch = e.pointerType === "touch" && Object.keys(interactionLocals.pointers).length;
+  const gesture = !pinch && canEditPlan() && startWallGesture(e,()=>{
+    if (interactionLocals.wallGesture === gesture) interactionLocals.cancelAction({type:"pointercancel"});
+  });
+  const before = gesture && currentHistoryId();
+  try {
+    return pointerDown(e);
+  } catch (error) {
+    if (gesture) gesture.cancel();
+    throw error;
+  } finally {
+    if (gesture) {
+      gesture.running = false;
+      if (interactionLocals.wallGesture === gesture && !S.action && !S.navigation &&
+          !S.wallPress && !S.rectPress && !interactionLocals.touchHostPlacement &&
+          !interactionLocals.pointers[e.pointerId] && !gesture.blocked &&
+          (gesture.refused || currentHistoryId() === before)) {
+        endIdlePress(e);
+      }
+    }
+  }
+}
+
 function pointerDown(e) {
-  interactionLocals.gestureSession = null;
-  armHistoryGesture(selection => (interactionLocals.gestureSession = captureHistorySession(false, selection)));
-  // a finger from the 3D pane arrives as a "mouse" (no 2D loupe) marked coarse
-  setPickSlop(e.coarse ? "touch" : e.pointerType);
-  /* Open a snap session for the gesture. It pins which layers may contribute
-     candidates (see beginSnapSession) so a panel toggled mid-drag cannot
-     change what the drag snaps to, and it gives the index one build to serve
-     the whole gesture's hit tests and pointermoves. endAction closes it. */
-  beginSnapSession();
-  if(e.isTrusted)plan.setPointerCapture(e.pointerId);
-  var r = inputBounds(plan);
-  var ox = e.clientX - r.left;
-  var oy = e.clientY - r.top;
+  const editable = canEditPlan();
+  if (editable && !validateDraftTargets(key => flash(t(key), "error"))) {
+    render2D();
+    return;
+  }
+  var { r, ox, oy } = startPlanPress(e);
 
   // CAD-standard navigation temporarily wins over every editing tool. A
   // middle drag or Space+left drag pans without changing the active tool.
   if (e.button === 1 || (interactionLocals.spacePan && e.button === 0)) {
     e.preventDefault();
-    S.action = "pan";
+    S.navigation = "pan";
     S.panStart = { ox: S.OX, oy: S.OY, px: ox, py: oy };
     plan.classList.add("is-panning");
     return;
@@ -70,7 +99,7 @@ function pointerDown(e) {
      placeholder points are edited in the two axes the elevation can see
      (along the facade, and height). */
   if (isElevation()) {
-    if (S.tool === "erase") {
+    if (editable && S.tool === "erase") {
       if (e.button === 2) { setTool("select"); return; }
       ;(0, interactionLocals.beginEraseStroke)();
       S.action = "erase";
@@ -78,10 +107,10 @@ function pointerDown(e) {
       if (eh && eh.kind !== "room") (0, interactionLocals.strokeErase)(eh);
       return;
     }
-    if (S.tool === "wall" || S.tool === "arcwall") {
+    if (editable && (S.tool === "wall" || S.tool === "arcwall")) {
       setTool("select");
     }
-    if (S.tool === "point") {
+    if (editable && S.tool === "point") {
       if (e.button === 2) { setTool("select"); render2D(); return; }
       var ep = elevPick(ox, oy);
       if (!ep) { flash(t("f_placeFail"), "error"); return; }
@@ -94,7 +123,7 @@ function pointerDown(e) {
       refreshTree();
       return;
     }
-    if (S.tool === "door" || S.tool === "window" || S.tool === "passage") {
+    if (editable && (S.tool === "door" || S.tool === "window" || S.tool === "passage")) {
       var ewh = elevWallAt(ox, oy, true);
       if (!ewh) return;
       var elevationTool = S.tool, edd = openingDrawDefaults(elevationTool), sill = edd.sill;
@@ -108,7 +137,8 @@ function pointerDown(e) {
         label: t("f_openingPlaced", { name: t(elevationTool) }),
         presentation: { selectCreated: true, switchToolTo: "select" },
       });
-      if (!elevationResult.ok) flash(t("opening_need_wall"), "error");
+      if (elevationResult.reason === "HOST_WALL_LOCKED") sayWallLocked();
+      else if (!elevationResult.ok) flash(openingRefusal(elevationResult.reason), "error");
       return;
     }
     var eh = elevationHit(ox, oy);
@@ -118,7 +148,7 @@ function pointerDown(e) {
        work set, on a locked layer, or on a pinned object fills the inspector
        and stops there, so reading a wall's opening while furnishing can
        never slide it by accident. */
-    if (eh && e.button !== 2) {
+    if (editable && eh && e.button !== 2) {
       if (!canDrag(eh)) {
         blockedDrag(eh);
       } else if (eh.kind === "marker") {
@@ -150,13 +180,22 @@ function pointerDown(e) {
     }
     // Only the select tool has a contextual menu; while a tool is drawing,
     // a long press is just a slow first click.
-    if (!S.tool || S.tool === "select") (0, interactionLocals.armLongPress)(e);
+    if (editable && (!S.tool || S.tool === "select")) (0, interactionLocals.armLongPress)(e);
   }
-  if (e.pointerType === "touch" && planTouchPrecisionKind(S.tool, S.placeType) && (0, interactionLocals.beginPlanPrecisionTrial)(e, ox, oy))
+  if (editable && e.pointerType === "touch" && planTouchPrecisionKind(S.tool, S.placeType) && (0, interactionLocals.beginPlanPrecisionTrial)(e, ox, oy))
     return;
-  var precisionPoint = (0, interactionLocals.planPrecisionPoint)(e, ox, oy, r, true);
+  var precisionPoint = editable ? (0, interactionLocals.planPrecisionPoint)(e, ox, oy, r, true) : { x: ox, y: oy };
   var px = wx(precisionPoint.x, precisionPoint.y),
     pz = wz(precisionPoint.x, precisionPoint.y);
+  if (!editable) {
+    if (e.button !== 2 && !runSelectPass(0) && !runSelectPass(1) && !runRoomPass()) select(null);
+    if (!inputIs3D()) {
+      S.navigation = "pan";
+      S.panStart = { ox: S.OX, oy: S.OY, px: ox, py: oy };
+    }
+    render2D();
+    return;
+  }
   if (S.tool === "fitcab" && !S.conPick) { fitCabDown(e, px, pz); return; }
 
   /* Picking the OTHER side of a new dimension. Armed from the wall
@@ -210,11 +249,13 @@ function pointerDown(e) {
        A stationary press remains the familiar first click of click-click
        placement; endAction commits only when the pointer actually travelled. */
     var wasDrawing = S.drawing;
-    // A continued first segment can change topology without another push.
     prepareHistoryGesture();
     wallPoint(snapWallPoint(px, pz, S.drawFrom));
-    if (!wasDrawing && S.drawing)
+    if (!wasDrawing && interactionLocals.wallGesture?.refused) interactionLocals.wallGesture.blocked = true;
+    if (!wasDrawing && S.drawing) {
+      S.action = "wallDraw";
       S.wallPress = { pointerId: e.pointerId, x: ox, y: oy };
+    }
     return;
   }
   if (S.tool === "walloffset") {
@@ -224,7 +265,8 @@ function pointerDown(e) {
   }
   if (S.tool === "wallbreak") {
     if (e.button === 2) { setTool("select"); return; }
-    handleBreakClick(px, pz);
+    var cutWall = hitWall(px, pz), cutAt = cutWall && wallProject(cutWall, px, pz);
+    if (!cutAt || !breakAtSize(cutWall, cutAt.s)) handleBreakClick(px, pz);
     return;
   }
   if (S.tool === "wallbite") {
@@ -232,6 +274,7 @@ function pointerDown(e) {
     var bw = hitWall(px, pz);
     var bp = bw && wallProject(bw, px, pz);
     if (!bw || !bp) { flash(t("wd_bite_need")); return; }
+    prepareHistoryGesture();
     S.biteDraft = { wall: bw.id, s0: bp.s, s1: bp.s };
     S.action = "wallbite";
     render2D();
@@ -276,19 +319,23 @@ function pointerDown(e) {
     }
     var rp = snapPoint(px, pz, null);
     if (!S.rectDraft) {
-      S.rectDraft = { x: rp.x, z: rp.z };
+      prepareHistoryGesture();
+      S.rectDraft = { x: rp.x, z: rp.z, ...(rp.wall && {host:rp.wall.id}) };
+      S.action = "rectDraw";
+      S.rectPress = { pointerId: e.pointerId, x: ox, y: oy };
       S.previewPt = { x: rp.x, z: rp.z };
       render2D();
       return;
     }
-    if (commitRectFromTo(S.rectDraft, rp)) setTool("select");
-    S.rectDraft = null;
-    S.previewPt = null;
+    if (finishTypedRectangle() || !commitRectFromTo(S.rectDraft, rp)) return;
+    setTool("select");
+    S.rectDraft = S.previewPt = null;
     render2D();
     return;
   }
   if (S.tool === "roomstamp") {
     if (e.button === 2) { disarmRoomStamp(); setTool("select"); render2D(); return; }
+    prepareHistoryGesture();
     updateRoomGhost(px, pz);
     commitRoomStamp();
     // the preset stays armed; the ghost follows the pointer to the next room
@@ -304,6 +351,8 @@ function pointerDown(e) {
     var sp = snapPoint(px, pz, null);
     if (!S.rectDraft) {
       S.rectDraft = { x: sp.x, z: sp.z };
+      S.action = "rectDraw";
+      S.rectPress = { pointerId: e.pointerId, x: ox, y: oy };
       S.previewPt = { x: sp.x, z: sp.z };
       render2D();
       return;
@@ -427,7 +476,7 @@ function pointerDown(e) {
 
   // select tool
   if (e.button === 2) {
-    S.action = "pan";
+    S.navigation = "pan";
     S.panStart = { ox: S.OX, oy: S.OY, px: e.offsetX, py: e.offsetY };
     return;
   }
@@ -588,6 +637,7 @@ function pointerDown(e) {
         select(opSel);
         if (!canDrag(opSel)) {
           S.action = null;
+          if (interactionLocals.wallGesture) interactionLocals.wallGesture.blocked = true;
           blockedDrag(opSel);
           render2D();
           return true;
@@ -624,14 +674,14 @@ function pointerDown(e) {
           } else {
             select({ kind: "item", ref: cur[0] }, { selectionOnly: true });
           }
-          S.action = "item";
+          if (canEditPlan()) S.action = "item";
         } else {
           var inCur = (S.sel && S.sel.kind === "items" && S.sel.refs.indexOf(hi) !== -1);
           if (!inCur) {
             if (toSelect.length > 1) select({ kind: "items", refs: toSelect }, { selectionOnly: true });
             else select({ kind: "item", ref: hi }, { selectionOnly: true });
           }
-          S.action = "item";
+          if (canEditPlan()) S.action = "item";
         }
 
         if (S.sel.kind === "items") {
@@ -713,6 +763,7 @@ function pointerDown(e) {
           S.wallAngleGuide = null;
         } else {
           S.action = null;
+          if (interactionLocals.wallGesture) interactionLocals.wallGesture.blocked = true;
           blockedDrag(wallSel);
         }
         render2D();
@@ -735,6 +786,7 @@ function pointerDown(e) {
          previous pointerdown would otherwise run against the side that was
          just refused. */
       S.action = null;
+      if (interactionLocals.wallGesture) interactionLocals.wallGesture.blocked = true;
       blockedDrag(edgeSel);
       return true;
     }
@@ -788,7 +840,7 @@ function pointerDown(e) {
     var wasSelected = !!priorSel && priorSel.kind === "room" && priorSel.ref === hk;
     select(roomSel);
     if (e.pointerType === "touch" && !wasSelected && !inputIs3D()) {
-      S.action = "pan";
+      S.navigation = "pan";
       S.panStart = { ox: S.OX, oy: S.OY, px: e.offsetX, py: e.offsetY };
       render2D();
       return true;
@@ -798,13 +850,10 @@ function pointerDown(e) {
        (a room selection's ref is a KEY, not an object). `rm` staying in
        the test is not redundant: a room key with no live polygon has no
        corners to move. */
-    if (rm && canDrag(roomSel)) {
+    if (editable && rm && canDrag(roomSel)) {
       S.action = "room";
       beginHistory();
-      /* An attached room is broken off its neighbours first, so what travels
-         is the room and nothing else. detachRoomSeam returns the corners the
-         room now owns; a free-standing room has no seam and keeps its own. */
-      // Selection alone must never detach shared walls. Wait for a real drag.
+      // A room carries its shared nodes. The direct neighbours follow them.
       var carry = rm.nidx;
       S.dragRoom = {
         key: hk,
@@ -821,7 +870,10 @@ function pointerDown(e) {
       };
     } else {
       S.action = null;
-      if (rm) blockedDrag(roomSel);
+      if (editable && rm) {
+        if (interactionLocals.wallGesture) interactionLocals.wallGesture.blocked = true;
+        blockedDrag(roomSel);
+      }
     }
     render2D();
     return true;
@@ -839,9 +891,31 @@ function pointerDown(e) {
   // fall back to the select tool
   select(null);
   if (S.tool !== "select") setTool("select");
-  S.action = inputIs3D() ? null : "pan";
+  S.navigation = inputIs3D() ? null : "pan";
   S.panStart = { ox: S.OX, oy: S.OY, px: e.offsetX, py: e.offsetY };
   render2D();
+}
+
+// lifted out of pointerDown()
+function startPlanPress(e) {
+  interactionLocals.gestureSession = null;
+  beginPress(e);
+  notePointer(e);
+  const gesture = interactionLocals.wallGesture;
+  if (canEditPlan()) armHistoryGesture(gesture?.save || (selection => (interactionLocals.gestureSession =
+    captureHistorySession(false,selection))));
+  // a finger from the 3D pane arrives as a "mouse" (no 2D loupe) marked coarse
+  setPickSlop(e.coarse ? "touch" : e.pointerType);
+  /* Open a snap session for the gesture. It pins which layers may contribute
+     candidates (see beginSnapSession) so a panel toggled mid-drag cannot
+     change what the drag snaps to, and it gives the index one build to serve
+     the whole gesture's hit tests and pointermoves. endAction closes it. */
+  beginSnapSession();
+  if(e.isTrusted)plan.setPointerCapture(e.pointerId);
+  var r = inputBounds(plan);
+  var ox = e.clientX - r.left;
+  var oy = e.clientY - r.top;
+  return { r, ox, oy };
 }
 
 // lifted out of initInteraction()
@@ -856,7 +930,7 @@ function apAxis(v, size) {
 }
 // is the current gesture one that should drag the view along with it?
 function apActive() {
-  if (isElevation() || S.action === "pan" || S.action === "pinch") return false;
+  if (!canEditPlan() || isElevation() || S.navigation) return false;
   if (S.tool === "wall" && S.drawing && S.drawFrom != null) return true;
   if (S.tool === "arcwall" && S.arcDraft) return true;
   if (S.tool === "mepRoute") {
@@ -873,4 +947,4 @@ function apActive() {
   );
 }
 
-export { apActive, apAxis, furniturePickAt, pointerDown };
+export { apActive, apAxis, furniturePickAt, pointerDown, guardedPointerDown };

@@ -9,7 +9,7 @@ function sandbox(S, gestureSession) {
   const events = [], calls = [];
   const noop = () => {};
   const ctx = {
-    S, interactionLocals: { gestureSession },
+    S, canEditPlan: () => true, interactionLocals: { gestureSession },
     window: { dispatchEvent: e => events.push(e.type) },
     CustomEvent: class { constructor(type) { this.type = type; } },
     dropDragProxy: () => calls.push("dropDragProxy"),

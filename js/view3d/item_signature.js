@@ -1,3 +1,5 @@
+import { bulbCount, trackBeamAngle } from "../item_adjustments.js";
+
 // Reconciles one item's mesh inputs. Definitions can be edited in place, so
 // their serialized values are shared only during a synchronous syncItems pass.
 export function itemMeshSignature(it, entry, definition, catalogRevision, physics, definitions) {
@@ -7,6 +9,11 @@ export function itemMeshSignature(it, entry, definition, catalogRevision, physic
     delete shape.lightOn;
     delete shape.lightI;
     delete shape.lightColor;
+    if (it.configuration?.bulbs) {
+      const { bulbs, ...configuration } = it.configuration;
+      shape.configuration = configuration;
+    }
+    if (it.type === "trackLight") shape.beams = Array.from({ length: bulbCount(it.type) }, (_, index) => trackBeamAngle(it, index));
     if (entry?.lamp && it.type !== "fireplace") delete shape.smart;
     if ((entry?.lamp || entry?.taskLamp) && !physics) {
       delete shape.on;

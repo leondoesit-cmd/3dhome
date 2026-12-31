@@ -1,8 +1,9 @@
 /* Inspector wall end/side/location sync, variants and marker readouts, split
    out of js/ui_props.js. It shares the editor's state through live imports from
    ../ui_props.js. */
-import { fmtLen, writeLen } from "../display_units.js";
+import { fmtLen, hebrewUnits, writeLen } from "../display_units.js";
 import { ceilingHeight } from "../elevation.js";
+import { finishText } from "../finish_strings.js";
 import { flabel, itemVSpan, variantList, variantOf, vlabel } from "../furniture.js";
 import { jointInfo, wallDimSide, wallGeom, wallSideNormal } from "../geometry.js";
 import { t } from "../i18n.js";
@@ -85,6 +86,8 @@ function fillVariants(it) {
   var box = document.getElementById("i_variant_box"),
     sel = document.getElementById("i_variant");
   if (!box || !sel) return;
+  var finishes = document.querySelector("#i_finishes span");
+  if (finishes) finishes.textContent = finishText("open_finishes"); // follows the language
   var vs = variantList(it.type);
   if (!vs) {
     box.style.display = "none";
@@ -130,23 +133,23 @@ function fillMarkerInfo(info) {
     row(
       "wall",
       t("mk_sf_wall"),
-      "#" + info.wall.id + (info.wallIsMount ? " · " + fmtLen(info.wallDist) : ""),
+      "#" + info.wall.id + (info.wallIsMount ? " · " + hebrewUnits(fmtLen(info.wallDist)) : ""),
     );
   else if (info.wallDist != null)
-    row("wall", t("mk_nearWall"), fmtLen(info.wallDist));
+    row("wall", t("mk_nearWall"), hebrewUnits(fmtLen(info.wallDist)));
   if (info.near)
-    row("cube", t("mk_nearObj"), flabel(info.near.item.type) + " · " + fmtLen(info.near.dist));
+    row("cube", t("mk_nearObj"), flabel(info.near.item.type) + " · " + hebrewUnits(fmtLen(info.near.dist)));
   var h = info.held;
   if (h) {
     row(
       "ruler",
       t("mk_size"),
-      fmtLen(h.w, { suffix: false }) + "×" + fmtLen(h.d, { suffix: false }) + "×" + fmtLen(h.h),
+      fmtLen(h.w, { suffix: false }) + "×" + fmtLen(h.d, { suffix: false }) + "×" + hebrewUnits(fmtLen(h.h)),
     );
     // where the piece actually ends up in the room's height, which is the whole
     // question a wall or ceiling point is asked
     var sp = itemVSpan(h);
-    row("arrows-vertical", t("mk_span"), fmtLen(sp.lo, { suffix: false }) + " → " + fmtLen(sp.hi));
+    row("arrows-vertical", t("mk_span"), fmtLen(sp.lo, { suffix: false }) + " → " + hebrewUnits(fmtLen(sp.hi)));
   }
 }
 
@@ -174,7 +177,7 @@ export function refreshMarkerReadout() {
   tightEl.style.display = info.tight.length ? "" : "none";
   tightEl.textContent = info.tight.length
     ? t("mk_tight", {
-        req: fmtLen(m.req),
+        req: hebrewUnits(fmtLen(m.req)),
         sides: info.tight
           .map(function (k) {
             return t("mk_dir_" + k);
@@ -245,7 +248,7 @@ export function fillJoint(ni) {
     nm.className = "mk-info-lbl";
     nm.textContent = t("wall") + " " + arm.wall.id;
     var v = document.createElement("b");
-    v.textContent = fmtLen(arm.len) + " · " + Math.round(arm.ang) + "°";
+    v.textContent = hebrewUnits(fmtLen(arm.len)) + " · " + Math.round(arm.ang) + "°";
     row.appendChild(nm);
     row.appendChild(v);
     row.onclick = function () {

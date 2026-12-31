@@ -26,6 +26,8 @@ function makeElem() {
     querySelector: () => makeElem(),
     querySelectorAll: () => [],
     appendChild() {},
+    append() {},
+    append() {},
     removeChild() {},
     addEventListener() {},
     removeEventListener() {},
@@ -329,7 +331,7 @@ test("merging keeps the larger room's name, whichever order they were stamped", 
   assert.deepEqual(large, { rooms: 1, names: ["Living / kitchen"], orphans: [] });
 });
 
-test("a room walled in on both sides refuses to be resized rather than eating a neighbour", () => {
+test("a room walled in on both sides asks which wall to move", () => {
   blankPlan();
   const plan = () => ({ rooms: detectRooms(), detectRooms });
   stampPresetAt(S, "bedroom", 0, 0, { dock: null, detectRooms });
@@ -344,8 +346,9 @@ test("a room walled in on both sides refuses to be resized rather than eating a 
   // wider: the sides are shared left and right
   const wider = applyRoomClearSize(mid.key, size.w + 160, size.d);
   assert.equal(wider.ok, false);
-  assert.equal(wider.reason, "ROOM_SIDE_SHARED");
+  assert.equal(wider.reason, "ROOM_BOUNDARY_CHOICE");
   assert.equal(wider.axis, "x");
+  assert.deepEqual(wider.choices.map(c => c.side), ["high", "low"]);
 
   /* Deeper: its top and bottom walls are all its own, so a test that only
      looked at SIDES let this through — and it dragged the corners where the

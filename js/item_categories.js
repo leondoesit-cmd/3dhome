@@ -8,6 +8,7 @@ const TYPES_BY_CATEGORY = {
     "sofa", "armchair", "recliner", "pouf", "bench", "stool", "barstool", "table", "roundTable",
     "coffee", "sideTable", "console", "tvunit", "sideboard", "bed", "bunk", "crib", "wardrobe",
     "dresser", "nightstand", "dressTable", "desk", "officeChair", "chair", "bookshelf", "filingCab", "whiteboard",
+    "displayCabinet", "nestingTables", "barCart", "rockingChair", "beanBag", "daybed", "roomDivider", "standingDesk",
   ],
   kitchen: [
     "base", "tall", "upper", "island", "pantry", "cabsys", "fridge", "oven", "cooktop",
@@ -23,6 +24,7 @@ const TYPES_BY_CATEGORY = {
   decor: [
     "rug", "plant", "mirror", "wallMirror", "floorMirror", "art", "clock", "curtain", "wallShelf", "piano",
     "aquarium", "fireplace", "shoeCab", "coatRack", "car", "tree", "hedge", "patioSet",
+    "ladderShelf", "wineRack", "wallHooks", "umbrellaStand", "floorVase", "oliveTree", "sunLounger", "parasol",
   ],
 };
 // Miscellaneous, hydroponics, custom models and characters use the fallback.
@@ -61,8 +63,8 @@ export function itemCategoryVis(it) {
   return categoryVis(S.layers?.furniture?.sub?.[itemCategory(it)]);
 }
 
-export function itemCategoryLocked(it) {
-  return S.layers?.furniture?.sub?.[itemCategory(it)]?.locked === true;
+export function itemCategoryLocked(it, state = S) {
+  return state.layers?.furniture?.sub?.[itemCategory(it)]?.locked === true;
 }
 
 export function categoryKey() {

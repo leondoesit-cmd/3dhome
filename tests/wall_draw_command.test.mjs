@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setWallType, wallLocationOffset } from "../js/wall_types.js";
 import {
   applyWallDraw,
   prepareWallDraw,
@@ -69,6 +70,22 @@ test("wall.draw fallback exactly reuses nodes and creates one new endpoint and w
   assert.deepEqual(result.changed, []);
 });
 
+test("wall.draw places a reversed core face and preserves it when changing wall type", () => {
+  const state = fixture(), env = { state };
+  const prepared = prepareWallDraw({
+    from: { x: 0, z: 0 }, to: { x: 200, z: 0 },
+    type: "exterior", thickness: 29, loc: "face", dimSide: -1,
+    datum: "main-exterior", layersReversed: true,
+  }, env);
+  assert.equal(applyWallDraw(prepared.plan, env).ok, true);
+  const wall = state.walls[0];
+  assert.equal(wall.coreFace, true);
+  assert.equal(wallLocationOffset(wall, state), -7.5);
+  setWallType(wall, "interior", state);
+  assert.equal(wall.coreFace, true);
+  assert.equal(wallLocationOffset(wall, state), -4.5);
+});
+
 test("wall.draw delegates topology to the injected planner materializer", () => {
   const state = fixture();
   let received = null;
@@ -94,5 +111,6 @@ test("wall.draw delegates topology to the injected planner materializer", () => 
 test("wall.draw exposes every reason its command contract can return", () => {
   assert.deepEqual(new Set(wallDrawCommand.failureCodes), new Set([
     "INVALID_WALL_POINT", "ZERO_LENGTH_WALL", "INVALID_WALL_VALUE", "WALL_MATERIALIZATION_FAILED",
+    "HOST_WALL_LOCKED",
   ]));
 });

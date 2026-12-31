@@ -6,7 +6,9 @@ import { proPlanParts, isFixture } from "../js/drawing_sheet/pro_plan.js";
 import { textSizes, PENS } from "../js/drawing_sheet/pens.js";
 import { bandKind, hatchFor, wallsSVG } from "../js/drawing_sheet/hatches.js";
 import { placeLabels, boxOf, boxesOverlap, pointInPoly } from "../js/drawing_sheet/placement.js";
-import { exteriorDimGeometry, interiorDimGeometry } from "../js/drawing_sheet/dims.js";
+import { dimsSVG, exteriorDimGeometry, interiorDimGeometry } from "../js/drawing_sheet/dims.js";
+import { sheetSnapshot } from "../js/drawing_snapshot.js";
+import { S } from "../js/state.js";
 import { sheetFrameSVG, titleFields, gridZones, scaleBarSpec, legendRows } from "../js/drawing_sheet/sheet_frame.js";
 import { editSheetInfo } from "../js/drawing_sheet/sheet_frame.js";
 import { wrapPlanSVG, sheetLayout } from "../js/sheet_print.js";
@@ -138,6 +140,35 @@ test("dimensions: an openings tier on the facade, room sizes inside, openings lo
   const blocked = (x0, z0, x1, z1) => z0 < 100;
   const moved = interiorDimGeometry([p.rooms[1]], [], { inset: 30, over: 4, textOff: 8, minRoom: 120, textH: 12.5, textW: () => 20, blocked });
   assert.ok(moved.lines[0].a.z > 100);
+});
+
+test("rotated sheet rooms keep the same interior dimension strings and opening offsets", () => {
+  const saved = {nodes:S.nodes,walls:S.walls,openings:S.openings,items:S.items,roomMeta:S.roomMeta};
+  const nodes = [{x:0,z:0},{x:410,z:0},{x:410,z:310},{x:0,z:310}];
+  const angle = Math.PI/6, c = Math.cos(angle), s = Math.sin(angle);
+  const rotate = ({x,z}) => ({x:500+x*c-z*s,z:-600+x*s+z*c});
+  S.nodes = nodes;
+  S.walls = nodes.map((_,i)=>({id:i+1,a:i,b:(i+1)%4,thickness:10,height:270}));
+  S.openings = [{id:10,wall:1,type:"door",s:150,width:80,height:210,sill:0}];
+  S.items = [];
+  S.roomMeta = {};
+  const size = {inset:30,openInset:17,over:4,textOff:8,minRoom:120,minLocate:20,textH:12.5,textW:()=>20};
+  try {
+    const straight = sheetSnapshot({phase:"all"});
+    const base = interiorDimGeometry(straight.rooms, straight.openings, size);
+    assert.deepEqual(base.texts.map(tx=>tx.len),[400,300,105]);
+    S.nodes = nodes.map(rotate);
+    const rotated = sheetSnapshot({phase:"all"});
+    const actual = interiorDimGeometry(rotated.rooms, rotated.openings, size);
+    assert.deepEqual(actual.texts.map(tx=>Math.round(tx.len)),[400,300,105]);
+    actual.ticks.forEach((p,i)=>{
+      const expected = rotate(base.ticks[i]);
+      assert.ok(Math.hypot(p.x-expected.x,p.z-expected.z)<1e-8);
+    });
+    const svg = dimsSVG(actual,{X:x=>x,Y:z=>z,mm:x=>x,fmt:Math.round,ts:12.5});
+    assert.match(svg,/rotate\(30 /);
+    assert.match(svg,/rotate\(-60 /);
+  } finally { Object.assign(S,saved); }
 });
 
 test("title block fields, revisions, the Israeli stamp box and grid references", () => {

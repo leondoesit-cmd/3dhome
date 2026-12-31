@@ -105,12 +105,26 @@ test("cold cabinet entry points open the correct workspace and dispatch the firs
       const opened = await page.eval(async () => {
         const { S } = await import("/js/state.js");
         const { E } = await import("/js/ui_cabinet_ctx.js");
-        return { count: S.items.length, edited: E.it === S.items[0], tool: E.tool };
+        return { count: S.items.length, edited: E.it === S.items[0], tool: E.tool, draft: !!E.draft, type: E.it?.type };
       });
+      if (entry === "switcher") {
+        assert.deepEqual(opened, { count: 0, edited: false, tool: "vwall", draft: true, type: "cabsys" });
+        const placed = await page.eval(async () => {
+          const { S } = await import("/js/state.js");
+          const { E } = await import("/js/ui_cabinet_ctx.js");
+          const width = E.host.querySelector("#cbW");
+          width.value = "125 cm";
+          width.dispatchEvent(new Event("change", { bubbles: true }));
+          return { count: S.items.length, edited: E.it === S.items[0], draft: !!E.draft, width: S.items[0]?.w };
+        });
+        assert.deepEqual(placed, { count: 1, edited: true, draft: false, width: 125 });
+        continue;
+      }
       assert.equal(opened.count, 1, entry);
       assert.equal(opened.edited, true, entry);
+      assert.equal(opened.draft, false, entry);
       if (entry === "command") assert.equal(opened.tool, "hwall");
-      if (entry === "switcher" || entry === "library") assert.equal(opened.tool, "vwall", entry);
+      if (entry === "library") assert.equal(opened.tool, "vwall", entry);
     }
   } finally { await page.close(); }
 });

@@ -1,3 +1,4 @@
+import {roomsAtWall} from './geometry/room_boundary.js';
 import {S} from './state.js';
 import {t} from './i18n.js';
 import {detectRooms,wallGeom} from './geometry.js';
@@ -10,7 +11,7 @@ const stamp=()=>JSON.stringify([currentHistoryId(),S.nodes,S.walls,S.openings,S.
 export function openingSuggestionSection(room,helpers){
  const {section,el,field,button,choices}=helpers,node=section('opening-suggestions','opening_suggest_title');let type='window',preview=null,version=null;
  watchPlanningSection('opening',node,()=>preview?{stamp:version,current:stamp()}:null,()=>{preview=null;clearAgentPreview();});
- const rooms=detectRooms(),walls=S.walls.filter(w=>room.key.split(',').includes(String(w.id))&&rooms.filter(r=>r.key.split(',').includes(String(w.id))).length===1);
+ const rooms=detectRooms(),walls=S.walls.filter(w=>room.key.split(',').includes(String(w.id))&&roomsAtWall(rooms,w.id).length===1);
  const wall=el('select');walls.forEach(w=>{const option=el('option',t('wall')+' '+w.id);option.value=w.id;wall.append(option);});
  node.append(field('opening_suggest_wall',wall),field('opening_suggest_type',choices([['window','window'],['door','door']],type,value=>{type=value;preview=null;clearAgentPreview();})));
  const exposed=el('input');exposed.type='checkbox';node.append(field('opening_suggest_exposure',exposed));

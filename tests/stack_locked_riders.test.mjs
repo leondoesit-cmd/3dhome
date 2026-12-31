@@ -1,34 +1,41 @@
+import { dragStopOf, noteDragStop } from "../js/drag_stop.js";
+import { stackDropElevation, canTranslateAssembly, constrainStackElevation } from "../js/item_surface_limits.js";
+import { wallSnapSegments } from "../js/item_orient.js";
+import { prepareWallDrag, resolveItemDrag } from "../js/item_wall_snap.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { createHistory } from "../js/edit_history.js";
 import { itemVSpan } from "../js/furniture.js";
 import { categoryState } from "../js/item_categories.js";
-import { itemMovePlanOp, itemMovePlanOps } from "../js/plan_sync.js";
+import { readPlan, diffPlans } from "../js/plan_sync/changes.js";
 import {
   attach, carryChildren, descendantsOf, detach, findSupport, inLockedStack, normalizeStacks, orphanChildren,
   refreshSupport, releaseLockedRiders, reseat, rotateWith, selectedStackRoots, topOf, withStackIndex,
 } from "../js/stack.js";
-import { S } from "../js/state.js";
+import { S, canEditPlan } from "../js/state.js";
 import { cutStairVoidAbove, syncStairVoids } from "../js/stair_floors.js";
 import { configureFloorIO } from "../js/floors.js";
 import { keepItem, keepScene } from "../js/item_keep_scene.js";
 import { reseatKept } from "../js/item_keep_plan.js";
 import { refLocked } from "../js/user_layers.js";
+import { plannerOwnsShortcut, plannerShortcutKey } from "../js/ui/keyboard_input.js";
 import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 
 const interactionDeclarationNames = [
+  "applyRemove",
   "applyResolvedItemTranslation",
   "finishPlanItemDrag",
   "armDragProxy",
   "moveItemTo",
+  "resolveFloorItemDrag",
+  "moveOneItem",
   "moveRoomItems",
-  "rotateRoom",
+  "rotateRoomEdit",
   "normalizedRotation",
   "supportChanges",
   "commitItemPlacement",
   "afterPlacementCommandBatch",
-  "broadcastItemDrag",
   "drag3DItemElev",
   "wirePlanListeners",
 ];
@@ -277,12 +284,42 @@ function floorDragEnv(overrides) {
   const env = {
     S, refLocked, releaseLockedRiders, findSupport, topOf, descendantsOf, carryChildren,
     stackAttach: attach, stackDetach: detach, stackReseat: reseat, rotateWith,
-    wallPlaneDrag: () => false, applyAutoFace: () => 0, flashSnap: noop, touchItem3D: noop, wallSnapMemo: null,
+    stackDropElevation, itemVSpan, wallSnapSegments, prepareWallDrag, wallPlaneDrag: () => false, applyAutoFace: () => 0, flashSnap: noop, touchItem3D: noop, wallSnapMemo: null, noteDragStop,
     ...overrides,
   };
   env.applyResolvedItemTranslation = readEdit("applyResolvedItemTranslation", env);
+  env.moveOneItem = readEdit("moveOneItem", env);
   return env;
 }
+
+test("moveItemTo keeps half centimetres with Snap off or Alt and returns a blocked gap even without movement", t => {
+  const { nodes, walls, snapObj, orientHold } = S;
+  t.after(() => Object.assign(S, { nodes, walls, snapObj, orientHold }));
+  fixture();
+  const item = { id: 1, type: "cabsys", x: -52.5, z: 40, rot: 0, w: 85, d: 45, h: 50, elev: 210, cab: {} };
+  S.items = [item];
+  S.nodes = [-5, 83].flatMap(x => [{ x, z: 0 }, { x, z: 200 }]);
+  S.walls = [{ id: 1, a: 0, b: 1, thickness: 10 }, { id: 2, a: 2, b: 3, thickness: 10 }];
+  const env = floorDragEnv({
+    resolveItemDrag, orientMode: () => "hung", snapMul: () => 1, dragAim: () => null,
+    wallSnapPrev: () => null, alignItem: (x, z) => ({ x, z }), commitPending: noop,
+  });
+  env.resolveFloorItemDrag = readEdit("resolveFloorItemDrag", env);
+  const drag = readEdit("moveItemTo", env);
+  for (const alt of [false, true]) {
+    S.snapObj = alt;
+    S.orientHold = alt;
+    item.x = -52.5;
+    const blocked = drag(item, 39, 40);
+    assert.equal(item.x, -52.5);
+    assert.deepEqual([blocked.reason, blocked.gap, blocked.need], ["gap", 78, 85]);
+    assert.equal(dragStopOf(item).gap, 78);
+    S.nodes[2].x = S.nodes[3].x = 90;
+    assert.equal(drag(item, 42.5, 40).blocked, false);
+    assert.equal(item.x, 42.5);
+    S.nodes[2].x = S.nodes[3].x = 83;
+  }
+});
 
 test("plan drag releases on the first changed snap and excludes the released branch on later frames", () => {
   const { table, lamp, box } = fixture();
@@ -343,7 +380,7 @@ test("room translation and rotation leave locked branches at their original pose
       move(room, 30, 40);
       assert.deepEqual([...env.interactionLocals.releasedRiders], [lamp]);
     } else {
-      readEdit("rotateRoom", {
+      readEdit("rotateRoomEdit", {
         S, roomByKey: () => ({ cx: 80, cz: 80, nidx: [] }), itemsInRoom: () => S.items,
         canDrag: () => true, detectRooms: () => [], refLocked,
         inLockedStack, releaseLockedRiders, normalizedRotation: x => x % 360,
@@ -362,7 +399,7 @@ test("rotation leaves the corners of locked neighboring rooms unchanged", () => 
   const neighbor = { key: "fixed", nidx: [1,4,5,2] };
   const nodes = [{x:0,z:0}, {x:100,z:0}, {x:100,z:100}, {x:0,z:100}];
   const state = { nodes, walls: [], sel: { kind:"room", ref:room.key }, roomMeta: { fixed:{locked:true} } };
-  const rotate = readEdit("rotateRoom", { S:state, roomByKey:()=>room, canDrag:()=>!state.roomMeta.moving?.locked,
+  const rotate = readEdit("rotateRoomEdit", { S:state, roomByKey:()=>room, canDrag:()=>!state.roomMeta.moving?.locked,
     detectRooms:()=>[room,neighbor], itemsInRoom:()=>[], normalizedRotation:x=>x%360,
     releaseLockedRiders:noop, pushHistory:noop, fillProps:noop, render2D:noop });
   const before = structuredClone(nodes);
@@ -407,12 +444,11 @@ test("AI moves retain locked riders on a no-op and report them on a real pose ch
 test("item drag broadcasts send the released rider's cleared link and preserved height", () => {
   const { table, lamp, box } = fixture();
   lamp.locked = true;
-  const sent = [], before = pose(lamp);
-  const released = new Set(releaseLockedRiders(table));
-  readEdit("broadcastItemDrag", { S, itemMovePlanOps, itemMovePlanOp, broadcastPlanOp: op => sent.push(op) })([table], released);
-  assert.deepEqual(sent.map(op => op.id), [table.id, lamp.id]);
-  assert.equal(sent[1].on, null);
-  assert.deepEqual([sent[1].x, sent[1].z, sent[1].rot, sent[1].elev], before);
+  const before = readPlan(S), start = pose(lamp);
+  releaseLockedRiders(table);
+  const changes = diffPlans(before, readPlan(S));
+  assert.ok(changes.some(c => c.id===lamp.id && c.field==="on" && c.now==null));
+  assert.deepEqual(pose(lamp),start);
   assert.equal(box.on, lamp.id);
 });
 
@@ -424,7 +460,8 @@ test("3D lift releases the locked branch and updates only the pieces that moved"
   attach(extra, table);
   const lampBefore = pose(lamp), boxBefore = pose(box), updated = [];
   const drag = readEdit("drag3DItemElev", {
-    refLocked, itemVSpan, releaseLockedRiders, descendantsOf, stackDetach: detach, stackReseat: reseat,
+    canEditPlan,
+    constrainStackElevation, refLocked, itemVSpan, releaseLockedRiders, descendantsOf, stackDetach: detach, stackReseat: reseat,
     released3DRiders: new Set(),
     itemDragged3D: false, render2D: noop, touchItem3D: it => updated.push(it),
     commitPending: () => assert.equal(lamp.on, table.id),
@@ -452,7 +489,7 @@ test("a rejected resize proposal keeps the stack and an accepted choice can be u
     set: snapshot => { S.items = JSON.parse(snapshot); },
   }).seed();
   const applyChoice = runInNewContext(`(${applySmartChoiceSource})`, {
-    S, refLocked, releaseLockedRiders, finishSmartDimension: noop,
+    S, canEditPlan, refLocked, releaseLockedRiders, finishSmartDimension: noop, offerCabinetFix: noop,
     beginHistory: () => history.begin(), cancelPending: () => history.cancel(), commitPending: () => history.commit(),
     applyCabinetDimension(_state, item, result) {
       assert.equal(lamp.on, table.id);
@@ -486,7 +523,10 @@ test("failed marker replacement restores the old item and its stack", () => {
   const before = snapshot();
   const history = createHistory({ get: snapshot, set: saved => Object.assign(S, JSON.parse(saved)) }).seed();
   const replace = runInNewContext(`(${replaceMarkerItemSource})`, {
-    S, FURN: { chair: {} }, fin: Number.isFinite, cancelPending: noop,
+    S, canEditPlan, FURN: { chair: {} }, fin: Number.isFinite, cancelPending: noop,
+    applyRemove: readEdit("applyRemove", {
+      S, canEditPlan, refLocked, releaseLockedRiders, orphanChildren, leaveEditorsOf: noop, removeStairVoids: noop,
+    }),
     releaseLockedRiders, orphanChildren, select: sel => { S.sel = sel; },
     beginHistoryTransaction: () => history.begin(),
     commitHistoryTransaction: () => history.commit(),
@@ -515,12 +555,13 @@ test("undoing a table nudge restores its lamp's support link", () => {
   }).seed();
   let keydown;
   readEdit("wirePlanListeners", {
-    S, refLocked, inLockedStack, releaseLockedRiders, carryChildren, refreshSupport,
+    S, canEditPlan, refLocked, canTranslateAssembly, inLockedStack, releaseLockedRiders, carryChildren, refreshSupport,
+    plannerOwnsShortcut, plannerShortcutKey,
     canDrag: sel => !refLocked(sel.ref), touchItem3D: noop, syncStairVoids: noop, broadcastItemDrag: noop,
     interactionLocals: { modelerKeyboardOwnsInput: () => false },
     plan: { addEventListener: noop },
     window: { addEventListener: (_, fn) => { keydown = fn; } },
-    document: { activeElement: { tagName: "BODY" } },
+    document: { addEventListener: noop, activeElement: { tagName: "BODY" } },
     isWalk: () => false, isElevation: () => false, hudKeydown: () => false, gripModeKey: () => false,
     pushHistory: () => history.push("Nudge"), releaseIfMoved: noop, fillProps: noop, render2D: noop,
   })();

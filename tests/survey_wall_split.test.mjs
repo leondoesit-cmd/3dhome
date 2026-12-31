@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scanReconciliation,appendReconciledScan} from '../js/survey_alignment.js';
 import {normalizeSurvey} from '../js/survey.js';
+import {S} from '../js/state.js';
+import {nodeAnchor,addDistance,conCurrent,solveWallCons} from '../js/wall_constraints.js';
 const state=()=>({idc:10,nodes:[{x:0,z:0},{x:400,z:0}],walls:[{id:1,a:0,b:1,height:270,thickness:10,lock:false,tex:'brick',lockL:400,clearL:390}],openings:[{id:2,wall:1,s:250,width:60,height:205,type:'door',swingDir:'R_IN'}],mep:{nodes:[{id:3,wall:1,s:350,kind:'socket'}],runs:[{id:4,a:3,b:8}]},roomMeta:{'1,7,8,9':{name:'Kitchen',hid:'room-1'}},workspace:{activeFloor:'ground',survey:normalizeSurvey({enabled:true,observations:[{id:'measurement',target:{kind:'wall',id:1,floorId:'ground'},field:'length',value:400,status:'checked'}]})}});
 const scan=()=>({nodes:[{x:100,z:0},{x:300,z:0}],walls:[{id:10,a:0,b:1,height:270,thickness:10}],openings:[],nextId:11});
 
@@ -77,10 +79,32 @@ test('legacy endpoint dimensions retain the full original span after splitting',
  assert.deepEqual(portable.geometry.wallCons,existing.wallCons);assert.deepEqual(portable.geometry.roomCons,existing.roomCons);
 });
 
+test('a measured span keeps both endpoints through the split and an idle solve',()=>{
+ const plan={...state(),wallCons:[],roomCons:[],items:[],markers:[],planVars:[]};
+ const saved=Object.fromEntries(Object.keys(plan).map(key=>[key,S[key]]));
+ try{
+  Object.assign(S,plan);
+  const before=structuredClone(S.nodes);
+  assert.equal(conCurrent({type:'dist',a:{k:'node'},b:{k:'node'}}),null);
+  assert.deepEqual(S.nodes,before);
+  const distance=addDistance(nodeAnchor(0,1,'a'),nodeAnchor(1,1,'b'),400,'a');
+  assert.equal(conCurrent(distance),400);
+  const review=scanReconciliation(scan(),S);
+  assert.deepEqual(review.conflicts,[]);
+  appendReconciledScan(S,review.converted);
+  assert.equal(conCurrent(S.wallCons[0]),400);
+  const geometry=structuredClone(S.nodes);
+  solveWallCons();
+  assert.deepEqual(S.nodes,geometry);
+ }finally{Object.assign(S,saved);}
+});
+
 test('stable vertex identities survive while their wall owner follows the endpoint',()=>{
  const existing=state();existing.nodes[0].vid='left';existing.nodes[1].vid='right';
+ const [left,right]=existing.nodes;
  existing.wallCons=[{id:30,type:'axisDistX',a:{k:'node',id:'left',wall:1,end:'a'},b:{k:'node',id:'right',wall:1,end:'b'},value:400,hold:'a'}];
  const review=scanReconciliation(scan(),existing);assert.deepEqual(review.conflicts,[]);appendReconciledScan(existing,review.converted);
+ assert.equal(existing.nodes[0],left);assert.equal(existing.nodes[1],right);
  assert.deepEqual(existing.wallCons[0].b,{k:'node',id:'right',wall:12,end:'b'});assert.equal(existing.wallCons[0].value,400);
 });
 
@@ -130,4 +154,17 @@ test('straddling, unmeasured and locked held furniture requires attachment revie
 test('a locked held item on the unchanged first section needs no attachment edit',()=>{
  const existing=state();existing.items=[{id:40,x:50,z:30,w:40,d:40,locked:true,hold:{wall:1,gap:5,side:1}}];
  const before=structuredClone(existing.items),review=scanReconciliation(scan(),existing);assert.deepEqual(review.conflicts,[]);appendReconciledScan(existing,review.converted);assert.deepEqual(existing.items,before);
+});
+
+test("a scan refuses to rehost an opening on a locked user layer without allocating ids",()=>{
+  const existing = state();
+  existing.openings[0].ulayer = "blue";
+  existing.workspace.userLayers = [{id:"blue",locked:true}];
+  const before = structuredClone(existing);
+  let allocated = 0;
+  const review = scanReconciliation(scan(),existing,2,()=>20+allocated++);
+  assert.equal(review.splits.length,0);
+  assert.equal(review.conflicts[0].reason,"split-locked");
+  assert.equal(allocated,0);
+  assert.deepEqual(existing,before);
 });

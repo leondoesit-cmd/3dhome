@@ -14,7 +14,7 @@ test('redesign baseline survives undo, save and floor switching; protected gener
    const {addFloor,switchFloor}=await import('/js/floors.js');
    const {generateApartment,buildLayout}=await import('/js/generator.js');
    const {compareBaseline}=await import('/js/redesign.js');
-   document.querySelector('[data-start="recreate"]').click();
+   document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
    armRoomStamp('bedroom');updateRoomGhost(0,0); const room=commitRoomStamp();
    const proposal=previewPlannerCommand('room.stamp',{preset:'bedroom',x:1000,z:1000});
    const started=editRedesign({action:'start',id:'survey',name:'Measured survey'});
@@ -55,12 +55,12 @@ for (const lang of ['en','he']) test('redesign controls fit the mobile sheet in 
  const page=await openPage({width:390,height:844,mobile:true,touch:true,lang});
  try {
   const r=await page.eval(async(lang)=>{
-   const {setLang}=await import('/js/i18n.js'); await setLang(lang);
+   const {S}=await import('/js/state.js');const {setLang}=await import('/js/i18n.js'); await setLang(lang);
    const {armRoomStamp,updateRoomGhost,commitRoomStamp}=await import('/js/interaction.js');
    const {openPlanningGuide,renderPlanningGuide}=await import('/js/ui_planning_guide.js');
-   document.querySelector('[data-start="recreate"]').click();
+   document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
    armRoomStamp('bedroom');updateRoomGhost(0,0);commitRoomStamp();openPlanningGuide();
-   const disclosure=document.querySelector('[data-guide-section="redesign"]');disclosure.open=true;
+   const disclosure=document.querySelector('[data-guide-section="redesign"]');for(let d=disclosure;d;d=d.parentElement.closest('details'))d.open=true;
    const input=disclosure.querySelector('input');input.focus();input.value=lang==='he'?'מדידה מקורית':'Original survey';
    const start=disclosure.querySelector('[data-guide-action="redesign_start"]');start.focus();start.click();
    const compare=document.querySelector('[data-guide-section^="compare-"]');compare.open=true;
@@ -85,7 +85,7 @@ test('scope revocation invalidates opening previews; command rollback never arch
    const {redesignCommand}=await import('/js/commands/redesign.js');
    const {executeCommand}=await import('/js/commands/executor.js');
    const h=await import('/js/history.js'); const {sceneObject}=await import('/js/ui.js');
-   document.querySelector('[data-start="blank"]').click();
+   document.querySelector('[data-start="blank"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
    generateApartment('small',true);
    editRedesign({action:'start',id:'furnished',name:'Furnished survey'});
    const unchanged=compareBaseline(S.workspace.baselines[0],S);

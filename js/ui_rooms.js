@@ -149,7 +149,7 @@ function build() {
     host.appendChild(connSec);
 
     var sizeHint = document.createElement("div");
-    sizeHint.className = "rp-open-note";
+    sizeHint.className = "rp-open-note rp-size-note";
     sizeHint.textContent = t("rp_size_hint");
     host.appendChild(sizeHint);
   }

@@ -11,6 +11,7 @@ import {
   saveModelerDraftRecord,
 } from "../js/core/model_library_store.js";
 import { readFile } from "node:fs/promises";
+import { modelerDraftKey } from "../js/modeler_draft.js";
 
 const part = name => ({v:1,at:Date.now(),docType:"part",def:{name}});
 
@@ -21,6 +22,31 @@ test("recovery omits malformed records without deleting their stored data",async
   await saveModelerDraftRecord(part('fresh valid'),'valid');
   assert.deepEqual((await listModelerDraftRecords()).map(r=>r.def.name),['fresh valid']);
   for(let i=0;i<invalid.length;i++)assert.deepEqual(await loadModelerDraftRecord('invalid-'+i),invalid[i]);
+});
+
+test("recovery includes abandoned local drafts without deleting or duplicating records",async()=>{
+  clearMemoryModelLibrary();
+  const indexed = {...part("indexed"),at:10};
+  await saveModelerDraftRecord(indexed,"a");
+  await saveModelerDraftRecord({...part("older"),at:5},"b");
+  const entries = new Map([
+    [modelerDraftKey("a"), JSON.stringify(indexed)],
+    [modelerDraftKey("b"), JSON.stringify({...part("fallback"),at:20})],
+    [modelerDraftKey("c"), JSON.stringify({...part("other"),at:20})],
+    [modelerDraftKey("d"), JSON.stringify({v:1,at:30,indexedDB:true})],
+    [modelerDraftKey("e"), "{broken"],
+    [modelerDraftKey("f"), JSON.stringify({...part("invalid"),def:[]})],
+    [modelerDraftKey(), JSON.stringify(part("legacy"))],
+  ]);
+  const before = new Map(entries);
+  const storage = {
+    length: entries.size, key:i=>[...entries.keys()][i], getItem:key=>entries.get(key),
+    removeItem:key=>entries.delete(key)
+  };
+  const records = await listModelerDraftRecords(storage);
+  assert.deepEqual(records.map(r=>r.def.name),["fallback","other","indexed","older"]);
+  assert.deepEqual(entries,before);
+  assert.deepEqual(await loadModelerDraftRecord("a"),indexed);
 });
 
 test("recovery lists every tab without mutating or claiming its draft",async()=>{

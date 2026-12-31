@@ -23,8 +23,14 @@
    walls changes, which is a known weakness documented in geometry.js; a
    requirement whose room has genuinely been redrawn is dropped by pruning
    rather than silently re-attached to whatever now has that key. */
-import { S, fin, uid } from "./state.js";
+import { fin } from "./state.js";
+import { S, uid } from "./wall_context.js";
 import { detectRooms } from "./geometry.js";
+import { roomClearArea } from "./room_area.js";
+import { roomHoleFaces } from "./room_clear_shape.js";
+import { roomInteriorCorners, roomMeasurements } from "./room_summary.js";
+import { innerOutline } from "./quant/facts.js";
+import { captureWallArcs, carryWallArcs } from "./wall_curves.js";
 
 export function roomCons() {
   if (!Array.isArray(S.roomCons)) S.roomCons = [];
@@ -68,7 +74,7 @@ export function addRoomMinDim(key, value) {
 
 export function addRoomRect(key) {
   var r = roomByKeyLive(key);
-  if (!r || r.pts.length !== 4) return null;
+  if (!hasFourRoomCorners(r)) return null;
   return addUnique({ id: uid(), type: "roomRect", room: key });
 }
 
@@ -104,7 +110,7 @@ export function pruneRoomCons() {
   var live = {};
   detectRooms().forEach(function (r) { live[r.key] = 1; });
   var before = roomCons().length;
-  S.roomCons = roomCons().filter(function (c) { return live[c.room]; });
+  S.roomCons = roomCons().filter(function (c) { return c.roomReview || live[c.room]; });
   return before - S.roomCons.length;
 }
 
@@ -116,7 +122,10 @@ export function consForRoom(key) {
 
 export function roomAreaM2(key) {
   var r = roomByKeyLive(key);
-  return r ? Math.abs(r.area) / 10000 : null; // cm² -> m²
+  if (!r) return null;
+  // the usable area, as the room's label shows it; the wall axes enclose more
+  var clear = roomClearArea(S, r).area;
+  return clear != null ? clear : Math.abs(r.area) / 10000; // cm² -> m²
 }
 
 /* The room's narrowest span is measured ACROSS its interior, never along a
@@ -127,10 +136,32 @@ export function roomAreaM2(key) {
    while subdividing a straight wall adds no new, shorter candidate. */
 export function roomMinDim(key) {
   var r = roomByKeyLive(key);
-  if (!r || r.pts.length < 3) return null;
+  // between the faces, not the wall axes: what a person or a chair fits through
+  if (!r) return null;
+  const outer = roomInteriorCorners(roomMeasurements(S,r)) ?? innerOutline(S,r).points;
+  let best = narrowestOf(outer);
+  // Across distinct boundaries the closest pair includes a vertex and
+  // an edge. This also catches offset islands that no midpoint ray hits.
+  const rings = [outer,...roomHoleFaces(S,r)];
+  for (const ring of rings) for (const other of rings) {
+    if (other===ring) continue;
+    for (const p of ring) for (const [i,a] of other.entries()) {
+      const b = other[(i+1)%other.length], dx = b.x-a.x, dz = b.z-a.z;
+      const t = Math.min(1,Math.max(0,((p.x-a.x)*dx+(p.z-a.z)*dz)/(dx*dx+dz*dz || 1)));
+      best = Math.min(best ?? Infinity,Math.hypot(p.x-a.x-t*dx,p.z-a.z-t*dz));
+    }
+  }
+  return best;
+}
+
+export function hasFourRoomCorners(room) {
+  return !!room && !room.holes?.length && roomCorners(room.pts).length===4;
+}
+
+export function roomCorners(ring) {
   // A wall split adds graph junctions, not new room corners. Ignore only
   // numerically collinear points in this measurement; retain the model ring.
-  var pts = r.pts.slice(), changed = true;
+  var pts = ring.slice(), changed = true;
   while (changed && pts.length > 3) {
     var reduced = pts.filter(function (p, i) {
       var a = pts[(i + pts.length - 1) % pts.length], b = pts[(i + 1) % pts.length];
@@ -140,6 +171,12 @@ export function roomMinDim(key) {
     changed = reduced.length >= 3 && reduced.length < pts.length;
     if (changed) pts = reduced;
   }
+  return pts;
+}
+
+function narrowestOf(ring) {
+  if (!ring || ring.length < 3) return null;
+  const pts = roomCorners(ring);
   var n = pts.length, best = Infinity, signedArea = 0;
   for (var ai = 0; ai < n; ai++) signedArea += pts[ai].x * pts[(ai + 1) % n].z - pts[(ai + 1) % n].x * pts[ai].z;
   var ccw = signedArea > 0;
@@ -168,6 +205,7 @@ export function roomMinDim(key) {
    of the mode. */
 export function roomConError(c) {
   if (!c || c.off) return 0;
+  if (c.roomReview) return null;
   if (c.type === "roomArea") {
     var a = roomAreaM2(c.room);
     if (a == null) return null;
@@ -182,15 +220,17 @@ export function roomConError(c) {
   }
   if (c.type === "roomRect") {
     var r = roomByKeyLive(c.room);
-    if (!r || r.pts.length !== 4) return null;
-    // worst corner deviation from a right angle, in degrees
+    if (!r) return null;
+    if (r.holes?.length) return 180; // an inside boundary turns back into the floor
+    // Room cycles have positive area. A re-entrant corner turns the
+    // opposite way and must still report a violation on a saved L shape.
+    const pts = roomCorners(r.pts), n = pts.length;
     var worst = 0;
-    for (var i = 0; i < 4; i++) {
-      var p = r.pts[(i + 3) % 4], q = r.pts[i], s = r.pts[(i + 1) % 4];
-      var a1 = Math.atan2(p.z - q.z, p.x - q.x), a2 = Math.atan2(s.z - q.z, s.x - q.x);
-      var deg = Math.abs(((a2 - a1) * 180) / Math.PI) % 360;
-      if (deg > 180) deg = 360 - deg;
-      worst = Math.max(worst, Math.abs(90 - deg));
+    for (var i = 0; i < n; i++) {
+      const p = pts[(i+n-1)%n], q = pts[i], s = pts[(i+1)%n];
+      const ux = q.x-p.x, uz = q.z-p.z, vx = s.x-q.x, vz = s.z-q.z;
+      const turn = Math.atan2(ux*vz-uz*vx,ux*vx+uz*vz);
+      worst = Math.max(worst, Math.abs(90 - turn*180/Math.PI));
     }
     return worst;
   }
@@ -230,9 +270,13 @@ export function roomIssues() {
    editor having moved everything rather than having fixed the corner. */
 export function solveRoomRect(c) {
   var r = roomByKeyLive(c.room);
-  if (!r || r.pts.length !== 4 || !r.nidx || r.nidx.length !== 4) return 0;
-
-  var pts = r.pts, nidx = r.nidx;
+  if (!r || r.holes?.length || !r.nidx || r.nidx.length!==r.pts.length) return 0;
+  const ring = r.nidx.map(n=>S.nodes[n]);
+  if (ring.some(p=>!p) || new Set(ring).size!==ring.length) return 0;
+  // Fit the authored corners. Only a straight run can carry junctions
+  // to the new line without guessing which turn the user meant to keep.
+  const pts = ring.length===4 ? ring : roomCorners(ring);
+  if (pts.length!==4) return 0;
   var longest = 0, bestL = -1;
   for (var i = 0; i < 4; i++) {
     var q = pts[(i + 1) % 4], p = pts[i],
@@ -273,29 +317,59 @@ export function solveRoomRect(c) {
     }
     if (cost < bestCost) { bestCost = cost; bestStart = start; }
   }
-  var moved = 0;
+  const targets = new Map();
   for (var k = 0; k < 4; k++) {
     var corner = signs[(bestStart+direction*k+4)%4], su = corner[0], sv = corner[1];
     var wantX = cx + ux * su * halfU + nx * sv * halfV,
       wantZ = cz + uz * su * halfU + nz * sv * halfV;
-    var node = S.nodes[nidx[k]];
-    if (!node || node.locked) continue;
-    var d = Math.hypot(wantX - node.x, wantZ - node.z);
+    targets.set(pts[k],{x:wantX,z:wantZ});
+  }
+  for (let k=0;k<4;k++) {
+    const a = pts[k], b = pts[(k+1)%4], from = targets.get(a), to = targets.get(b);
+    const dx = to.x-from.x, dz = to.z-from.z, length = Math.hypot(dx,dz);
+    if (length<1e-6) return 0;
+    for (let i=(ring.indexOf(a)+1)%ring.length;ring[i]!==b;i=(i+1)%ring.length) {
+      const node = ring[i], station = Math.hypot(node.x-a.x,node.z-a.z);
+      if (station>=length-1e-6) return 0;
+      targets.set(node,{x:from.x+dx*station/length,z:from.z+dz*station/length});
+    }
+  }
+  const arcs = captureWallArcs(S.walls,S.nodes);
+  const original = arcs.size && ring.map(p=>({x:p.x,z:p.z}));
+  for (const [node,p] of targets)
+    if (node.locked && Math.hypot(p.x-node.x,p.z-node.z)>=1e-6) return 0;
+  var moved = 0;
+  for (const [node,p] of targets) {
+    var d = Math.hypot(p.x-node.x,p.z-node.z);
     if (d < 1e-6) continue;
-    node.x = wantX;
-    node.z = wantZ;
+    Object.assign(node,p);
     moved += d;
+  }
+  if (!carryWallArcs(S.walls,S.nodes,arcs)) {
+    ring.forEach((p,i) => Object.assign(p,original[i]));
+    carryWallArcs(S.walls,S.nodes,arcs);
+    return 0;
   }
   return moved;
 }
 
+const unmetRooms = new WeakMap();
+export function rememberRoomSolve() {
+  const list = S.roomCons;
+  if (!Array.isArray(list)) return;
+  unmetRooms.set(list,new Set(list.filter(c => c.type === "roomRect" && !roomConSatisfied(c))));
+}
+
 /* Run every driving room constraint. Checks are skipped here by construction:
    only roomRect has an entry. */
-export function solveRoomCons() {
+export function solveRoomCons(targetId) {
   var moved = 0;
+  const unmet = unmetRooms.get(roomCons());
   roomCons().forEach(function (c) {
-    if (c.off || c.type !== "roomRect") return;
+    if (targetId == null ? unmet?.has(c) : targetId !== c.id) return;
+    if (c.off || c.type !== "roomRect" || roomConSatisfied(c)) return;
     moved += solveRoomRect(c);
   });
+  rememberRoomSolve();
   return { moved: moved, unresolved: roomIssues().length };
 }

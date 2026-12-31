@@ -37,11 +37,8 @@ function setupSkyAndWalkControls() {
   // this has to do is wake it once the backend is live and report which one we
   // actually got — useful when a machine silently lands on the WebGL2 fallback.
   renderer.init().then(function () {
-    // the dusk and dawn shadow handoffs re-key every material; keep the
-    // other half of the day's shaders instead of rebuilding them each time
-    // Room for every shadow set at once (the prewarm builds the ones the
-    // hour is not using): ~60 shaders a set on a large flat, each a state, a
-    // pipeline and its programs; the default 256 lost one set to the next.
+    // Retain variants across structural and quality changes. Lamp switches
+    // keep their existing shader bindings even without cache retention.
     retainShaderCaches(renderer, 2048);
     installPlannerGpuPatches(THREE, renderer);
     // Finish the sky prefilter the early scene relight deferred.
@@ -99,6 +96,7 @@ function setupSkyAndWalkControls() {
     stars.frustumCulled = false;
     stars.raycast = function () {};
     stars.visible = false;
+    stars.plannerPass = undefined;
     stars.renderOrder = -1;
     scene.add(stars);
   })();
@@ -196,7 +194,13 @@ function setupSkyAndWalkControls() {
   );
   window.addEventListener("blur", function () {
     set_navKeys({});
+    editUp();
+    down = dragPan = false;
   });
+  for (const type of ["pointercancel", "lostpointercapture"])
+    view3dLocals.el.addEventListener(type, editUp);
+  window.addEventListener("planner-cancel-gesture", editUp);
+  window.addEventListener("planner-tool", editUp);
   view3dLocals.el.addEventListener("mousedown", function (e) {
     // edit mode gets first refusal on a plain left press: it only claims the
     // drag when a piece is actually under the cursor, so empty space and

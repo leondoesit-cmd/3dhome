@@ -8,7 +8,9 @@
    (coachEvaluate, from js/planner_chrome.js), a selection change
    ("planner-selection"), and a cheap signature check after each plan render
    that only keeps the bulb's dot honest. */
-import { S, uid } from "./state.js";
+import { uiDir } from "./text_dir.js";
+import { detectRooms } from "./geometry.js";
+import { canEditPlan, S, uid } from "./state.js";
 import { getLang, onLangChange } from "./i18n.js";
 import { onAfterRender, render2D } from "./plan2d.js";
 import { pushHistory, onAfterRestore } from "./history.js";
@@ -19,7 +21,7 @@ import { markDirty } from "./persist.js";
 import { floorBelow, toggleReferenceFloor } from "./floors.js";
 import { floorDisplayName, floorText } from "./floor_strings.js";
 import { copyStoreyWalls } from "./floor_copy.js";
-import { fmtLen } from "./display_units.js";
+import { fmtLen, hebrewUnits } from "./display_units.js";
 import {
   COACH_TOPICS, autoTopic, bulbTopic, coachContext, coachText, coachTopic, normalizeCoachPrefs,
   pendingTopic, readCoachPrefs, topicActions, topicScopeKey, topicSteps, writeCoachPrefs,
@@ -83,7 +85,7 @@ function iso(s) { return s ? FSI + s + PDI : s; }
 
 function varsFor(ctx) {
   var height = ctx.floor && ctx.below ? ctx.floor.elevation - ctx.below.elevation : 0;
-  return { floor: iso(nameOf(ctx.floor)), below: iso(nameOf(ctx.below)), above: iso(nameOf(ctx.above)), height: iso(fmtLen(height)) };
+  return { floor: iso(nameOf(ctx.floor)), below: iso(nameOf(ctx.below)), above: iso(nameOf(ctx.above)), height: iso(hebrewUnits(fmtLen(height))) };
 }
 
 function blocked() {
@@ -200,6 +202,7 @@ function runCoachAction(id) {
 }
 
 function copyWallsFromBelow() {
+  if (!canEditPlan()) return;
   var below = floorBelow();
   if (!below || S.walls.length) return;
   pushHistory();
@@ -224,7 +227,7 @@ function renderCard(topic, ctx) {
   card.innerHTML = "";
   card.dataset.topic = topic.id;
   // prose reads in its own direction; the card stays where the bulb is
-  card.dir = getLang() === "he" ? "rtl" : "ltr";
+  card.dir = uiDir(getLang());
   var head = document.createElement("div");
   head.className = "coach-head";
   head.innerHTML = '<i class="ph ph-lightbulb" aria-hidden="true"></i><h2 id="coachTitle"></h2><button type="button" class="coach-x"><i class="ph ph-x" aria-hidden="true"></i></button>';
@@ -345,7 +348,7 @@ function showCard(topic, auto) {
    topic for the current context (muting ignored), or the one asked for. */
 export function openCoach(topicId) {
   ensureBulb();
-  var topic = (topicId && coachTopic(topicId)) || bulbTopic(ctxNow());
+  var topic = (topicId && coachTopic(topicId)) || bulbTopic({ ...ctxNow(), roomCount: detectRooms().length });
   if (topic) showCard(topic, false);
 }
 

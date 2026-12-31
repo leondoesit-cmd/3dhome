@@ -13,12 +13,14 @@
      ("butt"); a manual `w.join[end]` sets the pair;
    - the face shifts the drawn/built outline uses (faceShiftAt).
    No three, no DOM. */
-import { S } from "./state.js";
+import { S } from "./wall_context.js";
 import {
-  jointContext, straightThroughAt, wallNodeGeom, wallOffsetVec, wallSolidAtNode, wallSolidTop,
+  clampShift, cutLimit, jointContext, jointOpenings, straightThroughAt, tJoinStep, wallGeom, wallNodeGeom, wallOffset, wallOffsetVec, wallSolidAtNode, wallSolidTop,
 } from "./geometry.js";
-import { BUILTIN_WALL_TYPES, wallPhase } from "./wall_types.js";
+import { BUILTIN_WALL_TYPES, usesCoreFace, wallPhase } from "./wall_types.js";
 import { normalizeWallKind } from "./wall_curves.js";
+import { acceptJoint } from "./wall_joint_guard.js";
+import { jointCuts } from "./wall_dependencies.js";
 
 /* The face meeting point, for MEASURING: how far the face on `side` of a
    segment leaving `nodeId` in direction (ux,uz) starts after the node, as the
@@ -44,7 +46,7 @@ export function faceClearShift(nodeId, ux, uz, side, except, myHalf, atHeight, c
   if (!side) return 0;
   context ||= jointContext([nodeId]);
   var mode = straightThroughAt(nodeId, ux, uz, except, atHeight, context) ? "clear" : "wrap";
-  return meetLines(nodeId, ux, uz, side, except, myHalf || 0, atHeight, context, mode);
+  return meetLines(nodeId, ux, uz, side, except, myHalf || 0, atHeight, context, mode, true);
 }
 
 /* How far the face on `side` of a segment leaving `nodeId` in direction
@@ -54,11 +56,16 @@ export function faceClearShift(nodeId, ux, uz, side, except, myHalf, atHeight, c
    joint eats more), signed by whether the neighbour leans toward that face or
    away from it. Walls running straight on (a split wall) are not corners and
    are skipped. At a two-arm corner the junction rule picks the face line
-   (junctionRole); with three or more arms the old rule stands, and of
-   multiple neighbours the one that eats most wins. */
-export function faceShiftAt(nodeId, ux, uz, side, except, myHalf, atHeight, context) {
+   (junctionRole); with three or more arms each face meets the wall next to
+   it (nextArm). */
+export function faceShiftAt(nodeId, ux, uz, side, except, myHalf, atHeight, context, checkedEnd=false) {
   if (!side) return 0;
   context ||= jointContext([nodeId]);
+  const end = !checkedEnd && (bevelEnd(except, nodeId, atHeight, context) || branchEnd(except,nodeId,atHeight,context));
+  if (end?.[side]) {
+    const g = wallGeom(except), p = except.a === nodeId ? g.a : g.b;
+    return (end[side].x - p.x) * ux + (end[side].z - p.z) * uz;
+  }
   if (context.measure) return faceMeetShift(nodeId, ux, uz, side, except, myHalf, atHeight, context);
   var hm = myHalf || 0,
     role = except ? junctionRole(except, nodeId, atHeight, context) : null;
@@ -119,20 +126,77 @@ export function faceShiftAt(nodeId, ux, uz, side, except, myHalf, atHeight, cont
      half of the through wall chased a different face of the branch, producing
      the long triangular spike visible at the left side of a T-junction. */
   if (manualJoin !== "miter" && manualJoin !== "mitre" && straightThroughAt(nodeId, ux, uz, except, atHeight, context)) return 0;
-  return meetLines(nodeId, ux, uz, side, except, hm, atHeight, context, "wrap");
+  function meet(turn) {
+    var next = nextArm(nodeId, ux, uz, turn, except, atHeight, context);
+    return { next: next, shift: meetLines(nodeId, ux, uz, turn, except, hm, atHeight, context, "wrap", false, next) };
+  }
+  var own = meet(side);
+  if (!own.next || !(hm > 0)) return own.shift;
+  // both faces in one fixed order, so that they agree on the cut
+  var plus = side > 0 ? own.shift : meet(1).shift, minus = side > 0 ? meet(-1).shift : own.shift,
+    ends = reachStop(nodeId, ux, uz, except, hm, atHeight, context, plus, minus);
+  return side > 0 ? ends.plus : ends.minus;
+}
+/* Where the walls behind a thick arm lean away from it, its two faces can run
+   past the corner those walls make with each other, and its end would lie over
+   them. The end then turns about its farther face until it passes through
+   that corner; the gap left beside it is filled by the corner's patch
+   (js/wall_cores.js). */
+function reachStop(nodeId, ux, uz, except, hm, atHeight, context, plus, minus) {
+  var vMe = wallOffsetVec(except);
+  (context.arms.get(nodeId) || []).forEach(function (ow) {
+    if (sameWall(ow, except) || !wallSolidAtNode(ow, nodeId, atHeight, context)) return;
+    var d = armDir(ow, nodeId), ho = (ow.thickness || 0) / 2, v = wallOffsetVec(ow);
+    if (!d) return;
+    [1, -1].forEach(function (s) {
+      var beside = nextArm(nodeId, d.x, d.z, s, ow, atHeight, context);
+      if (!beside || sameWall(beside, except)) return;
+      var t = straightThroughAt(nodeId, d.x, d.z, ow, atHeight, context) ? 0
+          : meetLines(nodeId, d.x, d.z, s, ow, ho, atHeight, context, "wrap", false, beside),
+        x = d.x * t - d.z * s * ho + v.x - vMe.x,
+        z = d.z * t + d.x * s * ho + v.z - vMe.z,
+        across = z * ux - x * uz,
+        over = x * ux + z * uz - (plus * (hm + across) + minus * (hm - across)) / (2 * hm);
+      if (Math.abs(across) >= hm - 0.01 || over <= 0.01) return;
+      if (across > -0.01) plus += over * 2 * hm / (hm + across);
+      else minus += over * 2 * hm / (hm - across);
+    });
+  });
+  return { plus: plus, minus: minus };
+}
+// The 3D builder joins with a copy of a wall it has cut lower: compare ids.
+function sameWall(a, b) {
+  return a === b || !!a && !!b && a.id != null && String(a.id) === String(b.id);
+}
+/* Where three or more walls meet, a face meets only the wall next to it: the
+   first one met turning from (ux,uz) toward this face. A wall on the far side
+   of the corner must not cut it. Null leaves the choice to meetLines: fewer
+   than three walls, or a next wall lying along this one. */
+function nextArm(nodeId, ux, uz, side, except, atHeight, context) {
+  var best = null, turn = Infinity, count = 0;
+  (context.arms.get(nodeId) || []).forEach(function (ow) {
+    if (sameWall(ow, except) || !wallSolidAtNode(ow, nodeId, atHeight, context)) return;
+    var d = armDir(ow, nodeId);
+    if (!d) return;
+    count++;
+    var a = Math.atan2((ux * d.z - uz * d.x) * side, ux * d.x + uz * d.z);
+    if (a < 0) a += Math.PI * 2;
+    if (a < turn) { turn = a; best = ow; }
+  });
+  return count > 1 && Math.abs(Math.sin(turn)) >= 0.08 ? best : null;
 }
 /* Where this face line meets the neighbours' face lines. `mode` picks which of
    each neighbour's two face lines: "wrap" is the mitre (the far line on the
    convex side, the near one on the concave side), "owner" runs both faces to
    the far line, "butt" stops both on the near line; "clear" (a straight-through
    joint, see faceClearShift) is "wrap" for the arms on the measured side only. */
-function meetLines(nodeId, ux, uz, side, except, hm, atHeight, context, mode) {
+function meetLines(nodeId, ux, uz, side, except, hm, atHeight, context, mode, measuring, only) {
   var nx = -uz * side,
     nz = ux * side,
     best = null,
     vMe = wallOffsetVec(except);
   (context.arms.get(nodeId) || []).forEach(function (ow) {
-    if (ow === except || !wallSolidAtNode(ow, nodeId, atHeight, context)) return;
+    if (sameWall(ow, except) || only && !sameWall(ow, only) || !wallSolidAtNode(ow, nodeId, atHeight, context)) return;
     var o = ow.a === nodeId ? ow.b : ow.b === nodeId ? ow.a : null;
     if (o == null) return;
     var p = S.nodes[nodeId],
@@ -152,10 +216,12 @@ function meetLines(nodeId, ux, uz, side, except, hm, atHeight, context, mode) {
        old +/- half-a-thickness; the difference is entirely the oblique case,
        where the shift also depends on OUR half-thickness. */
     var ho = (ow.thickness || 0) / 2,
+      core = measuring && usesCoreFace(ow),
+      datum = core ? -wallOffset(ow) * (ow.a === nodeId ? 1 : -1) : 0,
       cos = ux * dx + uz * dz,
       gap = lineGap(vMe, ow, dx, dz),
-      t1 = (gap - ho + hm * side * cos) / cross,
-      t2 = (gap + ho + hm * side * cos) / cross,
+      t1 = (gap - (core && datum > 0 ? datum : ho) + hm * side * cos) / cross,
+      t2 = (gap - (core && datum < 0 ? datum : -ho) + hm * side * cos) / cross,
       concave = dx * nx + dz * nz > 0;
     if (mode === "clear" && !concave) return;
     var far = mode === "owner" || (mode === "wrap" && !concave),
@@ -191,7 +257,9 @@ export function junctionRole(w, nodeId, atHeight, context) {
   if (!w || (w.a !== nodeId && w.b !== nodeId)) return null;
   context ||= jointContext([nodeId]);
   var roles = cornerRoles(nodeId, atHeight, context);
-  return roles ? roles.get(w) || null : null;
+  if (!roles) return null;
+  if (!roles.has(w)) w = [...roles.keys()].find(function (ow) { return sameWall(ow, w); });
+  return roles.get(w) || null;
 }
 function cornerRoles(nodeId, atHeight, context) {
   var cache = context.roles || (context.roles = new Map()),
@@ -199,6 +267,439 @@ function cornerRoles(nodeId, atHeight, context) {
   if (!cache.has(key)) cache.set(key, resolveCorner(nodeId, atHeight, context));
   return cache.get(key);
 }
+
+/* At a bevel the two cuts compete for the SAME short piece. Resolve the
+   whole pair before limiting any single face. The two incident walls read
+   the very same points, ordered by side looking away from the node. */
+export function bevelEnd(w, node, height, context) {
+  if (context.historic || !w || w.a !== node && w.b !== node) return null;
+  if (!(context.arms.get(node)?.length>=2)) return null;
+  const end = proposedEnd(jointCuts(context,height,node).bevels,w,node);
+  if (context.runsOnly && !end?.run) return null;
+  return end && (end.proven || acceptJoint(w,node,height,context)) ? end : null;
+}
+
+function bridgeEnd(w, node, height, context) {
+  const roles = cornerRoles(node, height, context);
+  if (!roles) return null;
+  if (roles.bridgeEnds!==undefined) return roles.bridgeEnds?.get(w) ||
+    roles.bridgeEnds?.get([...roles.keys()].find(a=>sameWall(a,w))) || null;
+  const arms = [...roles.keys()];
+  if (!arms.some(arm => sameWall(arm, w))) return null;
+  const cache = context.bevels ||= new Map();
+  let level = cache.get(height);
+  if (!level) cache.set(height, level = new Map());
+  let solution = null;
+  for (const k of arms) {
+    if (!level.has(k)) level.set(k, solveBevel(k, height, context));
+    const candidate = level.get(k);
+    if (candidate && (!solution || candidate.length < solution.length ||
+        candidate.length===solution.length && compareIds(k.id,solution.bridge.id)<0)) solution = candidate;
+  }
+  if (!solution) {
+    roles.bridgeEnds=null;
+    return null;
+  }
+  const { bridge, walls, ends, proven } = solution, points = ends.get(node);
+  roles.bridgeEnds=new Map();
+  for (const arm of arms) {
+    const middle=arm===bridge, sign=middle ? 1 : -1;
+    roles.bridgeEnds.set(arm,{1:points[sign],[-1]:points[-sign],bridge:middle,walls,proven});
+  }
+  return roles.bridgeEnds.get(w) || roles.bridgeEnds.get(arms.find(a=>sameWall(a,w)));
+}
+
+function proposedEnd(table,w,node) {
+  const ends=table.get(node);
+  if (!ends) return null;
+  return ends.get(w) || ends.get([...ends.keys()].find(arm=>sameWall(arm,w))) || null;
+}
+
+// Start at actual corners, never at arbitrary seams. A through piece only
+// needs its continuation when it cannot carry the requested cut itself.
+// Index both directions once, before asking the guard about any one wall.
+export function solveJointCuts(context,height,record,bevels) {
+  const paths=new Map(), candidates=new Set(), requests=new Map();
+  const other=(w,n)=>w.a===n ? w.b:w.a;
+  for (const [n,arms] of context.arms) {
+    if (arms.length<2 || !S.nodes[n]) continue;
+    const roles=cornerRoles(n,height,context);
+    // A sub-centimetre split can carry a run cut even though it has
+    // no armDir and cannot be a bridge. Keep the run's original test.
+    const incident=arms.length===2 && roles ? arms : arms.filter(a=>wallSolidAtNode(a,n,height,context));
+    if (!roles && incident.length!==2) continue;
+    for (const piece of roles ? roles.keys() : incident) {
+      const next=other(piece,n);
+      if (context.arms.get(next)?.length>=3) candidates.add(next);
+      const bridge=bridgeEnd(piece,n,height,context);
+      if (bridge) {
+        record(piece,n,bridge);
+        continue;
+      }
+      if (incident.length!==2 || context.arms.get(next)?.length<2) continue;
+      const mate=incident.find(a=>a!==piece), d=mate && armDir(mate,n);
+      if (!d) continue;
+      const g=wallGeom(piece), sign=piece.a===n ? 1:-1, ux=g.ux*sign, uz=g.uz*sign;
+      if (Math.abs(ux*d.z-uz*d.x)<.08 || isArc(mate) || cornerPair(piece,mate,n)[0]!=="wrap") continue;
+      const shift=s=>meetLines(n,ux,uz,s,piece,piece.thickness/2,height,context,"wrap");
+      const extent=Math.max(Math.abs(shift(1)),Math.abs(shift(-1)));
+      if (extent<=cutLimit(g)) continue;
+      if (!requests.has(n)) requests.set(n,new Map());
+      requests.get(n).set(piece,{mate,d,shift,extent});
+      const path=[];
+      let w=piece, from=n;
+      while (w) {
+        const to=other(w,from), length=wallGeom(w).L;
+        path.push({w,from,to,length});
+        const opposite=paths.get(w);
+        if (opposite) {
+          // The two cuts share material. Join their paths at the first
+          // common piece, keeping a single station for each seam.
+          path.push(...opposite.slice(0,opposite.findIndex(e=>e.w===w)).reverse()
+            .map(e=>({...e,from:e.to,to:e.from})));
+          break;
+        }
+        if (extent<=cutLimit({L:length})) break;
+        const next=continuation(w,to);
+        if (!next || continuation(next,to)!==w) break;
+        from=to;
+        w=next;
+      }
+      if (path.length>1) for (const e of path) paths.set(e.w,path);
+    }
+  }
+  for (const path of new Set(paths.values())) {
+    // Canonical direction fixes the order of floating point sums.
+    if (compareIds(path[0].w.id,path.at(-1).w.id)>0) {
+      path.reverse();
+      for (const e of path) [e.from,e.to]=[e.to,e.from];
+    }
+    const seams=runProfile(path,height,context,requests);
+    if (!seams) continue;
+    for (const [n,entries] of seams) for (const [w,cut] of entries) {
+      record(w,n,cut.seam);
+      if (cut.tip) {
+        const turn=other(w,n);
+        record(w,turn,cut.tip);
+        record(cut.mate,turn,cut.turn);
+      }
+    }
+  }
+  for (const n of candidates) for (const arm of context.arms.get(n)) {
+    const end=solveBranch(arm,n,height,context,bevels);
+    if (end) record(arm,n,end,true);
+  }
+  // Use coincident face lines, not the much wider T classification
+  // tolerance. Stop at a material change, a void or an ambiguous seam.
+  function continuation(piece,n) {
+    const incident=context.arms.get(n);
+    if (!incident || incident.length<2) return null;
+    const p=S.nodes[n], q=S.nodes[other(piece,n)];
+    if (!p || !q || manualRole(piece,n)) return null;
+    const dx=q.x-p.x, dz=q.z-p.z, length=Math.hypot(dx,dz);
+    if (length<1e-6) return null;
+    let found;
+    for (const arm of incident) {
+      if (arm===piece || arm.thickness!==piece.thickness || arm.height!==piece.height) continue;
+      const r=S.nodes[other(arm,n)];
+      if (!r || dx*(r.x-p.x)+dz*(r.z-p.z)>=-1e-6*length ||
+          Math.abs(dx*(r.z-p.z)-dz*(r.x-p.x))>=1e-7*length) continue;
+      if (manualRole(arm,n) || !wallSolidAtNode(piece,n,height,context) ||
+          !wallSolidAtNode(arm,n,height,context) || isArc(arm) || isArc(piece) ||
+          !sameAssembly(piece,arm,n,true)) continue;
+      const origin=w=>w.a===n ? wallGeom(w).a : wallGeom(w).b;
+      if (distBetween(origin(piece),origin(arm))>1e-7) continue;
+      if (found) return null;
+      found=arm;
+    }
+    return found;
+  }
+}
+
+// A corner can reach past several splits. Compute the two requested
+// cuts first, then intersect their station bounds at every seam. Keep
+// 2 mm of each piece on each face, the same margin as cutLimit.
+function runProfile(path,height,context,requests) {
+  const first=path[0], last=path.at(-1), h=first.w.thickness/2;
+  const length=path.reduce((sum,e)=>sum+e.length,0);
+  const walls=path.map(e=>e.w);
+  function corner(piece,n) {
+    const request=requests.get(n)?.get(piece);
+    if (!request || request.extent>cutLimit({L:length})) return null;
+    const {mate,d,shift}=request;
+    const mg=wallGeom(mate), start=mate.a===n ? mg.a : mg.b, mh=mate.thickness/2;
+    const tip={walls,run:true,path}, turn={walls,run:true,path};
+    for (const s of [1,-1]) {
+      const t=meetLines(n,d.x,d.z,s,mate,mh,height,context,"wrap");
+      if (Math.abs(t)>cutLimit(mg)) return null;
+      tip[-s]=turn[s]={x:start.x+d.x*t-d.z*s*mh,z:start.z+d.z*t+d.x*s*mh};
+    }
+    walls.push(mate);
+    return {tip,turn,mate,shift};
+  }
+  const a=corner(first.w,first.from), b=corner(last.w,last.to);
+  if (!a && !b) return null;
+  const cuts=new Map();
+  let station=0;
+  for (let i=1;i<path.length;i++) {
+    const prev=path[i-1], next=path[i], n=next.from;
+    station+=prev.length;
+    const g=wallGeom(next.w), sign=next.w.a===n ? 1:-1;
+    const origin=sign>0 ? g.a:g.b, ux=g.ux*sign, uz=g.uz*sign;
+    const forward={walls,run:true,path}, reverse={walls,run:true,path};
+    for (const s of [1,-1]) {
+      const lo=a ? a.shift(s)+.2*i : -Infinity;
+      const hi=b ? length-b.shift(-s)-.2*(path.length-i) : Infinity;
+      if (lo>hi+1e-8) return null;
+      const move=Math.max(lo,Math.min(hi,station))-station;
+      forward[s]=reverse[-s]={x:origin.x+ux*move-uz*s*h,z:origin.z+uz*move+ux*s*h};
+    }
+    cuts.set(n,new Map([[prev.w,{seam:reverse,...(i===1 && a)}],
+                        [next.w,{seam:forward,...(i===path.length-1 && b)}]]));
+  }
+  return cuts;
+}
+
+function solveBevel(k, height, context) {
+  // A one-wall query initially indexed just its two nodes. Extend it only
+  // for a second turn, and stay in the same phase / preview wall pool.
+  if (!context.arms.has(k.a) || !context.arms.has(k.b))
+    context = context.full ||= jointContext(null, context.walls);
+  const a = cornerRoles(k.a, height, context), b = cornerRoles(k.b, height, context);
+  if (!a?.has(k) || !b?.has(k)) return null;
+  const left = [...a.keys()].find(w => w !== k), right = [...b.keys()].find(w => w !== k);
+  if (left === right || !(k.thickness > 0 && left.thickness > 0 && right.thickness > 0)) return null;
+  const g = wallGeom(k), lim = cutLimit(g);
+  function cut(node, sign, side, role) {
+    return meetLines(node, g.ux*sign, g.uz*sign, side*sign, k, k.thickness/2, height, context, role);
+  }
+  const sides = [1,-1];
+  // An owner can eat the bridge even while the visible mitres still fit.
+  // Conversely an owner's footprint can hide a reversed measured face.
+  function exhausted(side, wrap) {
+    const u = cut(k.a, 1, side, wrap ? "wrap" : a.get(k));
+    const v = cut(k.b, -1, side, wrap ? "wrap" : b.get(k));
+    return u > lim || v > lim || u + v >= g.L;
+  }
+  const wraps=a.get(k)==="wrap" && b.get(k)==="wrap";
+  if (!sides.some(s => exhausted(s, false) || !wraps && exhausted(s, true))) return null;
+
+  // Orient the two adjoining axes outwards. Each face is a line with a
+  // station measured from the shared end, including any location offset.
+  function arm(w, node, sign, roles) {
+    const geom = wallGeom(w), p = w.a === node ? geom.a : geom.b, d = armDir(w, node);
+    const h = w.thickness/2, limit = cutLimit(geom);
+    const face = {};
+    for (const s of sides) {
+      const side = -sign*s;
+      const at = t => ({ x:p.x + d.x*t - d.z*side*h, z:p.z + d.z*t + d.x*side*h });
+      const shift = mode => meetLines(node, d.x, d.z, side, w, h, height, context, mode);
+      const raw = shift("wrap"), owner = roles.get(w) === "owner" ? shift("owner") : raw;
+      const point=at(clampShift(raw,limit));
+      face[s] = { at, raw, point, cap:raw===owner ? point : at(clampShift(owner, limit)),
+        clipped:Math.abs(owner) > limit && roles.get(w) === "owner" };
+    }
+    return { d, face, limit };
+  }
+  const u = arm(left,k.a,1,a), v = arm(right,k.b,-1,b);
+  const cross = (p,q) => p.x*q.z - p.z*q.x;
+  const sub = (p,q) => ({x:p.x-q.x,z:p.z-q.z});
+  function intersect(arm, s, p, d) {
+    const line = arm.face[s], det = cross(arm.d,d);
+    if (Math.abs(det) < 1e-9) return null;
+    const t = cross(sub(p,line.at(0)),d)/det;
+    return Math.abs(t) <= arm.limit ? line.at(t) : null;
+  }
+  // If the spanning owner's far tip was limited, the outside line is its
+  // actual end cut. Stop that line at the opposite arm's outside face.
+  for (const [owner,other] of [[u,v],[v,u]]) for (const s of sides) {
+    const face = owner.face[s], far = owner.face[-s];
+    if (!far.clipped || distBetween(face.cap,face.point) > 1e-6) continue;
+    const d = sub(far.cap,face.cap), tip = intersect(other,s,face.cap,d);
+    if (tip && distBetween(tip,face.cap) < distBetween(far.cap,face.cap) &&
+        distBetween(tip,far.cap) < distBetween(far.cap,face.cap)) other.face[s].point = tip;
+  }
+  const start = {}, end = {};
+  const oppositeTurns = cross(u.d,{x:g.ux,z:g.uz}) * cross(v.d,{x:g.ux,z:g.uz}) < 0;
+  for (const s of sides) {
+    let p = u.face[s].point, q = v.face[s].point;
+    // Once the face runs backwards it no longer borders the solid. The
+    // adjoining face lines meet directly and the bridge becomes a triangle.
+    if ((q.x-p.x)*g.ux + (q.z-p.z)*g.uz <= 1e-8) {
+      // In a reverse bend (a jog between parallel runs, for example)
+      // the arms need not intersect at all. Section them at the two
+      // nodes, normal to their mean bearing, so the cuts cannot cross.
+      if (oppositeTurns) {
+        const run = sub(v.d,u.d), normal = {x:-run.z,z:run.x};
+        for (const side of sides) {
+          start[side] = intersect(u,side,g.a,normal);
+          end[-side] = intersect(v,side,g.b,normal);
+          if (!start[side] || !end[-side]) return null;
+        }
+        // When both arms span a narrow jog, a normal section can
+        // project beyond the bridge on the wider side. Cut each arm
+        // on its near bridge face instead, keeping the entire taper
+        // between the two face lines. Never rescue a folded section.
+        const axis={x:g.ux,z:g.uz}, half=k.thickness/2;
+        const beyond=p=>Math.abs(cross(axis,sub(p,g.a)))>half+1e-8;
+        if (a.get(left)==="owner" && b.get(right)==="owner" &&
+            sides.some(s=>beyond(start[s]) || beyond(end[s])) &&
+            validBridge(start[1],end[-1],end[1],start[-1])) {
+          for (const [arm,points] of [[u,start],[v,end]]) {
+            const h=Math.sign(cross(axis,arm.d))*half;
+            const near={x:g.a.x-axis.z*h,z:g.a.z+axis.x*h};
+            for (const side of sides) {
+              const p=intersect(arm,side,near,axis);
+              if (!p) return null;
+              points[arm===u ? side:-side]=p;
+            }
+          }
+        }
+        break;
+      }
+      const apex = intersect(u,s,v.face[s].at(0),v.d);
+      if (!apex || distBetween(apex,v.face[s].at(0)) > v.limit) return null;
+      p = q = apex;
+    }
+    start[s] = p;
+    end[-s] = q;
+  }
+  // Reject the shared solution before *any* of the three walls adopts it.
+  // A consumed face contributes the same apex twice to the four slots.
+  if (!validBridge(start[1],end[-1],end[1],start[-1])) return null;
+  // Cheap containment proof for an isolated, folded pair of mitres.
+  // With unclipped wrap cuts and an overall turn <= 90 degrees, the
+  // outside perimeter is unchanged. Each old inside tip lies on the
+  // other arm or inside it. Replacing the two crossing seams by their
+  // common apex partitions that same union into three convex pieces.
+  // Every interpolated layer is therefore contained. A further arm,
+  // shifted axis or clipped tip needs the full polygon comparison.
+  const free=(w,n)=>context.arms.get(w.a===n ? w.b:w.a)?.length===1;
+  const proven=!oppositeTurns && u.d.x*v.d.x+u.d.z*v.d.z<=1e-10 &&
+    (start[1]===end[-1] || start[-1]===end[1]) &&
+    wraps && ![left,k,right].some(w=>jointOpenings(context,w.id).length) &&
+    k.thickness===left.thickness && k.thickness===right.thickness &&
+    !wallOffset(k) && !wallOffset(left) && !wallOffset(right) &&
+    context.arms.get(k.a).length===2 && context.arms.get(k.b).length===2 &&
+    free(left,k.a) && free(right,k.b) &&
+    Math.abs(u.face[1].raw)<=Math.min(lim,u.limit) &&
+    Math.abs(v.face[1].raw)<=Math.min(lim,v.limit);
+  return { bridge:k, walls:[left,k,right], length:g.L, proven, ends:new Map([[k.a,start],[k.b,end]]) };
+}
+
+function validBridge(a,b,c,d) {
+  const turn = (p,q,r) => (q.x-p.x)*(r.z-p.z)-(q.z-p.z)*(r.x-p.x);
+  // Outlines run clockwise in x,z. Work relative to a vertex to avoid
+  // subtracting two large world-coordinate areas.
+  if (!(turn(a,b,c)+turn(a,c,d) < -1e-8)) return false;
+  if (a===b || c===d) return true;
+  function separate(p,q,r,s) {
+    const u=turn(p,q,r), v=turn(p,q,s);
+    return u>1e-8 && v>1e-8 || u< -1e-8 && v< -1e-8;
+  }
+  // Each non-adjacent pair needs a separating line. Include endpoint
+  // touches and collinear foldbacks in the rejected cases.
+  return (separate(a,b,c,d) || separate(c,d,a,b)) &&
+    (separate(b,c,d,a) || separate(d,a,b,c));
+}
+
+function distBetween(p,q) {
+  return Math.hypot(q.x-p.x,q.z-p.z);
+}
+
+/* The near face of a through-run is finite. Where a branch misses it,
+   continue along the exposed edge of the next piece, retaining each turn
+   inside the branch. Coordinates and side signs look OUT from the T, as
+   in bevelEnd. A fitting end takes the original path without re-rounding. */
+export function branchEnd(w, node, height, context) {
+  if (context.historic || context.runsOnly || !(w?.thickness > 0) || (context.arms.get(node)?.length || 0) < 3 || manualRole(w,node)) return null;
+  const end=proposedEnd(jointCuts(context,height,node).branches,w,node);
+  return end && acceptJoint(w,node,height,context) ? end : null;
+}
+
+function solveBranch(w, node, height, context, bevels) {
+  if (!(w.thickness>0) || manualRole(w,node)) return null;
+  const u = armDir(w,node);
+  if (!u || isArc(w)) return null;
+  const g = wallGeom(w), origin = w.a === node ? g.a : g.b, h = w.thickness/2;
+  const cross = (a,b) => a.x*b.z-a.z*b.x;
+  const offset = p => u.x*(p.z-origin.z)-u.z*(p.x-origin.x);
+  const along = p => (p.x-origin.x)*u.x + (p.z-origin.z)*u.z;
+  const result = { bends:[], walls:[] };
+  const arms = context.arms.get(node).filter(arm=>!sameWall(w,arm) && wallSolidAtNode(arm,node,height,context));
+  const dirs = arms.map(arm=>armDir(arm,node));
+  // Test for a through pair among the OTHER arms. At a shallow angle
+  // the usual straightness tolerance can count the branch itself.
+  if (dirs.some(d=>d && Math.abs(cross(d,u))<1e-9 && d.x*u.x+d.z*u.z<0)) return null;
+  for (const [i,run] of arms.entries()) {
+    const d = dirs[i];
+    if (!d || isArc(run) || Math.abs(cross(d,u))<1e-9 ||
+        !dirs.some(v=>v && Math.abs(cross(d,v))<.08 && d.x*v.x+d.z*v.z<-.996)) continue;
+    const turn = run.a === node ? run.b : run.a;
+    let full = context.arms.has(turn) ? context : context.full ||= jointContext(null,context.walls);
+    const roles = cornerRoles(turn,height,full);
+    if (!roles?.has(run)) continue;
+    const k = [...roles.keys()].find(arm => arm !== run);
+    const far = k.a === turn ? k.b : k.a;
+    if (!full.arms.has(far)) full = context.full ||= jointContext(null,context.walls);
+    const other = cornerRoles(far,height,full);
+    if (!other?.has(k)) continue;
+    const last = [...other.keys()].find(arm => arm !== k);
+    // For a longer bevel the two ordinary mitres still fit. For a short
+    // one the shared solution can have an outside edge off the axis line.
+    const side = Math.sign(cross(d,u)), toward = -side;
+    function tipAt(id, s) {
+      const end = proposedEnd(bevels,k,id);
+      if (end) return end[s];
+      const kg = wallGeom(k), p = k.a === id ? kg.a : kg.b, v = armDir(k,id);
+      const t = faceMeetShift(id,v.x,v.z,s,k,k.thickness/2,height,full);
+      return {x:p.x+v.x*t-v.z*s*k.thickness/2,z:p.z+v.z*t+v.x*s*k.thickness/2};
+    }
+    const tip = tipAt(turn,side), start = toward*offset(tip);
+    if (start >= h-1e-8) continue;
+    const end = tipAt(far,-side), finish = toward*offset(end);
+    if (finish <= start+1e-8) continue;
+    const path = [tip,end];
+    if (finish < h-1e-8) {
+      const v = armDir(last,far), length = wallGeom(last).L;
+      path.push({x:end.x+v.x*length,z:end.z+v.z*length});
+    }
+    function hit(y) {
+      for (let i=1;i<path.length;i++) {
+        const p=path[i-1], q=path[i], lo=toward*offset(p), hi=toward*offset(q);
+        if (hi < y-1e-8 || hi <= lo) continue;
+        const t = (y-lo)/(hi-lo);
+        return {x:p.x+t*(q.x-p.x),z:p.z+t*(q.z-p.z)};
+      }
+    }
+    const outer = hit(h), inner = start < -h ? hit(-h) : null;
+    if (!outer || start < -h && !inner || [outer,inner].some(p => p && Math.abs(along(p)) > cutLimit(g))) continue;
+    if (result[toward] || inner && result[-toward]) return null;
+    result[toward] = outer;
+    if (inner) result[-toward] = inner;
+    else if (Math.abs(cross(d,u))<.08) {
+      const t = (-h-start)/Math.abs(cross(d,u));
+      result[-toward] = {x:tip.x+t*d.x,z:tip.z+t*d.z};
+    }
+    for (const p of [tip,end]) if (Math.abs(offset(p)) < h-1e-8) result.bends.push(p);
+    result.walls.push(run,k,last);
+  }
+  if (!result.walls.length) return null;
+  result.bends.sort((a,b) => offset(a)-offset(b));
+  // Compute the local step on the original through faces, before a
+  // remote tip changes either face station. Both vertices have offset
+  // zero. Their order follows the outgoing arm, even at the b end.
+  const atA = w.a === node;
+  const step = tJoinStep(w,atA ? "a" : "b",height,{...context,historic:true});
+  if (step) {
+    let i = result.bends.findIndex(p=>offset(p)>0);
+    if (i<0) i=result.bends.length;
+    const joints = [step.minusJoint,step.plusJoint];
+    result.bends.splice(i,0,...(atA ? joints : joints.reverse()));
+  }
+  return result;
+}
+
 function resolveCorner(nodeId, atHeight, context) {
   var arms = [];
   (context.arms.get(nodeId) || []).forEach(function (ow) {
@@ -241,7 +742,7 @@ function armDir(w, nodeId) {
   var p = S.nodes[nodeId], q = S.nodes[other];
   if (!p || !q) return null;
   var dx = q.x - p.x, dz = q.z - p.z, L = Math.hypot(dx, dz);
-  return L < 1 ? null : { x: dx / L, z: dz / L };
+  return L < 1 - 1e-9 ? null : { x: dx / L, z: dz / L };
 }
 function isArc(w) {
   return wallNodeGeom(w).kind === "arc";
@@ -317,7 +818,7 @@ function layersLeftToRight(w, nodeId) {
    inner side. One arm is read left to right of the way it leaves the node;
    across the joint the same physical side is the other arm's right, so its
    list is compared reversed (this holds for an L and a split wall alike). */
-export function sameAssembly(w0, w1, nodeId) {
+export function sameAssembly(w0, w1, nodeId, requireSection=false) {
   if (!w0 || !w1) return false;
   if (normalizeWallKind(w0) !== normalizeWallKind(w1)) return false;
   if (wallPhase(w0) !== wallPhase(w1)) return false;
@@ -325,6 +826,8 @@ export function sameAssembly(w0, w1, nodeId) {
   var l0 = layersLeftToRight(w0, nodeId), l1 = layersLeftToRight(w1, nodeId).reverse();
   if (l0.length !== l1.length) return false;
   for (var i = 0; i < l0.length; i++) {
+    if (requireSection && (l0[i].role!==l1[i].role || !!l0[i].main!==!!l1[i].main ||
+        !!l0[i].structural!==!!l1[i].structural)) return false;
     if (String(l0[i].material || "") !== String(l1[i].material || "")) return false;
     if (Math.abs((+l0[i].thickness || 0) - (+l1[i].thickness || 0)) > 1e-6) return false;
   }

@@ -8,7 +8,7 @@ for(const lang of ['en','he'])test('shaped room preview is pure and places one u
  const r=await page.eval(async()=>{
   const {S}=await import('/js/state.js');const {detectRooms,reconcileRoomMeta}=await import('/js/geometry.js');
   const {openPlanningGuide,renderPlanningGuide}=await import('/js/ui_planning_guide.js');const {undo,redo}=await import('/js/history.js');
-  document.querySelector('[data-start="recreate"]').click();openPlanningGuide();renderPlanningGuide();
+  document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));openPlanningGuide();renderPlanningGuide();
   document.querySelector('[data-guide-action="shape_preview"]').click();const previewPure=S.walls.length===0;
   document.querySelector('[data-guide-action="shape_place"]').click();const rooms=detectRooms(),walls=S.walls.length,shape=S.roomMeta[rooms[0]?.key]?.shape;
   undo();const undone=S.walls.length===0;redo();const redone=detectRooms().length;

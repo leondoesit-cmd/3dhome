@@ -82,7 +82,7 @@
 
 /* ---- AI command helper (separate from person-to-person chat) ---- */
 .agent-dock {
-  position: fixed; bottom: 14px; inset-inline-end: 14px; z-index: 65;
+  position: fixed; bottom: 14px; right: 14px; z-index: 65;
   width: min(390px, calc(100vw - 28px)); height: min(590px, calc(100dvh - 82px));
   display: none; flex-direction: column; overflow: hidden;
   border: 1px solid var(--border-color); border-radius: 15px;
@@ -92,7 +92,7 @@
 .agent-dock.on { display: flex; }
 @media (min-width: 900px) {
   body:not(.compact-nav) .agent-dock {
-    inset-inline-end: 334px;
+    right: 334px;
   }
 }
 .agent-dock > header { display:flex;align-items:center;gap:5px;padding:9px;border-bottom:1px solid var(--border-color); }
@@ -137,7 +137,7 @@
 .agent-ground { display:grid;gap:6px; }
 .agent-parts,.agent-checks { display:grid;gap:3px;margin:0;padding:0;list-style:none;font-size:12px; }
 .agent-parts li,.agent-checks li { display:flex;align-items:baseline;gap:6px;line-height:1.35; }
-.agent-parts li > i { color:var(--accent); }
+.agent-parts li:not(.agent-check-warn) > i { color:var(--accent); }
 .agent-letter { display:inline-grid;place-items:center;flex:0 0 auto;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--accent);color:var(--on-accent,#fff);font-size:max(11px, var(--fs-floor, 0px));font-weight:700;line-height:1; }
 .agent-checks { padding-top:6px;border-top:1px solid color-mix(in srgb,var(--accent) 22%,var(--border-color)); }
 .agent-check-ok { color:var(--text-muted); }
@@ -148,7 +148,7 @@
 .agent-cand { display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:8px;align-items:center;padding:7px 9px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-panel);color:var(--text-main);font:inherit;font-size:12px;text-align:start;cursor:pointer; }
 .agent-cand .agent-letter { grid-row:1 / span 2; }
 .agent-cand-name { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-.agent-cand small { color:#23875a;font-size:max(11px, var(--fs-floor, 0px)); }
+.agent-cand small { color:var(--success);font-size:max(11px, var(--fs-floor, 0px)); }
 .agent-cand-warn small { color:var(--warn,#b7791f); }
 .agent-cand.on { border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft,color-mix(in srgb,var(--accent) 25%,transparent)); }
 .agent-cand:not(.on) .agent-letter { background:color-mix(in srgb,var(--accent) 35%,var(--bg-panel));color:var(--text-main); }

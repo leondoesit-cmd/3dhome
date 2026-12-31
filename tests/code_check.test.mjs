@@ -7,7 +7,17 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { codeProfile, codeProfileIds, defaultCodeProfileId, formatCodeValue } from "../js/code_profiles.js";
+import { codeCheckProfileId, projectCodeProfileId, codeProfile, codeProfileIds, defaultCodeProfileId, formatCodeValue } from "../js/code_profiles.js";
+
+test("code check prefers a saved choice, then Hebrew or Israeli drafting", () => {
+  const state = { site: { label: "New York" }, workspace: {} };
+  assert.equal(codeCheckProfileId(state, "en", "UTC"), "us-irc-2024");
+  assert.equal(codeCheckProfileId(state, "he", "UTC"), "il");
+  state.workspace.draftingStandard = "il";
+  assert.equal(codeCheckProfileId(state, "en", "UTC"), "il");
+  state.workspace.codeProfile = "us-ca";
+  assert.equal(codeCheckProfileId(state, "he", "UTC"), "us-ca");
+});
 import { checkCode } from "../js/code_check.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -23,10 +33,11 @@ test("every profile resolves, carries an edition and only unverified, sourced va
     assert.ok(p.name.en && p.name.he && p.edition.en && p.edition.he, id + " needs both languages");
     assert.ok(["metric", "metric-mm", "imperial"].includes(p.units), id);
     for (const [key, r] of Object.entries(p.rules))
-      if (r.conditional) assert.ok(r.condition && r.condition.en && r.condition.he, `${id}.${key}: a conditional rule says when it applies, in both languages`);
+      if (r.conditional) for (const said of [r.condition, r.exception].filter(Boolean).concat(r.condition || r.exception ? [] : [{}])) assert.ok(said.en && said.he, `${id}.${key}: a conditional rule says when it applies, in both languages`);
     assert.ok(p.sources.length > 0, id + " must name its sources");
     for (const [key, r] of Object.entries(p.rules)) {
-      assert.equal(r.verified, false, `${id}.${key}: nothing here was checked against the official text`);
+      // only the safe-room rules were read in the regulation itself
+      assert.equal(r.verified, id === "il" && key.startsWith("safeRoom"), `${id}.${key}: nothing else was checked against the official text`);
       assert.ok(r.clause, `${id}.${key} needs a clause`);
     }
   }
@@ -34,7 +45,19 @@ test("every profile resolves, carries an edition and only unverified, sourced va
     assert.ok(r.clause.he && r.clause.en, `il.${key}: an Israeli citation reads in Hebrew and English`);
   assert.equal(codeProfile("nowhere"), null);
   assert.equal(defaultCodeProfileId("he"), "il");
-  assert.equal(defaultCodeProfileId("en"), "us-irc-2024");
+  assert.equal(defaultCodeProfileId("en", "UTC"), "us-irc-2024");
+});
+
+test("saved code beats site, then site beats language and time zone", () => {
+  const site = { lat: 32.08, lon: 34.78 };
+  assert.equal(projectCodeProfileId({ site, workspace: { codeProfile: "us-ca" } }, "he"), "us-ca");
+  assert.equal(projectCodeProfileId({ site }, "en", "UTC"), "il");
+  assert.equal(projectCodeProfileId({ site: { label: "חיפה, ישראל" } }, "en", "UTC"), "il");
+  assert.equal(projectCodeProfileId({ site: { lat: 40.7, lon: -74 } }, "he", "Asia/Jerusalem"), "us-irc-2024");
+  assert.equal(projectCodeProfileId({ site: { label: "London, UK" } }, "he"), "uk-london");
+  assert.equal(projectCodeProfileId({ site: { lat: null, lon: null } }, "en", "Asia/Jerusalem"), "il");
+  assert.equal(projectCodeProfileId({}, "he", "UTC"), "il");
+  assert.equal(projectCodeProfileId({}, "en", "UTC"), "us-irc-2024");
 });
 
 test("state profiles inherit the model code and override only their amendments", () => {
@@ -76,9 +99,58 @@ test("Israel: one room must reach 12 m², a studio 14 m², and a missing safe ro
 
 test("Israel: safe room size, height and walls", () => {
   const small = checkCode({ rooms: [room({ type: "safeRoom", area: 4, width: 150, ceiling: 240, wallThickness: 10 })] }, "il");
-  assert.deepEqual(rules(small), ["safeRoomAbsoluteMinArea:error", "safeRoomCeiling:error", "safeRoomMinWidth:error", "safeRoomWallThickness:warn"]);
+  assert.deepEqual(rules(small), ["safeRoomAbsoluteMinArea:error", "safeRoomCeiling:error", "safeRoomMinWidth:error", "safeRoomWallThickness:error"]);
   const approval = checkCode({ rooms: [room({ type: "safeRoom", area: 7, width: 250, ceiling: 260, wallThickness: 30 })] }, "il");
   assert.deepEqual(rules(approval), ["safeRoomArea:warn"]);
+});
+
+test("Israel: safe-room walls follow the date the permit was approved", () => {
+  const home = (walls, over = {}) => ({ rooms: [room({ type: "safeRoom", area: 9.4, width: 300, ceiling: 260, walls, ...over })] });
+  const at = (safeRoomPeriod, plan) => rules(checkCode(plan, "il", { safeRoomPeriod })).filter((r) => r.startsWith("safeRoom"));
+  const outer = (thickness, window) => ({ id: 1, thickness, side: "outer", window });
+  // a 2001 home: 30 cm where the blast window slides into the wall, 25 cm elsewhere outside, 20 cm inside
+  assert.deepEqual(at("1994", home([outer(30, true), { id: 2, thickness: 20, side: "inner" }])), []);
+  assert.deepEqual(at("1994", home([outer(25, true)])), ["safeRoomWindowWall:warn"]);
+  assert.deepEqual(at("1994", home([outer(25)])), []);
+  assert.deepEqual(at("1994", home([outer(20)])), ["safeRoomOuterWall:warn"]);
+  // a thin outer wall with a window: the minimum, and what a sliding window would need
+  assert.deepEqual(at("1994", home([outer(20, true)])), ["safeRoomOuterWall:warn", "safeRoomWindowWall:warn"]);
+  // 16 cm may be shared with a neighbour's safe room; below 15 cm nothing allows it
+  assert.deepEqual(at("1994", home([outer(16)])), ["safeRoomOuterWall:warn"]);
+  assert.deepEqual(at("1994", home([outer(14)])), ["safeRoomOuterWall:error"]);
+  assert.deepEqual(at("1994", home([outer(14, true)])), ["safeRoomOuterWall:error", "safeRoomWindowWall:warn"]);
+  assert.deepEqual(at("1994", home([{ id: 1, thickness: 15, side: "inner" }])), ["safeRoomWallThickness:error"]);
+  assert.deepEqual(at("1994", home([{ id: 1, thickness: 15, side: "shared" }])), []);
+  // 1992: no separate rule for a sliding window, and 2.40 m high
+  assert.deepEqual(at("1992", home([outer(25, true)], { ceiling: 240, area: 4 })), []);
+  assert.deepEqual(at("1994", home([], { ceiling: 240 })), ["safeRoomCeiling:error"]);
+  // 5 m² until 15.7.2007, 9 m² since
+  assert.deepEqual(at("1994", home([], { area: 6 })), []);
+  assert.deepEqual(at("2007", home([], { area: 6 })), ["safeRoomArea:warn"]);
+  // an inner wall with a sliding window: 30 cm since 2.8.2009
+  const innerWindow = home([{ id: 1, thickness: 20, side: "inner", window: true }]);
+  assert.deepEqual(at("2007", innerWindow), []);
+  assert.deepEqual(at("2009", innerWindow), ["safeRoomInnerWindowWall:warn"]);
+  assert.deepEqual(at("2018-frontline", home([outer(30, true)])), ["safeRoomOuterWall:warn"]);
+  // no safe room was required before 2.4.1992
+  const none = { rooms: [room({ area: 14 })] };
+  assert.deepEqual(at("before-1992", none), []);
+  assert.deepEqual(at(undefined, none), ["safeRoomRequired:warn"]);
+  const [finding] = checkCode(home([outer(25, true)]), "il", { safeRoomPeriod: "1994" }).findings.filter((f) => f.rule === "safeRoomWindowWall");
+  assert.equal(finding.required, 30);
+  assert.equal(finding.verified, true);
+  assert.match(finding.clause.he, /208\(א\), מיום 14\.7\.1994/);
+});
+
+test("a safe room counts however the user said so", async () => {
+  const { isSafeRoom } = await import("../js/room_types.js");
+  assert.ok(isSafeRoom({ roomType: "safeRoom" }));
+  assert.ok(isSafeRoom({ spaceClass: "mamad" }), "the answer given in Change many walls");
+  assert.ok(isSafeRoom({ name: "ממ״ד" }));
+  assert.ok(!isSafeRoom({ roomType: "bedroom", spaceClass: "mamad" }), "an explicit type wins");
+  assert.ok(isSafeRoom({ name: "Bedroom", spaceClass: "mamad" }), "renaming does not undo the answer");
+  assert.ok(!isSafeRoom({ roomType: "bedroom", name: "Safe Room" }) && !isSafeRoom({ name: "ממ״ד", spaceClass: "outside" }));
+  assert.ok(!isSafeRoom({ name: "Bedroom" }) && !isSafeRoom(undefined));
 });
 
 test("US: a sleeping room needs an emergency escape opening", () => {
@@ -100,6 +172,16 @@ test("stairs: an 8-inch riser fails the model IRC and passes Michigan", () => {
   assert.deepEqual(rules(checkCode(plan, "us-mi")), []);
   // Israeli stair values are disputed between sources: warn, never fail
   assert.deepEqual(rules(checkCode({ rooms: [], stairs: [{ id: "s", riser: 19, tread: 24 }] }, "il")), ["stairMaxRiser:warn", "stairMinTread:warn"]);
+});
+
+test("C66 unknown window areas cannot establish a glazing or escape shortfall", () => {
+  const window = {id:"w",width:null,height:20,sill:40};
+  const findings = windows => checkCode({rooms:[room({glazing:null,windows})]},"us-irc-2021").findings
+    .filter(f=>f.rule.startsWith("escape") || f.rule==="glazingRatio").map(f=>[f.rule,f.actual]);
+  assert.deepEqual(findings([window]),[["escapeMinHeight",20]]);
+  assert.deepEqual(findings([window,{...window,id:"internal",exterior:false}]),[["escapeMinHeight",20]]);
+  assert.deepEqual(findings([{...window,width:120,height:120}]),[["escapeMinArea",1.44]]);
+  assert.deepEqual(findings([]),[["glazingRatio",0],["escapeMinArea",0]]);
 });
 
 test("glazing ratio: 8% in the IRC, 10% in Israel", () => {
@@ -261,5 +343,30 @@ test("stairs read into the check from their layout (js/stair_layout.js)", async 
     assert.deepEqual(rules(checkCode({ rooms: [], stairs: [s] }, "us-irc-2021")), ["stairMinTread:error"]);
   } finally {
     Object.assign(S, saved);
+  }
+});
+
+test("C70 missing exterior window dimensions leave glazing unknown throughout the report", async () => {
+  const { S } = await import("../js/state.js");
+  const { planForCodeCheck } = await import("../js/code_check_plan.js");
+  const saved = { nodes:S.nodes, walls:S.walls, openings:S.openings, roomMeta:S.roomMeta };
+  try {
+    S.nodes = [{x:0,z:0},{x:400,z:0},{x:400,z:300},{x:0,z:300}];
+    S.walls = [1,2,3,4].map(id=>({id,a:id-1,b:id%4,thickness:10,height:270}));
+    S.roomMeta = {"1,2,3,4":{type:"bedroom"}};
+    const window = {id:5,wall:1,s:200,type:"window",width:120,height:100};
+    for (const field of ["height","width"]) {
+      for (const extra of [[],[{...window,id:6,s:60,width:60}]]) {
+        S.openings = [{...window,[field]:null}, ...extra];
+        const plan = planForCodeCheck(S);
+        assert.equal(plan.rooms[0].windows[0].exterior,true);
+        assert.equal(plan.rooms[0].glazing,null);
+        assert.ok(!checkCode(plan,"us-irc-2021").findings.some(f=>f.rule==="glazingRatio"));
+      }
+    }
+    S.openings = [window];
+    assert.equal(planForCodeCheck(S).rooms[0].glazing,1.2);
+  } finally {
+    Object.assign(S,saved);
   }
 });

@@ -40,7 +40,7 @@ async function setupQA(page) {
       const r = canvas.getBoundingClientRect();
       const sx = plan2d.sx(wx);
       const sz = plan2d.sz(wz);
-      canvas.dispatchEvent(new PointerEvent(type, {
+      const event = new PointerEvent(type, {
         bubbles: true,
         cancelable: true,
         pointerId: 1,
@@ -51,7 +51,9 @@ async function setupQA(page) {
         clientX: r.left + sx,
         clientY: r.top + sz,
         ...extra,
-      }));
+      });
+      Object.defineProperties(event, { offsetX: { value: sx }, offsetY: { value: sz } });
+      canvas.dispatchEvent(event);
     }
 
     function click(wx, wz, extra = {}) {
@@ -172,6 +174,23 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       const q = window.__qa;
       q.reset();
 
+      // A new enclosure opens a modal. Answer it before drawing another
+      // partition, or the next prompt dismisses the unanswered one.
+      const { t } = await import("/js/i18n.js");
+      async function finishPartition() {
+        q.inter.finishDraw();
+        await q.frame();
+        for (let i = 0; i < 6; i++) {
+          const dialog = document.querySelector(".bp-overlay .bp-modal");
+          if (!dialog) return;
+          if (dialog.getAttribute("aria-label") !== t("room_new_title"))
+            throw new Error("Unexpected modal while drawing: " + dialog.getAttribute("aria-label"));
+          dialog.querySelector(".bp-btnrow .btn-primary").click();
+          await q.frame();
+        }
+      }
+      q.plan2d.frameBounds({ minx: 0, minz: 0, maxx: 671, maxz: 884 });
+
       // Step 1: Draw Exterior Perimeter using the wall tool
       q.inter.setTool("wall");
       // Perimeter rectangle (0,0) -> (671,0) -> (671,884) -> (0,884) -> (0,0)
@@ -185,8 +204,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       await q.frame();
       q.click(0, 0);
       await q.frame();
-      q.inter.finishDraw();
-      await q.frame();
+      await finishPartition();
 
       const perimeterRooms = q.geom.detectRooms().length;
       const perimeterWalls = q.S.walls.length;
@@ -198,8 +216,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       await q.frame();
       q.click(262, 386);
       await q.frame();
-      q.inter.finishDraw();
-      await q.frame();
+      await finishPartition();
 
       // Partition 2: Hallway / Kitchen divider (262, 0) to (262, 386)
       q.inter.setTool("wall");
@@ -207,8 +224,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       await q.frame();
       q.click(262, 386);
       await q.frame();
-      q.inter.finishDraw();
-      await q.frame();
+      await finishPartition();
 
       // Partition 3: Central spine from north to south (361, 0) to (361, 884)
       q.inter.setTool("wall");
@@ -216,8 +232,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       await q.frame();
       q.click(361, 884);
       await q.frame();
-      q.inter.finishDraw();
-      await q.frame();
+      await finishPartition();
 
       // Partition 4: Back Bedroom / Bath divider (361, 292) to (671, 292)
       q.inter.setTool("wall");
@@ -225,8 +240,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       await q.frame();
       q.click(671, 292);
       await q.frame();
-      q.inter.finishDraw();
-      await q.frame();
+      await finishPartition();
 
       // Partition 5: Bath / Front Bedroom divider (361, 484) to (671, 484)
       q.inter.setTool("wall");
@@ -234,8 +248,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       await q.frame();
       q.click(671, 484);
       await q.frame();
-      q.inter.finishDraw();
-      await q.frame();
+      await finishPartition();
 
       // Partition 6: Hallway West Wall extension (262, 386) to (262, 600)
       q.inter.setTool("wall");
@@ -245,8 +258,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
       await q.frame();
       q.click(361, 600);
       await q.frame();
-      q.inter.finishDraw();
-      await q.frame();
+      await finishPartition();
 
       const roomsAfterPartitions = q.geom.detectRooms();
 
@@ -355,7 +367,7 @@ test("Browser QA: Interactive wall drafting, rooms, doors, windows and finishes"
     });
 
     assert.equal(result.perimeterRooms, 1, "exterior perimeter forms 1 room");
-    assert.ok(result.finalRoomsCount >= 5, "all interior rooms divided and detected");
+    assert.equal(result.finalRoomsCount, 6, "all interior rooms divided and detected");
     assert.equal(result.doorsCount, 5, "5 doors placed");
     assert.equal(result.overlappingWindowRefused, true, "overlapping opening is refused");
     assert.equal(result.undersizedHostRefused, true, "opening is never silently shrunk");
@@ -391,6 +403,10 @@ test("Browser QA: Wall tools (break, join, reverse, paint) and corner dragging",
       // Test 1: Wall Break tool - split north wall at x=200, z=0
       q.inter.setTool("wallbreak");
       q.click(200, 0);
+      // Break asks for a size: take the one offered
+      window.dispatchEvent(new Event("pointerup"));
+      await new Promise(r => setTimeout(r, 60));
+      document.querySelector(".wb-break .btn-accent")?.click();
       await q.frame();
 
       const wallsAfterBreak = q.S.walls.length;

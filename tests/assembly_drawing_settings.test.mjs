@@ -1,11 +1,44 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { stylesSource } from "./helpers/styles_source.mjs";
-import { modelerSource } from "./helpers/modeler_source.mjs";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import vm from 'node:vm';
 import {ensureAssemblyDrawingDoc} from '../js/core/assembly_drawing_settings.js';
 import {buildSheetScene,sceneToSvg,SHEET_SIZES} from '../js/cad_sheet.js';
+import {createDrawingController} from '../js/modeler_drawing.js';
+import {tessellateParts} from '../js/core/part_tessellate.js';
+import {measureDim} from '../js/cad_sheet.js';
+import {assemblyDrawingText} from '../js/modeler/assembly_drawing_text.js';
+import {setLang} from '../js/i18n.js';
+
+test('the sheet hint keeps the drag instruction and both shortcuts in English and Hebrew',async t=>{
+ const [source]=modelerFunctionTexts(['drawingHintText']);
+ const hint=Function('E','annotationToolHint','assemblyDrawingText',source+';return drawingHintText;')
+   ({},()=>null,assemblyDrawingText);
+ globalThis.document={documentElement:{},querySelectorAll:()=>[]};
+ t.after(async()=>{await setLang('en');delete globalThis.document;});
+ assert.match(hint(),/Drag view.*D dimension.*S section/);
+ await setLang('he');
+ assert.match(hint(),/גררו מבט.*D למידה.*S לחתך/);
+ assert.match(stylesSource(),/#modeler\.md-isdrawing #mdHint:not\(\.flash\)\s*\{[^}]*white-space: normal/);
+});
+
+test('the table plan measures width and depth once and the front measures height once',()=>{
+ const assembly={name:'Table',context:{units:{length:'mm'}}};
+ const doc=ensureAssemblyDrawingDoc(assembly);
+ const bodies=tessellateParts([{kind:'box',x0:0,x1:120,y0:0,y1:75,z0:0,z1:70}]);
+ const sheet=createDrawingController({doc:()=>doc,bodies:()=>bodies,bodiesToken:()=>1,
+   pushUndo(){},t:key=>key,markDirty(){},refresh(){},flash(){}});
+ sheet.seedDrawing();
+ const sizes=()=>doc.dims.map(dim=>[doc.views.find(v=>v.id===dim.viewId).dir,dim.type,measureDim(dim)*10]);
+ const expected=[['top','horizontal',1200],['top','vertical',700],['front','vertical',750]];
+ assert.deepEqual(sizes(),expected);
+ sheet.relayout();
+ assert.deepEqual(sizes(),expected);
+ const saved=structuredClone(doc);
+ sheet.scene();
+ assert.deepEqual(doc,saved);
+});
 
 const fixture=()=>({name:'FLASHLIGHT STUDY',components:[{id:'source-leaf'}],mates:[{id:'source-mate'}],explodedViews:[{id:'saved-seven-chains',steps:[{id:'original-chain'}]}],drawingSettings:{size:'Letter',units:'in',scale:[1,4],projection:'third',orientation:'landscape',draftingStandard:'ANSI',title:'FLASHLIGHT ASSEMBLY',number:'10-F123',company:'D&M ENGINEERING',revision:'A',bomScope:'partsOnly'}});
 
@@ -30,17 +63,44 @@ test('invalid legacy settings use sheet defaults; finite ratio and independent m
  const doc=ensureAssemblyDrawingDoc(assembly);assert.equal(doc.size,'A3');assert.equal(doc.units,'mm');assert.equal(doc.scale,'fit');assert.equal(doc.projection,'first');assert.equal(doc.title.title,'SOURCE');assert.equal(doc.precision,3);
 });
 
-test('actual Assembly drawing dialog offers ordinary native entry after applying settings',()=>{
- const source=modelerSource(),start=source.indexOf('function showAssemblyDrawingSettings('),end=source.indexOf('\nasync function exportThreeMfDocument',start);
- const assembly=fixture(),events=[],dialogs=[];
- const node=(tag,text='')=>({tag,text,style:{},children:[],value:'',setAttribute(){},append(...items){this.children.push(...items);},appendChild(item){this.children.push(item);},addEventListener(){},showModal(){},close(){events.push('close');},remove(){}});
- const context={E:{assembly},root:{querySelector:()=>null,appendChild:d=>dialogs.push(d)},document:{createElement:tag=>node(tag)},el:(tag,cls,text)=>node(tag,text),SHEET_SIZES,t:k=>k,
-  sheetRow:(parent,label,field)=>{parent.appendChild(field);return field;},sheetSelect:(choices,value)=>Object.assign(node('select'),{value}),
-  pushUndo:label=>events.push(label),setDocumentProperty:(obj,key,value)=>{obj.customProperties||={};obj.customProperties[key]=value;},syncHead(){},refreshAll(){},showDrawingPreview(){},exportDrawingSvg(){},
-  setMode:mode=>{events.push(mode);ensureAssemblyDrawingDoc(assembly);}};
- vm.runInNewContext(source.slice(start,end)+'\nshowAssemblyDrawingSettings();',context);
- const button=dialogs[0].children.find(child=>child.text==='Open native Drawing');assert.ok(button);button.onclick();
- assert.deepEqual(events,['Assembly drawing settings','close','drawing']);assert.equal(assembly.drawing.size,'Letter');assert.equal(assembly.drawing.scale,'1:4');assert.equal(assembly.drawing.title.number,'10-F123');assert.equal(assembly.customProperties.Description,'FLASHLIGHT ASSEMBLY');
+test('Drawing opens the native assembly sheet immediately without rewriting the model',()=>{
+ const assembly=fixture(),events=[];
+ const [source]=modelerFunctionTexts(['showAssemblyDrawingSettings']);
+ const show=Function('E','setMode',source+';return showAssemblyDrawingSettings;')({assembly},mode=>{
+   events.push(mode);
+   ensureAssemblyDrawingDoc(assembly);
+ });
+ show();
+ assert.deepEqual(events,['drawing']);
+ assert.equal(assembly.drawing.size,'Letter');
+ assert.equal(assembly.drawing.title.number,'10-F123');
+ assert.equal(assembly.customProperties,undefined);
+});
+
+test('new sheets follow the document standard and preserve the saved choice',()=>{
+ for(const [length,standard,projection] of [['mm','ISO','first'],['in','ANSI','third']]){
+   const assembly={name:'Table',context:{units:{length}}};
+   const doc=ensureAssemblyDrawingDoc(assembly);
+   assert.deepEqual([doc.units,doc.draftingStandard,doc.projection],[length,standard,projection]);
+   doc.units='cm';doc.projection='third';
+   const restored=JSON.parse(JSON.stringify(assembly));
+   assert.deepEqual(ensureAssemblyDrawingDoc(restored),doc);
+ }
+});
+test('entering Drawing closes the parts list before swapping the viewport',()=>{
+ const [source,fit]=modelerFunctionTexts(['setMode','fitPreview']);
+ const E={docType:'assembly',mode:'3d',evalCard:'bom'},events=[];
+ const noOp=()=>{};
+ const classList={contains:()=>false,toggle:noOp};
+ const root={classList,querySelector:()=>({appendChild:noOp}),querySelectorAll:()=>[]};
+ const context={E,root,document:{body:{classList}},hidePickCycle:noOp,dismissProfileOffer:noOp,
+   syncSelectionFilters:noOp,closeEvalCard:()=>{events.push('close');E.evalCard=null;},
+   swapView:()=>events.push('swap'),syncModelPlane:noOp,layout3DHost:noOp,invalidateDrawing:noOp,
+   drawingDocument:()=>({seeded:true}),drawingSheet:()=>({setTool:noOp}),syncTools:noOp,syncCoach:noOp,
+   syncSheetPanel:noOp,fitDrawingOnOpen:noOp,drawSketch:noOp};
+ Function(...Object.keys(context),fit+'\n'+source+';setMode("drawing");')(...Object.values(context));
+ assert.deepEqual(events,['close','swap']);
+ assert.equal(E.evalCard,null);
 });
 
 test('assembly visibility rules hide sketch controls while permitting the native Drawing canvas and mode tabs',()=>{

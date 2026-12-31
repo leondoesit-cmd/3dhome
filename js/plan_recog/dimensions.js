@@ -192,7 +192,8 @@ export function measureDimensionLabels(texts, segments) {
       return Math.min(Math.max(0, e1, e2), Math.max(0, -e1, -e2));
     };
     const ticks = bounds.filter((q) => !(pen > 0 && q.lineWidth > 1.25 * pen) && reach(q) <= t.size);
-    out.push({ text: t.str, spanUnits: span, candidates, lines: line.segs, bounds, ticks });
+    const witnessed = [lo, hi].every(end => marks.some(m => m.s && Math.abs(m.p - end.p) <= tol && ticks.includes(m.s)));
+    out.push({ text: t.str, spanUnits: span, candidates, lines: line.segs, bounds, ticks, witnessed });
   }
   return out;
 }
@@ -229,8 +230,14 @@ export function dimensionScale(texts, segments, plausible = () => true) {
     for (const [name, count] of counts) {
       if (count > most) { unit = name; most = count; }
     }
+    const k = ks[Math.floor(ks.length / 2)];
+    // Real dimension lines agree to drafting precision with most others on
+    // the sheet; among many bare numbers two or three match by chance.
+    const exact = cl.agree.filter(q => Math.abs(q.k / k - 1) < 0.002 && evidence[q.i].witnessed);
     return {
-      cmPerUnit: ks[Math.floor(ks.length / 2)],
+      cmPerUnit: k,
+      measured: new Set(exact.map(q => evidence[q.i].spanUnits)).size >= 2 &&
+        2 * new Set(exact.map(q => q.i)).size >= evidence.filter(e => e.witnessed).length,
       support: cl.labels.size,
       total: evidence.length,
       unit,

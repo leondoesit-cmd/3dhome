@@ -141,3 +141,27 @@ test("item.place rejects a failed injected factory without mutating the list", (
   assert.deepEqual(applyItemPlace(prepared.plan, env), { ok: false, reason: "ITEM_CREATE_FAILED" });
   assert.deepEqual(state.items, []);
 });
+
+test("command preview and placement put the track's rear rim outside the wall", () => {
+  const state = {idc: 2, nodes: [{x:0,z:0},{x:200,z:0}], walls: [{id:1,a:0,b:1,thickness:12}], items: []};
+  const env = {state, catalog: {trackLight: {w:90,d:8,h:12}}};
+  const prepared = prepareItemPlace({type:"trackLight",x:100,z:8,rot:0},env);
+  assert.ok(prepared.ok);
+  const p = previewItemPlace(prepared.plan);
+  assert.ok(p.center.z > 12 && p.center.z < 13, "finished face plus the tilted rim");
+  assert.ok(applyItemPlace(prepared.plan,env).ok);
+  assert.equal(state.items[0].z,p.center.z);
+  state.walls[0].thickness = 30;
+  assert.equal(applyItemPlace(prepared.plan,env).reason,"PLACEMENT_GEOMETRY_CHANGED");
+  assert.equal(state.idc,3);
+});
+
+test("a partial custom recess keeps its permitted depth after commit", () => {
+  const state = {idc:2, nodes:[{x:0,z:0},{x:200,z:0}], walls:[{id:1,a:0,b:1,thickness:12}], items:[]};
+  const env = {state, catalog:{wallPanel:{w:60,d:10,h:24,embed:{wall:{mode:"partial",depth:2}}}}};
+  const {plan} = prepareItemPlace({type:"wallPanel",x:100,z:6},env);
+  assert.equal(plan.params.z,9);
+  assert.ok(applyItemPlace(plan,env).ok);
+  assert.equal(state.items[0].z,9);
+  assert.deepEqual(state.items[0].embed,env.catalog.wallPanel.embed);
+});

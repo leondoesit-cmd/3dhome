@@ -13,6 +13,7 @@ const modelerDeclarationNames = [
   "showDimensionEditor",
   "applyDimensionEditor",
   "attachSketchToSelectedFace",
+  "setFaceSketchFrame",
   "orientStandardView",
   "adoptSketchForView",
   "threePointCoordinateFields",
@@ -25,6 +26,7 @@ const modelerDeclarationNames = [
   "syncInstant3dValue",
   "featureSelectionReady",
   "quickRoundPart",
+  "patternParamsFromSelectedEdges",
   "fitPreview",
   "syncViewButtons",
 ];
@@ -88,6 +90,7 @@ test('explicit new sketch on the same face preserves the earlier profile and own
  const E={def:{sketches:[old],activeSketch:old.id}};
  let undos=0;
  const attach=load('attachSketchToSelectedFace',{
+  setFaceSketchFrame:load('setFaceSketchFrame',{}),
   E,faceSketchAttachment:()=>({support:{persistentId:'face'},plane:'top',offset:9.906,frame:{origin:{y:9.906}}}),
   ensureSketch:def=>def.sketches.find(s=>s.id===def.activeSketch),
   addSketch:(def,plane,offset,name,support)=>{const sk={id:'terminals',entities:[],plane,offset,name,support};def.sketches.push(sk);return sk;},
@@ -243,7 +246,7 @@ test('cut rim references depend on the authoring cut and failed preflight leaves
  let undoCount=0, message='';
  const round=load('quickRoundPart',{
   E,featureDefaults:()=>({}),selectedSolid:()=>part,partSupportsExactMesh:()=>true,
-  cutTargetFeatureId:()=> 'cut',finishFeatureTargets:()=>[{kind:'edge',persistentId:'mesh-rim',descriptor:{}}],
+  copyLayout:()=>null,  cutTargetFeatureId:()=> 'cut',finishFeatureTargets:()=>[{kind:'edge',persistentId:'mesh-rim',descriptor:{}}],
   cloneData:structuredClone,createTopologyRegistry:()=>({byPersistentId:new Map()}),
   resolveTopologyReference:()=>({topology:{kind:'edge',persistentId:'cut:tool:rim',ownerFeatureId:'cut:tool'}}),
   topologyReferenceFromEntry:structuredClone,isCanonicalAuthoring:()=>true,modelParameterOverrides:()=>({}),
@@ -266,10 +269,38 @@ test('cut rim references depend on the authoring cut and failed preflight leaves
  assert.equal(message,'Invalid finish');
 });
 
+test("a fillet on a pattern's copy keeps the edge names picked on the copy",async()=>{
+ const E={def:{features:[{id:'lay',type:'pattern'}]},coreRun:{topology:[]},authoring:{featureType:'fillet'}};
+ const part={featureId:'copy',derivedFeatureId:'lay'};
+ const round=load('quickRoundPart',{
+  E,featureDefaults:()=>({}),selectedSolid:()=>part,partSupportsExactMesh:()=>true,copyLayout:()=>({id:'lay'}),
+  cutTargetFeatureId:()=>'lay',finishFeatureTargets:()=>[{kind:'edge',ownerFeatureId:'copy',persistentId:'copy:edge:depth:10',descriptor:{}}],
+  createTopologyRegistry:()=>({byPersistentId:new Map()}),
+  resolveTopologyReference:()=>({topology:{kind:'edge',persistentId:'lay:generated:line:1',ownerFeatureId:'lay'}}),
+  topologyReferenceFromEntry:structuredClone,isCanonicalAuthoring:()=>true,modelParameterOverrides:()=>({}),
+  createFeatureDefinition:(doc,kind,options)=>{const feature={id:'finish',type:kind,topology:options.references.topology};doc.features.push(feature);return feature;},
+  compileKernelFeatureTree:doc=>({ok:true,document:doc,features:doc.features}),
+  regenerateFeatures:async()=>({results:new Map([['lay',{shape:{},topology:[]}],['finish',{}]]),issues:[]}),
+  captureExactTopology:()=>null,releaseRegeneration:()=>{},flash:()=>{},pushUndo:()=>{},queueExactMesh:()=>{},refreshAll:()=>{},t:key=>key,
+ });
+ assert.equal(await round('fillet',.3),true);
+ // the history step reads the whole pattern; the body drawn and saved is the copy
+ assert.equal(E.def.features[1].topology[0].persistentId,'lay:generated:line:1');
+ assert.equal(part.exactOperations[0].targets[0].persistentId,'copy:edge:depth:10');
+});
+
+test('parallel picked edges give one pattern direction, not copies on top of each other',()=>{
+ const edge=(x,y,z)=>({kind:'edge',way:{x,y,z}}),E={topologySelection:[edge(0,0,3),edge(0,0,-3),edge(4,0,0)]};
+ const read=load('patternParamsFromSelectedEdges',{E,topologyEdgeDirection:item=>item.way});
+ assert.deepEqual({...read({mode:'linear',countX:3,spacingX:10}).direction2},{x:4,y:0,z:0});
+ E.topologySelection.pop();
+ assert.equal(read({mode:'linear'}).direction2,undefined);
+});
+
 test('Zoom to fit centers an off-origin sketch in its plane camera',()=>{
  let target;
  const E={def:{},pv:{fixedFrame:{origin:{x:7,y:8,z:9}},target:{set(...v){target=v;}},frame(){},render(){}}};
- const fit=load('fitPreview',{E,activeSketchWorldBounds:()=>({x0:7,x1:7,y0:8,y1:13.08,z0:9,z1:14.08}),renderedParts:()=>[]});
+ const fit=load('fitPreview',{E,joinBounds:own=>own,referenceMeshBounds:()=>null,activeSketchWorldBounds:()=>({x0:7,x1:7,y0:8,y1:13.08,z0:9,z1:14.08}),renderedParts:()=>[]});
  fit();
  assert.ok(Math.abs(target[1]-2.54)<1e-12);assert.ok(Math.abs(target[2]-2.54)<1e-12);assert.equal(target[0],0);
 });

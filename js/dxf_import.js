@@ -29,6 +29,8 @@
    furniture, dimensions and hatching can be left out by layer instead of by
    guessing. */
 
+import { sceneLists } from "./floor_scene.js";
+import { manuallyLocked } from "./layers.js";
 import { recognizeVectorPlan, vectorPlanToPlanner } from "./plan_recog/vector_plan.js";
 import { parseLength } from "./plan_recog/dimensions.js";
 import { parseArea } from "./plan_recog/room_scale.js";
@@ -1012,14 +1014,27 @@ export function dxfUnderlay(flat, frame, { layers = null, name = "DXF", maxSegme
 
 // ----------------------------------------------------------- import session
 
+function protectedRecords(state, scene) {
+  const records = {
+    wall:scene.walls, node:scene.nodes, opening:scene.openings, room:Object.values(scene.rooms),
+    item:scene.items, marker:scene.markers, slabvoid:scene.slabOpenings,
+    annotation:scene.annotations, features:scene.surveyFeatures, con:scene.wallCons,
+    roomConstraint:scene.roomCons, mepNode:scene.mep.nodes, mepRun:scene.mep.runs,
+    circuit:scene.mep.circuits, branch:scene.mep.branches,
+  };
+  return Object.entries(records).some(([kind,list])=>list?.some(row=>manuallyLocked(state,kind,row)));
+}
+
 export function dxfImportMode(state, { replace = true, walls = 0 } = {}) {
-  const occupied = [state.walls, state.items, state.markers, state.annotations, state.slabOpenings].some((a) => a?.length > 0);
+  const scene = sceneLists(state);
+  const {walls:existing, items, markers, annotations, slabOpenings, wallCons, roomCons, mep} = scene;
+  const occupied = [existing, items, markers, annotations, slabOpenings].some(list=>list.length > 0);
   replace = !!(replace && occupied && walls > 0);
   let reason = null;
   if (walls > 0 && (state.structLocked || state.layers?.structure?.locked)) reason = "locked";
-  else if (replace && ((state.walls || []).some((w) => w.locked) || (state.items || []).some((i) => i.locked)
-    || state.wallCons?.length || state.roomCons?.length || state.slabOpenings?.length || state.markers?.length
-    || state.mep?.nodes?.length || state.mep?.runs?.length)) reason = "protected";
+  else if (replace && (protectedRecords(state,scene)
+    || wallCons.length || roomCons.length || slabOpenings.length || markers.length
+    || mep.nodes?.length || mep.runs?.length)) reason = "protected";
   return { ok: !reason, replace, reason, occupied };
 }
 

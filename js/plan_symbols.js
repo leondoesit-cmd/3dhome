@@ -10,7 +10,7 @@
      {k:"poly", pts:[{x,z}], closed}  {k:"text", x, z, s, size}
    `weight` on any primitive: "heavy" | "light" (default "light"). */
 
-import { stairLayout, stairEdges } from "./stair_layout.js";
+import { stairLayout, stairEdges, stairVariantShape } from "./stair_layout.js";
 
 function rect(x, z, w, d, r) { return { k: "rect", x: x, z: z, w: w, d: d, r: r || 0 }; }
 function line(x1, z1, x2, z2) { return { k: "line", x1: x1, z1: z1, x2: x2, z2: z2 }; }
@@ -102,8 +102,9 @@ var SYMBOLS = {
   rug: function (w, d) { return [Object.assign(rect(-w / 2, -d / 2, w, d), { dash: true })]; },
   stairs: function (w, d, it) {
     /* One layout (js/stair_layout.js) for the plan, the 3D model and the
-       code check. `it.shape` is the catalogue variant's shape. */
-    var lay = stairLayout(Object.assign({}, it || {}, { w: w, d: d }), it && it.shape);
+       code check. `it.shape` is the catalogue variant's shape; a raw
+       item (the drawing sheet's) carries only the variant's name. */
+    var lay = stairLayout(Object.assign({}, it || {}, { w: w, d: d }), it && (it.shape || stairVariantShape(it.variant)));
     var out = lay.designed ? [] : outline(w, d), up = { k: "text", s: "UP", size: Math.max(8, Math.min(16, w * 0.14)), upLabel: true };
     var hw = w / 2, hd = d / 2, shape = lay.shape, LG = lay.legacy, steps = LG ? LG.n : lay.risers;
     // the walking line (heavy, tagged `walk`) with its arrow head at the top
@@ -174,7 +175,7 @@ var SYMBOLS = {
 /* Which plan a staircase has: the variant's shape, else the item's own
    configuration, else a straight flight. */
 export function stairShape(it) {
-  return (it && (it.shape || (it.configuration && it.configuration.shape))) || "straight";
+  return (it && (it.shape || stairVariantShape(it.variant) || (it.configuration && it.configuration.shape))) || "straight";
 }
 
 export function ellipsePts(cx, cz, rx, rz, n) {

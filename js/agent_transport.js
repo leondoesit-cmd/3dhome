@@ -1,4 +1,5 @@
 import { agentApiKey, validateAgentConfig } from "./agent_config.js";
+import { agentSession, endAgentSession, hostedAgent } from "./agent/session.js";
 
 function trimSlash(value) { return String(value || "").replace(/\/+$/, ""); }
 function openAIChatUrl(endpoint) {
@@ -15,7 +16,8 @@ function headers(config) {
   return out;
 }
 function serverHeaders() {
-  var out = { "Content-Type": "application/json" }, key = agentApiKey();
+  var out = { "Content-Type": "application/json" }, key = hostedAgent() ? agentSession()?.browserToken : agentApiKey();
+  if (hostedAgent() && !key) throw new Error("PROJECT_CONNECTION_REQUIRED");
   if (key) out["X-ModelForge-Agent-Token"] = key;
   return out;
 }
@@ -70,6 +72,8 @@ async function jsonFetch(url, options, fetchImpl) {
       upstreamTimeout.name = "TimeoutError";
       throw upstreamTimeout;
     }
+    if (response.status === 401 && hostedAgent() && options.headers?.["X-ModelForge-Agent-Token"] &&
+        options.headers["X-ModelForge-Agent-Token"] === agentSession()?.browserToken) endAgentSession();
     if (!response.ok) throw providerError(response, data);
     return data;
   } catch (error) {
@@ -262,6 +266,7 @@ export async function listAgentModels(config, fetchImpl = fetch) {
   var valid = validateAgentConfig(Object.assign({}, config, { model: config.model || "probe" }));
   if (!valid.ok && valid.reason !== "MODEL_REQUIRED") throw new Error(valid.reason);
   config = valid.config || config;
+  if (config.provider === "browser") return import("./agent/decision_model.js").then(function (m) { return m.loadDecisionModel(); }).then(function (m) { return [m.about.name]; });
   if (config.provider === "server") {
     var status = await jsonFetch("/api/agent/status", { headers: serverHeaders() }, fetchImpl);
     return status.models || (status.model ? [status.model] : []);

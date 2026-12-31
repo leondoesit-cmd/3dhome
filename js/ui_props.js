@@ -1,13 +1,16 @@
+import { keepSizes } from "./text_dir.js";
 import { fillRoomBoundaries } from "./ui_room_boundaries.js";
+import { wallTypeName } from "./wall_type_strings.js";
 import "./ui_props/item_layer.js";
 import { roomMeasurements } from "./room_summary.js";
 import { roomClearArea } from "./room_area.js";
-import { S, hexStr, TILE } from "./state.js";
+import { canEditPlan, S, hexStr, TILE } from "./state.js";
 import { previewUrlFor } from "./material_library.js";
 import { wallById, roomByKey, roomFloor, roomName, wallGeom, itemsInRoom, wallClearLength, wallDimSide, wallSideNormal, jointInfo, nodeDegree } from "./geometry.js";
 import { flabel, isLamp, lampColor, variantList, variantOf, vlabel, itemVSpan } from "./furniture.js";
 import { t } from "./i18n.js";
-import { displayUnit, fmtLen, writeLen, parseLen, unitLabel, fmtAreaM2 } from "./display_units.js";
+import { displayUnit, fmtLen, hebrewUnits, writeLen, parseLen, unitLabel, fmtAreaM2 } from "./display_units.js";
+import { inferDomainFromElementId } from "./unit_settings.js";
 import { refreshTree } from "./ui_tree.js";
 import { fillMEP } from "./ui_mep.js";
 import { fillItemSmart } from "./ui_smarthome.js";
@@ -20,7 +23,8 @@ import { renderRoomCons } from "./ui_params.js";
 import { pushHistory, refreshHistoryPanel } from "./history.js";
 import { render2D } from "./plan2d.js";
 import { flash } from "./ui.js";
-import { isLocked, jointWarnings, ignoreWarning, unignoreWarning } from "./constraint_engine.js";
+import { deliberateHold } from "./wall_validation.js";
+import { jointWarnings, ignoreWarning, unignoreWarning } from "./constraint_engine.js";
 import { squarableArm } from "./joint_square.js";
 import {
   consForWall, conCurrent, conError, conSatisfied, anchorLabel, removeCon,
@@ -69,7 +73,12 @@ function fillWallEndActions(wall) {
   for (const warning of jointWarnings().filter(w => w.kind === "openEnd" && w.walls.includes(wall.id))) {
     const button = document.createElement("button");
     button.textContent = t(warning.ignored ? "cw_restoreFreeEnd" : "cw_markFreeEnd") + " · " + warning.key.split(":").pop().toUpperCase();
-    button.onclick = () => { pushHistory(); if(warning.ignored) unignoreWarning(warning.key); else ignoreWarning(warning.key); fillWallEndActions(wall); renderWarnPanel(true); render2D(); };
+    button.onclick = () => {
+      if (!canEditPlan()) return;
+      pushHistory();
+      if (warning.ignored) unignoreWarning(warning.key); else ignoreWarning(warning.key);
+      fillWallEndActions(wall); renderWarnPanel(true); render2D();
+    };
     host.append(button);
   }
 }
@@ -79,11 +88,16 @@ function inspectorUnit() {
 }
 
 function inspectorLen(cm, options) {
-  return fmtLen(cm, options);
+  return hebrewUnits(fmtLen(cm, options));
 }
 
 function writeInspectorLen(id, cm) {
-  writeLen(document.getElementById(id), cm);
+  // a wall's length is measured, not typed: a tenth of a millimetre reads better than 71.385292
+  const digits = id === "w_len" ? { mm: 1, cm: 2, m: 4, in: 3, ft: 4 }[displayUnit("rooms")] : undefined;
+  const field = document.getElementById(id), label = field?.closest?.("label");
+  writeLen(field, cm, { digits });
+  // the unit stands inside the field (css/studio_shell.css); 5' 3" carries its own
+  if (label) label.dataset.unit = /['"]/.test(field.value) ? "" : unitLabel(inferDomainFromElementId(id) || undefined);
 }
 
 /* The stacking link, in the inspector: which piece this one stands on, and a
@@ -114,6 +128,7 @@ function fillStackRow(it) {
   off.innerHTML = '<i class="ph ph-arrow-line-down"></i>';
   off.title = t("stack_detach");
   off.onclick = function () {
+    if (!canEditPlan()) return;
     pushHistory();
     stackDetach(it);
     S.dirty3D = true;
@@ -151,6 +166,7 @@ function fillHoldRow(it) {
   off.innerHTML = '<i class="ph ph-x"></i>';
   off.title = t("it_release");
   off.onclick = function () {
+    if (!canEditPlan()) return;
     pushHistory();
     releaseHold(it);
     S.dirty3D = true;
@@ -214,7 +230,7 @@ function fillWallTypeSelect(id, selected) {
   S.wallTypes.forEach(function (type) {
     var option = document.createElement("option");
     option.value = type.id;
-    option.textContent = type.name + " · " + fmtLen(type.thickness, { domain: "details" });
+    option.textContent = wallTypeName(type) + " · " + fmtLen(type.thickness, { domain: "details" });
     el.appendChild(option);
   });
   el.value = wanted;
@@ -251,6 +267,8 @@ function baseProfileEnds(wall, length) {
   return [at(0), at(length)];
 }
 
+import { afterWallEdit } from "./wall_protection.js";
+
 export function select(s, { selectionOnly = false } = {}) {
   // a new selection drops the per-wall "which half do I edit" pick
   if (!s || s.kind !== "wall" || !S.sel || S.sel.ref !== s.ref) {
@@ -264,7 +282,7 @@ export function select(s, { selectionOnly = false } = {}) {
   // picking a message row is not undone by this.
   S.warnSel = null;
   S.sel = s;
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("planner-selection"));
+  if (typeof window !== "undefined") afterWallEdit(S,()=>window.dispatchEvent(new CustomEvent("planner-selection")));
   // Selection is shared between the plan and 3D panes. Repaint is enough: the
   // 3D scene keeps a lightweight outline helper and does not need a rebuild.
   S.repaint3D = true;
@@ -283,7 +301,9 @@ function fillWallLock(w) {
     btn = document.getElementById("w_lockBtn"),
     lbl = document.getElementById("w_lockLabel");
   if (!state || !btn || !lbl) return;
-  var on = isLocked(w);
+  var on = deliberateHold(w);
+  const automatic = !on && w.lock !== false;
+  const label = t(on ? "cw_lockOn" : automatic ? "cw_autoHold" : "cw_lockOff");
   btn.classList.toggle("active", on);
   btn.setAttribute("aria-pressed", on ? "true" : "false");
   var ic = btn.querySelector("i");
@@ -291,13 +311,15 @@ function fillWallLock(w) {
     ic.classList.remove("ph-lock-key", "ph-lock-key-open");
     ic.classList.add(on ? "ph-lock-key" : "ph-lock-key-open");
   }
-  lbl.textContent = t(on ? "cw_lockOn" : "cw_lockOff");
+  lbl.textContent = label;
+  btn.setAttribute("aria-label", label);
   // the header carries the same switch, so the state reads without a tab change
   var quick = document.getElementById("w_lockQuick");
   if (quick) {
     quick.classList.toggle("active", on);
     quick.setAttribute("aria-pressed", on ? "true" : "false");
-    quick.title = t(on ? "cw_lockOn" : "cw_lockOff");
+    quick.title = label;
+    quick.setAttribute("aria-label", label);
     var qi = quick.querySelector("i");
     if (qi) {
       qi.classList.remove("ph-lock-key", "ph-lock-key-open");
@@ -305,14 +327,14 @@ function fillWallLock(w) {
     }
   }
   // quote the FACE length, the same basis as #w_len and the plan label
-  state.textContent = on
+  state.textContent = keepSizes(on
     ? t("cw_holding", {
         L: inspectorLen(w.lockClearL != null ? w.lockClearL : wallClearLength(w)),
         a: Math.round(
           w.lockAng != null ? w.lockAng : (wallGeom(w).ang * 180) / Math.PI,
         ),
       })
-    : t("cw_free");
+    : t(automatic ? "cw_autoHold" : "cw_free"));
 }
 
 /* ---- the wall's dimensions to OTHER geometry ----------------------------

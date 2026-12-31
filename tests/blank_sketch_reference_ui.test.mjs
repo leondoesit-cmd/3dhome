@@ -5,8 +5,12 @@ import {readFileSync} from 'node:fs';
 import {sketchStartMode,shouldResumeSketchSession,shouldSkipReferencePicker} from '../js/modeler_workflow.js';
 import {createPartDocument,recordSketchInHistory} from '../js/core/parametric_document.js';
 import {ensureSketch,addSketch} from '../js/sketch_solver.js';
+import {createHistory} from '../js/edit_history.js';
+import {defaultSketchPlane} from '../js/modeler_workflow.js';
 
 const modelerDeclarationNames = [
+  "startBlankPart",
+  "startSketchOnDefaultPlane",
   "chooseSketchReference",
   "showReferencePicker",
   "beginSketchWorkflow",
@@ -14,11 +18,69 @@ const modelerDeclarationNames = [
   "syncFacePrompt",
   "beginFacePick",
   "cancelFacePick",
+  "runCommand",
 ];
 const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
 const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
 
 function load(name,context){return new Function(...Object.keys(context),modelerDeclarations.get(name)+';return '+name+';')(...Object.values(context));}
+
+test("another command ends the sketch face pick before its own input starts", () => {
+  const E = { mode: "3d", docType: "part", authoring: { phase: "model" } };
+  const prompt = { hidden: true }, canvas = { style: {} };
+  const root = { querySelector: key => ({ "#mdFacePrompt": prompt, "#mdPrev": canvas })[key] };
+  const noop = () => {};
+  const context = {
+    E, root, refreshAll: noop, syncCoach: noop, syncAuthoringWorkflow: noop,
+    flash() {
+      E._toast?.stop();
+      E._toast = { stop() { E._toast = null; } };
+    },
+    t: key => key, closeCommandSearch: noop, syncCommandManager: noop, DIRECT_COMMAND_TOOLS: {},
+    commandUnavailableReason: id => id === "blocked" ? "Unavailable" : "",
+    openParametricFeature(type) {
+      assert.equal(type, "chamfer");
+      assert.equal(E.facePick, null);
+      assert.equal(E._toast, null);
+      assert.equal(prompt.hidden, true);
+      assert.equal(canvas.style.cursor, "");
+      assert.equal(E.authoring.phase, "model");
+    },
+    openCustomProperties() { assert.equal(E.facePick, null); },
+  };
+  for (const name of ["syncFacePrompt", "cancelReferenceSelection", "cancelFacePick", "beginFacePick", "runCommand"])
+    context[name] = load(name, context);
+  context.beginFacePick(null);
+  context.runCommand("chamferfeature");
+  context.beginFacePick(null);
+  context.runCommand("blocked");
+  assert.equal(prompt.hidden, false);
+  const newer = E._toast;
+  context.runCommand("customprops");
+  assert.equal(E._toast, newer);
+});
+test('welcome sketch is the clean starting point, and the first drawing edit is undoable', () => {
+ const E = {docType:'part', mode:'3d', def:createPartDocument({name:'New'}), sketchNormalTo:false};
+ const H = createHistory({get:()=>JSON.stringify(E.def), set:s=>{E.def=JSON.parse(s);}, editScope:()=>E.docType}).seed();
+ const clean = H.editRevision('part');
+ const documentDirty = () => H.editRevision('part') !== clean;
+ const context = {E,H,documentDirty,defaultSketchPlane,ensureSketch,recordSketchInHistory,
+  root:{querySelector:()=>null}, document:{body:{classList:{contains:()=>false}}},
+  pushUndo:label=>H.push(label), t:key=>key, referenceLabel:ref=>ref.id, referencePlaneView:()=>'top',
+  syncFacePrompt(){},syncModelPlane(){},setCommandTab(){},setTab(){},setTool(){},refreshAll(){},drawSketch(){},requestAnimationFrame(){}};
+ context.chooseSketchReference = load('chooseSketchReference', context);
+ context.startSketchOnDefaultPlane = load('startSketchOnDefaultPlane', context);
+ load('startBlankPart',context)();
+ assert.equal(ensureSketch(E.def).referenceId,'plane:top');
+ assert.equal(documentDirty(),false);
+ H.push('draw');
+ ensureSketch(E.def).entities.push({type:'line'});
+ assert.equal(documentDirty(),true);
+ H.undo();
+ assert.equal(documentDirty(),false);
+ assert.equal(ensureSketch(E.def).entities.length,0);
+ assert.equal(ensureSketch(E.def).referenceId,'plane:top');
+});
 test('explicit New sketch on a blank part picks Right before recording exactly one sketch, with cancellation leaving geometry/history unchanged',()=>{
  const def=createPartDocument({name:'Blank plane choice'}),E={docType:'part',mode:'3d',def,authoring:{phase:'model'},topologySelection:[],sketchNormalTo:false};
  const picker={hidden:true},options={innerHTML:'',children:[],appendChild(button){this.children.push(button);}};

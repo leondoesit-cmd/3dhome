@@ -171,6 +171,8 @@ function node(fields) {
     historyId: fields.historyId || null,
     index: Number.isInteger(fields.index) ? fields.index : null,
     name: fields.name || "",
+    // a name the user typed is never translated, even one that looks like the app's own
+    nameTyped: !!fields.nameTyped,
     detail: fields.detail || "",
     technicalDetail: fields.technicalDetail || "",
     icon: fields.icon || "",
@@ -198,6 +200,8 @@ function node(fields) {
 /* Documents imported from older versions often use storage keys as visible
    names. Keep those keys available as a tooltip, but do not make someone parse
    feature_mte… or a duplicated numeric suffix to understand the tree. */
+/* A name somebody typed is shown as typed. */
+const typedName = (item) => item.nameTyped && String(item.name || "").trim();
 export function friendlyTreeName(value, fallback = "Item") {
   let name = String(value || "").trim();
   if (!name) return fallback;
@@ -224,7 +228,8 @@ function referenceNodes(def, options) {
       kind: "reference",
       targetId: id,
       name: reference.name || reference.type || id,
-      detail: reference.type || "",
+      nameTyped: reference.nameTyped,
+      detail: (options.labels?.say || String)(reference.type || ""),
       icon: REFERENCE_ICON[reference.type] || "coordsys",
       selected: options.selectedReferenceId === id,
       can: { select: true, rename: true, edit: reference.type === "plane" },
@@ -256,7 +261,8 @@ function bodyNodes(def, options) {
     id: body.id || ("body:" + (body.featureId || index)),
     kind: "body",
     targetId: body.featureId || body.id || null,
-    name: body.name || "Body " + (index + 1),
+    name: options.bodyName?.(body) || body.name || "Body " + (index + 1),
+    nameTyped: !!options.bodyName?.(body) || !!(def?.features || []).find((feature) => feature.id === body.featureId && feature.name === body.name)?.nameTyped,
     detail: body.predicted ? (options.labels?.derivedBody || "derived") : "",
     icon: "directbox",
     suppressed: options.hiddenBodies?.includes(body.id),
@@ -321,7 +327,7 @@ function metadataNodes(def, options) {
   });
 }
 
-function sketchDetail(sketch, def) {
+function sketchDetail(sketch, def, say = (text) => text) {
   if (!sketch) return "";
   const where = sketch.referenceId || sketch.support?.semantic || sketch.support?.persistentId || sketch.plane || "";
   const status = sketch.status || "";
@@ -333,7 +339,7 @@ function sketchDetail(sketch, def) {
     location = sketch.support.semantic || "Attached face";
   location = friendlyTreeName(location, "Reference");
   const state = status ? String(status).replace(/[-_]+/g, " ") : "";
-  return [location, state].filter(Boolean).join(" · ");
+  return [say(location), say(state)].filter(Boolean).join(" · ");
 }
 
 function sketchNode(sketch, options, extra = {}) {
@@ -343,12 +349,13 @@ function sketchNode(sketch, options, extra = {}) {
     targetId: sketch.id,
     historyId: extra.historyId || null,
     index: Number.isInteger(extra.index) ? extra.index : null,
-    name: friendlyTreeName(sketch.name, "Sketch"),
-    detail: extra.detail || sketchDetail(sketch, options.definition),
+    name: typedName(sketch) || friendlyTreeName(sketch.name, "Sketch"),
+    nameTyped: sketch.nameTyped,
+    detail: extra.detail || sketchDetail(sketch, options.definition, options.labels?.say),
     technicalDetail: [sketch.id, sketch.support?.persistentId || sketch.referenceId].filter(Boolean).join(" · "),
     icon: "newsketch",
     state: extra.state || "",
-    error: extra.error || sketch.diagnostics?.[0]?.message || null,
+    error: recordIssues({ error: extra.error, diagnostics: sketch.diagnostics })[0]?.message || null,
     severity: recordSeverity({ error: extra.error, diagnostics: sketch.diagnostics }),
     issues: recordIssues({ error: extra.error, diagnostics: sketch.diagnostics }),
     suppressed: !!extra.suppressed,
@@ -390,8 +397,8 @@ function canonicalHistory(def, options) {
         state: status.get(entry.targetId) || entry.status || "",
         shared: !!ownership.get(entry.targetId)?.shared,
         detail: ownership.get(entry.targetId)?.shared
-          ? sketchDetail(sketch, def) + " · " + (options.labels?.sharedSketch || "shared by") + " " + ownership.get(entry.targetId).consumers.length
-          : sketchDetail(sketch, def),
+          ? sketchDetail(sketch, def, options.labels?.say) + " · " + (options.labels?.sharedSketch || "shared by") + " " + ownership.get(entry.targetId).consumers.length
+          : sketchDetail(sketch, def, options.labels?.say),
       }));
       return;
     }
@@ -404,7 +411,7 @@ function canonicalHistory(def, options) {
       .filter(Boolean)
       .map((sketch) => {
         const sketchIndex=history.findIndex(item=>item.kind==='sketch' && item.targetId===sketch.id);
-        return sketchNode(sketch, { ...options, definition: def }, {historyId:sketchIndex>=0?history[sketchIndex].id:null,index:sketchIndex>=0?sketchIndex:null,rolled:sketchIndex>=0?sketchIndex>=rollbackAt:rolled,detail:sketchDetail(sketch, def)});
+        return sketchNode(sketch, { ...options, definition: def }, {historyId:sketchIndex>=0?history[sketchIndex].id:null,index:sketchIndex>=0?sketchIndex:null,rolled:sketchIndex>=0?sketchIndex>=rollbackAt:rolled,detail:sketchDetail(sketch, def, options.labels?.say)});
       });
     rows.push(node({
       id: "feature:" + feature.id,
@@ -412,20 +419,21 @@ function canonicalHistory(def, options) {
       targetId: feature.id,
       historyId: entry.id,
       index,
-      name: friendlyTreeName(feature.name || entry.name, spec?.label || friendlyTreeName(feature.type, "Feature")),
+      name: typedName(feature) || friendlyTreeName(feature.name || entry.name, spec?.label || friendlyTreeName(feature.type, "Feature")),
+      nameTyped: feature.nameTyped,
       detail: options.featureDetail?.(feature) || spec?.label || feature.type,
       technicalDetail: feature.id,
       icon: feature.type,
       state: status.get(feature.id) || entry.status || "",
       suppressed: !!entry.suppressed,
       rolled,
-      error: feature.error || feature.diagnostics?.[0]?.message || null,
+      error: recordIssues(feature)[0]?.message || null,
       severity: recordSeverity(feature),
       issues: recordIssues(feature),
       buildMs: def.lastRebuild?.buildMs?.[feature.id],
       selected: (options.selection?.features || []).includes(feature.id),
       collapsed: collapsedFor(options.collapsed, "feature:" + feature.id, false),
-      can: { select: true, rename: true, edit: !!spec, suppress: true, rollback: true, remove: true, reorder: true },
+      can: { select: true, rename: true, edit: !!spec && feature.type !== "import", suppress: true, rollback: true, remove: true, reorder: true },
       children,
     }));
   });
@@ -460,7 +468,7 @@ function legacyHistory(def, options) {
       targetId: part.id || null,
       index,
       name: part.name || part.kind || "Feature",
-      detail: part.sketchDriven ? (options.labels?.sketchDriven || "sketch driven") : part.kind || "",
+      detail: part.sketchDriven ? (options.labels?.sketchDriven || "sketch driven") : (options.labels?.say || String)(part.kind || ""),
       icon: part.profileError ? "ph-warning" : part.sketchDriven ? "mates" : part.kind || "extrude",
       error: part.profileError ? (options.labels?.profileBroken || "Profile is broken") : null,
       suppressed: !!part.suppressed,
@@ -584,6 +592,7 @@ export function applyFolders(rows, folders, collapsed, labels) {
         kind: "folder",
         targetId: folder.id,
         name: folder.name || labels?.folder || "Folder",
+        nameTyped: !!folder.nameTyped,
         detail: String(members.length),
         icon: "components",
         collapsed: collapsedFor(collapsed, "folder:" + folder.id, true),

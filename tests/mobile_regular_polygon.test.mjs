@@ -1,3 +1,4 @@
+import { rememberDrawn } from '../js/modeler/drawn_size.js';
 import { modelerSource } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ function harness(){
  const context={E,drawSketch(){},syncHint(){},dynTyped:()=>null,t:x=>x,pushUndo(){steps++;},H:{discard(){steps--;}},refreshAll(){},
   sketchForView:()=>sketch,uid:()=>String(++id),resolveSketch(){},
   newSketchPoint(s,p){const point={id:String(++id),x:p.u,y:p.v};s.points.push(point);return point.id;},
-  snappedSketchPoint(s,p){return context.newSketchPoint(s,p);},markDrawnSelection(lines){E.ssel=lines.map(l=>l.id);}};
+  rememberDrawn,snappedSketchPoint(s,p){return context.newSketchPoint(s,p);},markDrawnSelection(lines){E.ssel=lines.map(l=>l.id);}};
  vm.runInNewContext([fn('bindPolygonSideControl'),fn('finishTwoPointTool'),fn('addSketchPolygon')].join('\n'),context);
  const downStart=source.indexOf('    if (E.tool === "srect" || E.tool === "scirc" || E.tool === "spoly") {',source.indexOf('cv.addEventListener("pointerdown"'));
  const down=source.slice(downStart,source.indexOf('    if (E.tool === "sslot")',downStart));

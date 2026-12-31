@@ -96,6 +96,10 @@ test("a welcome sample opens as a fresh document and never replaces kept work", 
   assert.equal(opened.dirty, false, "a freshly opened sample has nothing to save yet");
   assert.equal(opened.libraryCount, before.libraryCount, "opening a sample saves nothing over the library");
   assert.deepEqual(opened.errors, []);
+  await page.waitUntil(async () => {
+    const { E } = await import("/js/modeler.js");
+    return E.def.parts.length === 1 && (E.def.parts[0].meshData?.positions || []).length > 0;
+  }, { ms: 60000, what: "the sample's exact body to be drawn" });
   assert.match(opened.bodies || "", /\(1\)$/, "the feature tree lists the rebuilt solid body");
   assert.deepEqual(page.consoleErrors.filter((line) => !NO_GL.test(line)), []);
 });

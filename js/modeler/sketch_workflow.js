@@ -1,3 +1,4 @@
+import { editorCount } from "./editor_counts.js";
 /* The CAD editor's sketch workflow: camera, planes, references, face picking,
    workflow steps and views, split out of js/modeler.js. It shares the editor's
    state through live imports from ../modeler.js. */
@@ -6,7 +7,7 @@ import { faceFrameOrigin, frameFromPlane } from "../core/frame.js";
 import { recordSketchInHistory } from "../core/parametric_document.js";
 import { sketchFitViewport } from "../core/sketch_fit_viewport.js";
 import { rebindReplacedSketchProfiles } from "../core/sketch_profile_rebind.js";
-import { sketchGeometryBounds } from "../core/sketch_view_fit.js";
+import { revealExtrusionView, sketchGeometryBounds } from "../core/sketch_view_fit.js";
 import { createSurfaceSketch, supportsSurfaceUV } from "../core/surface_uv.js";
 import { createTopologyRegistry, resolveTopologyReference } from "../core/topology.js";
 import { VIEW_PRESETS } from "../modeler_chrome.js";
@@ -15,7 +16,7 @@ import { cloneData } from "../modeler_part_geometry.js";
 import { topologyReferenceFromEntry } from "../modeler_pick_geometry.js";
 import { t } from "../modeler_strings.js";
 import { resolveAssemblyWorkflow, resolveWorkflowStep, shouldResumeSketchSession, shouldSkipReferencePicker, sketchStartMode } from "../modeler_workflow.js";
-import { offerProfileFeatures, syncCommandManager, syncSelectionFilters } from "../modeler/command_manager.js";
+import { offerProfileFeatures, syncCommandManager, syncContextActions, syncSelectionFilters } from "../modeler/command_manager.js";
 import { activeSketchFrame, documentDirty, invalidateSketchProjection, partUV, pushUndo, sameSketchContext, sketchProjection, standardPlaneFrame, toPx } from "../modeler/document_history.js";
 import { syncTools } from "../modeler/document_save.js";
 import { closedSketchProfile } from "./drawing_sheet_profiles.js";
@@ -30,6 +31,7 @@ import { updatePreview } from "../modeler/library_panel.js";
 import { activeParts, assemblyMateCount, brokenMateCount, countLabel, defBounds, featureTypeLabel, renderedParts } from "../modeler/library_store.js";
 import { syncNotesAndMarkups } from "../modeler/notes_markups.js";
 import { saveModelerPrefs } from "../modeler/prefs_snap.js";
+import { clearDraftSnap } from "./sketch_snap_cycle.js";
 import { adoptSketchForView, sizeSketch, sketchPlaneCaption, syncHint, syncStatus } from "../modeler/sketch_entities.js";
 import { applyDimensionEditor, clearLiveDownstream, finishWallChain, openSelectedSmartDimension } from "../modeler/tree_assembly.js";
 import { fitPreview } from "../modeler/view_modes.js";
@@ -55,6 +57,15 @@ function sketchCameraFrame() {
   var sketch = E.def && ensureSketch(E.def);
   return standardPlaneFrame(E.view, sketch && sketch.offset);
 }
+function revealExtrusionDepth(sketch, params, result = false) {
+  const cam = E.pv?.cam;
+  if (E.mode !== "3d" || !cam) return;
+  const frame = sketch.frame || standardPlaneFrame(sketch.plane, sketch.offset);
+  if (result && !E.pv.userFramed) E.pv.place();
+  revealExtrusionView(cam, frame, sketch, params, setView, fitPreview, E.pv.userFramed,
+    result ? defBounds(E.def) : null);
+}
+
 /* Snap the camera square to the sketch plane (SolidWorks Normal To). Mid-sketch
    we do not steal the view unless asked — tool changes and chrome sync must
    not fight an orbit. Opening a sketch (when the preference is on), picking a
@@ -87,7 +98,7 @@ function captureSketchCameraPose() {
   if (!E.pv || E.sketchCameraReturnPose) return;
   if (E.pv.place) E.pv.place();
   E.sketchCameraReturnPose = {
-    az: E.pv.az, el: E.pv.el, dist: E.pv.dist,
+    az: E.pv.az, el: E.pv.el, dist: E.pv.dist, userFramed: E.pv.userFramed,
     target: { x:E.pv.target.x, y:E.pv.target.y, z:E.pv.target.z },
   };
 }
@@ -97,6 +108,7 @@ function restoreSketchCameraPose() {
   if (!pose || !E.pv) return false;
   E.pv.clearFixedFrame(false);
   E.pv.az = pose.az; E.pv.el = pose.el; E.pv.dist = pose.dist;
+  E.pv.userFramed = pose.userFramed;
   E.pv.target.set(pose.target.x, pose.target.y, pose.target.z);
   E.pv.render();
   return true;
@@ -208,14 +220,18 @@ function cancelReferenceSelection() {
   syncAuthoringWorkflow();
 }
 
-function chooseSketchReference(reference, preferredTool) {
+function chooseSketchReference(reference, preferredTool, welcomeBlank) {
   if(!reference)return;
   var stayIn3D = E.mode === "3d";
   var picker=root.querySelector("#mdReferencePicker");if(picker)picker.hidden=true;
   E.facePick=null;syncFacePrompt();
-  pushUndo(t("newSketch"));
   var sketch=ensureSketch(E.def), isEmpty=!(sketch.entities || []).length && !(E.def.history || []).some(function(entry){return entry.kind==="sketch"&&entry.targetId===sketch.id;});
   var topology=reference.type==="topology-reference" || !!reference.persistentId;
+  // The welcome card sets up the first sheet of a fresh document. Seed it
+  // as the starting point so the first drawing gesture is the first edit.
+  var initial = welcomeBlank === true && isEmpty && !topology && !documentDirty() && H.tree().length === 1 &&
+    !E.def.history?.length && !E.def.parts?.length && !E.def.features?.length;
+  if (!initial) pushUndo(t("newSketch"));
   if(topology) {
     E.topologySelection=[cloneData(reference)];
     if(!attachSketchToSelectedFace(true,false)){H.discard();flash(t("needPlanarOrAnalytic"));cancelReferenceSelection();return;}
@@ -251,6 +267,7 @@ function chooseSketchReference(reference, preferredTool) {
     orientModelToView(true);
   }
   refreshAll();
+  if (initial) H.seed();
   if(!stayIn3D || E.sketchNormalTo || topology)requestAnimationFrame(fitSketch);else drawSketch();
 }
 
@@ -319,6 +336,7 @@ function beginFacePick(preferredTool) {
   if(E.modelPlaneActive){E.modelPlaneActive=false;syncModelPlane();}
   syncFacePrompt();
   flash(t("pickFaceTitle"));
+  E.facePick.toast = E._toast;
   syncAuthoringWorkflow();
   refreshAll();
 }
@@ -333,7 +351,9 @@ function syncFacePrompt() {
 }
 function cancelFacePick(openPicker) {
   var tool=E.facePick && E.facePick.tool || null;
+  const toast = E.facePick?.toast;
   E.facePick=null;
+  if (toast && E._toast === toast) toast.stop();
   syncFacePrompt();
   if(openPicker){showReferencePicker(tool);return;}
   cancelReferenceSelection();
@@ -561,12 +581,12 @@ function syncAuthoringWorkflow() {
     else button.removeAttribute("aria-current");
   });
   var units=E.def.context && E.def.context.units || {length:getDomainUnit("details")};
-  var context=root.querySelector("#mdWorkflowContext");if(context)context.textContent=units.length+" · "+(E.def.context && E.def.context.activeCoordinateSystemId || "origin");
+  var context=root.querySelector("#mdWorkflowContext");if(context)context.textContent=units.length+" · "+(E.def.context && E.def.context.activeCoordinateSystemId || t("mkOrigin"));
   var sketch=ensureSketch(E.def),hasRecordedSketch=(E.def.history || []).some(function(entry){return entry.kind==="sketch"&&entry.targetId===sketch.id;}),reference=root.querySelector("#mdWorkflowReference");
   if(reference)reference.textContent=(hasRecordedSketch || sketch.referenceId || sketch.support) && phase!=="reference" ? sketchPlaneCaption() : t("wfChoosePlane");
-  var sketchText=root.querySelector("#mdWorkflowSketch");if(sketchText){var info=E._solveSketchId===sketch.id&&E.solveInfo ? E.solveInfo : solveSketch(sketch);if(E._solveSketchId!==sketch.id){E.solveInfo=info;E._solveSketchId=sketch.id;}sketchText.textContent=(sketch.entities || []).length ? (info.status==="fully-constrained"?t("wfFullyDefined"):info.status==="conflicting"?t("dofConflict"):info.status==="over-constrained"?t("dofOver"):((sketch.constraints || []).length?t("wfPartialDefined")+" · ":t("wfUnderDefined")+" · ")+info.degreesOfFreedom+" "+t("wfDof")) : t("wfCreateProfile");}
+  var sketchText=root.querySelector("#mdWorkflowSketch");if(sketchText){var info=E._solveSketchId===sketch.id&&E.solveInfo ? E.solveInfo : solveSketch(sketch);if(E._solveSketchId!==sketch.id){E.solveInfo=info;E._solveSketchId=sketch.id;}sketchText.textContent=(sketch.entities || []).length ? (info.status==="fully-constrained"?t("wfFullyDefined"):info.status==="conflicting"?t("dofConflict"):info.status==="over-constrained"?t("dofOver"):((sketch.constraints || []).length?t("wfPartialDefined")+" · ":t("wfUnderDefined")+" · ")+info.degreesOfFreedom+" "+t("wfDof")) : t("noSketch");}
   var feature=root.querySelector("#mdWorkflowFeature");if(feature)feature.textContent=E.authoring && E.authoring.featureType ? featureTypeLabel(E.authoring.featureType) : (closedSketchProfile() ? t("wfReadyExtrude") : t("wfTurnIntent"));
-  var history=root.querySelector("#mdWorkflowHistory");if(history)history.textContent=(E.def.history || []).length+" "+t("wfEditableSteps");
+  var history=root.querySelector("#mdWorkflowHistory");if(history)history.textContent=editorCount((E.def.history || []).length, "wfEditableSteps");
   root.querySelectorAll("[data-workflow-step]").forEach(function(button){
     button.setAttribute("aria-label", Array.from(button.querySelectorAll("b,small")).map(function(label){return label.textContent;}).filter(Boolean).join(" · "));
   });
@@ -630,6 +650,13 @@ function faceSketchAttachment(reference, exact) {
   var origin=faceFrameOrigin(descriptor,"bounds-center");
   return {support:cloneData(support),plane:plane,offset:0,frame:frameFromPlane(origin,normal),frameAnchor:"bounds-center"};
 }
+function setFaceSketchFrame(sketch, attachment) {
+  sketch.frame=attachment.frame;
+  sketch.frameSpace="local";
+  sketch.frameAnchor=attachment.frameAnchor;
+  sketch.supportOffset=0;
+}
+
 function attachSketchToSelectedFace(forceNew, recordUndo) {
   if (!E.def) return false;
   var attachment=faceSketchAttachment();
@@ -648,10 +675,7 @@ function attachSketchToSelectedFace(forceNew, recordUndo) {
     sketch.referenceId=attachment.support.persistentId;
     sketch.support=attachment.support;
   }
-  sketch.frame=attachment.frame;
-  sketch.frameSpace="local";
-  sketch.frameAnchor=attachment.frameAnchor;
-  sketch.supportOffset=0;
+  setFaceSketchFrame(sketch,attachment);
   E.def.activeSketch=sketch.id;
   E.view=attachment.plane;
   E.ssel=[];
@@ -659,6 +683,11 @@ function attachSketchToSelectedFace(forceNew, recordUndo) {
 }
 function setTool(id, keepPlaneState) {
   if (E.dimEditor && !applyDimensionEditor()) return;
+  if (E.facePick) cancelFacePick(false);
+  if (E.quickFormInstance?.isCurrent() && E.authoring?.featureType && !E.collectingFeature) {
+    closeFeaturePanel();
+    syncContextActions();
+  }
   E.touchPrecision = null;
   if (E.mode === "drawing") {
     drawingSheet().setTool(id);
@@ -667,6 +696,7 @@ function setTool(id, keepPlaneState) {
     syncHint();
     return;
   }
+  if (id !== E.tool) clearDraftSnap();
   if (id === "paint" || id === "note") {
     E.tool = id;
     if (E.mode !== "3d") setMode("3d");
@@ -778,7 +808,7 @@ function zoomBy(dir) {
     syncStatus();return;
   }
   if (E.mode === "3d" && !E.modelPlaneActive) {
-    if (dir === "fit") fitPreview();
+    if (dir === "fit") { fitPreview(); if (E.pv) E.pv.userFramed = true; }
     else if (E.pv) E.pv.zoomBy(dir === "in" ? 1/1.25 : 1.25);
     return;
   }
@@ -807,7 +837,8 @@ function fitSketch() {
   var overlayRect=function(id){var node=root && root.querySelector(id);return node && !node.hidden ? node.getBoundingClientRect() : null;};
   var fitArea=sketchFitViewport(canvasRect,
     [overlayRect("#mdCoach"),overlayRect("#mdWorkflow"),overlayRect("#mdContextToolbar")],
-    [overlayRect("#mdRailBottom"),overlayRect("#mdRailRow"),overlayRect("#mdStatus"),overlayRect("#mdEntityNav")]);
+    [overlayRect("#mdRailBottom"),overlayRect("#mdRailRow"),overlayRect("#mdStatus"),overlayRect("#mdEntityNav"),
+      root?.ownerDocument?.body.classList.contains("dock-rail") ? overlayRect(".md-mid > .ps-dock") : null]);
   var u0, u1, v0, v1;
   var hasParts = renderedParts(E.def).length > 0;
   if (hasParts) {
@@ -930,7 +961,7 @@ export {
   chooseSketchReference, closeFeaturePanel, currentWorkflowStep,
   facePickFromViewport, faceSketchAttachment, finishModelPlane,
   finishSketchWorkflow, fitSketch, isCanonicalAuthoring, modelAreaText,
-  modelLengthText, modelLengthUnit, orientModelToView, referenceLabel,
+  modelLengthText, modelLengthUnit, orientModelToView, referenceLabel, revealExtrusionDepth, setFaceSketchFrame,
   referencePlaneView, restoreSketchCameraPose, selectedSketchableFace,
   setCommandTab, setModelLengthUnit, setSketchNormalTo, setTab, setTool,
   setView, showReferencePicker, syncAssemblyWorkflow, syncAuthoringWorkflow,

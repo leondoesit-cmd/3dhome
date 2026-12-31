@@ -21,6 +21,11 @@ export function showFlatNorth(viewMode, viewAxis) {
   return viewMode === "plan" && (viewAxis || "top") === "top";
 }
 
+export function planGizmoInteractive(state) {
+  return (!state.tool || state.tool === "select") && !state.placeType &&
+    !state.drawing && !state.rectDraft && !state.arcDraft;
+}
+
 var TEXT = {
   north: ["North", "צפון"],
   northTip: ["North · click to turn the plan north-up", "צפון · לחיצה מסובבת את התוכנית כך שהצפון למעלה"],

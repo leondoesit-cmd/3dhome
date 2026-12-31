@@ -1,3 +1,6 @@
+import { inRoom } from "./geometry/room_boundary.js";
+import { floorList } from "./floor_scene.js";
+import { conLabelText, setConReport, rememberWallSolve } from "./wall_constraints.js";
 import { createHistoryValuePool } from "./core/history_value_pool.js";
 import { historyPoolRoots, retainHistoryPool } from './core/history_pool_roots.js';
 import { mergeBaselineArchives } from "./redesign.js";
@@ -10,17 +13,20 @@ import { mergeBaselineArchives } from "./redesign.js";
 // pool that keeps snapshots small.
 import { createHistory } from "./edit_history.js";
 import { createHistoryPanel } from "./ui_history.js";
-import { S, cancelDraftGestures } from "./state.js";
+import { canEditPlan, S, uid, cancelDraftGestures } from "./state.js";
+import { planDocumentChanged } from "./plan_sync.js";
 import { render2D } from "./plan2d.js";
-import { fillProps, refreshTree } from "./ui.js";
+import { fillProps, refreshTree, serialize, flash, syncDocumentControls } from "./ui.js";
+import { startMsg } from "./studio_shell/start_strings.js";
 import { withoutRoomPrompts } from "./ui_tree.js";
 import { ensureMEP, nodeLabel, runLabel } from "./mep.js";
 import { renderPanel as refreshMEPPanel } from "./ui_mep.js";
 import { snapshotSmart, loadSmart } from "./smarthome.js";
-import { markDirty } from "./persist.js";
+import { markDirty, keepBeforeNavigation, recoveryLineage, restoreRecoveryLineage } from "./persist.js";
 import { FURN, flabel } from "./furniture.js";
 import { t } from "./i18n.js";
-import { roomByKey, roomName, pointInPoly } from "./geometry.js";
+import { roomDisplayName } from "./generator/room_names.js";
+import { roomByKey, roomName } from "./geometry.js";
 import { select } from "./ui_props.js";
 import {
   ensureParametricProject,
@@ -64,6 +70,11 @@ function texUnpack(key, value) {
   return value;
 }
 
+// Gesture comparisons use the same texture pool as Undo.
+export function gestureSpatial(saved) {
+  return JSON.parse(saved.model,texUnpack).spatial;
+}
+
 /* ---- storey interning ----------------------------------------------------
    Floors are model content, not display state, so adding or removing a storey
    has to be as undoable as moving a wall — which means the workspace travels in
@@ -85,8 +96,10 @@ var floorById = new Map(), floorTokenFor = new WeakMap(), floorSeq = 0;
 const vectorById = new Map();
 let vectorTokenFor = new WeakMap(), vectorSeq = 0;
 function blueprintPack(reference) {
+  if (!reference) return reference;
+  const { opacity, visible, ...sheet } = reference;
   const vector = reference?.vector;
-  if (!vector || typeof vector !== "object") return reference;
+  if (!vector || typeof vector !== "object") return sheet;
   let token = vectorTokenFor.get(vector);
   if (!token || !vectorById.has(token)) {
     token = "@vector:" + ++vectorSeq;
@@ -96,7 +109,7 @@ function blueprintPack(reference) {
        edit of the original cannot reach back into history. */
     vectorById.set(token, Object.isFrozen(vector) ? vector : structuredClone(vector));
   }
-  return { ...reference, vector: token };
+  return { ...sheet, vector: token };
 }
 /* Every undo hands back the same frozen vector: normalization returns a
    checked one as it is, and blueprint_trace keys its Path2D cache on that
@@ -122,6 +135,13 @@ function floorPack(workspace) {
     if (!token || !baselinePool.has(token)) { token = "@baseline:" + ++baselineSeq; baselineTokens.set(workspace.baselines, token); baselinePool.set(token, workspace.baselines); }
     out.baselines = token;
   }
+  // the stored design options (js/design_options.js): a frozen list, replaced
+  // whole on every change, so it is shared by identity like the baselines
+  if (Array.isArray(workspace.designOptions)) {
+    let token = baselineTokens.get(workspace.designOptions);
+    if (!token || !baselinePool.has(token)) { token = "@baseline:" + ++baselineSeq; baselineTokens.set(workspace.designOptions, token); baselinePool.set(token, workspace.designOptions); }
+    out.designOptions = token;
+  }
   out.floors = workspace.floors.map(function (f) {
     if (!f || typeof f !== "object") return f;
     var copy = Object.assign({}, f);
@@ -144,6 +164,7 @@ function floorPack(workspace) {
 function floorUnpack(workspace) {
   if (!workspace || !Array.isArray(workspace.floors)) return workspace;
   if (baselinePool.has(workspace.baselines)) workspace.baselines = baselinePool.get(workspace.baselines);
+  if (baselinePool.has(workspace.designOptions)) workspace.designOptions = baselinePool.get(workspace.designOptions);
   workspace.floors.forEach(function (f) {
     if (!f || typeof f.scene !== "string" || !floorById.has(f.scene)) return;
     /* Hand back a copy: the live model mutates whatever it is given, and the
@@ -172,20 +193,75 @@ export function onAfterRestore(fn) {
 }
 
 let sharedHistoryHooks = null;
+let navigationApplied = true, skippedStep = false;
+let navigationOperation;
 export function setSharedHistoryHooks(hooks) { sharedHistoryHooks = hooks; }
-export function resetSharedDocumentHistory() { H.clear().seed(); }
+let resettingHistory = false;
+export function resetSharedDocumentHistory() {
+  sharedHistoryHooks?.reset();
+  resettingHistory = true;
+  try { H.clear().seed(); }
+  finally { resettingHistory = false; }
+}
+
+// Project the existing history edges once, when the first visitor joins.
+// A snapshot contains the active floor inline and pools the other floors.
+export function sharedHistorySteps(readPlan) {
+  const {nodes,pos} = H.saveSession(false);
+  const active = new Set();
+  for (let node = nodes.get(pos); node; node = nodes.get(node.parent)) active.add(node.id);
+  const plans = new Map(), steps = [];
+  const corners = new Map();
+  const live = readPlan(S);
+  function identify(scene, floor) {
+    const nodes = floorList(scene, "nodes") ?? [];
+    if (!nodes.some(n => !n.vid)) return;
+    if (!corners.has(floor)) corners.set(floor, [...(live.get(floor)?.get("node")?.keys() || [])]);
+    const ids = corners.get(floor);
+    const used = new Set(nodes.map(n => n.vid));
+    nodes.forEach((node, index) => {
+      if (node.vid) return;
+      if (!ids[index] || used.has(ids[index])) ids[index] = "v" + uid();
+      node.vid = ids[index];
+      used.add(node.vid);
+    });
+  }
+  for (const node of nodes.values()) {
+    const saved = JSON.parse(node.snap,texUnpack);
+    if (saved.workspace?.documentKey !== S.workspace?.documentKey || saved.workspace?.id !== S.workspace?.id) continue;
+    const workspace = floorUnpack(saved.workspace);
+    const state = {...saved.documentSettings,...saved,workspace,blueprintTrace:blueprintUnpack(saved.blueprintTrace)};
+    identify(state, workspace.activeFloor);
+    for (const floor of workspace.floors || []) {
+      if (floor.id !== workspace.activeFloor) identify(floor.scene, floor.id);
+    }
+    const before = plans.get(node.parent);
+    const after = readPlan(state,before);
+    plans.set(node.id,after);
+    if (before) steps.push({id:node.id,active:active.has(node.id),before,after});
+  }
+  return steps;
+}
 function snap() {
   var m = S.mep;
   const project = ensureParametricProject(S);
   return JSON.stringify({
-    sharedMoveVersion: sharedHistoryHooks?.version() || undefined,
     spatial: exportSpatialProject(S, { detached: false }),
     workspace: floorPack(S.workspace),
+    recoveryLineage: recoveryLineage(),
+    // Restore document settings only across a document swap. Ordinary model
+    // undo leaves the user's current drawing and display settings in place.
+    documentSettings: { site: S.site, wallDrawDefaults: S.wallDrawDefaults, layers: S.layers,
+      workSet: S.workSet, workSetPinned: S.workSetPinned, phaseView: S.phaseView, layerSolo: S.layerSolo,
+      floorTex: S.floorTex, planStyle: S.planStyle, cutaway: S.cutaway, hour: S.hour,
+      northAngle: S.northAngle, viewAxis: S.viewAxis, planRot: S.planRot,
+      showCeiling: S.showCeiling, invisibleRoof: S.invisibleRoof, showDims: S.showDims, interiorDims: S.interiorDims },
     // acknowledged constraint warnings: "ignore this one" is an edit like any
     // other, so Ctrl+Z brings the glow back
     ignoredWarnings: S.ignoredWarnings || {},
     blueprintTrace: blueprintPack(S.blueprintTrace),
     roof: S.roof,
+    wallColor: S.wallColor, // a paint or style for the whole home changes it
     idc: S.idc,
     parametric: { schemaVersion: project.schemaVersion, definitions: project.definitions, revision: project.revision },
     // MEP geometry is part of the model, so it belongs in the snapshot. ui_mep
@@ -194,11 +270,13 @@ function snap() {
     // Ctrl+Z appeared to do nothing and the second reverted an unrelated older
     // edit. Only nodes/runs are tracked — the view flags (show/xray/layer/vis)
     // are display state, like the environment settings above.
-    mep: m ? { nodes: m.nodes, runs: m.runs, circuits: m.circuits || [], branches: m.branches || [], profile: m.profile, routePolicy: m.routePolicy || {} } : null,
+    mep: m ? { nodes: m.nodes, runs: m.runs, circuits: m.circuits || [], branches: m.branches || [], profile: m.profile, routePolicy: m.routePolicy || {},
+      show: m.show, show3D: m.show3D, xray: m.xray, snapAngle: m.snapAngle, wallRoute: m.wallRoute,
+      animate: m.animate, layer: m.layer, vis: m.vis, layerVis: m.layerVis } : null,
     smarthome: snapshotSmart(),
   }, texPack);
 }
-function apply(str, selection, restoreHistory) {
+function apply(str, selection, restoreHistory, target, kind) {
   var s;
   try {
     s = JSON.parse(str, texUnpack);
@@ -208,71 +286,137 @@ function apply(str, selection, restoreHistory) {
     return false;
   }
   if (!s || typeof s !== "object") return false;
-  const previousMoves = sharedHistoryHooks && !restoreHistory && !rollingBackBaseline ? sharedHistoryHooks.beforeRestore() : null;
-  if (s.workspace && typeof s.workspace === "object") {
-    const previous = S.workspace;
-    S.workspace = floorUnpack(JSON.parse(JSON.stringify(s.workspace)));
-    if (!rollingBackBaseline && previous?.documentKey && previous.documentKey === S.workspace.documentKey)
-      S.workspace.baselines = mergeBaselineArchives(previous.baselines, S.workspace.baselines);
-  }
-  if (s.spatial) importSpatialProject(S,s.spatial);
-  else { S.nodes=s.nodes || [];S.walls=s.walls || [];S.openings=s.openings || [];S.items=s.items || [];S.markers=s.markers || [];S.slabOpenings=s.slabOpenings || [];S.annotations=s.annotations || [];S.roomMeta=s.roomMeta || {}; }
-  S.ignoredWarnings = s.ignoredWarnings || {};
-  S.blueprintTrace = blueprintUnpack(s.blueprintTrace);
-  S.roof = s.roof || null;
-  syncBlueprintTraceControls();
-  S.warnHover = S.warnSel = null;
-  S.conHover = null;
-  S.idc = s.idc || 1;
-  importParametricProject(S, s.parametric || {});
-  sharedHistoryHooks?.restore(s.sharedMoveVersion || 0);
-  rebuildProject(S, FURN);
-  if (previousMoves) sharedHistoryHooks.publish(previousMoves);
-  /* The active storey's scene was left out of the entry (it is `spatial`), so
-     put it back from the model that was just restored — anything reading the
-     workspace before the next floor switch, an export most of all, must see a
-     storey list that is complete. */
-  if (S.workspace && Array.isArray(S.workspace.floors)) {
-    try { captureFloor(); } catch (err) { /* floor IO not configured yet */ }
-  }
-  var m = ensureMEP();
-  m.nodes = (s.mep && s.mep.nodes) || [];
-  m.runs = (s.mep && s.mep.runs) || [];
-  m.circuits = (s.mep && s.mep.circuits) || [];
-  m.branches = (s.mep && s.mep.branches) || [];
-  if (s.mep && s.mep.profile) m.profile = s.mep.profile;
-  m.routePolicy = (s.mep && s.mep.routePolicy) || {};
-  m.route = null; // an in-progress polyline can't survive a state swap
-  m.place = null;
-  loadSmart(s.smarthome);
-  S.sel = selection ? checkpointSelection(selection.sel, true) : null;
-  if (selection) {
-    S.warnSel = selection.warnSel;
-    S.wallOpenFocus = selection.wallOpenFocus;
-    S.wallEditEnd = selection.wallEditEnd;
-  }
-  /* Undo can run while the wall tool is continuing from an existing endpoint,
-     and every transient reference in S points into the model this swap has just
-     replaced. One list, shared with the floor switch, which replaces the model
-     for the same reason — see cancelDraftGestures() in state.js. */
-  cancelDraftGestures();
-  S.dirty3D = true;
+  const restoring = S.restoringHistory;
+  S.restoringHistory = true;
   try {
-    render2D();
-    fillProps();
-    // undo/redo restores whole layouts at once — those enclosures are not new
-    // discoveries and must not each pop a "name this room?" prompt
-    withoutRoomPrompts(refreshTree);
-    afterRestore.forEach(function (fn) {
-      try { fn(); } catch (err) { /* one bad listener must not eat the undo */ }
-    });
-    refreshMEPPanel();
-    if (typeof window.__renderSmartHome === "function") window.__renderSmartHome();
+    const shared = sharedHistoryHooks?.beforeRestore(target, s.workspace, restoreHistory || rollingBackBaseline, skippedStep);
+    if (shared?.blocked) return "blocked";
+    let documentSwap = false;
+    if (!shared && s.workspace && typeof s.workspace === "object") {
+      const previous = S.workspace;
+      if (target != null && (previous?.documentKey !== s.workspace.documentKey || kind === "project-import")) {
+        const source = H.position();
+        const retry = navigationOperation || (() => H.jump(target));
+        const kept = keepBeforeNavigation(serialize, ok => {
+          if (H.position() !== source) return;
+          if (!ok) flash(startMsg("keepHomeFailed"), "error");
+          else retry();
+        });
+        if (!kept) {
+          if (kept === false) flash(startMsg("keepHomeFailed"), "error");
+          return "blocked";
+        }
+      }
+      S.wallEditProposal = null;
+      S.workspace = floorUnpack(JSON.parse(JSON.stringify(s.workspace)));
+      restoreRecoveryLineage(s.recoveryLineage);
+      planDocumentChanged();
+      if ((kind === "project-import" || previous?.documentKey !== S.workspace.documentKey) && s.documentSettings) {
+        Object.assign(S, s.documentSettings);
+        documentSwap = true;
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("site:reload"));
+          window.dispatchEvent(new CustomEvent("layers:changed"));
+        }
+      }
+      if (!rollingBackBaseline && previous?.documentKey && previous.documentKey === S.workspace.documentKey)
+        S.workspace.baselines = mergeBaselineArchives(previous.baselines, S.workspace.baselines);
+    }
+    if (shared || !s.workspace) S.wallEditProposal = null;
+    if (!shared) {
+      if (s.spatial) importSpatialProject(S,s.spatial);
+      else {
+        S.nodes = s.nodes || [];
+        S.walls = s.walls || [];
+        S.openings = s.openings || [];
+        S.items = s.items || [];
+        S.markers = s.markers || [];
+        S.slabOpenings = s.slabOpenings || [];
+        S.annotations = s.annotations || [];
+        S.roomMeta = s.roomMeta || {};
+        S.wallDefaults = s.wallDefaults || {};
+        S.acceptedAngles = s.acceptedAngles || {};
+      }
+      S.ignoredWarnings = s.ignoredWarnings || {};
+      const currentSheet = S.blueprintTrace;
+      S.blueprintTrace = blueprintUnpack(s.blueprintTrace);
+      if (currentSheet && S.blueprintTrace) {
+        S.blueprintTrace.opacity = currentSheet.opacity;
+        S.blueprintTrace.visible = currentSheet.visible;
+      }
+      S.roof = s.roof || null;
+      if (Number.isFinite(s.wallColor)) S.wallColor = s.wallColor;
+      syncBlueprintTraceControls();
+      S.warnHover = S.warnSel = null;
+      S.conHover = null;
+      S.idc = s.idc || 1;
+      importParametricProject(S, s.parametric || {});
+      var m = ensureMEP();
+      if (documentSwap && s.mep) Object.assign(m, s.mep);
+      m.nodes = (s.mep && s.mep.nodes) || [];
+      m.runs = (s.mep && s.mep.runs) || [];
+      m.circuits = (s.mep && s.mep.circuits) || [];
+      m.branches = (s.mep && s.mep.branches) || [];
+      if (s.mep && s.mep.profile) m.profile = s.mep.profile;
+      m.routePolicy = (s.mep && s.mep.routePolicy) || {};
+      m.route = null; // an in-progress polyline can't survive a state swap
+      m.place = null;
+      if (!s.mep) S.mep = null;
+      // Rebuilding a legacy item can add definition IDs, overrides and cached
+      // dimensions. Build runtime data from a copy so the saved item stays exact.
+      const runtimeState = { ...S, spatial: undefined, items: JSON.parse(JSON.stringify(S.items)),
+        parametric: JSON.parse(JSON.stringify(S.parametric || {})), restoringHistory: false };
+      rebuildProject(runtimeState, FURN);
+      if (S.parametric) {
+        S.parametric.runtime = runtimeState.parametric.runtime;
+        S.parametric.derived = runtimeState.parametric.derived;
+      }
+      loadSmart(s.smarthome);
+      if (documentSwap) {
+        syncDocumentControls();
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("planner-navigation-restored"));
+      }
+    } else {
+      navigationApplied = shared.changed;
+      skippedStep = !!shared.skipped;
+      if (shared.changed || target == null) sharedHistoryHooks.restore(shared.plan);
+    }
+    // Rebuild the active scene only after restoring its services and bindings.
+    rememberWallSolve();
+    if (S.workspace?.floors?.length) {
+      try { captureFloor(); } catch (err) { /* floor IO not configured yet */ }
+    }
+    S.sel = selection ? checkpointSelection(selection.sel, true) : null;
+    if (selection) {
+      S.warnSel = selection.warnSel;
+      S.wallOpenFocus = selection.wallOpenFocus;
+      S.wallEditEnd = selection.wallEditEnd;
+    }
+    /* Undo can run while the wall tool is continuing from an existing endpoint,
+       and every transient reference in S points into the model this swap has just
+       replaced. One list, shared with the floor switch, which replaces the model
+       for the same reason — see cancelDraftGestures() in state.js. */
+    cancelDraftGestures();
+    S.dirty3D = true;
+    try {
+      render2D();
+      fillProps();
+      // undo/redo restores whole layouts at once — those enclosures are not new
+      // discoveries and must not each pop a "name this room?" prompt
+      withoutRoomPrompts(refreshTree);
+      afterRestore.forEach(function (fn) {
+        try { fn(); } catch (err) { /* one bad listener must not eat the undo */ }
+      });
+      refreshMEPPanel();
+      if (typeof window !== "undefined" && typeof window.__renderSmartHome === "function") window.__renderSmartHome();
+    } finally {
+      // A repaint can throw even after the saved model is back in place.
+      restoreHistory?.();
+    }
+    return true;
   } finally {
-    // A repaint can throw even after the saved model is back in place.
-    restoreHistory?.();
+    S.restoringHistory = restoring || false;
   }
-  return true;
 }
 
 /* ---- the object inventory -------------------------------------------------
@@ -300,6 +444,8 @@ function flattenSnap(s) {
     markers: s.spatial.markers,
     slabOpenings: s.spatial.slabOpenings,
     roomMeta: s.spatial.rooms || s.spatial.roomMeta,
+    wallCons: s.spatial.wallCons,
+    roomCons: s.spatial.roomCons,
     mep: s.mep,
   };
 }
@@ -368,6 +514,9 @@ function scan(str) {
       sig: JSON.stringify(o),
     });
   });
+  for (const c of [...(s.wallCons || []), ...(s.roomCons || [])]) {
+    out.push({ id: "con:" + c.id, kind: "con", label: c.type.startsWith("room") ? t("cw_roomRule", {room: s.roomMeta?.[c.room]?.name || t("room")}) : conLabelText(c, t), sig: JSON.stringify(c) });
+  }
   var rm = s.roomMeta || {};
   Object.keys(rm).forEach(function (k) {
     var m = rm[k] || {};
@@ -376,7 +525,7 @@ function scan(str) {
     out.push({
       id: "room:" + (m.hid || k),
       kind: "room",
-      label: m.name || t("room"),
+      label: roomDisplayName(m) || t("room"),
       sig: JSON.stringify(m),
     });
   });
@@ -460,15 +609,15 @@ function subtree(id) {
     var r = roomByKey(rkey);
     if (r) {
       S.items.forEach(function (it) {
-        if (!pointInPoly(it.x, it.z, r.pts)) return;
+        if (!inRoom(r, it.x, it.z)) return;
         out.push("item:" + it.id);
         stack(it.id);
       });
       (S.markers || []).forEach(function (m) {
-        if (pointInPoly(m.x, m.z, r.pts)) out.push("marker:" + m.id);
+        if (inRoom(r, m.x, m.z)) out.push("marker:" + m.id);
       });
       (S.slabOpenings || []).forEach(function (o) {
-        if (pointInPoly(o.x, o.z, r.pts)) out.push("slabvoid:" + o.id);
+        if (inRoom(r, o.x, o.z)) out.push("slabvoid:" + o.id);
       });
     }
   }
@@ -580,13 +729,19 @@ function schedulePoolCollection() {
   }, 1500);
 }
 const H = createHistory({
+  canNavigate: canEditPlan,
+  // A Viewer reached by undoing a file open can retrace that document swap.
+  canRedoStep: kind => kind === "project-import" && !S.sharedViewOnly && !S.joiningPlan,
   get: snap,
-  set: apply,
+  set: (str, target, kind) => apply(str, undefined, undefined, target, kind),
   cap: CAP,
   scan: scan,
   subtree: subtree,
-  onChange: function () {
-    markDirty();
+  onChange: function (reason) {
+    S.wallEditProposal = null;
+    sharedHistoryHooks?.step(H.position());
+    sharedHistoryHooks?.schedule();
+    if (!resettingHistory && reason !== "cancel") markDirty();
     refreshHistoryPanel();
     schedulePoolCollection();
   },
@@ -611,6 +766,7 @@ export function beginHistoryTransaction(label) {
   if (activeTransaction || H.isPending() || gestureBegin) throw new Error("A history transaction is already active");
   prepareHistoryGesture();
   var token = Object.freeze({ id: ++transactionSeq });
+  sharedHistoryHooks?.flush();
   H.begin(label || "");
   if (!H.isPending()) throw new Error("Could not begin history transaction");
   activeTransaction = token;
@@ -619,6 +775,7 @@ export function beginHistoryTransaction(label) {
 export function commitHistoryTransaction(token, label) {
   requireTransaction(token);
   if (!H.commit(label)) throw new Error("Could not commit history transaction");
+  sharedHistoryHooks?.flush();
   activeTransaction = null;
   return true;
 }
@@ -641,6 +798,9 @@ export function currentHistoryId() {
 }
 export function historyTree() {
   return cloneJSON(H.tree());
+}
+export function navigationEdge(direction, from) {
+  return H.navigationEdge(direction, from);
 }
 export function historyTargets(id) {
   return cloneJSON(H.targetsOf(id));
@@ -730,14 +890,16 @@ export function refreshHistoryPanel() {
 // these two are also the autosave triggers — no separate change detection.
 // `tag` is optional and collapses a run of pushes carrying the same tag into
 // one entry, for edits that fire repeatedly (a dimension typed digit by digit).
-export function pushHistory(label, tag) {
+export function pushHistory(label, tag, kind) {
   requireNoCommandTransaction("push history");
+  sharedHistoryHooks?.flush();
   prepareHistoryGesture();
-  H.push(label, tag);
+  H.push(label, tag, undefined, kind);
 }
 // drag pattern: capture on pointerdown, commit only if a move actually happens
 export function beginHistory() {
   requireNoCommandTransaction("begin history");
+  sharedHistoryHooks?.flush();
   gestureCommitted = false;
   if (gestureCapture && !H.isPending()) { gestureBegin = true; return; }
   H.begin();
@@ -794,31 +956,83 @@ export function cancelPending() {
   H.cancel();
 }
 
+let lastUndo = { changed: [], exact: false };
+export function makeAngleReferences(ids) {
+  const selected = new Set(ids);
+  const angles = S.wallCons.filter(c => selected.has(c.id) && !c.report &&
+    ["angle", "equalAngle", "wallAngle"].includes(c.type));
+  if (!angles.length) return 0;
+  pushHistory();
+  for (const c of angles) setConReport(c.id, true);
+  S.dirty3D = true;
+  render2D();
+  fillProps();
+  return angles.length;
+}
+
+export function undoSummary() { return cloneJSON(lastUndo); }
+
+// A wall's pending first point is no history step: Undo and Redo give it up
+// first. The wall tool registers itself, so history needs no drawing code.
+var cancelPendingPoint, hasPendingPoint; // registration can precede module initialization
+export function onPendingPoint(cancel, pending) {
+  cancelPendingPoint = cancel;
+  hasPendingPoint = pending;
+}
 export function undo() {
+  if (!canEditPlan()) return false;
   requireNoCommandTransaction("undo");
-  var changed = H.undo();
-  if (changed && typeof window !== "undefined") window.dispatchEvent(new CustomEvent("plan-undo"));
-  return changed;
+  if (cancelPendingPoint?.()) return true;
+  if (sharedHistoryHooks?.queueNavigation?.("undo")) return true;
+  return navigate("undo", undo, H.canUndo);
 }
 export function redo() {
-  requireNoCommandTransaction("redo");
-  var changed = H.redo();
-  if (changed && typeof window !== "undefined") window.dispatchEvent(new CustomEvent("plan-redo"));
+  if (canEditPlan() && cancelPendingPoint?.()) return true;
+  if (canEditPlan() && sharedHistoryHooks?.queueNavigation?.("redo")) return true;
+  if (!canRedo()) return false;
+  return navigate("redo", redo, H.canRedo);
+}
+function navigate(action, operation, canContinue) {
+  requireNoCommandTransaction(action);
+  navigationApplied = true;
+  const previous = navigationOperation;
+  navigationOperation = operation;
+  let changed;
+  try {
+    skippedStep = false;
+    let targets = action === "undo" ? H.targetsOf(H.position()) : [];
+    changed = H[action]() && navigationApplied;
+    // One conflicting step may be passed over; the next gets a normal attempt.
+    if (skippedStep && canContinue()) {
+      if (action === "undo") targets = H.targetsOf(H.position());
+      changed = H[action]() && navigationApplied;
+    }
+    if (changed && action === "undo") {
+      lastUndo = {
+        changed: targets.map(({ kind, id, label, change }) => ({ kind, id, label, change })),
+        exact: H.matchesCurrent(snap()),
+      };
+    }
+  } finally {
+    skippedStep = false;
+    navigationOperation = previous;
+  }
+  if (changed && typeof window !== "undefined") window.dispatchEvent(new CustomEvent("plan-" + action));
   return changed;
 }
 export function canUndo() {
-  return H.canUndo();
+  return canEditPlan() && (hasPendingPoint?.() || H.canUndo());
 }
 export function canRedo() {
   return H.canRedo();
 }
 
-function gestureSelection() {
+export function gestureSelection() {
   return {sel:S.sel, warnSel:S.warnSel, wallOpenFocus:S.wallOpenFocus, wallEditEnd:S.wallEditEnd};
 }
 
-// Object selections point into arrays replaced by apply(). Their positions in
-// the snapshot preserve even duplicate ids and the order of a multi-selection.
+// Peer replay can shift array indices. Keep the original slot as a tie breaker
+// for old files with duplicate ids and for entries without a stable id.
 function checkpointSelection(selection, restoring) {
   if (!selection) return null;
   const {kind} = selection;
@@ -827,15 +1041,29 @@ function checkpointSelection(selection, restoring) {
     mepNode: S.mep?.nodes, mepRun: S.mep?.runs}[kind];
   if (!list) return selection.refs ? {...selection, refs: selection.refs.slice()} : {...selection};
   const result = {...selection};
+  function resolve(ref) {
+    if (!restoring) {
+      const index = list.indexOf(ref);
+      return index < 0 ? null : {index,id:ref.id};
+    }
+    const entry = list[ref.index];
+    if (ref.id == null || entry?.id === ref.id) return entry;
+    return list.find(row => row?.id === ref.id);
+  }
   if ('ref' in selection) {
-    result.ref = restoring ? list[selection.ref] : list.indexOf(selection.ref);
-    if (result.ref == null || result.ref === -1) return null;
+    result.ref = resolve(selection.ref);
+    if (result.ref == null) return null;
   }
   if (selection.refs) {
-    const positions = restoring ? null : new Map(list.map((ref, i) => [ref, i]));
-    result.refs = selection.refs.map(ref => restoring ? list[ref] : positions.get(ref));
+    result.refs = selection.refs.map(resolve).filter(Boolean);
+    if (!result.refs.length) return null;
   }
   return result;
+}
+
+export function checkpointCommandHistory() {
+  const saved = captureHistorySession();
+  return ()=>restoreHistorySession(saved,true);
 }
 
 export function captureHistorySession(portable=false, selection) {
@@ -850,7 +1078,7 @@ export function captureHistorySession(portable=false, selection) {
   selection ||= gestureSelection();
   return {model,history,pools,selection:{...selection, sel:checkpointSelection(selection.sel, false)}};
 }
-export function restoreHistorySession(saved) {
+export function restoreHistorySession(saved, modelApplied = false) {
   requireNoCommandTransaction("restore session");
   if (!saved) return false;
   if(saved.pools){
@@ -867,6 +1095,10 @@ export function restoreHistorySession(saved) {
     vectorTokenFor = new WeakMap([...vectorById].map(([token,value])=>[value,token]));
     vectorSeq=Math.max(vectorSeq,saved.pools.vectorSeq || 0);
     texSeq=Math.max(texSeq,saved.pools.texSeq);floorSeq=Math.max(floorSeq,saved.pools.floorSeq);baselineSeq=Math.max(baselineSeq,saved.pools.baselineSeq);
+  }
+  if (modelApplied) {
+    H.loadSession(saved.history, !("selection" in saved));
+    return true;
   }
   rollingBackBaseline = true;
   try {

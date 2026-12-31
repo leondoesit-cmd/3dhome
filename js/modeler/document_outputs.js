@@ -2,6 +2,8 @@
    interference checks and assembly drawing/BOM/3MF/STEP outputs, split out of
    js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
+import { hebrewText } from "./hebrew_texts.js";
+import { cadflowText } from "../cadflow_strings.js";
 import { hasSingleToolboxKernelRecipe } from "../cad_assembly_toolbox.js";
 import { measureAngleBetweenNormals, measureDistance } from "../cad_evaluate.js";
 import { addExplodeStep, applyExplodedView, assemblyHasExplodedOffsets, createExplodedView, defaultExplodeLayout, explodeTargets } from "../cad_exploded_view.js";
@@ -33,6 +35,9 @@ import { downloadBytes, evalCardActions, openEvalCard } from "../modeler/export_
 import { invalidateInterference } from "../modeler/library_assembly_state.js";
 import { setMode, syncHead } from "../modeler/library_io.js";
 import { updatePreview } from "../modeler/library_panel.js";
+import { endEvaluateTool } from "./evaluate_session.js";
+import { evalText } from "./evaluate_strings.js";
+import { referenceMeshHit } from "./reference_mesh_ui.js";
 import { activeParts, componentDef, defBounds } from "../modeler/library_store.js";
 import { syncHint } from "../modeler/sketch_entities.js";
 import { modelLengthText, modelLengthUnit, syncAssemblyWorkflow } from "../modeler/sketch_workflow.js";
@@ -49,6 +54,7 @@ function closeEvalCard() {
   if (host) host.hidden = true;
   var owner = E.evalCard;
   E.evalCard = null;
+  endEvaluateTool();
   if (owner === "mass") E.massEvaluation=null;
   if (owner === "measure") endMeasure();
   if (owner === "interference") cancelInterferenceCheck();
@@ -204,6 +210,8 @@ function measureFromPick(event, view) {
     return;
   }
   var hits = found.hits || [];
+  var mesh = referenceMeshHit(event, view, hits[0]);
+  if (mesh) { pushMeasurePick({ x:mesh.snap.point[0], y:mesh.snap.point[1], z:mesh.snap.point[2], snap:evalText("meshFace") }); return; }
   var hit = found.pickPoint ? measureWorldPoint(component, found.pickPoint)
     : hits.length && hits[0].point ? { x: hits[0].point.x, y: hits[0].point.y, z: hits[0].point.z }
     : null;
@@ -281,11 +289,11 @@ function importBundleDocument() {
   var hint=document.createElement("p");hint.textContent=getLang()==="en"?"Choose a project file or paste its JSON content.":"בחרו קובץ פרויקט או הדביקו את תוכן ה-JSON שלו.";dialog.appendChild(hint);
   var browse=document.createElement("button");browse.type="button";browse.textContent=getLang()==="en"?"Choose bundle file":"בחרו קובץ פרויקט";dialog.appendChild(browse);
   var label=document.createElement("label");label.textContent=getLang()==="en"?"Bundle JSON":"JSON של הפרויקט";
-  var text=document.createElement("textarea");text.rows=8;text.style.cssText="width:100%;box-sizing:border-box;font-family:monospace";text.setAttribute("aria-label","Bundle JSON");label.appendChild(text);dialog.appendChild(label);
+  var text=document.createElement("textarea");text.rows=8;text.style.cssText="width:100%;box-sizing:border-box;font-family:monospace";text.setAttribute("aria-label",hebrewText("Bundle JSON"));label.appendChild(text);dialog.appendChild(label);
   var status=document.createElement("p");status.setAttribute("role","status");dialog.appendChild(status);
   var paste=document.createElement("button");paste.type="button";paste.textContent=getLang()==="en"?"Open pasted bundle":"פתחו פרויקט שהודבק";dialog.appendChild(paste);
   var urlLabel=document.createElement("label");urlLabel.textContent=getLang()==="en"?"Project link on this server":"קישור פרויקט בשרת הזה";
-  var urlInput=document.createElement("input");urlInput.type="text";urlInput.setAttribute("aria-label","Project link on this server");urlInput.placeholder="/projects/model.mforge";urlInput.style.cssText="width:100%;box-sizing:border-box";urlLabel.appendChild(urlInput);dialog.appendChild(urlLabel);
+  var urlInput=document.createElement("input");urlInput.type="text";urlInput.setAttribute("aria-label",hebrewText("Project link on this server"));urlInput.placeholder="/projects/model.mforge";urlInput.style.cssText="width:100%;box-sizing:border-box";urlLabel.appendChild(urlInput);dialog.appendChild(urlLabel);
   var openLink=document.createElement("button");openLink.type="button";openLink.textContent=getLang()==="en"?"Open project link":"פתיחת קישור פרויקט";dialog.appendChild(openLink);
   openLink.addEventListener("click",async function(){
     openLink.disabled=true;status.textContent=getLang()==="en"?"Opening project…":"פותח פרויקט…";
@@ -345,7 +353,7 @@ function createDefaultExplodedView() {
   pushUndo(t("explodeView"));
   var saved=(E.assembly.explodedViews || []).find(function(view){return view.id===E.assembly.activeExplodedView;}) || (E.assembly.explodedViews || [])[0];
   if(saved){E.assembly.activeExplodedView=saved.id;applyExplodedView(E.assembly,saved.id,1);refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true});fitPreview();flash("✓ "+saved.name);openExplodedPlayback();return;}
-  var view = createExplodedView(E.assembly, "Exploded View " + ((E.assembly.explodedViews || []).length + 1));
+  var view = createExplodedView(E.assembly, cadflowText("animView") + " " + ((E.assembly.explodedViews || []).length + 1));
   var occurrences=flattenAssembly(E.assembly);
   var layout=defaultExplodeLayout(occurrences.map(function(occurrence){return occurrenceWorldBounds(occurrence.component,occurrence.placement);}));
   occurrences.forEach(function (occurrence, index) {
@@ -360,7 +368,7 @@ function createEmptyExplodedView() {
   if (E.docType !== "assembly" || !E.assembly) return;
   if (explodedPlaybackStop) explodedPlaybackStop();
   pushUndo("New exploded view");
-  var view=createExplodedView(E.assembly,"Exploded View " + ((E.assembly.explodedViews || []).length + 1));
+  var view=createExplodedView(E.assembly,cadflowText("animView") + " " + ((E.assembly.explodedViews || []).length + 1));
   E.assembly.activeExplodedView=view.id;
   applyExplodedView(E.assembly,null);
   refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true});fitPreview();syncHead();
@@ -386,7 +394,7 @@ function openExplodeStepForm() {
     if (!selectedTargets.length || !Number.isFinite(distance) || !distance) { flash(t("explodeStepInvalid")); return false; }
     pushUndo(t("explodeStep"));
     var view = (E.assembly.explodedViews || []).find(function (v) { return v.id === E.assembly.activeExplodedView; });
-    if (!view) { view = createExplodedView(E.assembly, "Exploded View " + ((E.assembly.explodedViews || []).length + 1)); E.assembly.activeExplodedView = view.id; }
+    if (!view) { view = createExplodedView(E.assembly, cadflowText("animView") + " " + ((E.assembly.explodedViews || []).length + 1)); E.assembly.activeExplodedView = view.id; }
     var vector = { x:0, y:0, z:0 }; vector[values.axis] = distance;
     addExplodeStep(view, selectedTargets.map(function(target){return target.key;}), vector);
     applyExplodedView(E.assembly, view.id, 1); invalidateInterference(); refreshAll({assemblyPoseOnly:true,skipAssemblySolve:true}); fitPreview();
@@ -698,7 +706,7 @@ function renderAssemblyInterferenceReport(hits,labels,scopeCaption) {
     if(record){
       action=btn("Remove declared contact",function(){pushUndo("Remove declared contact");removeExpectedContact(E.assembly,hit);refreshContact();});
     }else{
-      var reason=el("input","md-input");reason.type="text";reason.placeholder="Describe the intended contact";reason.setAttribute("aria-label","Reason for expected contact · "+label);
+      var reason=el("input","md-input");reason.type="text";reason.placeholder=hebrewText("Describe the intended contact");reason.setAttribute("aria-label",hebrewText("Reason for expected contact · "+label));
       row.appendChild(reason);
       action=btn("Record expected contact",function(){
         if(!reason.value.trim()){flash("Describe the intended contact before recording it");reason.focus();return;}
@@ -718,6 +726,7 @@ export {
   createEmptyExplodedView, documentOwnership, documentStillOwned, evalRow,
   exportAssemblyPrintDocument, exportBundleDocument, importBundleDocument,
   massEvaluationChanged, measureCoordinates, measureFromPick,
+  measureWorldDirection, measureWorldPoint, endMeasure,
   occurrenceWorldBounds, openExplodeStepForm, runInterferenceCheck,
   runStandardsAudit, standardsGate, syncMassPropertiesEvaluation,
 };

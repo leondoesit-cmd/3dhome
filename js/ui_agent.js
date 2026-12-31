@@ -1,32 +1,39 @@
+import { readsRtl } from "./text_dir.js";
 import { t } from "./i18n.js";
 import { escapeHTML } from "./safe.js";
 import { loadAgentConfig, saveAgentConfig, validateAgentConfig, setAgentApiKey, agentApiKey, setAgentBridgeToken, agentBridgeToken } from "./agent_config.js";
 import { listAgentModels, sendAgentChat } from "./agent_transport.js";
-import { runAgentTurn, installAgentBridge } from "./agent_runtime.js";
+import { executeAgentTool, runAgentTurn, installAgentBridge } from "./agent_runtime.js";
 import { executePlannerProposal, setTool } from "./interaction.js";
 import { projectAgentContext, livePlacementScene } from "./agent_context.js";
 import { renderAgentCandidates, clearAgentPreview } from "./agent_preview.js";
 import { groundCandidates, checksLevel } from "./agent_grounding.js";
 import { partCode } from "./part_codes.js";
+import { selectPartByCode } from "./part_code_labels.js";
+import { fmtLen, hebrewUnits } from "./display_units.js";
 import { S } from "./state.js";
 import { FURN } from "./furniture_models.js";
 import { flabel } from "./furniture_meta.js";
 import { roomName } from "./geometry.js";
 import { swingPolysForOpening } from "./swing_clearance.js";
-import { undo, currentHistoryId } from "./history.js";
+import { undo, redo, currentHistoryId } from "./history.js";
 import { select } from "./ui_props.js";
 import { sx, sz, rotatePx, unrotatePx, planRotRad } from "./plan_view.js";
 import { render2D } from "./plan2d.js";
 import { tutorAttention } from "./tutor/attention_tracker.js";
 import { spotlightPlannerTarget } from "./planner_tutorial.js";
 import { resetTutorProgress } from "./tutor/progress.js";
+import { live } from "./agent/live.js";
+import { agentScope, hostedAgent, onAgentScopeChange } from "./agent/session.js";
+import { mountAgentSession } from "./agent/session_panel.js";
 
 let dock, messagesEl, inputEl, sendBtn, statusEl, cancelBtn, inspectorPre, progressEl;
 let conversation = [], busy = false, activeRequest = null, requestSeq = 0;
 let pendingProposalCard = null;
 let progressState = null, progressTimer = null;
-const CONVERSATION_KEY = "modelforge_agent_conversation_v1";
-const FEEDBACK_KEY = "modelforge_tutor_feedback_v1";
+const projectKey = (prefix) => prefix + JSON.stringify([S.workspace?.id, S.workspace?.documentKey]);
+const conversationKey = () => projectKey("modelforge_agent_conversation_v2:");
+const feedbackKey = () => projectKey("modelforge_tutor_feedback_v2:");
 
 function el(tag, cls, text) {
   var node = document.createElement(tag);
@@ -35,25 +42,28 @@ function el(tag, cls, text) {
   return node;
 }
 function persistConversation() {
+  if (hostedAgent()) return;
   try {
-    if (loadAgentConfig().persistConversation) localStorage.setItem(CONVERSATION_KEY, JSON.stringify(conversation.slice(-40)));
-    else localStorage.removeItem(CONVERSATION_KEY);
+    if (loadAgentConfig().persistConversation) localStorage.setItem(conversationKey(), JSON.stringify(conversation.slice(-40)));
+    else localStorage.removeItem(conversationKey());
   } catch (_) {}
 }
 function restoreConversation() {
-  if (!loadAgentConfig().persistConversation) return [];
+  if (hostedAgent() || !loadAgentConfig().persistConversation) return [];
   try {
-    var value = JSON.parse(localStorage.getItem(CONVERSATION_KEY) || "[]");
+    var value = JSON.parse(localStorage.getItem(conversationKey()) || "[]");
     return Array.isArray(value) ? value.slice(-40) : [];
   } catch (_) { return []; }
 }
 function recordFeedback(outcome, proposal, result) {
+  live.decided(proposal, outcome, result); // an agent may be waiting for this answer
+  if (hostedAgent()) return;
   tutorAttention.record(outcome === "accepted" ? "PROPOSAL_ACCEPTED" : outcome === "failed" ? "COMMAND_FAILED" : "PROPOSAL_REJECTED", { commandId: proposal.commandId, reason: result && result.reason || null });
   try {
-    var list = JSON.parse(localStorage.getItem(FEEDBACK_KEY) || "[]");
+    var list = JSON.parse(localStorage.getItem(feedbackKey()) || "[]");
     if (!Array.isArray(list)) list = [];
     list.push({ at: Date.now(), outcome: outcome, commandId: proposal.commandId, reason: result && result.reason || null });
-    localStorage.setItem(FEEDBACK_KEY, JSON.stringify(list.slice(-200)));
+    localStorage.setItem(feedbackKey(), JSON.stringify(list.slice(-200)));
   } catch (_) {}
 }
 function line(role, text) {
@@ -72,7 +82,8 @@ function setBusy(value, label) {
 function renderAgentProgress() {
   if (!progressEl || !progressState) return;
   var phase = progressState.phase || "prompt", label;
-  if (phase === "generating") label = t("agent_progress_generating");
+  if (phase === "load") label = t("agent_progress_load");
+  else if (phase === "generating") label = t("agent_progress_generating");
   else if (phase === "retry") label = t("agent_progress_retry");
   else if (phase === "tool") label = t("agent_progress_tool", {
     current: progressState.current || 1, total: progressState.total || 1, name: progressState.name || "tool",
@@ -199,6 +210,41 @@ function failureText(reason) {
   return text && text !== key ? text : String(reason || "PREVIEW_FAILED");
 }
 function metres(cm) { return (Number(cm) / 100).toFixed(2) + " m"; }
+/* A change too small for the plan's precision still shows two different figures. */
+function heldValue(hold, end) {
+  const shown = v => fmtLen(Math.abs(v), { domain: "plan", suffix: true });
+  return hebrewUnits(shown(hold.from) !== shown(hold.to) ? shown(hold[end])
+    : Math.round(Math.abs(hold[end]) * 100) / 100 + " cm");
+}
+function resizeText(view) {
+  const label = key => t("agent_local_resize_" + key);
+  const length = value => hebrewUnits(fmtLen(value, { domain: "plan", suffix: true }));
+  const plain = value => fmtLen(value, { domain: "plan", suffix: false });
+  const size = value => length(value.depth).replace(plain(value.depth), () => "\u2066" + plain(value.width) + "\u00a0×\u00a0" + plain(value.depth) + "\u2069");
+  // wall codes and sizes read left to right inside a Hebrew line
+  const codes = walls => "\u2068" + walls.map(wall => partCode("wall", wall.id)).join(", ") + "\u2069", lines = [];
+  for (const side of new Set(view.walls.map(wall => wall.side))) { // one line a side, however many pieces it is drawn in
+    const walls = view.walls.filter(wall => wall.side === side), distance = walls[0].dx || walls[0].dz;
+    const outward = (side === "left" || side === "top") === (distance < 0);
+    lines.push(t("agent_local_resize_" + (walls.length > 1 ? "walls" : "wall"), {
+      side: label(side), id: codes(walls), distance: length(Math.abs(distance)), direction: label(outward ? "out" : "in"),
+    }));
+  }
+  for (const hold of view.holds || []) lines.push({ icon: "ph-lock-simple", text: t("agent_local_resize_hold", {
+    name: "\u2068" + hold.name + "\u2069", from: heldValue(hold, "from"), to: heldValue(hold, "to") }) });
+  for (const kind of ["outer", "safe"]) {
+    const walls = view.walls.filter(wall => wall[kind]);
+    if (walls.length) lines.push({ warn: kind === "safe", text: t("agent_local_resize_" + kind, { id: codes(walls) }) });
+  }
+  for (const room of [view.room, ...view.otherRooms]) {
+    if (room !== view.room && size(room.from) === size(room.to)) continue;
+    const smaller = room.from && room.to && (room.to.width < room.from.width - 0.01 || room.to.depth < room.from.depth - 0.01);
+    lines.push(t("agent_local_resize_" + (smaller ? "smaller" : "size"), {
+      name: room.name, from: size(room.from), to: size(room.to),
+    }));
+  }
+  return lines;
+}
 function partText(part) {
   var who = part.name + (part.id != null ? " " + partCode("item", part.id) : "");
   var text = part.action === "move" ? t("ag_move", { name: who })
@@ -213,6 +259,7 @@ function partText(part) {
 }
 /* The plan tag stays short: letter, name and id; the card carries the rest. */
 function tagText(part) {
+  if (part.resize) return part.name;
   var who = part.kind === "item" ? part.name + (part.id != null ? " " + partCode("item", part.id) : "")
     : part.kind === "wall" ? t("ag_new_wall", { len: metres(part.length) })
     : part.kind === "room" ? t("ag_new_room", { area: part.area.toFixed(1) })
@@ -235,7 +282,8 @@ function checksSummary(checks) {
   return warn ? t("ag_to_review", { n: warn }) : t("ag_all_clear");
 }
 function candidateTags(candidate, tone) {
-  return candidate.parts.map(function (part) {
+  // a resized room keeps its own name on the plan
+  return candidate.parts.filter(function (part) { return !part.resize; }).map(function (part) {
     return { at: part.at, text: tagText(part), tone: checksLevel(candidate.checks) === "warn" ? "warn" : tone };
   });
 }
@@ -244,6 +292,12 @@ function groundingList(candidate) {
   var parts = el("ul", "agent-parts");
   parts.setAttribute("aria-label", t("ag_parts"));
   candidate.parts.forEach(function (part) {
+    if (part.resize) return resizeText(part.resize).forEach(function (line) {
+      var row = el("li", line.warn ? "agent-check-warn" : "");
+      row.innerHTML = '<i class="ph ' + (line.icon || (line.warn ? "ph-warning" : "ph-arrows-out-line-horizontal")) + '" aria-hidden="true"></i><span></span>';
+      row.querySelector("span").textContent = line.text || line;
+      parts.appendChild(row);
+    });
     var li = el("li");
     li.innerHTML = (part.letter ? '<b class="agent-letter">' + escapeHTML(part.letter) + "</b>" : '<i class="ph ph-crosshair" aria-hidden="true"></i>') +
       "<span></span>";
@@ -277,6 +331,7 @@ function appliedCard(card, result) {
   var adjust = el("button", null, t("ag_adjust"));
   adjust.title = t("ag_adjust_tip");
   undoBtn.onclick = function () {
+    if (card.agentScope !== agentScope()) return;
     if (result.historyId == null || currentHistoryId() !== result.historyId) {
       undoBtn.disabled = true;
       undoBtn.title = t("ag_undo_later");
@@ -288,6 +343,7 @@ function appliedCard(card, result) {
     card.innerHTML = '<strong><i class="ph ph-arrow-u-up-left"></i> ' + escapeHTML(t("ag_undone")) + "</strong>";
   };
   adjust.onclick = function () {
+    if (card.agentScope !== agentScope()) return;
     var touched = (result.created || []).concat(result.changed || []).filter(function (entry) { return entry && entry.kind !== "node"; });
     var ref = null, kind = null;
     for (var i = 0; i < touched.length && !ref; i++) {
@@ -326,6 +382,7 @@ function regroundWhenHeightsKnown(card, proposal, update) {
   window.addEventListener("vspan:ready", again);
 }
 function applyProposal(card, proposal) {
+  if (card.agentScope !== agentScope() || card !== pendingProposalCard) return;
   clearAgentPreview();
   card.querySelectorAll("button").forEach(function (entry) { entry.disabled = true; });
   var result = executePlannerProposal(proposal, { ai: true });
@@ -343,7 +400,34 @@ function cardNotes(card, proposal) {
     card.appendChild(el("small", "agent-choice-overflow", t("agent_preserved_hold_warning")));
 }
 
+function choiceLabel(choice) {
+  if (choice.preview?.holds) return [...new Set(choice.preview.walls.map(function (w) { return w.side; }))]
+    .map(function (side) { return t("agent_local_resize_choice", { side: t("agent_local_resize_" + side) }); }).join(" · ");
+  return choice.choiceLabelKey ? t("agent_choice_" + choice.choiceLabelKey.replace(/-/g, "_")) : "";
+}
+/* A button that changes a size the user kept says so, and to what. */
+function heldSizes(proposal) {
+  return (proposal.commands || [proposal]).flatMap(function (entry) { return entry.preview?.holds || []; });
+}
+function heldText(proposal) {
+  var holds = heldSizes(proposal);
+  if (!holds.length) return "";
+  return holds.length > 1 ? t("agent_local_resize_update_many", { count: holds.length })
+    : t("agent_local_resize_update", { size: heldValue(holds[0], "to") });
+}
+/* A resize that sizes the user kept stand in the way of: each checked way to
+   go ahead becomes an ordinary proposal, so nothing changes before the button. */
+function heldResize(message) {
+  var choices = (message?.resizeOffers || []).map(function (offer) {
+    return executeAgentTool("preview_model_command", { commandId: "room.resize", params: Object.assign({}, message.resizeRequest,
+      { side: offer.side, holdUpdates: offer.holds.map(function (h) { return { kind: h.kind, id: h.id, to: h.to }; }) }) });
+  }).filter(function (proposal) { return proposal?.ok; });
+  if (choices.length < 2) return choices[0] || null;
+  return { ok: true, commandId: "choices", choices: choices, totalChoices: choices.length, truncatedChoices: 0,
+    preview: { kind: "choice-carousel", previews: choices.map(function (entry) { return entry.preview; }) } };
+}
 function proposalCard(proposal) {
+  live.shown(proposal);
   if (pendingProposalCard) { pendingProposalCard.remove(); releaseProposalCard(); }
   var scene = liveGroundingScene();
   var candidates = groundCandidates(proposal, scene);
@@ -353,6 +437,7 @@ function proposalCard(proposal) {
        compared side by side. A letter focuses its candidate — ghost, tags and
        checks — and Apply takes the focused one: nothing applies on a glance. */
     var choiceCard = el("section", "agent-proposal agent-choice-proposal");
+    choiceCard.agentScope = agentScope();
     if (proposal.incomplete) choiceCard.classList.add("agent-proposal-incomplete");
     var choiceTitle = el("strong");
     var letters = candidates.map(function (c) { return c.letter; });
@@ -367,7 +452,7 @@ function proposalCard(proposal) {
       renderAgentCandidates(candidates.map(function (c, i) {
         return { spec: c.proposal.preview, tags: candidateTags(c, i === current ? "focus" : "dim") };
       }), current);
-      var label = choice.choiceLabelKey ? t("agent_choice_" + choice.choiceLabelKey.replace(/-/g, "_")) : "";
+      var label = choiceLabel(choice);
       choiceTitle.innerHTML = '<i class="ph ph-eye"></i> ' + escapeHTML(
         label ? t("agent_choice_labeled", { option: cand.letter, label: label }) : t("agent_choice_preview", {
           option: cand.letter, choices: letters.join("/"),
@@ -380,11 +465,11 @@ function proposalCard(proposal) {
         button.tabIndex = on ? 0 : -1;
       });
       detail.replaceChildren(groundingList(cand));
-      applyBtn.textContent = t("ag_apply_option", { option: cand.letter });
+      applyBtn.textContent = heldText(choice) || t("ag_apply_option", { option: cand.letter });
     }
     candidates.forEach(function (cand, index) {
       var choice = cand.proposal;
-      var label = choice.choiceLabelKey ? t("agent_choice_" + choice.choiceLabelKey.replace(/-/g, "_")) : "";
+      var label = choiceLabel(choice);
       var button = el("button", "agent-cand agent-cand-" + checksLevel(cand.checks));
       button.type = "button";
       button.setAttribute("role", "radio");
@@ -394,7 +479,8 @@ function proposalCard(proposal) {
       button.querySelector(".agent-cand-name").textContent = label || cand.parts.map(partText).join(", ");
       button.querySelector("small").textContent = checksSummary(cand.checks);
       button.onclick = function () { showChoice(index); };
-      button.ondblclick = function () { applyProposal(choiceCard, choice); };
+      // a kept size changes only by the button that names it
+      if (!heldSizes(choice).length) button.ondblclick = function () { applyProposal(choiceCard, choice); };
       pick.appendChild(button);
     });
     applyBtn.onclick = function () { applyProposal(choiceCard, candidates[current].proposal); };
@@ -420,9 +506,10 @@ function proposalCard(proposal) {
       t("agent_incomplete_choices", { failed: proposal.failures && proposal.failures.length || 1 })));
     cardNotes(choiceCard, proposal);
     choiceCard.addEventListener("keydown", function (event) {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      var on = readsRtl() ? 1 : -1, step = { ArrowDown: 1, ArrowUp: -1, ArrowLeft: on, ArrowRight: -on }[event.key];
+      if (!step) return;
       event.preventDefault();
-      showChoice(current + (event.key === "ArrowRight" ? 1 : -1));
+      showChoice(current + step);
       var focused = pick.querySelector("button.on");
       if (focused) focused.focus();
     });
@@ -434,6 +521,7 @@ function proposalCard(proposal) {
   var only = candidates[0];
   renderAgentCandidates([{ spec: proposal.preview, tags: candidateTags(only, "focus") }], 0);
   var card = el("section", "agent-proposal");
+  card.agentScope = agentScope();
   if (proposal.incomplete) card.classList.add("agent-proposal-incomplete");
   card.innerHTML = '<strong><i class="ph ph-eye"></i> ' + escapeHTML(proposalQuestion(proposal)) + '</strong>';
   var ground = groundingList(only);
@@ -446,7 +534,7 @@ function proposalCard(proposal) {
     renderAgentCandidates([{ spec: proposal.preview, tags: candidateTags(only, "focus") }], 0);
   });
   var actions = el("div", "agent-proposal-actions");
-  var accept = el("button", "btn-accent", t("agent_yes"));
+  var accept = el("button", "btn-accent", heldText(proposal) || t("agent_yes"));
   var reject = el("button", null, t("cancel"));
   var fix = el("button", null, t("agent_fix"));
   actions.append(accept, reject, fix); card.appendChild(actions); messagesEl.appendChild(card);
@@ -465,8 +553,15 @@ function proposalCard(proposal) {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
-function renderDecision(decision) {
+function renderDecision(decision, blocker) {
   var answer = decision && (decision.question || decision.message) || t("agent_no_answer");
+  if (blocker?.kind === "dimension" || blocker?.kind === "wall") {
+    return renderLocalFailure(answer, [{ label: t("agent_local_resize_show_hold"), select() {
+      if (blocker.kind === "wall") return selectPartByCode(partCode("wall", blocker.id));
+      const ref = S.wallCons.find(c => c.id === blocker.id && c.type === blocker.dimension?.type);
+      if (ref) select({ kind: "con", ref });
+    }}]);
+  }
   line("assistant", answer);
   if (decision && Array.isArray(decision.options) && decision.options.length) {
     var choices = el("div", "agent-question-options");
@@ -501,6 +596,27 @@ function renderLocalFailure(question, actions) {
   return question;
 }
 
+/* A command the in-browser assistant found (js/agent/browser_turn.js): opened at
+   once when it only shows something, otherwise behind the user's click. */
+async function renderCommand(result) {
+  var text = result.decision.message, what = result.message.run, picked = S.sel;
+  const scope = agentScope();
+  async function start() {
+    if (scope !== agentScope()) return false;
+    if (what.history) return what.history === "undo" ? undo() : redo();
+    // the card named this piece: whatever was clicked since, the command is for it
+    var piece = what.piece != null && S.items.find(function (it) { return it.id === what.piece; });
+    if (what.piece != null && !piece) return false;
+    if (piece) select({ kind: "item", ref: piece }); else if (picked !== S.sel) select(picked);
+    var ribbon = await import("./pro_ribbon.js");
+    if (scope !== agentScope()) return false;
+    return ribbon.runProBinding(what.bind, what.label);
+  }
+  if (!what.auto) return renderLocalFailure(text, [{ label: what.title, select: function (choices) { choices.remove(); start(); } }]);
+  line("assistant", text);
+  await start();
+  return text;
+}
 function renderProposalFailure(failure) {
   if (failure && failure.reason === "JOINT_PLACEMENT_CONFLICT") {
     var question = t("agent_joint_conflict");
@@ -528,6 +644,7 @@ async function chatAgentConfig() {
 }
 
 async function sendCurrent() {
+  agentScope();
   var text = inputEl.value.trim();
   if (!text || busy) return;
   inputEl.value = "";
@@ -550,9 +667,13 @@ async function sendCurrent() {
       },
     });
     if (!activeRequest || activeRequest.id !== id) return;
+    var held = config.provider === "browser" && !result.proposal ? heldResize(result.message) : null;
+    if (held) { result.proposal = held; line("assistant", t("agent_local_resize_offer")); }
     var answer = result.proposal ? "Preview pending confirmation: " + result.proposal.commandId
+      : config.provider === "browser" && result.message && result.message.run ? await renderCommand(result)
       : result.proposalFailure ? renderProposalFailure(result.proposalFailure)
-        : renderDecision(result.decision);
+        : renderDecision(result.decision, config.provider === "browser" && result.message?.resizeBlocker);
+    if (!activeRequest || activeRequest.id !== id) return;
     conversation.push({ role: "assistant", content: answer });
     persistConversation();
     if (result.proposal) proposalCard(result.proposal);
@@ -562,6 +683,8 @@ async function sendCurrent() {
     if (error && error.name === "AbortError") line("assistant", t("agent_cancelled"));
     else if (error && error.name === "TimeoutError") line("assistant", t("agent_timeout"));
     else if (error && error.name === "ConnectionError") line("assistant", t("agent_interrupted"));
+    else if (error && error.message === "BROWSER_MODEL_MISSING") line("assistant", t("agent_local_missing"));
+    else if (error && error.message === "PROJECT_CONNECTION_REQUIRED") line("assistant", t("agent_session_required"));
     else
     line("assistant", t("agent_failed") + ": " + (error.message || error));
     clearAgentProgress();
@@ -589,6 +712,7 @@ export function askAgent(text) {
 export function toggleAgent() { dock && dock.classList.contains("on") ? closeAgent() : openAgent(); }
 
 function checkListedModel(provider, model, models) {
+  if (provider === "browser") return;
   if (!model && provider !== "server") throw new Error("MODEL_REQUIRED");
   if (model && models.length && !models.includes(model)) throw new Error("SELECTED_MODEL_NOT_AVAILABLE");
 }
@@ -605,14 +729,14 @@ export function buildAgentSettingsPane() {
     var wrap = el("label", "agent-field"); wrap.append(el("span", null, label), control); host.appendChild(wrap); return wrap;
   }
   var provider = document.createElement("select");
-  [["ollama", t("agent_provider_local")], ["lmstudio", t("agent_provider_lmstudio")], ["gemini", t("agent_provider_gemini")], ["server", t("agent_provider_server")], ["openai", t("agent_provider_custom")]].forEach(function (pair) { var o = el("option", null, pair[1]); o.value = pair[0]; provider.appendChild(o); });
+  [["browser", t("agent_provider_browser")], ["ollama", t("agent_provider_local")], ["lmstudio", t("agent_provider_lmstudio")], ["gemini", t("agent_provider_gemini")], ["server", t("agent_provider_server")], ["openai", t("agent_provider_custom")]].forEach(function (pair) { var o = el("option", null, pair[1]); o.value = pair[0]; provider.appendChild(o); });
   provider.value = config.provider; provider.dataset.role = "provider"; field(t("agent_provider"), provider);
   var modelWrap = el("div", "agent-model-picker");
   var model = el("input"); model.value = config.model; model.placeholder = t("agent_model_placeholder");
   model.dataset.role = "model"; model.setAttribute("list", "agentModelSuggestions");
   var modelSuggestions = document.createElement("datalist"); modelSuggestions.id = "agentModelSuggestions";
   var discover = el("button", null, t("agent_discover_models")); discover.type = "button";
-  modelWrap.append(model, discover, modelSuggestions); field(t("agent_model"), modelWrap);
+  modelWrap.append(model, discover, modelSuggestions); var modelField = field(t("agent_model"), modelWrap);
   var modelNote = el("small", "agent-model-note", t("agent_model_safety")); connection.appendChild(modelNote);
 
   var advanced = el("details", "agent-settings-advanced");
@@ -637,14 +761,17 @@ export function buildAgentSettingsPane() {
   dataActions.append(exportData, resetData); advancedBody.appendChild(dataActions);
   var actions = el("div", "agent-settings-actions"), test = el("button", null, t("agent_test")), save = el("button", "btn-accent", t("save")), result = el("span", "agent-test-result");
   actions.append(test, save, result); form.appendChild(actions); root.appendChild(form);
+  mountAgentSession({ form, connection, bridgeKey, checks, field, el, t, workspace: () => S.workspace, resetProvider });
   function read() {
     var next = { provider: provider.value, endpoint: endpoint.value, model: model.value };
     checks.querySelectorAll("input").forEach(function (input) { next[input.dataset.key] = input.checked; });
     return next;
   }
   function syncProvider() {
+    var inBrowser = provider.value === "browser";
+    modelField.hidden = modelNote.hidden = endpointField.hidden = inBrowser;
     endpoint.disabled = provider.value === "server";
-    keyField.hidden = provider.value === "lmstudio" || provider.value === "ollama" || provider.value === "server";
+    keyField.hidden = inBrowser || provider.value === "lmstudio" || provider.value === "ollama" || provider.value === "server";
     connectionHint.textContent = t("agent_provider_hint_" + provider.value);
     if (provider.value === "lmstudio") {
       endpoint.placeholder = "http://localhost:1234/v1";
@@ -659,7 +786,15 @@ export function buildAgentSettingsPane() {
   var providerDrafts = {};
   providerDrafts[config.provider] = { endpoint: config.endpoint, model: config.model };
   var previousProvider = provider.value;
+  function resetProvider() {
+    providerDrafts = {};
+    previousProvider = provider.value = "browser";
+    key.value = bridgeKey.value = endpoint.value = model.value = result.textContent = "";
+    modelSuggestions.replaceChildren();
+    syncProvider();
+  }
   var providerDefaults = {
+    browser: { endpoint: "", model: "" },
     lmstudio: { endpoint: "http://localhost:1234/v1", model: "" },
     ollama: { endpoint: "http://localhost:11434", model: "" },
     gemini: { endpoint: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.7-flash" },
@@ -682,10 +817,13 @@ export function buildAgentSettingsPane() {
     return models;
   }
   discover.onclick = async function() {
+    const scope = agentScope();
     discover.disabled = true; result.dataset.status = "testing"; result.textContent = t("agent_discovering_models");
     try {
       setAgentApiKey(key.value);
-      var models = showModels(await listAgentModels(read()));
+      var listed = await listAgentModels(read());
+      if (scope !== agentScope()) { discover.disabled = false; return; }
+      var models = showModels(listed);
       result.dataset.status = "ready";
       result.textContent = t("agent_models_found", { count: models.length });
       model.focus();
@@ -696,7 +834,7 @@ export function buildAgentSettingsPane() {
   };
   exportData.onclick = function () {
     var feedback = [];
-    try { feedback = JSON.parse(localStorage.getItem(FEEDBACK_KEY) || "[]"); } catch (_) {}
+    try { if (!hostedAgent()) feedback = JSON.parse(localStorage.getItem(feedbackKey()) || "[]"); } catch (_) {}
     var payload = { exportedAt: new Date().toISOString(), context: projectAgentContext({ entityLimit: 80, historyLimit: 40 }), feedback: feedback };
     var url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
     var anchor = document.createElement("a"); anchor.href = url; anchor.download = "modelforge-tutor-data.json"; anchor.click();
@@ -705,21 +843,23 @@ export function buildAgentSettingsPane() {
   resetData.onclick = function () {
     if (!confirm(t("agent_reset_tutor_confirm"))) return;
     resetTutorProgress(); tutorAttention.clear();
-    try { localStorage.removeItem(FEEDBACK_KEY); localStorage.removeItem(CONVERSATION_KEY); } catch (_) {}
+    try { localStorage.removeItem(feedbackKey()); localStorage.removeItem(conversationKey()); } catch (_) {}
     conversation = []; result.textContent = t("agent_tutor_data_reset");
   };
   save.onclick = function () {
     var checked = validateAgentConfig(read());
     if (!checked.ok) { result.dataset.status = "error"; result.textContent = t("agent_failed") + ": " + checked.reason; return; }
     saveAgentConfig(read()); setAgentApiKey(key.value); setAgentBridgeToken(bridgeKey.value); persistConversation();
-    result.dataset.status = "saved"; result.textContent = t("agent_saved_model", { model: model.value.trim() });
+    result.dataset.status = "saved"; result.textContent = t("agent_saved_model", { model: model.value.trim() || provider.selectedOptions[0].textContent });
   };
   test.onclick = async function () {
+    const scope = agentScope();
     test.disabled = true; result.dataset.status = "testing"; result.textContent = t("agent_testing");
     try {
       setAgentApiKey(key.value);
       if (model.value.startsWith("models/")) model.value = model.value.replace(/^models\//, "");
       var models = await listAgentModels(read());
+      if (scope !== agentScope()) { test.disabled = false; return; }
       checkListedModel(provider.value, model.value.trim(), models);
       if (provider.value === "gemini") await sendAgentChat(read(), [
         { role: "user", content: "Call the connection probe." },
@@ -728,11 +868,12 @@ export function buildAgentSettingsPane() {
         parameters: { type: "object" } } }], {
         toolChoice: "required", timeoutMs: 30000, transientRetries: 0,
       });
+      if (scope !== agentScope()) { test.disabled = false; return; }
       saveAgentConfig(read());
       setAgentBridgeToken(bridgeKey.value);
       persistConversation();
       result.dataset.status = "connected";
-      result.textContent = t("agent_connected_model", { model: model.value.trim() || t("agent_provider_server") });
+      result.textContent = t("agent_connected_model", { model: model.value.trim() || provider.selectedOptions[0].textContent });
     } catch (error) { result.dataset.status = "error"; result.textContent = t("agent_failed") + ": " + (error.message || error); }
     test.disabled = false;
   };
@@ -742,9 +883,11 @@ export function buildAgentSettingsPane() {
 export function initAgent(installBridge = true) {
   if (dock) return;
   if (installBridge) installAgentBridge();
-  dock = el("aside", "agent-dock"); dock.id = "agent-dock";
+  dock = document.getElementById("agent-dock") || el("aside", "agent-dock");
+  dock.id = "agent-dock";
+  dock.removeAttribute("aria-busy");
   dock.innerHTML = '<header><div><i class="ph ph-robot"></i><strong>' + escapeHTML(t("agent_title")) + '</strong><span id="agentStatus">' + escapeHTML(t("agent_ready")) + '</span></div><button id="agentCancel" hidden title="' + escapeHTML(t("agent_cancel")) + '"><i class="ph ph-stop-circle"></i></button><button id="agentSettings" title="' + escapeHTML(t("settings_title")) + '"><i class="ph ph-gear"></i></button><button id="agentClear" title="' + escapeHTML(t("agent_clear")) + '"><i class="ph ph-trash"></i></button><button id="agentClose" title="' + escapeHTML(t("close")) + '"><i class="ph ph-x"></i></button></header><div id="agentProgress" class="agent-progress" role="status" aria-live="polite" hidden><span class="agent-progress-track"><span></span></span><span class="agent-progress-label"></span><span class="agent-progress-stats"></span></div><div id="agentMessages"></div><details class="agent-context-inspector"><summary><i class="ph ph-code"></i> ' + escapeHTML(t("agent_context_inspector")) + '</summary><pre></pre></details><div class="agent-input-row"><textarea id="agentInput" rows="2" placeholder="' + escapeHTML(t("agent_placeholder")) + '"></textarea><button id="agentSend" class="btn-accent"><i class="ph ph-paper-plane-right"></i></button></div>';
-  document.body.appendChild(dock);
+  if (!dock.isConnected) document.body.appendChild(dock);
   messagesEl = dock.querySelector("#agentMessages"); inputEl = dock.querySelector("#agentInput"); sendBtn = dock.querySelector("#agentSend"); statusEl = dock.querySelector("#agentStatus"); cancelBtn = dock.querySelector("#agentCancel"); inspectorPre = dock.querySelector(".agent-context-inspector pre"); progressEl = dock.querySelector("#agentProgress");
   dock.querySelector("#agentClose").onclick = closeAgent;
   dock.querySelector("#agentSettings").onclick = function () {
@@ -753,7 +896,7 @@ export function initAgent(installBridge = true) {
   dock.querySelector("#agentClear").onclick = function () {
     if (activeRequest) activeRequest.controller.abort();
     activeRequest = null; requestSeq++; conversation = []; messagesEl.innerHTML = ""; clearAgentPreview(); clearAgentProgress();
-    try { localStorage.removeItem(CONVERSATION_KEY); } catch (_) {}
+    try { localStorage.removeItem(conversationKey()); } catch (_) {}
     setBusy(false);
   };
   cancelBtn.onclick = function () {
@@ -763,6 +906,14 @@ export function initAgent(installBridge = true) {
   sendBtn.onclick = sendCurrent;
   inputEl.onkeydown = function (event) { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendCurrent(); } event.stopPropagation(); };
   var launch = document.getElementById("agentBtn"); if (launch) launch.onclick = toggleAgent;
+  onAgentScopeChange(() => {
+    activeRequest?.controller.abort();
+    activeRequest = null; requestSeq++;
+    releaseProposalCard(); clearAgentPreview(); clearAgentProgress(); setBusy(false);
+    inputEl.value = ""; inspectorPre.textContent = ""; messagesEl.replaceChildren();
+    conversation = restoreConversation();
+    conversation.forEach((entry) => line(entry.role === "user" ? "user" : "assistant", entry.content));
+  });
   conversation = restoreConversation();
   if (conversation.length) conversation.forEach(function (entry) { line(entry.role === "user" ? "user" : "assistant", entry.content); });
   var inspector = dock.querySelector(".agent-context-inspector");

@@ -2,6 +2,7 @@
    feature editor, mate inspector and cabinet/ops panes, split out of
    js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
+import { hebrewText } from "./hebrew_texts.js";
 import { beltDiameterValue } from "../cad_belt_mate.js";
 import { setGearMatePhase } from "../cad_gear_motion.js";
 import { validLimitMateBounds } from "../cad_mate_model.js";
@@ -11,6 +12,8 @@ import { setRackPinionMateDrive, setRackPinionMateReferences, setRackPinionMateS
 import { setRotationLimitMateDrive, setRotationLimitMateReferences, setRotationLimitMateSettings } from "../cad_rotation_limit_controls.js";
 import { setScrewMateCoupledMotion, setScrewMateDrive, setScrewMateHandedness } from "../cad_screw_controls.js";
 import { sheetPlate } from "../cad_sheet_hinge.js";
+import { annotationText } from "../drawing_annotation_strings.js";
+import { exportFlatPatternDxf } from "./drawing_annotation_ui.js";
 import { addEdgeFlange, createSheetMetalPart, flatPattern, flatPatternSvg } from "../cad_sheet_metal.js";
 import { validateThreadFit } from "../cad_thread.js";
 import { assemblyMobilityReport } from "../core/assembly_mobility_status.js";
@@ -25,6 +28,7 @@ import { drawingFromTemplate } from "../core/drawing_presets.js";
 import { verifiedExactTopology } from "../core/exact_topology_cache.js";
 import { setExtrudeFeatureOperation } from "../core/extrude_operation_edit.js";
 import { featureSpec } from "../core/feature_catalog.js";
+import { treeIssueText } from "../tree_issue_strings.js";
 import { canonicalFeatureTopologyReferences, featureInputStage } from "../core/feature_input_stage.js";
 import { refreshedExtrudeProfile } from "../core/feature_profile_refresh.js";
 import { holeSupportChoiceReference, holeSupportChoices } from "../core/hole_support_choices.js";
@@ -85,6 +89,7 @@ async function newModel(template) {
   E.contextEdit=null;
   E.lastOperation = null;
   E.sketchCameraReturnPose = null;
+  for (const view of [E.pv, E.sketchCameraReturnPose]) if (view) view.userFramed = false;
   /* Selection outlives the document unless it is cleared here. Every topology
      reference names the feature it came from, so a face left selected from the
      discarded model pointed at a feature id the new document has never heard
@@ -182,13 +187,13 @@ function syncExactWorkerActivity(){
   if(!chip){
     chip=el("span","md-exact-activity");chip.setAttribute("aria-live","polite");
     chip.appendChild(el("span","md-exact-activity-text"));
-    var cancel=btn("Cancel",function(event){event.stopPropagation();cancelExactModelRebuild();flash("Exact computation cancelled");},"md-cancel-exact");
-    cancel.title="Cancel this tab's pending exact computations";cancel.setAttribute("aria-label","Cancel exact computation");chip.appendChild(cancel);
+    var cancel=btn(treeIssueText("stCancel"),function(event){event.stopPropagation();cancelExactModelRebuild();flash(treeIssueText("stCancelled"));},"md-cancel-exact");
+    cancel.title=treeIssueText("stCancelTitle");cancel.setAttribute("aria-label",treeIssueText("stCancelLabel"));chip.appendChild(cancel);
     st.appendChild(chip);
   }
   var job=jobs.find(function(item){return item.progress;}) || jobs[0];
   var seconds=Math.floor((Date.now()-job.startedAt)/1000);
-  chip.querySelector(".md-exact-activity-text").textContent=(job.progress?.stage==="loading-runtime"?"Loading CAD runtime · ":job.progress?.stage==="restore"?"Restoring exact geometry · ":job.progress && job.progress.stage!=="queued"?"Computing exact geometry · ":"Queued exact geometry · ")+(job.progress?.name || job.name)+" · "+seconds+"s"+(jobs.length>1?" · "+(jobs.length-1)+" queued":"")+" ";
+  chip.querySelector(".md-exact-activity-text").textContent=treeIssueText(job.progress?.stage==="loading-runtime"?"stLoading":job.progress?.stage==="restore"?"stRestoring":job.progress && job.progress.stage!=="queued"?"stComputing":"stQueued")+" · "+(job.progress?.name || job.name)+" · "+seconds+treeIssueText("stSecondsUnit")+(jobs.length>1?" · "+(jobs.length-1)+" "+treeIssueText("stQueuedMore"):"")+" ";
   if(!exactWorkerActivityTimer)set_exactWorkerActivityTimer(setInterval(syncExactWorkerActivity,1000));
 }
 
@@ -242,7 +247,7 @@ function openFeatureEditor(feature) {
       draftNeutralChoices=planarMateFaceChoices(targetStageEntries,(E.def.features || []),modelLengthUnit());
       var draftNeutralRow=el("label","md-row md-row-wide");draftNeutralRow.appendChild(el("span","t",t("fcFldNeutralPlane")));
       draftNeutralSelect=document.createElement("select");draftNeutralSelect.setAttribute("aria-label",t("fcFldNeutralPlane"));
-      var noNeutral=document.createElement("option");noNeutral.value="";noNeutral.textContent="Use axis and start/end settings";draftNeutralSelect.appendChild(noNeutral);
+      var noNeutral=document.createElement("option");noNeutral.value="";noNeutral.textContent=hebrewText("Use axis and start/end settings");draftNeutralSelect.appendChild(noNeutral);
       draftNeutralChoices.forEach(function(choice){var option=document.createElement("option");option.value=choice.entry.persistentId;option.textContent=choice.label;draftNeutralSelect.appendChild(option);});
       draftNeutralSelect.value=feature.params?.neutralFace?.persistentId || "";
       draftNeutralRow.appendChild(draftNeutralSelect);host.appendChild(draftNeutralRow);
@@ -250,13 +255,13 @@ function openFeatureEditor(feature) {
       refreshDraftStatus.setAttribute("role","status");
       var refreshDraftFaces=btn("Refresh exact faces",async function(){
         refreshDraftFaces.disabled=true;
-        refreshDraftStatus.textContent="Computing exact upstream faces…";
+        refreshDraftStatus.textContent=hebrewText("Computing exact upstream faces…");
         try{
           var compiledFaces=compileKernelFeatureTree(E.def);
           if(!compiledFaces.ok)throw new Error(compiledFaces.issues[0]?.message || "Invalid feature history");
           var draftIndex=compiledFaces.features.findIndex(function(item){return item.id===feature.id;});
           if(draftIndex<0)throw new Error("Draft is missing from the feature history");
-          var refreshed=await topologyInCadWorker({...compiledFaces.document,features:compiledFaces.features.slice(0,draftIndex)},targetStageId,{onProgress:function(progress){refreshDraftStatus.textContent="Refreshing exact faces · "+(progress.name || progress.stage);flash(refreshDraftStatus.textContent);}});
+          var refreshed=await topologyInCadWorker({...compiledFaces.document,features:compiledFaces.features.slice(0,draftIndex)},targetStageId,{onProgress:function(progress){refreshDraftStatus.textContent=hebrewText("Refreshing exact faces · "+(progress.name || progress.stage));flash(refreshDraftStatus.textContent);}});
           if(!scope.form.isCurrent())return;
           finishTargetChoices=draftFaceChoices(refreshed.topology,E.def.features || [],modelLengthUnit());
           draftNeutralChoices=planarMateFaceChoices(refreshed.topology,E.def.features || [],modelLengthUnit());
@@ -264,12 +269,12 @@ function openFeatureEditor(feature) {
           var selectedTarget=finishTargetSelect.value,selectedNeutral=draftNeutralSelect.value;
           finishTargetSelect.innerHTML="";draftNeutralSelect.innerHTML="";
           finishTargetChoices.forEach(function(choice){var option=document.createElement("option");option.value=choice.entry.persistentId;option.textContent=choice.label;finishTargetSelect.appendChild(option);});
-          var blankNeutral=document.createElement("option");blankNeutral.value="";blankNeutral.textContent="Use axis and start/end settings";draftNeutralSelect.appendChild(blankNeutral);
+          var blankNeutral=document.createElement("option");blankNeutral.value="";blankNeutral.textContent=hebrewText("Use axis and start/end settings");draftNeutralSelect.appendChild(blankNeutral);
           draftNeutralChoices.forEach(function(choice){var option=document.createElement("option");option.value=choice.entry.persistentId;option.textContent=choice.label;draftNeutralSelect.appendChild(option);});
           finishTargetSelect.value=selectedTarget;draftNeutralSelect.value=selectedNeutral;
-          refreshDraftStatus.textContent="Native faces refreshed: "+finishTargetChoices.length+" draftable faces and "+draftNeutralChoices.length+" neutral planes. Choose the target and neutral plane before updating.";
+          refreshDraftStatus.textContent=hebrewText("Native faces refreshed: "+finishTargetChoices.length+" draftable faces and "+draftNeutralChoices.length+" neutral planes. Choose the target and neutral plane before updating.");
           flash("Exact upstream faces refreshed. Choose the drafted face and neutral plane.");
-        }catch(error){refreshDraftStatus.textContent="Exact face refresh failed: "+(error.message || "Unknown error")+". Previous face choices remain unchanged.";console.warn("Draft exact face refresh failed",error);flash(refreshDraftStatus.textContent);}
+        }catch(error){refreshDraftStatus.textContent=hebrewText("Exact face refresh failed: "+(error.message || "Unknown error")+". Previous face choices remain unchanged.");console.warn("Draft exact face refresh failed",error);flash(refreshDraftStatus.textContent);}
         finally{refreshDraftFaces.disabled=false;}
       });host.appendChild(refreshDraftFaces);host.appendChild(refreshDraftStatus);
     }
@@ -285,7 +290,7 @@ function openFeatureEditor(feature) {
     if(supportChoices.length || !supportSketch.support){
       var supportRow=el("label","md-row md-row-wide");supportRow.appendChild(el("span","t",t("sketchSupportFace")));
       supportSelect=document.createElement("select");supportSelect.setAttribute("aria-label",t("sketchSupportFace"));
-      if(!supportSketch.support){var datumOption=document.createElement("option");datumOption.value="";datumOption.textContent="Datum sketch (unattached) · "+(supportSketch.plane || "top");supportSelect.appendChild(datumOption);}
+      if(!supportSketch.support){var datumOption=document.createElement("option");datumOption.value="";datumOption.textContent=hebrewText("Datum sketch (unattached) · "+(supportSketch.plane || "top"));supportSelect.appendChild(datumOption);}
       supportChoices.forEach(function(choice){var option=document.createElement("option");option.value=choice.key;option.textContent=choice.label;supportSelect.appendChild(option);});
       supportSelect.value=supportSketch.support ? "current" : "";
       supportRow.appendChild(supportSelect);host.appendChild(supportRow);
@@ -335,7 +340,7 @@ function openFeatureEditor(feature) {
         var sourceSketch=(E.def.sketches || []).find(function(sketch){return sketch.id===feature.params?.sketchId;});
         var refreshed=refreshedExtrudeProfile(feature,sourceSketch);
         feature.params=refreshed.params;feature.references=refreshed.references;
-        contourStatus.textContent="Sketch contour refreshed · "+refreshed.holeCount+" inner "+(refreshed.holeCount===1?"hole":"holes")+". Click Update feature to rebuild.";
+        contourStatus.textContent=hebrewText("Sketch contour refreshed · "+refreshed.holeCount+" inner "+(refreshed.holeCount===1?"hole":"holes")+". Click Update feature to rebuild.");
         contourStatus.removeAttribute("data-error");
       }catch(error){contourStatus.textContent=String(error.message || error);contourStatus.setAttribute("data-error","true");}
     },"md-wide");
@@ -675,7 +680,7 @@ function assemblyMateInspectorBody() {
       if (mate.type === "screw") {
         var screwHand = el("label", "md-mate-value"), screwHandInput = el("select");
         screwHand.appendChild(el("span", "", "Thread handedness"));
-        screwHandInput.setAttribute("aria-label", "Thread handedness");
+        screwHandInput.setAttribute("aria-label", hebrewText("Thread handedness"));
         [["rh", "Right hand"], ["lh", "Left hand"]].forEach(function (choice) {
           var option = el("option"); option.value = choice[0]; option.textContent = choice[1];
           screwHandInput.appendChild(option);
@@ -692,7 +697,7 @@ function assemblyMateInspectorBody() {
         var screwMode = el("label", "md-mate-value"), screwModeInput = el("input");
         screwModeInput.type = "checkbox";
         screwModeInput.checked = !!mate.coupledMotion;
-        screwModeInput.setAttribute("aria-label", "Couple screw rotation and travel");
+        screwModeInput.setAttribute("aria-label", hebrewText("Couple screw rotation and travel"));
         screwMode.appendChild(screwModeInput);
         screwMode.appendChild(el("span", "", "Couple rotation and travel (free screw joint)"));
         screwModeInput.addEventListener("change", function () {
@@ -1162,6 +1167,7 @@ function fillOps() {
         var blob = new Blob([pattern], {type:"image/svg+xml"}), a = document.createElement("a");
         a.href=URL.createObjectURL(blob); a.download=(E.def.name||"sheet")+"-flat-pattern.svg"; a.click(); setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
       }));
+      smOps.appendChild(btn('<i class="ph ph-file-dashed"></i> ' + annotationText("flatDxf"), exportFlatPatternDxf));
     }
     host.appendChild(smOps);
   }

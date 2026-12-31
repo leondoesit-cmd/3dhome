@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from qwen_plan_data import GOLD, KINDS, read, write
+from qwen_plan_data import GOLD, KINDS, ROOM_OUTPUT_TOKENS, read, write
 from qwen_plan_decode import decode_cuda_graph
 from qwen_plan_train import BASE, eos_ids, image_inputs as old_inputs, load_model, load_processor, result_row
 from qwen_room_model import image_inputs, merge_adapter
@@ -66,7 +66,7 @@ def scores(rows,pages):
                 generatedTokensPerPage=sum(row['completion'] for row in rows)/len(rows))
 
 
-def eval_pages(processor,pages,generate,image_id,out=None,batch=1,blank=False,old_prompt=False,max_tokens=750,timings=None):
+def eval_pages(processor,pages,generate,image_id,out=None,batch=1,blank=False,old_prompt=False,max_tokens=ROOM_OUTPUT_TOKENS,timings=None,grammar=None):
     rows = read(out) if out and out.exists() else []
     if [r['id'] for r in rows]!=[p['id'] for p in pages[:len(rows)]]:
         raise ValueError('Existing result IDs differ from the evaluation manifest')
@@ -75,6 +75,12 @@ def eval_pages(processor,pages,generate,image_id,out=None,batch=1,blank=False,ol
     if os.environ.get('QWEN_ROUND4_GPU_COORD'):
         from qwen_room_round4 import check_coord
     for start in range(len(rows),len(pages),batch):
+        if grammar is not None:
+            grammar.reset()
+            options['prefix_allowed_tokens_fn'] = grammar
+        flag = os.environ.get('ROUND6_GPU_FLAG')
+        if flag and Path(flag).exists():
+            raise SystemExit(75)
         if check_coord:
             check_coord()
         group = pages[start:start+batch]
@@ -108,7 +114,7 @@ def pytorch_generator(model):
     return generate
 
 
-def main():
+def main(merge=merge_adapter, onnx_factory=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pages',type=Path,default=GOLD/'pages.json')
     parser.add_argument('--out',type=Path,required=True)
@@ -123,18 +129,23 @@ def main():
     parser.add_argument('--batch',type=int,default=1)
     parser.add_argument('--provider',default='CUDAExecutionProvider')
     parser.add_argument('--specialize',action='store_true')
-    parser.add_argument('--max-tokens',type=int,default=750)
+    parser.add_argument('--max-tokens',type=int,default=ROOM_OUTPUT_TOKENS)
+    parser.add_argument('--read-names',action='store_true')
+    parser.add_argument('--room-grammar',action='store_true')
     args = parser.parse_args()
     if os.environ.get('QWEN_ROUND4_GPU_COORD'):
         from qwen_room_round4 import check_coord
         check_coord()
     pages = read(args.pages)
+    if args.read_names:
+        pages = [dict(page,readNames=True) for page in pages]
     processor = load_processor(args.onnx if args.onnx and (args.onnx/'tokenizer.json').is_file() else args.base)
     if args.onnx:
         from qwen_plan_ort import PlanORT
         config = read(args.onnx/'config.json')
         generation_config = read(args.onnx/'generation_config.json')
-        model = PlanORT(args.onnx,args.provider,'q4f16',eos_ids(processor,generation_config),args.base,args.specialize)
+        factory = onnx_factory or PlanORT
+        model = factory(args.onnx,args.provider,'q4f16',eos_ids(processor,generation_config),args.base,args.specialize)
         generate = model.generate_batch
         timings = lambda: model.last_decode_seconds
         image_id = config['image_token_id']
@@ -145,11 +156,17 @@ def main():
             from qwen_plan_train import merge_adapter as merge_old_adapter
             merge_old_adapter(model,args.old_adapter)
         elif args.adapter:
-            merge_adapter(model,args.adapter)
+            merge(model,args.adapter)
         generate = pytorch_generator(model)
         timings = generate.last_decode_seconds
         image_id = model.config.image_token_id
-    rows = eval_pages(processor,pages,generate,image_id,args.out,args.batch,args.blank,bool(args.old_adapter),args.max_tokens,timings)
+    grammar = None
+    if args.room_grammar:
+        if not args.read_names or args.batch != 1:
+            parser.error('--room-grammar requires named, single-page decoding')
+        from qwen_room_grammar import RoomGrammar
+        grammar = RoomGrammar(processor.tokenizer, args.max_tokens)
+    rows = eval_pages(processor,pages,generate,image_id,args.out,args.batch,args.blank,bool(args.old_adapter),args.max_tokens,timings,grammar)
     if args.summary:
         summary = scores(rows,pages)
         write(args.summary,summary)

@@ -117,7 +117,7 @@ def verify_graph(source,output,expected,touched):
     return inline
 
 
-def export(args):
+def export(args, vision_recipe=None):
     import torch
     torch.set_num_threads(6)
     plan = read(args.plan)
@@ -151,17 +151,21 @@ def export(args):
             patch_linear(params[name+'.weight'].detach().numpy(),spec,vision_initializers,folder)
         for name,key in affinities.items():
             patch_tensor(vision_initializers[key],params[name].detach().numpy(),folder)
+        vision_report = {}
+        extra_vision_names = set()
+        if vision_recipe is not None:
+            extra_vision_names,vision_report = vision_recipe.patch_vision(model,args.adapter,vision,source,folder)
         inline = {}
         decoder_names = {n for spec in layers.values() for n in spec['names']}
         for name,graph,expected,touched in ((DECODER,decoder,plan['decoder']['signature'],decoder_names),
-                                           (VISION,vision,plan['vision']['signature'],set(vision_initializers))):
+                                           (VISION,vision,plan['vision']['signature'],set(vision_initializers)|extra_vision_names)):
             output = folder/name
             output.write_bytes(graph.SerializeToString())
             inline[name] = verify_graph(source/name,output,expected,touched)
         write(stage/'export-report.json',dict(adapter=str(args.adapter.resolve()),decoderSignature=plan['decoder']['signature'],
               visionSignature=plan['vision']['signature'],decoderProjections=len(layers),mergerProjections=len(specs),
               decoderStockPackingDifferences=plan['decoder']['mismatches'],mergerStockPackingAgreement=specs,
-              inlinePatchedInitializers=inline,
+              inlinePatchedInitializers=inline,**vision_report,
               modelBytes=sum(p.stat().st_size for p in folder.iterdir()),
               onnxSHA256={p.name:checksum(p) for p in folder.iterdir()}))
         stage.rename(destination)

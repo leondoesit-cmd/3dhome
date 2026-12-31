@@ -13,6 +13,8 @@ import { syncQuickMeasureChip } from "./quick_measure_chip.js";
 import { faceFrameOrigin, realignFrame } from "../core/frame.js";
 import { syncHoleCutPlacement } from "../core/hole_geometry.js";
 import { isKernelBody, kernelBodySpec } from "../core/kernel_body.js";
+import { solveEquationSketches } from "../core/equation_sketches.js";
+import { copyBodies, copyLayout } from "../core/layout_copies.js";
 import { nativeSolidSummary } from "../core/native_solid_summary.js";
 import { isSketchAxis } from "../core/revolve_geometry.js";
 import { ribSketchReady } from "../core/rib_profile.js";
@@ -25,6 +27,8 @@ import { holeLoop } from "../modeler_mesh_geometry.js";
 import { cloneData, migrateBoundaryChangingProfileCuts } from "../modeler_part_geometry.js";
 import { topologyReferenceFromEntry } from "../modeler_pick_geometry.js";
 import { t, tf } from "../modeler_strings.js";
+import { hebrewText } from "../modeler/hebrew_texts.js";
+import { pickedKindsText, treeIssueText } from "../tree_issue_strings.js";
 import { openQuickForm } from "../modeler/command_manager.js";
 import { activeSketchFrame, currentHistoryNode, documentDirty, planeAxis, pushUndo } from "../modeler/document_history.js";
 import { measureCoordinates } from "../modeler/document_outputs.js";
@@ -39,9 +43,11 @@ import { finishSelectionMessage } from "../modeler/finish_preview.js";
 import { setMode } from "../modeler/library_io.js";
 import { retainingExactPreview } from "../modeler/library_panel.js";
 import { activeParts, assemblyMateCount, brokenMateCount, countLabel, topologyEntriesForPart } from "../modeler/library_store.js";
-import { selectedSolid } from "../modeler/part_commands.js";
+import { relayLayoutCopies, selectedSolid } from "../modeler/part_commands.js";
 import { exactDisplayBody, queueKernelBody, scheduleExactMesh } from "../modeler/prefs_snap.js";
 import { addedConstraintIds, appendToSketch, showSketchRefusal } from "../modeler/sketch_dimension_editor.js";
+import { sketchMobilityVisible } from "./sketch_mobility_overlay.js";
+import { draftSnapCaption } from "./sketch_snap_cycle.js";
 import { chooseSketchReference, closeFeaturePanel, fitSketch, isCanonicalAuthoring, modelAreaText, modelLengthText, modelLengthUnit, referenceLabel, selectedSketchableFace, setTool } from "../modeler/sketch_workflow.js";
 import { layout3DHost } from "../modeler/view_modes.js";
 import { sketchPromptSpeaker, startSketchOnDefaultPlane, syncCoach } from "../modeler/welcome_coach.js";
@@ -97,7 +103,7 @@ function syncSketchOpenPathFeedback() {
 function sketchPlaneCaption() {
   var sketch=ensureSketch(E.def);
   return sketchPlaneDisplay(sketch,E.def.references || [],{face:t("facePrefix"),reference:referenceLabel,
-    principal:function(plane){return t(plane==="top"?"view_top":plane==="front"?"view_front":"view_right");}}).label;
+    principal:function(plane){return hebrewText(plane==="top"?"Top Plane":plane==="front"?"Front Plane":"Right Plane");}}).label;
 }
 /* "Face", "Edge 42 cm", "Vertex" — the kind, and the one number that makes an
    edge identifiable when several run parallel a few pixels apart. */
@@ -233,7 +239,7 @@ function syncHint() {
    centimetres, the grid it will land on, and the zoom. */
 function displayedCoreIssues() {
   return ((E.coreRun && E.coreRun.issues) || []).filter(function (issue) {
-    return !E.exactRestoring || (issue.code !== "missing-topology-reference" && issue.code !== "ambiguous-topology-reference");
+    return issue.severity !== "info" && (!E.exactRestoring || (issue.code !== "missing-topology-reference" && issue.code !== "ambiguous-topology-reference"));
   });
 }
 
@@ -258,7 +264,7 @@ function topologyStatusCaption() {
   if (!refs.length) return "";
   var kinds = {};
   refs.forEach(function (reference) { kinds[reference.kind || "ref"] = (kinds[reference.kind || "ref"] || 0) + 1; });
-  return Object.keys(kinds).map(function (kind) { return kinds[kind] + " " + kind; }).join(" · ");
+  return pickedKindsText(kinds);
 }
 
 /* The status line is rewritten whole on every sync, so the shell's AI chip
@@ -278,7 +284,7 @@ function syncRetainedExactPreviewStatus() {
   var chip=st.querySelector(".md-retained-exact-preview");
   if(!retainingExactPreview()){if(chip)chip.remove();return;}
   if(!chip){chip=el("span","md-retained-exact-preview md-st-dirty");chip.setAttribute("aria-live","polite");st.appendChild(chip);}
-  var caption="Showing previous geometry while rebuilding · geometry picking paused";
+  var caption=hebrewText("Updating · picking is paused");
   if(chip.textContent!==caption)chip.textContent=caption;
 }
 
@@ -308,14 +314,15 @@ function syncStatusLine() {
     var mode=inferAuthoringMode(Object.assign({}, E.def, {authoringMode:null}));
     var recognition=E.def && E.def.metadata && E.def.metadata.import && E.def.metadata.import.recognition;
     var rebuildPending=modelRebuildPending();
-    var solids = E.coreRun && Array.isArray(E.coreRun.bodies) ? E.coreRun.bodies.length : E.def ? activeParts(E.def).length : 0;
+    var copies = E.def && copyBodies(E.def, activeParts(E.def), cutTargetFeatureId);
+    var solids = copies ? copies.length : E.coreRun && Array.isArray(E.coreRun.bodies) ? E.coreRun.bodies.length : E.def ? activeParts(E.def).length : 0;
     var nativeSummary=nativeSolidSummary(E.def?activeParts(E.def):[],{singleRecipe:hasSingleToolboxKernelRecipe(E.def,E.def?activeParts(E.def):[])});
-    st.innerHTML='<b>'+mode.replace(/-/g," ")+'</b>'+
+    st.innerHTML='<b>'+treeIssueText("mode:"+mode)+'</b>'+
       (recognition && recognition!=="none" ? '<span class="md-st-sep"></span>'+recognition+' '+t("reconstruction") : "")+
       '<span class="md-st-sep"></span>'+rebuildStatusCaption()+
-      (!rebuildPending && solids ? '<span class="md-st-sep"></span>'+solids+" "+t("parts").toLowerCase() : "")+
-      (!rebuildPending && nativeSummary.known ? '<span class="md-st-sep"></span>Native solids: '+nativeSummary.count : "")+
-      (!rebuildPending && nativeSummary.disconnected ? '<span class="md-st-sep"></span><b class="md-st-dirty">Disconnected solids</b>' : "")+
+      (!rebuildPending && solids ? '<span class="md-st-sep"></span>'+solids+" "+treeIssueText(solids===1?"stBodyOne":"stBodies") : "")+
+      (!rebuildPending && nativeSummary.known ? '<span class="md-st-sep"></span>'+treeIssueText("stSolids")+': '+nativeSummary.count : "")+
+      (!rebuildPending && nativeSummary.disconnected ? '<span class="md-st-sep"></span><b class="md-st-dirty">'+treeIssueText("stDisconnected")+"</b>" : "")+
       (topologyStatusCaption() ? '<span class="md-st-sep"></span><b class="md-st-selection">'+topologyStatusCaption()+"</b>" : "")+
       (documentDirty() ? '<span class="md-st-sep"></span><b class="md-st-dirty">'+t("dirtySave")+"</b>" : "");
     return;
@@ -344,14 +351,19 @@ function syncStatusLine() {
     '<i class="ph ph-grid-four"></i> ' + modelLengthText(E.grid,6) + " " + modelLengthUnit() +
     (E.osnap ? '<span class="md-st-sep"></span><i class="ph ph-magnet"></i>' : "") +
     '<span class="md-st-sep"></span>'+formatDocumentScreenScale(E.scl,modelLengthUnit()) +
-    (E.docType === "part" && E.solveInfo && ensureSketch(E.def).entities.length
-      ? '<span class="md-st-sep"></span><span class="md-st-dof md-dof-' + E.solveInfo.status + '">' +
+    (E.docType === "part" && E.solveInfo && (ensureSketch(E.def).entities.length || ensureSketch(E.def).points.length)
+      ? '<span class="md-st-sep"></span><button type="button" class="md-st-rebuild md-st-dof md-dof-' + E.solveInfo.status + '" ' +
+        (E.solveInfo.status === "conflicting" ? 'data-sketch-conflict-open' :
+          'data-sketch-mobility aria-pressed="' + sketchMobilityVisible() + '" title="' + t("sketchShowMobility") + '"') + '>' +
         (E.solveInfo.status === "fully-constrained" ? t("dofFull")
           : E.solveInfo.status === "conflicting" ? t("dofConflict")
           : E.solveInfo.status === "over-constrained" ? t("dofOver")
-          : t("dofUnder") + " " + E.solveInfo.degreesOfFreedom) + "</span>"
+          : t("dofUnder") + " " + E.solveInfo.degreesOfFreedom) + "</button>"
       : "") +
-    (sketchSelectionSummary() ? '<span class="md-st-sep"></span><b class="md-st-selection">' + sketchSelectionSummary() + "</b>" : "");
+    (sketchSelectionSummary() ? '<span class="md-st-sep"></span><b class="md-st-selection">' + sketchSelectionSummary() + "</b>" : "") +
+    '<span data-sketch-snap-label aria-live="off"></span>';
+  var snapLabel = st.querySelector?.("[data-sketch-snap-label]");
+  if (snapLabel) snapLabel.textContent = draftSnapCaption();
 }
 
 /* ================= sketch canvas ================= */
@@ -395,7 +407,11 @@ function watchSketchSize() {
       return;
     }
     // the first real measurement is also the first chance to frame the model
-    if (!was && E.mode !== "3d") fitSketch(); else drawSketch();
+    if (E.mode === "drawing" && (E.fitSheetOnMeasure || !was)) {
+      E.fitSheetOnMeasure = false;
+      drawingSheet().fit();
+      drawSketch();
+    } else if (!was && E.mode === "2d") fitSketch(); else drawSketch();
     layout3DHost();
   });
   // The canvas can resize independently of its pane (coach/ribbon layout,
@@ -496,6 +512,7 @@ function resolveSketch(rollbackOnConflict, fast) {
   // Equations decide what the dimensions are, so they resolve first — solving
   // against last cycle's numbers would show geometry one edit behind.
   E.eqErrors = resolveEquations(E.def).errors;
+  if (!quick) solveEquationSketches(E.def, sketch);
   try { bindIntersectionTargets(sketch, resolveIntersectionEdge); } catch (error) { /* Keep last intersection targets if a source body is mid-rebuild. */ }
   try { bindModelEdgeTargets(sketch, resolveIntersectionEdge); } catch (error) { /* Same: keep the last bound edge line. */ }
   try { bindPierceTargets(sketch, E.def.sketches || [], sketchWorldPoint); } catch (error) { /* Same: keep the last pierce point while the path sketch is being edited. */ }
@@ -546,6 +563,8 @@ function syncSketchDrivenParts() {
   if (synchronizeSketchHelices(E.def).length) changed = true;
   var holes=(E.def.features || []).filter(function(feature){return feature.type==="hole" && !feature.suppressed;});
   (E.def.parts || []).forEach(function (p) {
+    // a pattern's or a mirror's copy follows its original below, not the sketch
+    if (p.derivedFeatureId && copyLayout(p, E.def)) return;
     holes.forEach(function(feature){
       var sketch=feature.params?.sketchId && sketchById(E.def,feature.params.sketchId);
       if(!sketch && !feature.params?.cylindricalSource)return;
@@ -620,6 +639,7 @@ function syncSketchDrivenParts() {
     }
   });
   if (syncSweptSourceParts()) changed = true;
+  if (E.def.parts?.some(function (p) { return p.derivedFeatureId || p.merges3d?.length; }) && relayLayoutCopies()) changed = true;
   return changed;
 }
 
@@ -631,6 +651,7 @@ function syncSweptSourceParts() {
   var changed = false;
   var same = function (a, b) { return JSON.stringify(a) === JSON.stringify(b); };
   (E.def.parts || []).forEach(function (p) {
+    if (p.derivedFeatureId && copyLayout(p, E.def)) return;
     if (isKernelBody(p) && p.kernel && p.sketchSources) {
       var resolved;
       try { resolved = resolveSweptSources(E.def, savedLoftSources(p.sketchSources, p.kernel.params?.sectionSegments), resolveProfilePoints); }
@@ -1168,19 +1189,19 @@ function openDimensionedCircle() {
   if (!E.authoring || E.authoring.phase !== "sketch") startSketchOnDefaultPlane("scirc");
   setTool("select");
   openQuickForm({
-    action:"dimensionedcircle", icon:"ph-circle", title:"Dimensioned circle",
-    hint:"Enter the center in the active sketch plane and a driving diameter. Fix center makes the circle fully defined.",
+    action:"dimensionedcircle", icon:"ph-circle", title:t("mkDimCircle"),
+    hint:t("mkDimCircleHint"),
     fields:[
-      {key:"x",label:"Center U",type:"number",value:0,unit:"length"},
-      {key:"y",label:"Center V",type:"number",value:0,unit:"length"},
-      {key:"diameter",label:"Diameter",type:"number",value:1,min:0.000001,unit:"length"},
-      {key:"fixCenter",label:"Fix center",type:"boolean",value:true},
+      {key:"x",label:t("mkCenterU"),type:"number",value:0,unit:"length"},
+      {key:"y",label:t("mkCenterV"),type:"number",value:0,unit:"length"},
+      {key:"diameter",label:t("mkDiameter"),type:"number",value:1,min:0.000001,unit:"length"},
+      {key:"fixCenter",label:t("mkFixCenter"),type:"boolean",value:true},
     ],
     onApply:function(values) {
       if (![values.x,values.y,values.diameter].every(fin) || values.diameter <= 0) {
-        flash("Enter a positive diameter and finite center coordinates"); return false;
+        flash(t("mkErrCircle")); return false;
       }
-      var made = appendToSketch("Dimensioned circle", function(sketch) { return addDimensionedCircle(sketch,values,uid); });
+      var made = appendToSketch(t("mkDimCircle"), function(sketch) { return addDimensionedCircle(sketch,values,uid); });
       if (!made) return false;
       markDrawnSelection(made); E.sel=E.ssel[E.ssel.length-1];
       return true;
@@ -1192,23 +1213,23 @@ function openDimensionedPolygon() {
   if (!E.authoring || E.authoring.phase !== "sketch") startSketchOnDefaultPlane("spoly");
   setTool("select");
   openQuickForm({
-    action:"dimensionedpolygon", icon:"ph-hexagon", title:"Dimensioned polygon",
-    hint:"Diameter is the circumscribed circle. Rotation sets the first vertex from +U. Fix center and rotation makes the polygon fully defined.",
+    action:"dimensionedpolygon", icon:"ph-hexagon", title:t("mkDimPoly"),
+    hint:t("mkDimPolyHint"),
     fields:[
-      {key:"sides",label:"Sides",type:"number",value:6,min:3,max:24,step:1},
-      {key:"x",label:"Center U",type:"number",value:0,unit:"length"},
-      {key:"y",label:"Center V",type:"number",value:0,unit:"length"},
-      {key:"diameter",label:"Circumscribed diameter",type:"number",value:1,min:0.000001,unit:"length"},
-      {key:"rotation",label:"Rotation (degrees)",type:"number",value:0},
-      {key:"fixCenter",label:"Fix center",type:"boolean",value:true},
-      {key:"fixRotation",label:"Fix rotation",type:"boolean",value:true},
+      {key:"sides",label:t("mkSides"),type:"number",value:6,min:3,max:24,step:1},
+      {key:"x",label:t("mkCenterU"),type:"number",value:0,unit:"length"},
+      {key:"y",label:t("mkCenterV"),type:"number",value:0,unit:"length"},
+      {key:"diameter",label:t("mkCircDiam"),type:"number",value:1,min:0.000001,unit:"length"},
+      {key:"rotation",label:t("mkRotDeg"),type:"number",value:0},
+      {key:"fixCenter",label:t("mkFixCenter"),type:"boolean",value:true},
+      {key:"fixRotation",label:t("mkFixRot"),type:"boolean",value:true},
     ],
     onApply:function(values) {
       if (!Number.isInteger(values.sides) || values.sides < 3 || values.sides > 24 ||
           ![values.x,values.y,values.diameter,values.rotation].every(fin) || values.diameter <= 0) {
-        flash("Enter 3–24 integer sides, a positive diameter, and finite center and rotation"); return false;
+        flash(t("mkErrPoly")); return false;
       }
-      var made = appendToSketch("Dimensioned polygon", function(sketch) {
+      var made = appendToSketch(t("mkDimPoly"), function(sketch) {
         try { return addDimensionedPolygon(sketch,values,uid); }
         catch (error) { flash(error.message); return null; }
       });

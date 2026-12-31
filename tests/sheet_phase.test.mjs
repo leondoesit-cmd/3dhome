@@ -124,6 +124,25 @@ test("phase rooms use their own boundaries, clear areas and exact metadata keys"
   }
 });
 
+test("plan and sheet use physical faces and derive the joined name without editing metadata", async () => {
+  const {planLabelRooms} = await import("../js/renovation.js");
+  const {roomAreaPass} = await import("../js/room_area.js");
+  const live = detectRooms();
+  S.roomMeta[live.find(r => r.cx === 450).key] = { name:"Kitchen" };
+  const before = structuredClone(S.roomMeta);
+  S.phaseView = "demolition";
+  const today = planLabelRooms(live);
+  const area = roomAreaPass(S, today.wallPool);
+  assert.equal(area(today.rooms.find(r => r.cx === 150)).area, 10.64);
+  S.phaseView = "new";
+  const after = planLabelRooms(live);
+  const merged = after.rooms.find(r => r.cx === 300);
+  assert.equal(merged.displayName, "Study + Kitchen");
+  assert.equal(roomAreaPass(S, after.wallPool)(merged).area, 22.04);
+  assert.equal(sheetSnapshot({phase:"new"}).rooms.find(r => r.cx === 300).name, merged.displayName);
+  assert.deepEqual(S.roomMeta, before);
+});
+
 test("alternating views leaves the live room cache and plan untouched", () => {
   const { walls, openings } = S;
   const savedWalls = structuredClone(walls), savedOpenings = structuredClone(openings);

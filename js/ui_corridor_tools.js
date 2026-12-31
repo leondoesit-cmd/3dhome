@@ -1,4 +1,6 @@
+import {roomsAtWall} from './geometry/room_boundary.js';
 import {S} from './state.js';
+import {workspaceStamp} from './workspace_stamp.js';
 import {t} from './i18n.js';
 import {detectRooms,wallPointAt,wallTangentAt,reconcileRoomMeta} from './geometry.js';
 import {roomShapeCommand} from './commands/room_shape.js';
@@ -19,12 +21,12 @@ let worker=null,preview=null,activeStamp=null;const values={x:-500,z:-500,width:
 let selectedStart=null,selectedEnd=null,permittedConsent=false;
 const cancel=()=>{worker?.terminate();worker=null;preview=null;activeStamp=null;clearAgentPreview();};
 const env=()=>({state:S,services:{detectRooms,captureLock},history:{begin:beginHistoryTransaction,commit:commitHistoryTransaction,abort:abortHistoryTransaction,current:currentHistoryId}});
-const stamp=()=>JSON.stringify([currentHistoryId(),S.nodes,S.walls,S.wallTypes,S.openings,S.items,S.slabOpenings,S.roomMeta,S.workspace]);
+const stamp=()=>JSON.stringify([currentHistoryId(),S.nodes,S.walls,S.wallTypes,S.openings,S.items,S.slabOpenings,S.roomMeta,workspaceStamp(S.workspace)]);
 const changed=()=>window.dispatchEvent(new CustomEvent('planner-analysis-change'));
 export function corridorToolsSection(helpers){
  const {section,el,field,button}=helpers,node=section('corridor-proposal','corridor_title'),rooms=detectRooms();
  const doors=S.openings.filter(o=>o.type!=='window'&&(o.sill||0)<=0).flatMap(o=>{
-  const adjacent=rooms.filter(r=>r.key.split(',').includes(String(o.wall)));if(adjacent.length!==1)return [];
+  const adjacent=roomsAtWall(rooms,o.wall);if(adjacent.length!==1)return [];
   const wall=S.walls.find(w=>w.id===o.wall),center=wallPointAt(wall,o.s),tangent=wallTangentAt(wall,o.s),normal={x:-tangent.z,z:tangent.x};
   if((adjacent[0].cx-center.x)*normal.x+(adjacent[0].cz-center.z)*normal.z>0){normal.x*=-1;normal.z*=-1;}
   if(Math.abs(normal.x)>1e-6&&Math.abs(normal.z)>1e-6)return [];

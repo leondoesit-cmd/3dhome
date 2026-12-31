@@ -12,8 +12,19 @@ import { ceilingHeight } from "./elevation.js";
 import { BANDING, PROFILES, sheetsFor, sheetById, sheetPrice, bandById, bandPPM, profilePPM, sheetLabel, bandLabel, profileLabel } from "./stock.js";
 import { cabinetPresets, saveCabinetPreset, deleteCabinetPreset } from "./cabinet_presets.js";
 import { cabinetProductionPreset } from "./cabinet_production_presets.js";
-import { api, E, T, isEn, el, btn, sp, row, numInput, select, checkbox, formatCm } from "./ui_cabinet_ctx.js";
+import { cabinetProductionParts } from "./cabinet_production_parts.js";
+import { cabinetPanelButton, cabinetPanelDescription } from "./ui_cabinet_panel_selection.js";
+import { api, E, T, isEn, el, btn, sp, row, numInput, select, checkbox } from "./ui_cabinet_ctx.js";
+import { customBoards, customFinish } from "./cabinet/custom_boards.js";
+import { fixCard } from "./cabinet/fix_card.js";
+import { drawerBoxForSlide } from "./cabinet/drawer_box.js";
+import { boardsSection, finishPicked, fitsFronts, stockPicked, useBoard } from "./ui_cabinet_boards.js";
+import { applianceSection, grainSection, handleSection, hobSection, trimSection } from "./ui_cabinet_design.js";
+import { fillMultiPanel, multiButton } from "./ui_cabinet_multi.js";
+import { desLen, desT, shapeNote } from "./cabinet_design_strings.js";
+import { esc as escHTML } from "./cabinet/shop_doc.js";
 import { moveColumn, moveSection, evenColumnWidths, columnsEven, mirrorLayout, setExactSize } from "./cabinet_layout_ops.js";
+import { keepClientPage, withoutClientPage } from "./cabinet/client_page_owner.js";
 
 export function matches(str) {
   return !E.q || String(str || "").toLowerCase().indexOf(E.q) >= 0;
@@ -175,7 +186,7 @@ function presetPreview(p) {
     x += w;
   });
   return '<svg class="cb-p-preview" viewBox="0 0 80 70" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">' + lines + '</svg>' +
-    '<div class="cb-p-note">' + (isEn() ? 'Replaces full layout' : 'מחליף את כל החלוקה') + ' · ' + formatCm(width) + ' × ' + formatCm(depth) + ' × ' + formatCm(height) + ' cm</div>';
+    '<div class="cb-p-note">' + (isEn() ? 'Replaces full layout' : 'מחליף את כל החלוקה') + ' · <bdi dir="ltr" style="white-space:nowrap">' + [width, depth, height].map(desLen).join(' × ') + '</bdi></div>';
 }
 
 export function fillPresetCards(wrap, fam) {
@@ -239,6 +250,7 @@ function rowLabelOf(control) {
  * is kept as a check rather than as the key — if it still matches, the index
  * is trustworthy; if the structure really did change, fall back to the first
  * control with that label, which is no worse than what this did before. */
+api.keepFocus = withFocusPreserved;
 function withFocusPreserved(wrap, renderFn) {
   if (!wrap) { renderFn(); return; }
   var active = document.activeElement;
@@ -288,6 +300,73 @@ function moveBtn(icon, key, keys, cb, disabled) {
   return b;
 }
 
+function typeGrid(wrap, s) {
+    /* Type picker. Anything this cabinet cannot physically hold is greyed out
+       with the reason on it — a television niche in a 40 cm column, hanging in a
+       35 cm deep carcass, a drawer wider than any runner. Width and depth are
+       set by the cabinet, so they are hard limits; the required height is
+       measured against the whole column rather than this compartment, because a
+       compartment grows when you pick something that needs the room. */
+    var L0 = layoutCab(E.it),
+      fc = fitCtx(L0, L0.cols[E.sel.col]),
+      grid = el("div", "cb-typegrid cb-compartment-types"),
+      fam = sp().fam,
+      dimmed = 0;
+    /* Three tiers, in this order: what this kind of unit is for, what it could
+       hold but nobody orders, and what will not physically fit. Only the last is
+       unclickable — a bedroom television in a wardrobe is a real request, an
+       80 cm hanging rail is not. */
+    Object.keys(SEC)
+      .map(function (k) {
+        var fit = secFit(k, fc.w, fc.colH, fc.d),
+          rel = secRelevant(k, fam);
+        return { k: k, fit: fit, rel: rel, rank: fit.ok ? (rel ? 0 : 1) : 2 };
+      })
+      .sort(function (a, b) {
+        return a.rank - b.rank;
+      })
+      .forEach(function (o) {
+        var k = o.k,
+          m = SEC[k],
+          cur = s.t === k;
+        if (o.rank > 0) dimmed++;
+        // fourteen buttons for what is usually a choice of five: the odd ones
+        // are behind "more options" until they are asked for
+        var b = btn('<i class="ph ' + m.icon + '"></i><span>' + secLabel(k) + "</span>", function () {
+          api.act(secLabel(s.t) + " → " + secLabel(k));
+          s.t = k;
+          delete s.n;
+          delete s.heights;
+          delete s.space;
+          delete s.appl;
+          if (s.h < m.min) s.h = Math.max(s.h, Math.min(m.min, m.def));
+          api.touch();
+          api.changed();
+        }, "cb-type" + (cur ? " on" : "") + (o.rank === 1 ? " cb-dim" : o.rank === 2 ? " cb-off" : ""));
+        b.hidden = o.rank > 0 && !E.allTypes && !cur;
+        b.style.borderInlineStartColor = m.col;
+        if (o.rank === 2) {
+          // the current type stays clickable even when it no longer fits, so a
+          // design loaded from a file can be inspected and moved off
+          b.disabled = !cur;
+          b.title = secLabel(k) + " — " + o.fit.why;
+          b.appendChild(el("small", "cb-fit-reason", o.fit.why));
+        } else if (o.rank === 1) b.title = secLabel(k) + " — " + T("unusualFor") + " " + famLabel(fam);
+        grid.appendChild(b);
+      });
+    wrap.appendChild(grid);
+    if (dimmed)
+      wrap.appendChild(btn(
+        E.allTypes ? T("lessOpts") : T("moreOpts").replace("$1", dimmed),
+        function () {
+          E.allTypes = !E.allTypes;
+          fillInspector();
+        },
+        "cb-more"
+      ));
+    if (dimmed && E.allTypes) wrap.appendChild(el("div", "cb-note", T("fitNote")));
+}
+
 export function fillInspector() {
   // the history panel is scoped to the selection, so it follows every pick —
   // and the inspector is the one thing every pick refreshes
@@ -315,6 +394,7 @@ export function fillInspector() {
     wrap.appendChild(el("div", "cb-note", T("nothing")));
     return;
   }
+  if (fillMultiPanel(wrap, title)) return;
 
   if (E.sel.sec != null && !(col.kind && col.kind !== "normal")) {
     var s = col.secs[E.sel.sec];
@@ -323,69 +403,8 @@ export function fillInspector() {
       s = col.secs[0];
     }
     title.textContent = T("column") + " " + (E.sel.col + 1) + " → " + T("section") + " " + (E.sel.sec + 1);
-    /* Type picker. Anything this cabinet cannot physically hold is greyed out
-       with the reason on it — a television niche in a 40 cm column, hanging in a
-       35 cm deep carcass, a drawer wider than any runner. Width and depth are
-       set by the cabinet, so they are hard limits; the required height is
-       measured against the whole column rather than this compartment, because a
-       compartment grows when you pick something that needs the room. */
-    var L0 = layoutCab(E.it),
-      fc = fitCtx(L0, L0.cols[E.sel.col]),
-      grid = el("div", "cb-typegrid"),
-      fam = sp().fam,
-      dimmed = 0;
-    /* Three tiers, in this order: what this kind of unit is for, what it could
-       hold but nobody orders, and what will not physically fit. Only the last is
-       unclickable — a bedroom television in a wardrobe is a real request, an
-       80 cm hanging rail is not. */
-    Object.keys(SEC)
-      .map(function (k) {
-        var fit = secFit(k, fc.w, fc.colH, fc.d),
-          rel = secRelevant(k, fam);
-        return { k: k, fit: fit, rel: rel, rank: fit.ok ? (rel ? 0 : 1) : 2 };
-      })
-      .sort(function (a, b) {
-        return a.rank - b.rank;
-      })
-      .forEach(function (o) {
-        var k = o.k,
-          m = SEC[k],
-          cur = s.t === k;
-        if (o.rank > 0) dimmed++;
-        // fourteen buttons for what is usually a choice of five: the odd ones
-        // are behind "more options" until they are asked for
-        if (o.rank > 0 && !E.allTypes && !cur) return;
-        var b = btn('<i class="ph ' + m.icon + '"></i><span>' + secLabel(k) + "</span>", function () {
-          api.act(secLabel(s.t) + " → " + secLabel(k));
-          s.t = k;
-          delete s.n;
-          delete s.heights;
-          delete s.space;
-          if (s.h < m.min) s.h = Math.max(s.h, Math.min(m.min, m.def));
-          api.touch();
-          api.changed();
-        }, "cb-type" + (cur ? " on" : "") + (o.rank === 1 ? " cb-dim" : o.rank === 2 ? " cb-off" : ""));
-        b.style.borderInlineStartColor = m.col;
-        if (o.rank === 2) {
-          // the current type stays clickable even when it no longer fits, so a
-          // design loaded from a file can be inspected and moved off
-          b.disabled = !cur;
-          b.title = secLabel(k) + " — " + o.fit.why;
-          b.appendChild(el("small", "cb-fit-reason", o.fit.why));
-        } else if (o.rank === 1) b.title = secLabel(k) + " — " + T("unusualFor") + " " + famLabel(fam);
-        grid.appendChild(b);
-      });
-    wrap.appendChild(grid);
-    if (dimmed)
-      wrap.appendChild(btn(
-        E.allTypes ? T("lessOpts") : T("moreOpts").replace("$1", dimmed),
-        function () {
-          E.allTypes = !E.allTypes;
-          fillInspector();
-        },
-        "cb-more"
-      ));
-    if (dimmed && E.allTypes) wrap.appendChild(el("div", "cb-note", T("fitNote")));
+    typeGrid(wrap, s);
+    applianceSection(wrap, s);
     wrap.appendChild(row(T("secH"), numInput(s.h, function (v) {
       setSectionHeight(E.sel.col, E.sel.sec, v);
     }, 8)));
@@ -432,6 +451,7 @@ export function fillInspector() {
     br.appendChild(moveBtn("ph-arrow-down", "moveSecDown", "Alt+↓", function () { moveSectionBy(-1); }, E.sel.sec <= 0));
     if (isCorner(sp())) br.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     wrap.appendChild(br);
+    multiButton(wrap);
   } else {
     title.textContent = T("column") + " " + (E.sel.col + 1);
   }
@@ -546,6 +566,7 @@ export function fillInspector() {
   /* carcass block */
   var ch = el("h5", "cb-h5", T("carcass"));
   wrap.appendChild(ch);
+  hobSection(wrap);
   /* How much carcass there is at all — a closed box, the same box with no back,
      or no box: bare shelves on concealed brackets. */
   wrap.appendChild(row(T("carcassMode"), select(Object.keys(CARCASS).map(function (k) {
@@ -756,11 +777,13 @@ export function mirrorCabinet() {
 /* ================= appearance ================= */
 
 export function swatch(id, cur, cb) {
-  var f = FINISH[id],
+  var f = FINISH[id] || customFinish(id),
     b = el("button", "cb-sw" + (cur === id ? " on" : ""));
   b.title = finishLabel(id);
   if (f.col == null) b.classList.add("cb-sw-auto");
-  else b.style.background = "#" + f.col.toString(16).padStart(6, "0");
+  else b.style.background = f.tex ? "center / cover url(" + f.tex + ")" : "#" + f.col.toString(16).padStart(6, "0");
+  b.setAttribute("aria-label", b.title);
+  b.setAttribute("aria-pressed", String(cur === id));
   b.addEventListener("click", function () {
     cb(id);
   });
@@ -770,12 +793,13 @@ export function swatch(id, cur, cb) {
 export function fillLook() {
   var wrap = E.host.querySelector("#cbLook");
   if (!sp()) return;
+  withFocusPreserved(wrap, function () {
   wrap.innerHTML = "";
   var s = sp();
   // front style — a framed or reeded front needs a leaf wide enough to frame
   var Lf = layoutCab(E.it),
     ffc = fitCtx(Lf, null),
-    styles = el("div", "cb-typegrid");
+    styles = el("div", "cb-typegrid cb-front-styles");
   Object.keys(FRONTS).forEach(function (k) {
     var fit = frontFit(k, ffc),
       cur = s.front === k,
@@ -791,21 +815,27 @@ export function fillLook() {
     styles.appendChild(b);
   });
   wrap.appendChild(styles);
+  grainSection(wrap);
   // two independent colour rows: fronts and carcass
   [["finFront", T("finFront")], ["finCarcass", T("finCarcass")]].forEach(function (row2) {
     var lab = el("div", "cb-note", row2[1]),
       strip = el("div", "cb-swatches");
+    var part = row2[0] === "finFront" ? "front" : "carcass";
     Object.keys(FINISH).forEach(function (k) {
       strip.appendChild(swatch(k, s[row2[0]], function (v) {
         api.act(T("opLook"));
-        s[row2[0]] = v;
+        finishPicked(part, v);
         api.changed();
       }));
+    });
+    customBoards().forEach(function (b) {
+      if (part !== "front" || fitsFronts(b)) strip.appendChild(swatch(b.id, s[row2[0]], function () { useBoard(part, b); }));
     });
     wrap.appendChild(lab);
     wrap.appendChild(strip);
   });
 
+  trimSection(wrap);
   /* --- what it is actually made of ---
      A finish is what the piece looks like; this is which sheet it is cut from,
      and therefore what it costs and how it nests. Picking a carcass board also
@@ -815,7 +845,7 @@ export function fillLook() {
     .concat(s.top ? [["top", "stTop", null]] : [])
     .forEach(function (r) {
       var pool = sheetsFor(r[0]).filter(function (sh) {
-        return r[2] == null || Math.abs(sh.t - r[2]) < 0.35;
+        return r[2] == null || (sh.custom ? fitsFronts(sh) : Math.abs(sh.t - r[2]) < 0.35);
       });
       if (!pool.length) return;
       wrap.appendChild(row(T(r[1]), select(
@@ -825,8 +855,10 @@ export function fillLook() {
         (s.stock || {})[r[0]],
         function (v) {
           var sh = sheetById(v);
+          api.act(T(r[1])); // named in the history instead of a bare "edit"
           s.stock = s.stock || {};
           s.stock[r[0]] = v;
+          stockPicked(r[0], v);
           if (sh) {
             if (r[0] === "carcass") {
               var oldPanel = s.panel;
@@ -845,6 +877,7 @@ export function fillLook() {
     }),
     s.band,
     function (v) {
+      api.act(T("stBand"));
       s.band = v;
       api.changed();
     },
@@ -856,10 +889,13 @@ export function fillLook() {
       }),
       s.profile,
       function (v) {
+        api.act(T("stProfile"));
         s.profile = v;
         api.changed();
       },
     )));
+  boardsSection(wrap);
+  });
 }
 
 /* The production setup (shop convention, stock, nesting) is the Review &
@@ -973,6 +1009,8 @@ export function fillChecks() {
           fillInspector();
         });
       wrap.appendChild(row2);
+      for (const fix of c.fixes || [])
+        wrap.appendChild(fixCard(fix, { plan: api.planCabinetFix, apply: api.applyCabinetFix }));
     });
 }
 
@@ -986,14 +1024,12 @@ export function saveUserPreset() {
   // when older code paths still concatenate into innerHTML.
   name = String(name).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 60);
   if (!name) return;
-  var list = cabinetPresets();
-  var safeId = name.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 20) || "preset";
-  saveCabinetPreset({
-    id: "u" + list.length + "_" + safeId,
+  const saved = saveCabinetPreset({
     name: name,
-    cab: JSON.parse(JSON.stringify(sp())),
+    cab: withoutClientPage(JSON.parse(JSON.stringify(sp()))),
     w: E.it.w, h: E.it.h, d: E.it.d,
   });
+  if (!saved) return api.flashHint(desT("presetFull"));
   fillMine();
   api.flashHint(T("savePreset") + " ✓");
 }
@@ -1005,7 +1041,7 @@ export function fillMine() {
     wrap.appendChild(el("div", "cb-note", "—"));
     return;
   }
-  list.forEach(function (u, i) {
+  list.forEach(function (u) {
     if (!matches(u && u.name)) return;
     var card = el("div", "cb-preset cb-mine");
     card.tabIndex = 0; card.setAttribute("role", "button");
@@ -1024,7 +1060,7 @@ export function fillMine() {
     card.appendChild(note);
     var del = btn('<i class="ph ph-x"></i>', function (ev) {
       ev.stopPropagation();
-      deleteCabinetPreset(i);
+      deleteCabinetPreset(u.id);
       fillMine();
     }, "cb-mine-del");
     del.title = T("delPreset");
@@ -1032,7 +1068,9 @@ export function fillMine() {
     card.addEventListener("click", function () {
       // a saved design is a design, not a rule — it is re-fitted to whatever
       // size this cabinet is, and never re-planned behind the user's back
-      var cab = JSON.parse(JSON.stringify(u.cab));
+      const current = cabinetPresets().find(p=>p.id === u.id);
+      if (!current) return fillMine();
+      var cab = keepClientPage(E.it, JSON.parse(JSON.stringify(current.cab)));
       cab.auto = false;
       api.act(T("opPreset") + " · " + (u.name || ""));
       E.it.cab = cab;
@@ -1053,6 +1091,7 @@ export function fillMine() {
 export function fillHardware() {
   var wrap = E.host.querySelector("#cbHw");
   if (!sp()) return;
+  withFocusPreserved(wrap, function () {
   wrap.innerHTML = "";
   sp().hw = sp().hw || {};
   var hw = sp().hw;
@@ -1062,11 +1101,14 @@ export function fillHardware() {
     }), hw[key], function (v) {
       api.act(T("opHw") + " · " + label);
       hw[key] = v;
+      if (key === "slide" && sp().drawerBox) sp().drawerBox = drawerBoxForSlide(sp().drawerBox, v);
       api.changed();
     })));
   }
   pick("handle", "handle", T("handle"));
   pick("finish", "finish", T("finish"));
+  handleSection(wrap);
+  wrap.appendChild(el("h5", "cb-h5", T("hardware")));
   pick("hinge", "hinge", T("hingeHw"));
   pick("slide", "slide", T("slide"));
   pick("rail", "rail", T("rail"));
@@ -1081,6 +1123,7 @@ export function fillHardware() {
     api.act(T("opHw")); hw.lock = v; api.changed();
   }));
   wrap.appendChild(cbs);
+  });
 }
 
 /* ================= BOM ================= */
@@ -1110,7 +1153,8 @@ export function fillBOM() {
       "<td>" + roleLabel(r.role) +
       ' <span class="cb-dim">' + Math.round(r.l * 10) + "×" + Math.round(r.w * 10) + "×" + Math.round(r.t * 10) +
       (r.bandEach ? " · " + T("bandTotal") + " " + r.bandEach.toFixed(2) + " m" : "") +
-      (sh ? "<br>" + sheetLabel(sh, isEn()) : "") +
+      (sh ? "<br>" + escHTML(sheetLabel(sh, isEn())) : "") +
+      (shapeNote(r) ? "<br>" + shapeNote(r) : "") +
       "</span></td><td>" + r.qty + "</td>";
     body.appendChild(tr);
   });
@@ -1124,6 +1168,17 @@ export function fillBOM() {
   });
   tb.appendChild(body);
   wrap.appendChild(tb);
+  const instances = el("details"); instances.id = "cbBoardInstances";
+  const heading = el("summary"); heading.textContent = isEn() ? "Individual boards" : "לוחות בודדים";
+  instances.appendChild(heading);
+  E.boardInstances = cabinetProductionParts([E.it]).parts;
+  for (const panel of E.boardInstances) {
+    const row = el("div", "cb-row"); row.dataset.cabinetPanelId = panel.id;
+    const description = el("small", "cb-dim"); description.textContent = cabinetPanelDescription(panel);
+    row.append(cabinetPanelButton(panel), description);
+    instances.appendChild(row);
+  }
+  wrap.appendChild(instances);
   var tot = el("div", "cb-total"),
     price = cabPrice(E.it, L);
   tot.innerHTML = "<span>" + T("total") + "</span><b>₪" + price.toLocaleString("en-US") + "</b>";
@@ -1144,6 +1199,7 @@ export function exportBOM() {
     T("qty"),
     isEn() ? "Sheet material" : "חומר גלם",
     isEn() ? "Banding (m each)" : "קנט (מ׳ ליחידה)",
+    desT("shape"),
   ]];
   var manufacturing = S.parametric?.definitions?.[E.it.definitionId];
   if (manufacturing?.metadata?.manufacturingReviewRequired) rows.push([T("manufacturingReview")]);
@@ -1151,7 +1207,7 @@ export function exportBOM() {
     var sh = r.sheet ? sheetById(r.sheet) : null;
     rows.push([
       roleLabel(r.role), Math.round(r.l * 10), Math.round(r.w * 10), Math.round(r.t * 10), r.qty,
-      sh ? sheetLabel(sh, isEn()) : "", r.bandEach || "",
+      sh ? sheetLabel(sh, isEn()) : "", r.bandEach || "", shapeNote(r),
     ]);
   });
   rows.push([]);

@@ -1,3 +1,4 @@
+import { sceneLists } from "./floor_scene.js";
 /* Whole-house view: the 3D pane draws every OTHER storey around the one being
    edited, each at its own level relative to it, so a multi-storey project can
    be seen as one building. The state is one workspace flag
@@ -72,24 +73,27 @@ export function slabDepth(rise, belowWallTop) {
    legacy aliases state.walls / nodes / ... read through it). Older scenes kept
    the arrays at the top level. Read-only: nothing here is cloned. */
 export function floorSpatial(scene) {
-  const src = (scene && (scene.spatial || scene)) || {};
+  const src = scene?.spatial ?? scene ?? {};
+  const lists = sceneLists(scene);
   return {
     schemaVersion: src.schemaVersion,
     id: src.id,
-    nodes: src.nodes || [],
-    walls: src.walls || [],
-    wallTypes: src.wallTypes || [],
-    openings: src.openings || [],
-    instances: src.instances || src.items || [],
-    rooms: src.rooms || src.roomMeta || {},
-    markers: src.markers || [],
-    slabOpenings: src.slabOpenings || [],
+    nodes: lists.nodes,
+    walls: lists.walls,
+    wallTypes: lists.wallTypes,
+    wallDefaults: lists.wallDefaults,
+    acceptedAngles: lists.acceptedAngles,
+    openings: lists.openings,
+    instances: lists.items,
+    rooms: lists.rooms,
+    markers: lists.markers,
+    slabOpenings: lists.slabOpenings,
     annotations: [],
-    surveyFeatures: Array.isArray(src.surveyFeatures) ? src.surveyFeatures : [],
+    surveyFeatures: Array.isArray(lists.surveyFeatures) ? lists.surveyFeatures : [],
     wallCons: [],
     roomCons: [],
     planVars: [],
-    cabinetPresets: src.cabinetPresets || [],
+    cabinetPresets: lists.cabinetPresets,
     revision: Number(src.revision) || 1,
   };
 }

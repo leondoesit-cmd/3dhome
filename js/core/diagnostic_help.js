@@ -2,6 +2,10 @@
 // history validator and rebuild pipeline. Unknown future codes get a safe
 // generic repair path instead of a bare internal identifier.
 
+import { fmtLimit } from "../display_units.js";
+import enUI from "../i18n/en_ui2.js";
+import heUI from "../i18n/he_ui2.js";
+
 const text = (en, he) => ({ en, he });
 
 const CASCADE_CODES = new Set(["unavailable-feature-input"]);
@@ -23,9 +27,18 @@ const entries = [
     text("The requested door, window, or passage type is not supported.", "סוג הדלת, החלון או המעבר המבוקש אינו נתמך."),
     text("Choose a supported opening type and try again.", "בחרו סוג פתח נתמך ונסו שוב."),
     "show"],
+  [["ROOM_RECT_HELD"], text(enUI.rect_held, heUI.rect_held), text(enUI.rect_retry, heUI.rect_retry), "show"],
+  [["ROOM_LOCKED"],
+    text("The room, wall or structure is locked.", "החדר, הקיר או המבנה נעולים."),
+    text("Release the lock or choose another location.", "בטלו את הנעילה או בחרו מקום אחר."),
+    "show"],
   [["HOST_WALL_LOCKED"],
     text("The wall or its structure layer is locked.", "הקיר או שכבת המבנה שלו נעולים."),
     text("Choose an editable wall, or unlock it before placing an opening.", "בחרו קיר שניתן לערוך, או בטלו את נעילתו לפני מיקום פתח."),
+    "show"],
+  [["SPLIT_RELATION"],
+    text("Splitting this wall would change a relation that drives it.", "פיצול הקיר ישנה אילוץ שקובע את המידות שלו."),
+    text("Release or pause that relation, or place the room elsewhere.", "שחררו או השהו את האילוץ, או מקמו את החדר במקום אחר."),
     "show"],
   [["OPENING_OVERLAP"],
     text("This opening would overlap an existing door, window, or passage.", "הפתח יחפוף לדלת, לחלון או למעבר קיימים."),
@@ -39,6 +52,14 @@ const entries = [
     text("The requested furniture or equipment type is missing or is not available in the current catalog.", "סוג הריהוט או הציוד המבוקש חסר או אינו זמין בקטלוג הנוכחי."),
     text("Choose an available catalog item, or restore the catalog definition before placing it.", "בחרו פריט זמין בקטלוג, או שחזרו את הגדרת הקטלוג לפני המיקום."),
     "show"],
+  [["PRODUCT_NOT_FOUND"],
+    text("That product is not in the imported catalogues, or was not looked up yet.", "המוצר הזה אינו בקטלוגים שיובאו, או שעדיין לא חיפשו אותו."),
+    text("Search the product catalogues, then choose the product again.", "חפשו בקטלוגים של היצרנים ובחרו את המוצר שוב."),
+    "show"],
+  [["ITEM_NOT_REPLACEABLE"],
+    text("A designed cabinet or a staircase cannot be swapped for a product.", "אי אפשר להחליף במוצר ארון שתוכנן או מדרגות."),
+    text("Change it in its own editor, or choose another piece.", "שנו אותו בעורך שלו, או בחרו רהיט אחר."),
+    "show"],
   [["INVALID_ITEM_POSITION"],
     text("The requested item position or rotation is invalid.", "המיקום או הסיבוב המבוקשים עבור הפריט אינם תקינים."),
     text("Choose a finite plan position and rotation, then try placing the item again.", "בחרו מיקום וסיבוב סופיים בתוכנית ונסו למקם את הפריט שוב."),
@@ -46,6 +67,10 @@ const entries = [
   [["INVALID_ITEM_SOURCE", "ITEM_SOURCE_NOT_FOUND"],
     text("One or more source items selected for duplication are missing or invalid.", "פריט מקור אחד או יותר שנבחר לשכפול חסר או אינו תקין."),
     text("Select existing items and try the duplication again.", "בחרו פריטים קיימים ונסו שוב לשכפל."),
+    "show"],
+  [["locked"],
+    text("The destination layer or category is locked.", "שכבת היעד או הקטגוריה נעולה."),
+    text("Unlock the layer or category and try again.", "בטלו את נעילת השכבה או הקטגוריה ונסו שוב."),
     "show"],
   [["ITEM_LOCKED"],
     text("The requested item is locked and cannot be moved.", "הפריט המבוקש נעול ולא ניתן להזיז אותו."),
@@ -87,7 +112,10 @@ const entries = [
     text("The application could not materialize the requested wall topology.", "היישום לא הצליח ליצור את טופולוגיית הקיר המבוקשת."),
     text("Review the endpoints and nearby joins, then retry or undo the attempted wall creation.", "בדקו את נקודות הקצה והחיבורים הסמוכים, ואז נסו שוב או בטלו את יצירת הקיר שנוסתה."),
     "show"],
-  [["INVALID_ROOM_BOUNDS", "ROOM_TOO_SMALL"],
+  [["ROOM_TOO_SMALL"], text(enUI.rect_small, heUI.rect_small), text(enUI.rect_retry, heUI.rect_retry), "show"],
+  [["ROOM_WALL_CROSSED"], text(enUI.rect_crossed, heUI.rect_crossed), text(enUI.rect_retry, heUI.rect_retry), "show"],
+  [["ROOM_GAP_TOO_SMALL"], text(enUI.rect_gap, heUI.rect_gap), text(enUI.rect_retry, heUI.rect_retry), "show"],
+  [["INVALID_ROOM_BOUNDS"],
     text("The requested room outline is invalid or too small to create.", "מתאר החדר המבוקש אינו תקין או קטן מדי ליצירה."),
     text("Choose two corners at least 20 cm apart in both directions, then try again.", "בחרו שתי פינות במרחק של לפחות 20 ס״מ בשני הכיוונים ונסו שוב."),
     "show"],
@@ -102,6 +130,29 @@ const entries = [
   [["ROOM_OVERLAPS"],
     text("A room cannot be placed on top of another one.", "אי אפשר להציב חדר על גבי חדר אחר."),
     text("Move it to clear floor, or up against a wall so the two share it — dropping a room across another subdivides it and both lose their names.", "הזיזו אותו לשטח פנוי, או הצמידו אותו לקיר כך שהשניים יחלקו אותו — הצבת חדר על חדר קיים מפצלת אותו ושניהם מאבדים את שמם."),
+    "show"],
+  [["OPENING_BLOCKED"], text(enUI.rect_join_opening, heUI.rect_join_opening), text(enUI.rect_retry, heUI.rect_retry), "show"],
+  [["ROOM_WALL_OVERLAP"], text(enUI.rect_overlap, heUI.rect_overlap), text(enUI.rect_retry, heUI.rect_retry), "show"],
+  [["ROOM_FACE_MISMATCH"], text(enUI.rect_faces, heUI.rect_faces), text(enUI.rect_retry, heUI.rect_retry), "show"],
+  ...[
+    "RESIZE_PINNED", "RESIZE_HELD", "RESIZE_REQUIRED", "RESIZE_COLLAPSED", "RESIZE_AMBIGUOUS",
+    "RESIZE_UNCHANGED", "INVALID_ROOM_SIZE", "RESIZE_ITEM_BLOCKED", "RESIZE_ITEM_OUTSIDE",
+    "RESIZE_ITEM_IN_WALL", "RESIZE_ITEM_IN_DOORWAY", "RESIZE_ITEM_OVERLAP",
+  ].map(code => {
+    const key = "agent_local_resize_" + code;
+    return [[code], text(enUI[key].replace("{who}", "in question"), heUI[key].replace("{who}", "המדובר")),
+      text("Check the room and the wall to move, then preview again.", "בדקו את החדר ואת הקיר להזזה והציגו תצוגה מקדימה מחדש."), "show"];
+  }),
+  [["RESIZE_BLOCKED", "INVALID_ROOM_SIDE", "ROOM_NOT_FOUND"],
+    text("The room or the wall to move is unavailable.", "החדר או הקיר להזזה אינם זמינים."),
+    text("Select an existing room and a side along the requested axis.", "בחרו חדר קיים וצלע בכיוון המבוקש."), "show"],
+  [["ROOM_SIZE_CHANGED"],
+    text("A shared wall changes the room's inside size.", "קיר משותף משנה את המידה הפנימית של החדר."),
+    text("Accept the displayed size or choose different corners.", "אשרו את המידה המוצגת או בחרו פינות אחרות."),
+    "show"],
+  [["ROOM_EXISTS"],
+    text("There is already a room with these four sides.", "כבר יש חדר עם ארבע הצלעות האלה."),
+    text("Select the room that is there, or choose other corners.", "בחרו את החדר הקיים, או בחרו פינות אחרות."),
     "show"],
   [["ROOM_STAMP_FAILED"],
     text("The room could not be built where it was asked to go.", "לא ניתן היה לבנות את החדר במקום שהתבקש."),
@@ -240,7 +291,7 @@ const entries = [
     text("Edit the feature and correct the named field using its displayed minimum, maximum, step, or offered choices.", "ערכו את התכונה ותקנו את השדה המצוין לפי המינימום, המקסימום, הצעד או האפשרויות המוצגים."),
     "edit-feature"],
   [["invalid-end-condition"],
-    text("The saved extrusion extent is not supported.", "סוג הסיום השמור של האקסטרוד אינו נתמך."),
+    text("The saved extrusion extent is not supported.", "סוג הסיום השמור של השליפה אינו נתמך."),
     text("Edit the feature and choose Blind, Through all, Up to next, Up to face, or Mid-plane.", "ערכו את התכונה ובחרו עיוור, דרך הכול, עד הבא, עד פאה או מישור אמצע."),
     "edit-feature"],
   [["invalid-boolean-operation"],
@@ -303,7 +354,7 @@ export function diagnosticAction(issue = {}) {
 export function diagnosticHelp(issue = {}, language = "en") {
   const lang = language === "he" ? "he" : "en";
   const help = lookup(issue);
-  const meaning = help.meaning[lang];
+  const meaning = help.meaning[lang].replace("{limit}", () => fmtLimit(20, "rooms", lang));
   const fix = help.fix[lang];
   return { meaning, fix, next: firstSentence(fix), action: diagnosticAction(issue) };
 }

@@ -82,18 +82,17 @@ test('furniture clicks retain tree rows and cross-room drops refresh them once',
       const ui = await import('/js/ui.js'), plan = await import('/js/plan2d.js');
       const pv = await import('/js/plan_view.js'), input = await import('/js/interaction.js');
       const { undo, resetSharedDocumentHistory } = await import('/js/history.js');
-      const { detectRooms } = await import('/js/geometry.js');
       const { partCode } = await import('/js/part_codes.js');
       const nodes = [[0,0],[320,0],[640,0],[640,400],[320,400],[0,400]].map(([x,z]) => ({x,z}));
       const walls = nodes.map((_,i) => ({id:i+1,a:i,b:(i+1)%6,height:270,thickness:12}));
       walls.push({id:7,a:1,b:4,height:270,thickness:0,kind:'roomDivider'});
       document.querySelector('#start-screen').hidden = true;
       window.__setViewMode('plan');
-      await ui.applyData({idc:100,nodes,walls,items:[
+      const roomMeta = { '1,5,6,7': { name:'West room' }, '2,3,4,7': { name:'East room' } };
+      await ui.applyData({idc:100,nodes,walls,roomMeta,items:[
         {id:71,type:'floorLamp',x:180,z:200,w:40,d:40,h:160,rot:0},
         {id:72,type:'chair',x:244,z:270,w:48,d:45,h:82,rot:0},
       ]});
-      for (const room of detectRooms()) (S.roomMeta[room.key] ||= {}).name = room.cx < 320 ? 'West room' : 'East room';
       ui.select(null);
       resetSharedDocumentHistory();
       input.setTool('select');
@@ -157,7 +156,7 @@ test('furniture clicks retain tree rows and cross-room drops refresh them once',
   } finally { await page.close(); }
 });
 
-test('a saved gesture stays dirty if its final pose is newer than the explicit save', async () => {
+test('saving with a piece held keeps the drag and saves where it lands', async () => {
   const page = await openPage({width:1500,height:940,mobile:false,touch:false,lang:'en'});
   try {
     const p = await fixture(page, false);
@@ -168,41 +167,26 @@ test('a saved gesture stays dirty if its final pose is newer than the explicit s
     assert.notEqual(savedX,260);
     await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});
     await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});
+    await delay(300);
+    assert.equal(await page.eval(() => window.dragFixture.S.items[0].x),savedX,'saving does not put the piece back');
+    await mouse(page,'mouseMoved',p,100,1);
+    await mouse(page,'mouseReleased',p,100,0);
     await page.evalWithTimeout(15000, async () => {
       const {isDirty} = await import('/js/persist.js');
       for (let i=0; i<100 && isDirty(); i++) await new Promise(r=>setTimeout(r,50));
-      if (isDirty()) throw new Error('explicit save never completed');
+      if (isDirty()) throw new Error('the save never completed after the release');
     });
-    await mouse(page,'mouseMoved',p,100,1);
-    await mouse(page,'mouseReleased',p,100,0);
     const final = await page.eval(async () => {
       const {isDirty} = await import('/js/persist.js');
       const {loadLocalProject} = await import('/js/core/project_store.js');
       return {x:window.dragFixture.S.items[0].x,dirty:isDirty(),
         savedX:JSON.parse(await loadLocalProject()).spatial.instances[0].x};
     });
-    assert.equal(final.dirty,true); assert.equal(final.savedX,savedX); assert.ok(final.x>savedX);
-    const recoveredX = await page.evalWithTimeout(15000, async finalX => {
-      const db = await new Promise((resolve,reject) => {
-        const req = indexedDB.open('home3d_recovery');
-        req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
-      });
-      try {
-        for (let i=0; i<100; i++) {
-          const records = await new Promise((resolve,reject) => {
-            const req = db.transaction('snapshots').objectStore('snapshots').getAll();
-            req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
-          });
-          if (records.some(entry => JSON.parse(entry.json).spatial.instances[0]?.x === finalX)) return finalX;
-          await new Promise(resolve=>setTimeout(resolve,75));
-        }
-      } finally { db.close(); }
-    }, final.x);
-    assert.equal(recoveredX,final.x);
+    assert.equal(final.dirty,false); assert.equal(final.savedX,final.x); assert.ok(final.x>savedX);
   } finally { await page.close(); }
 });
 
-test('saving immediately before release detects a final constraint correction', async () => {
+test('a save asked for before the release keeps the final constraint correction', async () => {
   const page = await openPage({width:1500,height:940,mobile:false,touch:false,lang:'en'});
   try {
     for (const constrained of [false,true]) {
@@ -215,19 +199,20 @@ test('saving immediately before release detects a final constraint correction', 
       await delay(160);
       await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});
       await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'s',code:'KeyS',windowsVirtualKeyCode:83,modifiers:2});
-      const saved = await page.evalWithTimeout(15000,async () => {
-        const persist = await import('/js/persist.js');
-        for (let i=0;i<100 && persist.isDirty();i++) await new Promise(r=>setTimeout(r,50));
-        if (persist.isDirty()) throw new Error('held drag was not saved');
-        return window.dragFixture.S.items[0].x;
-      });
-      assert.notEqual(saved,260);
+      await delay(200);
+      const held = await page.eval(() => window.dragFixture.S.items[0].x);
+      assert.notEqual(held,260);
       await mouse(page,'mouseReleased',p,40,0);
-      const final = await page.eval(async () => ({
-        x:window.dragFixture.S.items[0].x, dirty:(await import('/js/persist.js')).isDirty(),
-      }));
-      assert.equal(final.x !== saved,constrained);
-      assert.equal(final.dirty,constrained);
+      const final = await page.evalWithTimeout(15000,async () => {
+        const persist = await import('/js/persist.js');
+        const {loadLocalProject} = await import('/js/core/project_store.js');
+        for (let i=0;i<100 && persist.isDirty();i++) await new Promise(r=>setTimeout(r,50));
+        return {x:window.dragFixture.S.items[0].x,dirty:persist.isDirty(),
+          savedX:JSON.parse(await loadLocalProject()).spatial.instances[0].x};
+      });
+      assert.equal(final.x !== held,constrained);
+      assert.equal(final.dirty,false);
+      assert.equal(final.savedX,final.x);
     }
   } finally { await page.close(); }
 });
@@ -239,11 +224,11 @@ test('saving a wall assembly participates in history and persists the changed la
       const ui = await import('/js/ui.js'), {S} = await import('/js/state.js');
       const {markSaved,isDirty} = await import('/js/persist.js');
       const {undo,redo} = await import('/js/history.js');
-      ui.openWallTypeEditorDialog(); markSaved();
-      const field = document.querySelector('input[placeholder="Type name"]');
+      (await import('/js/ui_wall_types.js')).openWallTypeEditorDialog(); markSaved();
+      const field = document.querySelector('.wt-names .wt-field input');
       const before = field.value, name = before + ' regression';
       field.value = name; field.dispatchEvent(new Event('input'));
-      const save = [...document.querySelectorAll('button')].find(b=>b.textContent === 'Save assemblies');
+      const save = [...document.querySelectorAll('button')].find(b=>b.closest('.wt-modal') && b.classList.contains('btn-accent'));
       save.click();
       const dirty = isDirty(), saved = JSON.parse(ui.serialize()).spatial.wallTypes.some(t=>t.name===name);
       const undone = undo() && !S.wallTypes.some(t=>t.name===name);
@@ -262,7 +247,8 @@ test('a clamped window stops rebuilding Split and resumes when pulled away', {
     const p = await fixture(page,true);
     await mouse(page,'mousePressed',p,0,1); await mouse(page,'mouseMoved',p,-36,1);
     await delay(1000);
-    assert.equal(await page.eval(()=>window.dragFixture.S.openings[0].s),50);
+    // clear of the corner's face (half of the 12 cm side wall), then on the 5 cm grid from it
+    assert.equal(await page.eval(()=>window.dragFixture.S.openings[0].s),56);
     await page.eval(()=>{window.dragFixture.builds=0;});
     for (let i=0;i<15;i++) { await mouse(page,'mouseMoved',p,-38-i*2,1); await delay(65); }
     await delay(350);
@@ -273,7 +259,7 @@ test('a clamped window stops rebuilding Split and resumes when pulled away', {
       path.push(await page.eval(()=>window.dragFixture.S.openings[0].s));
     }
     await mouse(page,'mouseReleased',p,32,0); await delay(350);
-    assert.deepEqual(path,[60,72,85,96,112]);
+    assert.deepEqual(path,[61,71,86,96,111]);
     assert.ok(await page.eval(()=>window.dragFixture.builds>0));
   } finally { await page.close(); }
 });

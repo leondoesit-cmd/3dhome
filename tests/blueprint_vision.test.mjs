@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import{readFileSync}from'node:fs';
 import{compileVisionBlueprint,blueprintDimensionScale}from'../js/core/blueprint_vision.js';
-import{normalizeWall,wallThickness}from'../js/wall_types.js';
+import{normalizeWall,wallThickness,wallMaterialQuantities}from'../js/wall_types.js';
+import {bandKind} from "../js/drawing_sheet/hatches.js";
 import{decodePNG}from'../tools/png.mjs';
 import{recognizeRaster}from'../js/core/blueprint_raster.js';
 const image={width:800,height:600,widthCm:1000};
@@ -51,8 +52,21 @@ test('no printed measurements means explicit estimated fallback scale, no invent
   assert.ok(r.warnings.some(s=>s.includes('Scale is estimated')));
   assert.ok(r.warnings.some(s=>s.includes('No readable room labels')));
 });
+test('readable but disagreeing scales have one distinct fallback warning',()=>{
+  const dimensions = [
+    {text:'640',valueCm:640,x1:0,y1:20,x2:640,y2:20},
+    {text:'690',valueCm:690,x1:0,y1:80,x2:460,y2:80},
+  ];
+  const r = compileVisionBlueprint({...sample(),dimensions},image);
+  assert.deepEqual(r.warnings.filter(w => /printed dimensions/i.test(w)), [
+    'Printed dimensions disagree with each other, so the scale is estimated from the fallback full-plan width (1000 cm).'
+  ]);
+});
 test('manual scale override does not retain misleading printed annotation geometry',()=>{
   const r=compileVisionBlueprint(sample(),{...image,usePrintedScale:false,widthCm:1280});
+  assert.deepEqual(r.warnings.filter(w => /printed dimensions/i.test(w)), [
+    'Printed dimensions were not used for the scale, as chosen.'
+  ]);
   assert.equal(r.recognition.scale,'fallback');assert.equal(r.recognition.cmPerPx,2);assert.equal(r.reconstruction.annotations.length,0);
 });
 test('inconsistent readings and invalid feature records are excluded with warnings',()=>{
@@ -79,4 +93,35 @@ test('blue sofa upholstery does not become a glazed wall across a real image fix
   const result=recognizeRaster(source);
   assert.equal(result.floorplan.rooms.length,2);
   assert.equal(result.segments.length,5);
+});
+
+test("a 102 cm door on a 100 cm wall is discarded before preview", () => {
+  const result = compileVisionBlueprint({
+    walls:[[100,100,200,100,10],[200,100,200,200,10],[200,200,100,200,10],[100,200,100,100,10]],
+    doors:[[0,150,100,102]],
+  }, {width:800,height:600,widthCm:800});
+  assert.equal(result.reconstruction.openings.length, 0);
+  assert.equal(result.recognition.rejected.openings, 1);
+  assert.ok(result.warnings.some(w => w.includes("openings discarded")));
+});
+
+test("20.8 colour supplies a material without a structural decision, including on load", () => {
+  const data = {...sample(),wallMaterials:["concrete","block"]};
+  const graph = compileVisionBlueprint(data,image).reconstruction;
+  const walls = graph.walls;
+  for (const wall of walls) {
+    assert.equal(wall.layers[0].structural,undefined);
+    normalizeWall(wall,{});
+    assert.equal(wall.layers[0].structural,undefined);
+  }
+  for (const structural of [true,false]) {
+    const legacy = structuredClone(walls[0]);
+    legacy.layers[0].structural = structural;
+    normalizeWall(legacy,{});
+    assert.equal(legacy.layers[0].structural,structural);
+  }
+  const groups = wallMaterialQuantities(graph);
+  assert.ok(groups.length > 0 && groups.every(group => group.volume > 0));
+  assert.ok(walls.every(w => w.layers[0].structural === undefined));
+  assert.equal(bandKind({material:"concrete-block"},{exterior:false}),"masonry");
 });

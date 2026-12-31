@@ -5,6 +5,8 @@
 // has no state import so it can be used by persistence, snapping and mesh code
 // without creating a dependency cycle.
 
+import { pointInPolygon } from './clearance.js';
+
 const EPS = 1e-9;
 const TAU = Math.PI * 2;
 
@@ -56,6 +58,22 @@ function curveSpec(wall) {
   if (wall.curve && typeof wall.curve === "object") return wall.curve;
   if (wall.geometry && typeof wall.geometry === "object") return wall.geometry;
   return wall;
+}
+
+/** False when no field that could describe a curve is set: such a wall is its
+    endpoint line (or invalid), whatever the nodes say. Almost every wall is
+    one, and geometry is asked for hundreds of times per plan paint. */
+export function mayCurve(wall) {
+  return !!wall && (wall.curve != null || wall.geometry != null ||
+    wall.sweep != null || wall.sweepAngle != null ||
+    (wall.bulge != null && wall.bulge !== 0) ||
+    (wall.kind != null && isArcWord(wall.kind)) || (wall.type != null && isArcWord(wall.type)) ||
+    (wall.geometryType != null && isArcWord(wall.geometryType)) || (wall.curveType != null && isArcWord(wall.curveType)) ||
+    wall.radius != null || wall.r != null || wall.center != null || wall.c != null ||
+    wall.cx != null || wall.centerX != null || wall.cz != null || wall.centerZ != null);
+}
+function isArcWord(value) {
+  return /^(circular)?arc$/i.test(String(value));
 }
 
 function firstNumber(...values) {
@@ -231,6 +249,7 @@ export function normalizeWallGeometry(wall, nodes) {
   const b = nodePoint(nodes, wall.b ?? spec.b);
   const line = a && b ? lineGeometry(a, b) : null;
   if (!line) return null;
+  if (!mayCurve(wall)) return line;
 
   const bulge = firstNumber(spec.bulge, wall.bulge);
   if (bulge != null && Math.abs(bulge) > EPS) return arcFromBulge(a, b, bulge) || line;
@@ -251,9 +270,159 @@ export function normalizeWallGeometry(wall, nodes) {
   return arcFromCenter(a, b, center, radiusHint, sign, largeArc) || line;
 }
 
+/** An opening spans its station plus half its width in each direction. */
+export function openingAtStation(openings, wall, s, pad = 0) {
+  if (!wall || !finite(s)) return null;
+  const extra = finite(pad) ? Math.max(0, pad) : 0;
+  for (const o of openings) {
+    if (!o || String(o.wall) !== String(wall.id) || !finite(o.s) || !finite(o.width)) continue;
+    const half = Math.max(0, o.width) / 2;
+    if (s > o.s - half - extra && s < o.s + half + extra) return o;
+  }
+  return null;
+}
+
+// A wall landing may touch either jamb. Allow only roundoff from projecting
+// a point back onto a curve, independently of clearance used by other tools.
+export function openingAtLanding(openings, wall, s) {
+  if (!wall || !finite(s)) return null;
+  return openings.find(o => o && String(o.wall) === String(wall.id) &&
+    Math.abs(s - o.s) < o.width / 2 - EPS) || null;
+}
+
+// Finite arcs have no chord extensions. Intersect their supporting circles
+// first, then keep only points on the authored sweeps.
+export function wallIntersections(a,b) {
+  if (!a.curve && !b.curve) {
+    const den = a.dx*b.dz - a.dz*b.dx;
+    if (Math.abs(den) < EPS) return [];
+    const dx = b.a.x-a.a.x, dz = b.a.z-a.a.z;
+    const ta = (dx*b.dz-dz*b.dx)/den, tb = (dx*a.dz-dz*a.dx)/den;
+    return [{x:a.a.x+a.dx*ta,z:a.a.z+a.dz*ta,ta,tb}];
+  }
+  const circle = a.curve || b.curve;
+  const other = a.curve ? b : a;
+  let x,z,ux,uz,h2;
+  if (other.curve) {
+    const dx = other.curve.cx-circle.cx, dz = other.curve.cz-circle.cz;
+    const d = Math.hypot(dx,dz);
+    if (d < EPS) return [];
+    const along = (circle.radius**2 - other.curve.radius**2 + d*d)/(2*d);
+    x = circle.cx+along*dx/d;
+    z = circle.cz+along*dz/d;
+    ux = -dz/d;
+    uz = dx/d;
+    h2 = circle.radius**2-along**2;
+  } else {
+    const along = (circle.cx-other.a.x)*other.ux + (circle.cz-other.a.z)*other.uz;
+    x = other.a.x+along*other.ux;
+    z = other.a.z+along*other.uz;
+    ux = other.ux;
+    uz = other.uz;
+    h2 = circle.radius**2-(x-circle.cx)**2-(z-circle.cz)**2;
+  }
+  if (h2 < -EPS) return [];
+  const h = Math.sqrt(Math.max(0,h2));
+  const fraction = (g,p) => {
+    if (!g.curve) return ((p.x-g.a.x)*g.ux+(p.z-g.a.z)*g.uz)/g.L;
+    const arc = g.curve, angle = Math.atan2(p.z-arc.cz,p.x-arc.cx);
+    if (!arcIncludesAngle(arc,angle)) return NaN;
+    const delta = directedAngleFromStart(angle,arc);
+    return Math.abs(delta) >= TAU-EPS ? 0 : delta/arc.sweep;
+  };
+  return (h < EPS ? [0] : [-h,h]).map(t => {
+    const p = {x:x+t*ux,z:z+t*uz};
+    return {...p,ta:fraction(a,p),tb:fraction(b,p)};
+  }).filter(p => finite(p.ta) && finite(p.tb));
+}
+
+export function splitWallCurve(g, s, first, second) {
+  if (!g.curve) return;
+  const sweep = g.curve.sweep;
+  const part = sweep * clamp(s / g.L, 0, 1);
+  delete first.curve;
+  delete second.curve;
+  first.geometry = { type: "arc", bulge: Math.tan(part / 4) };
+  second.geometry = { type: "arc", bulge: Math.tan((sweep - part) / 4) };
+}
+
+export function wallSplitEndpoint(wall, s, length) {
+  const limit = Math.max(wall.thickness || 0, 6);
+  if (s <= limit) return wall.a;
+  if (s >= length - limit) return wall.b;
+  return null;
+}
+
 /** Alias with the naming used by the existing straight-wall geometry API. */
 export function wallCurveGeom(wall, nodes) {
   return normalizeWallGeometry(wall, nodes);
+}
+
+// Bulge determines the path, but imported records can also carry a centre
+// and radius. Check those against the same chord before accepting a merge.
+export function arcFieldsMatch(wall, nodes, arc) {
+  if (arc?.kind !== "arc") return false;
+  const spec = curveSpec(wall);
+  const center = centerPoint(wall,spec,nodes);
+  const radius = firstNumber(spec.radius,spec.r,wall.radius,wall.r);
+  const tolerance = Math.max(1e-6,arc.radius*1e-5);
+  return (!center || Math.hypot(center.x-arc.cx,center.z-arc.cz) <= tolerance) &&
+    (radius == null || Math.abs(Math.abs(radius)-arc.radius) <= tolerance);
+}
+
+// Keep the signed sweep measured before moving any endpoints. A centre
+// can also be a node reference, so write a private point on the wall.
+export function captureWallArcs(walls, nodes) {
+  const arcs = new Map();
+  for (const wall of walls) {
+    if (!mayCurve(wall)) continue;
+    const arc = wallCurveGeom(wall,nodes);
+    if (arc?.kind === "arc") arcs.set(wall.id,arc);
+  }
+  return arcs;
+}
+
+function updateArcFields(spec, next) {
+  const {x,z} = next.center;
+  if (spec.startAngle != null) spec.startAngle = next.startAngle;
+  if (spec.endAngle != null) spec.endAngle = next.endAngle;
+  for (const key of ["center","c"]) {
+    if (spec[key] != null) {
+      const point = typeof spec[key] === "object" ? spec[key] : {};
+      spec[key] = {...point,x,z};
+      if (point.y != null) spec[key].y = z;
+    }
+  }
+  for (const key of ["cx","centerX"]) if (spec[key] != null) spec[key] = x;
+  for (const key of ["cz","centerZ"]) if (spec[key] != null) spec[key] = z;
+  for (const key of ["radius","r"]) if (spec[key] != null) spec[key] = next.radius;
+}
+
+export function carryWallArc(wall, nodes, arc) {
+  if (!arc) return true;
+  const a = nodes[wall.a], b = nodes[wall.b];
+  if (!a || !b) return false;
+  const spec = curveSpec(wall);
+  if (Math.abs(firstNumber(spec.bulge,wall.bulge)) > EPS &&
+      !centerPoint(wall,spec,nodes) && firstNumber(spec.radius,spec.r,wall.radius,wall.r) == null) {
+    return wallCurveGeom(wall,nodes)?.kind === "arc";
+  }
+  if (arc.a && arc.b && a.x === arc.a.x && a.z === arc.a.z && b.x === arc.b.x && b.z === arc.b.z) {
+    const current = wallCurveGeom(wall,nodes);
+    if (arcFieldsMatch(wall,nodes,current) && Math.abs(current.sweep-arc.sweep) < EPS) return true;
+  }
+  const next = arcFromBulge(a,b,arc.bulge);
+  if (!next || !finite(next.radius) || !finite(next.cx) || !finite(next.cz)) return false;
+  updateArcFields(spec,next);
+  if (spec !== wall) updateArcFields(wall,next);
+  if (!centerPoint(wall,spec,nodes) && !firstNumber(spec.bulge,wall.bulge)) spec.center = next.center;
+  const check = wallCurveGeom(wall,nodes);
+  return check?.kind === "arc" && Math.abs(check.sweep-arc.sweep) < EPS;
+}
+
+export function carryWallArcs(walls, nodes, arcs) {
+  if (!arcs.size) return true;
+  return walls.every(w => carryWallArc(w,nodes,arcs.get(w.id)));
 }
 
 /** The points normalizeWallGeometry reads from `nodes` (ends, arc centre),
@@ -306,6 +475,100 @@ function directedAngleFromStart(angle, geometry) {
   return geometry.sweep > 0
     ? modTau(angle - geometry.startAngle)
     : -modTau(geometry.startAngle - angle);
+}
+
+export function arcIncludesAngle(arc, angle) {
+  const delta = Math.abs(directedAngleFromStart(angle, arc));
+  return delta <= Math.abs(arc.sweep) + EPS || delta >= TAU - EPS;
+}
+
+// Offsetting a circular wall by its signed left normal changes its radius.
+// A very thick wall can pass through its centre, reflecting the inner band.
+export function wallArcSectors(arc, low, high) {
+  const r0 = arc.radius - Math.sign(arc.sweep) * low;
+  const r1 = arc.radius - Math.sign(arc.sweep) * high;
+  const min = Math.min(r0, r1), max = Math.max(r0, r1);
+  const sectors = [];
+  if (max >= 0) sectors.push({ center: arc.center, startAngle: arc.startAngle, sweep: arc.sweep, inner: Math.max(0, min), outer: max });
+  if (min < 0) sectors.push({ center: arc.center, startAngle: arc.startAngle + Math.PI, sweep: arc.sweep, inner: Math.max(0, -max), outer: -min });
+  return sectors;
+}
+
+export function arcSectorPoint(sector, angle, radius) {
+  return { x: sector.center.x + radius * Math.cos(angle), z: sector.center.z + radius * Math.sin(angle) };
+}
+
+// A finite circular band's axis extrema occur at its caps or cardinal angles.
+export function arcSectorExtrema(sectors) {
+  return sectors.flatMap(sector => {
+    const angles = [sector.startAngle, sector.startAngle + sector.sweep];
+    for (const angle of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      if (arcIncludesAngle(sector, angle)) angles.push(angle);
+    }
+    return angles.flatMap(angle => [arcSectorPoint(sector, angle, sector.inner), arcSectorPoint(sector, angle, sector.outer)]);
+  });
+}
+
+const ARC_CONTACT = 1e-6;
+
+function edgeHitsArcFace(sector, a, dx, dz, length, radius) {
+  const ux = dx / length, uz = dz / length;
+  const nearest = -(a.x * ux + a.z * uz);
+  const offset = Math.abs(a.x * uz - a.z * ux);
+  if (offset > radius + ARC_CONTACT) return false;
+  const reach = Math.sqrt(Math.max(0, (radius - offset) * (radius + offset)));
+  return [nearest - reach, nearest + reach].some(at => at >= -ARC_CONTACT && at <= length + ARC_CONTACT &&
+    arcIncludesAngle(sector, Math.atan2(a.z + at * uz, a.x + at * ux)));
+}
+
+function edgeHitsArcCap(sector, a, b, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const leftA = c * a.z - s * a.x, leftB = c * b.z - s * b.x;
+  const alongA = c * a.x + s * a.z, alongB = c * b.x + s * b.z;
+  if (Math.abs(leftA) <= ARC_CONTACT && Math.abs(leftB) <= ARC_CONTACT) {
+    return Math.max(alongA, alongB) >= sector.inner - ARC_CONTACT &&
+      Math.min(alongA, alongB) <= sector.outer + ARC_CONTACT;
+  }
+  if (Math.min(leftA, leftB) > ARC_CONTACT || Math.max(leftA, leftB) < -ARC_CONTACT) return false;
+  const radius = alongA + clamp(leftA / (leftA - leftB), 0, 1) * (alongB - alongA);
+  return radius >= sector.inner - ARC_CONTACT && radius <= sector.outer + ARC_CONTACT;
+}
+
+// Test both circular faces and radial end caps after a full-circle bounds check.
+// This handles arbitrary room polygons without approximating the arc by chords.
+export function arcSectorsHitPolygon(sectors, polygon, holes = []) {
+  if (!Array.isArray(polygon) || polygon.length < 3) return false;
+  return sectors.some(sector => {
+    const { center, startAngle, inner, outer } = sector;
+    const points = polygon.map(p => ({ x: p.x - center.x, z: p.z - center.z }));
+    const reach = outer + ARC_CONTACT;
+    if (points.every(p => p.x < -reach) || points.every(p => p.x > reach) ||
+        points.every(p => p.z < -reach) || points.every(p => p.z > reach)) return false;
+    if (points.some(p => {
+      const radius = Math.hypot(p.x, p.z);
+      return radius >= inner - ARC_CONTACT && radius <= reach &&
+        (radius <= ARC_CONTACT || arcIncludesAngle(sector, Math.atan2(p.z, p.x)));
+    })) return true;
+    const start = arcSectorPoint(sector, startAngle, outer);
+    if (pointInPolygon(start, polygon)) {
+      const hole = holes.find(loop => pointInPolygon(start, loop));
+      if (!hole) return true;
+      // A connected sector starting inside an exclusion can only reach
+      // the surrounding floor by touching that exclusion's boundary.
+      return arcHitsBoundary(sector, hole.map(p => ({ x: p.x - center.x, z: p.z - center.z })));
+    }
+    return arcHitsBoundary(sector, points);
+  });
+}
+
+function arcHitsBoundary(sector, points) {
+  const { startAngle, sweep, inner, outer } = sector;
+  return points.some((a, i) => {
+    const b = points[(i + 1) % points.length], dx = b.x - a.x, dz = b.z - a.z;
+    const length = Math.hypot(dx, dz);
+    return length > EPS && (edgeHitsArcCap(sector, a, b, startAngle) || edgeHitsArcCap(sector, a, b, startAngle + sweep) ||
+      edgeHitsArcFace(sector, a, dx, dz, length, inner) || edgeHitsArcFace(sector, a, dx, dz, length, outer));
+  });
 }
 
 /** Find the nearest point on the finite wall centre-line. */
@@ -683,6 +946,24 @@ const DEFAULT_WALL_HEIGHT = 270;
 /** The one default half-wall cap height — geometry (wallSolidTop) and the 3D
     builder read this too, so the plan, the joint logic, and the mesh agree. */
 export const HALF_WALL_HEIGHT = 110;
+
+// These scalar fields travel together when a wall is copied or authored.
+// Keep legacy aliases as saved, including the lower and upper pony types.
+export const WALL_HEIGHT_FIELDS = Object.freeze([
+  "height", "fullHeight", "halfHeight", "capHeight", "railingHeight", "railHeight",
+  "curbHeight", "baseHeight", "ponyHeight", "splitHeight", "lowerHeight",
+  "lowerWallTypeId", "upperWallTypeId", "lowerTypeId", "upperTypeId",
+]);
+
+export function wallHeights(wall) {
+  const fields = {};
+  for (const key of WALL_HEIGHT_FIELDS) {
+    const value = wall[key];
+    if (Number.isFinite(value) || (key.endsWith("TypeId") && typeof value === "string"))
+      fields[key] = value;
+  }
+  return fields;
+}
 const HALF_HEIGHT_THRESHOLD = 140;
 
 function classifyWallKind(candidate) {
@@ -706,10 +987,32 @@ export function normalizeWallKind(value) {
   return classifyWallKind(value.wallKind ?? value.specialKind ?? value.type);
 }
 
+/* How high a half wall stands. The height field is its own height once the app
+   has made it a half wall (fullHeight then keeps the room's). An older file
+   may only name the kind and still carry the full height. */
+export function halfWallTop(wall) {
+  const own = firstNumber(wall.halfHeight, wall.capHeight);
+  if (own != null) return own;
+  const height = firstNumber(wall.height);
+  if (height == null) return HALF_WALL_HEIGHT;
+  return height > HALF_HEIGHT_THRESHOLD && firstNumber(wall.fullHeight) == null ? HALF_WALL_HEIGHT : height;
+}
+
 function rememberFullHeight(wall) {
   const height = firstNumber(wall.height);
   if (height != null && height > HALF_HEIGHT_THRESHOLD && firstNumber(wall.fullHeight) == null)
     wall.fullHeight = height;
+}
+
+export function setInspectorWallHeight(wall, height) {
+  if (normalizeWallKind(wall) === "half") {
+    rememberFullHeight(wall);
+    wall.fullHeight ??= DEFAULT_WALL_HEIGHT;
+    delete wall.halfHeight;
+    delete wall.capHeight;
+  }
+  wall.height = height;
+  return height;
 }
 
 function restoreFullHeight(wall) {
@@ -830,4 +1133,21 @@ export function verticalSegments(wall, typeResolver) {
   }
   const band = segment("body", 0, total, primary, typeResolver, wall, kind, true);
   return band ? [band] : [];
+}
+
+/* The stations a curved or shaped wall is built between in 3D. What is laid on
+   its faces uses the same ones, or it would sink into the chords. */
+export function sampledWallBreaks(w, gm, openings) {
+  var values = [0, gm.L];
+  var maxStep = gm.kind === "arc" ? Math.max(8, Math.min(30, gm.curve.radius * Math.PI / 24)) : 80;
+  var count = Math.max(1, Math.ceil(gm.L / maxStep));
+  for (var i = 1; i < count; i++) values.push((gm.L * i) / count);
+  normalizeWallProfile(w).forEach(function (p) { values.push(clamp(p.s, 0, gm.L)); });
+  openings.forEach(function (o) {
+    if (o.wall !== w.id) return;
+    values.push(clamp(o.s - o.width / 2, 0, gm.L));
+    values.push(clamp(o.s + o.width / 2, 0, gm.L));
+  });
+  values.sort(function (a, b) { return a - b; });
+  return values.filter(function (v, i) { return !i || v - values[i - 1] > 0.01; });
 }

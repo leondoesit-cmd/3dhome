@@ -1,12 +1,14 @@
 /* Inspector wall tabs, phases, solid heights and opening areas, split out of
    js/ui_props.js. It shares the editor's state through live imports from
    ../ui_props.js. */
-import { fmtLen } from "../display_units.js";
+import { wallTypeName } from "../wall_type_strings.js";
+import { fmtLen, hebrewUnits } from "../display_units.js";
+import { setWallReference } from "../constraint_engine.js";
 import { wallClearLength, wallGeom } from "../geometry.js";
 import { pushHistory } from "../history.js";
 import { t } from "../i18n.js";
 import { render2D } from "../plan2d.js";
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import { fillProps } from "../ui_props/cons.js";
 import { fillWallElevation, openWallTypes } from "../ui_props/wall_panels.js";
 import { normalizeWallKind, verticalSegments } from "../wall_curves.js";
@@ -113,10 +115,10 @@ function fillWallStats(w) {
   chips.forEach(function (c) {
     var el = document.createElement("div");
     el.className = "wi-chip";
-    el.title = c.k + ": " + c.v;
+    el.title = c.k + ": " + hebrewUnits(c.v);
     var v = document.createElement("span");
     v.className = "wi-chip-v";
-    v.textContent = c.v;
+    v.textContent = hebrewUnits(c.v);
     var k = document.createElement("span");
     k.className = "wi-chip-k";
     k.textContent = c.k;
@@ -125,7 +127,7 @@ function fillWallStats(w) {
     if (c.sub) {
       var s = document.createElement("span");
       s.className = "wi-chip-sub";
-      s.textContent = c.sub;
+      s.textContent = hebrewUnits(c.sub);
       el.appendChild(s);
     }
     host.appendChild(el);
@@ -196,7 +198,7 @@ function fillWallHead(w) {
   if (!meta) return;
   var type = wallTypeById(S, w.wallTypeId);
   var bits = [];
-  if (type && type.name) bits.push(type.name);
+  if (type && type.name) bits.push(wallTypeName(type));
   var kind = normalizeWallKind(w);
   if (kind && kind !== "normal") bits.push(wallKindLabel(kind));
   var layers = wallLayers(w, S);
@@ -465,8 +467,9 @@ function fillWallSection(w) {
     });
     el.addEventListener("click", function () {
       if (!S.sel || S.sel.kind !== "wall") return;
+      if (!canEditPlan()) return;
       pushHistory();
-      S.sel.ref.datum = el.getAttribute("data-datum");
+      setWallReference(S.sel.ref, { datum: el.getAttribute("data-datum") });
       S.dirty3D = true;
       fillProps();
       render2D();

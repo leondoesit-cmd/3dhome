@@ -2,6 +2,8 @@ import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { revealExtrusionView } from "../js/core/sketch_view_fit.js";
+import { PerspectiveCamera, Vector3 } from "../vendor/three/three.module.js";
 
 const modelerDeclarationNames = [
   "closeEvalCard",
@@ -17,18 +19,36 @@ const modelerDeclarationTexts = modelerFunctionTexts(modelerDeclarationNames);
 const modelerDeclarations = new Map(modelerDeclarationNames.map((name, index) => [name, modelerDeclarationTexts[index]]));
 
 
+test("New Part lets the first extrusion fit after manual framing", async () => {
+  const E = {docType:"part", pv:{userFramed:true}, sketchCameraReturnPose:{az:1,userFramed:true}};
+  const noop = () => {};
+  const context = {E, confirmDiscardDocument:async()=>true, closeEvalCard:noop, newDef:()=>({}),
+    set_partHistoryMarker:noop, set_libraryOpenBaseline:noop, H:{clear:()=>({seed:noop})},
+    markDocumentClean:noop, reconcileModelerDraft:noop, syncHead:noop, refreshAll:noop, setTab:noop};
+  vm.createContext(context);
+  vm.runInContext(modelerDeclarations.get("newModel"), context);
+  await context.newModel();
+  assert.equal(E.sketchCameraReturnPose, null);
+  const camera = new PerspectiveCamera(45, 1, .1, 1000);
+  camera.position.z = 50;
+  const box = {x0:0,x1:1,y0:0,y1:1,z0:0,z1:1};
+  let fitted;
+  revealExtrusionView(camera, {normal:new Vector3(0,0,1)}, {}, {}, noop, bounds=>{fitted=bounds;}, E.pv.userFramed, box);
+  assert.equal(fitted, box);
+});
+
 test('opening a different model hides its predecessor evaluation before replacing the definition',async()=>{
   let ended=0;
-  const card={hidden:false},previous={},E={open:true,lang:'en',evalCard:'mass'};
+  const card={hidden:false},previous={},E={open:true,lang:'en',evalCard:'mass',pv:{userFramed:true},sketchCameraReturnPose:{userFramed:true}};
   let accepted=false,replacements=0;
   // Stop at the actual assignment: the rest of Open boots the GPU viewport.
   const replacing=Error('replacing document');
   Object.defineProperty(E,'def',{get:()=>previous,set(){
     assert.equal(card.hidden,true,'the old result is hidden before replacement');
-    assert.equal(E.evalCard,null);replacements++;throw replacing;
+    assert.equal(E.evalCard,null);assert.equal(E.pv.userFramed,false);assert.equal(E.sketchCameraReturnPose.userFramed,false);replacements++;throw replacing;
   }});
   const root={style:{},classList:{remove(){}},querySelector:()=>card,querySelectorAll:()=>[]};
-  const context={E,root,motionPlaybackCancel:null,endMeasure(){ended++;},
+  const context={E,root,motionPlaybackCancel:null,endEvaluateTool(){},endMeasure(){ended++;},
     hasResidentEdits:()=>true,confirmDiscardDocument:async()=>accepted,
     inspectorDirty:{},partHistoryMarker:{},modelerReturnFocus:null,document:{activeElement:null,body:{}},
     getLang:()=> 'en',setTimeout(){},FURN:{},S:{idc:1},nextDocumentNumericId:()=>1,ensureParametricDocument:doc=>doc,

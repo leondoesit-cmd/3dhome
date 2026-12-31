@@ -1,5 +1,7 @@
+import { hostedAgent, onAgentScopeChange } from "./agent/session.js";
 const STORAGE_KEY = "modelforge_agent_settings_v1";
 const PROVIDER_DEFAULTS = Object.freeze({
+  browser: Object.freeze({ endpoint: "", model: "" }),
   lmstudio: Object.freeze({ endpoint: "http://localhost:1234/v1", model: "" }),
   gemini: Object.freeze({ endpoint: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.7-flash" }),
   ollama: Object.freeze({ endpoint: "http://localhost:11434", model: "" }),
@@ -8,9 +10,9 @@ const PROVIDER_DEFAULTS = Object.freeze({
 });
 
 export const AGENT_DEFAULTS = Object.freeze({
-  provider: "lmstudio",
-  endpoint: PROVIDER_DEFAULTS.lmstudio.endpoint,
-  model: PROVIDER_DEFAULTS.lmstudio.model,
+  provider: "browser",
+  endpoint: PROVIDER_DEFAULTS.browser.endpoint,
+  model: PROVIDER_DEFAULTS.browser.model,
   includeEntities: true,
   includeHistory: true,
   includeTutorial: true,
@@ -23,10 +25,16 @@ export const AGENT_DEFAULTS = Object.freeze({
 
 let sessionApiKey = "";
 let sessionBridgeToken = "";
+let hostedConfig = null;
+onAgentScopeChange(() => {
+  if (!hostedAgent()) return;
+  sessionApiKey = sessionBridgeToken = "";
+  hostedConfig = null;
+});
 
 function clean(raw) {
   raw = raw && typeof raw === "object" ? raw : {};
-  var provider = ["ollama", "lmstudio", "gemini", "server", "openai"].includes(raw.provider)
+  var provider = ["browser", "ollama", "lmstudio", "gemini", "server", "openai"].includes(raw.provider)
     ? raw.provider : AGENT_DEFAULTS.provider;
   var defaults = PROVIDER_DEFAULTS[provider];
   return {
@@ -44,14 +52,24 @@ function clean(raw) {
   };
 }
 
-export function loadAgentConfig(storage = globalThis.localStorage) {
-  try { return clean(JSON.parse(storage.getItem(STORAGE_KEY) || "{}")); }
-  catch (_) { return clean({}); }
+export function loadAgentConfig(storage) {
+  if (hostedAgent()) return clean(hostedConfig);
+  try {
+    if (storage === undefined) storage = globalThis.localStorage;
+    return clean(JSON.parse(storage.getItem(STORAGE_KEY) || "{}"));
+  } catch (_) { return clean({}); }
 }
 
-export function saveAgentConfig(value, storage = globalThis.localStorage) {
+export function saveAgentConfig(value, storage) {
   var config = clean(value);
-  try { storage.setItem(STORAGE_KEY, JSON.stringify(config)); } catch (_) {}
+  if (hostedAgent()) {
+    hostedConfig = { ...config, persistConversation: false, externalBridge: false };
+    return { ...hostedConfig };
+  }
+  try {
+    if (storage === undefined) storage = globalThis.localStorage;
+    storage.setItem(STORAGE_KEY, JSON.stringify(config));
+  } catch (_) {}
   return config;
 }
 
@@ -65,6 +83,7 @@ export function agentBridgeToken() { return sessionBridgeToken; }
 
 export function validateAgentConfig(value) {
   var config = clean(value);
+  if (config.provider === "browser") return { ok: true, config: config };
   if (!config.model && config.provider !== "server") return { ok: false, reason: "MODEL_REQUIRED" };
   if (config.provider !== "server") {
     try {

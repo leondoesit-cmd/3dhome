@@ -9,6 +9,7 @@ import { render as gpuRender } from "../gpu.js";
 import { normalizeTransform } from "../modeler_part_geometry.js";
 import { addFlexibleSpringPreview, syncSizeReadout } from "../modeler/component_mates.js";
 import { occurrenceWorldBounds } from "../modeler/document_outputs.js";
+import { addTravelVisuals } from "./assembly_travel_ui.js";
 import { drawSketch, invalidateDrawing, syncSheetPanel } from "./drawing_sheet_render.js";
 import { applyAssemblyMates } from "../modeler/library_assembly_state.js";
 import { activeParts, committedRenderedParts, componentDef, defBounds, livePreviewParts, renderedParts } from "../modeler/library_store.js";
@@ -21,6 +22,9 @@ import { buildPart } from "../modeler/viewport_state.js";
 import { clearGroup } from "../primitives.js";
 import { S } from "../state.js";
 import { THREE } from "../three_lazy.js";
+import { addReferenceMeshes } from "./reference_mesh_ui.js";
+import { roomIsWarm } from "./room_warm.js";
+import { flash } from "./drawing_sheet_touch.js";
 import { getMainScene, has3D } from "../view3d.js";
 import { E, assemblyPreviewSolved, decoGroups } from "../modeler.js";
 
@@ -37,6 +41,7 @@ function buildAssembly(parent, assembly = E.assembly) {
   if (assembly === E.assembly) {
     addExplodeLeaders(parent);
     addInterferenceVisuals(parent);
+    addTravelVisuals(parent);
   }
 }
 
@@ -378,6 +383,7 @@ function updatePreview() {
     E.pv.liveGrp = live;
     grp.add(live);
     fillLivePreviewGroup(live);
+    addReferenceMeshes(grp);
     applySectionClipping(grp);
   });
   syncSectionHelper();
@@ -448,13 +454,15 @@ function drawInRoom(view) {
 
   view.cam.position.set(wx + offset.x, wy + offset.y, wz + offset.z);
   view.cam.lookAt(wx, wy, wz);
-  gpuRender(view.rr, scene, view.cam);
+  if (view.roomWarm?.scene !== scene) flash("Preparing the room view…");
+  var warm = roomIsWarm(view, scene, renderPreview);
+  if (warm) gpuRender(view.rr, scene, view.cam);
 
   view.cam.far = savedFar;
   view.cam.updateProjectionMatrix();
   scene.remove(rg);
   if (oldMesh) oldMesh.visible = true;
-  return true;
+  return warm;
 }
 
 export {

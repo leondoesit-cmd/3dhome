@@ -21,20 +21,20 @@ test('actual orthographic pick and handle scale stays constant at different obje
  near(view.worldPerPixelAtDistance(10),view.worldPerPixelAtDistance(100));near(view.worldPerPixelAtDistance(10),(o.top-o.bottom)/(o.zoom*500));
 });
 test('production view switch retains orbit preference while Normal To enforces orthographic',()=>{
- const src=fs.readFileSync(new URL('../js/editor_view.js',import.meta.url),'utf8'),chunk=src.slice(src.indexOf('view.getProjection ='),src.indexOf('// Keep every zoom entry'));
+ const src=fs.readFileSync(new URL('../js/editor_view.js',import.meta.url),'utf8'),chunk=src.slice(src.indexOf('view.getProjection ='),src.indexOf('view.zoomBy ='));
  const {p,o}=rig(),view={fixedFrame:{},dist:50,big:false,render(){this.renders=(this.renders||0)+1;}};
  const setup=new Function('view','opts','switchEditorCamera','perspectiveCam','normalCam','cam','bigZoom',`let orbitProjection='perspective';${chunk};return ()=>cam;`);const current=setup(view,{normalToOrthographic:true},switchEditorCamera,p,o,p,()=>1);
  assert.equal(view.setProjection('perspective'),true);assert.equal(current(),o);assert.equal(view.getProjection(),'perspective');view.fixedFrame=null;view.setProjection('orthographic');assert.equal(current(),o);assert.equal(view.getProjection(),'orthographic');view.setProjection('perspective');assert.equal(current(),p);
 });
 test('ordinary modeler toolbar has accessible checked projection control and no CAD mutation route',()=>{
- const src=modelerSource();assert.match(src,/id="mdPerspectiveView" aria-label="Perspective" aria-pressed="true"/);
+ const src=modelerSource();assert.match(src,/id="mdPerspectiveView" aria-label="' \+ t\("mkPerspective"\) \+ '" aria-pressed="true"/);
  const start=src.indexOf('root.querySelector("#mdPerspectiveView").addEventListener'),body=src.slice(start,src.indexOf('root.querySelector("#mdSketchPlaneChip")',start));assert.match(body,/setProjection\(mode\)/);assert.match(body,/localStorage.setItem/);assert.doesNotMatch(body,/pushUndo|createFeature|E\.def\s*=/);
  const sync=sourceFunctionText(src,'syncViewButtons');assert.match(sync,/fixedFrame/);assert.match(sync,/aria-pressed/);
  const css=stylesSource();assert.match(css,/#modeler\.md-assembly\.md-is3d:not\(\.md-isdrawing\) \.md-views \{ display:flex !important; \}/);assert.match(src,/md-vgroup md-projection/);
 });
 test('actual Normal To with no face/sketch in arbitrary orbit uses Front datum without changing orbit preference',()=>{
  const src=modelerSource(),{p,o}=rig(),view={dist:50,big:false,render(){},getProjection:()=> 'perspective'};
- const esrc=fs.readFileSync(new URL('../js/editor_view.js',import.meta.url),'utf8'),chunk=esrc.slice(esrc.indexOf('view.getProjection ='),esrc.indexOf('// Keep every zoom entry'));
+ const esrc=fs.readFileSync(new URL('../js/editor_view.js',import.meta.url),'utf8'),chunk=esrc.slice(esrc.indexOf('view.getProjection ='),esrc.indexOf('view.zoomBy ='));
  new Function('view','opts','switchEditorCamera','perspectiveCam','normalCam','cam','bigZoom',`let orbitProjection='perspective';${chunk}`)(view,{normalToOrthographic:true},switchEditorCamera,p,o,p,()=>1);
  let picked;view.lookAtFrame=f=>{picked=f;view.fixedFrame=f;view.setProjection(view.getProjection());};view.orbitTo=()=>assert.fail('Normal To must not use perspective orbit fallback');
  const E={pv:view,mode:'3d',view:'iso',authoring:{phase:'idle'}},frame={origin:{x:0,y:0,z:0},normal:{x:0,y:0,z:1},yAxis:{x:0,y:1,z:0}};

@@ -1,8 +1,10 @@
+import { inRoom } from "../geometry/room_boundary.js";
 /* The planner's hit testing, broad phase, rank gates and smart alignment, split
    out of js/interaction.js. It shares the editor's state through live imports
    from ../interaction.js. */
 import { isLamp } from "../furniture.js";
-import { detectRooms, hiddenSets, usedNodes, wallById, wallCuts, wallGeom, wallPointAt, wallProject, wallTangentAt } from "../geometry.js";
+import { bevelEnd, branchEnd } from "../wall_junctions.js";
+import { detectRooms, hiddenSets, jointContext, pointInPoly, usedNodes, wallById, wallCuts, wallGeom, wallOutline, wallPointAt, wallProject, wallTangentAt } from "../geometry.js";
 import { snapMul } from "../interaction/wall_snap.js";
 import { isLayerHidden, layerRank } from "../layers.js";
 import { inputIs3D, inputScale, plannerInputView } from "../planner_input.js";
@@ -83,6 +85,50 @@ function wallBoxOf(w, g) {
   return { minx: x0 - pad, minz: z0 - pad, maxx: x1 + pad, maxz: z1 + pad };
 }
 
+// A bridge or continuation can inherit a tip beyond the usual padding.
+// Only pieces whose cuts could exhaust their length need a full solve.
+// Even with a location offset each face lies within one thickness of
+// the node line. Project both widths onto the axis to bound each cut.
+function includeWallTips(boxes, byNode) {
+  let context, byWall;
+  function reach(box, arms) {
+    const other = arms.first === box ? arms.second : arms.first;
+    const sine = Math.abs(box.ux * other.uz - box.uz * other.ux);
+    return (box.ref.thickness + other.ref.thickness) / sine;
+  }
+  function include(box, p) {
+    if (!p || !box) return;
+    box.minx = Math.min(box.minx, p.x);
+    box.minz = Math.min(box.minz, p.z);
+    box.maxx = Math.max(box.maxx, p.x);
+    box.maxz = Math.max(box.maxz, p.z);
+  }
+  for (const box of boxes) {
+    const w = box.ref, a = byNode[w.a], b = byNode[w.b];
+    if (!a || !b) continue;
+    if (a.walls.length < 3 && b.walls.length < 3 &&
+        (!a.second || !b.second || reach(box,a) + reach(box,b) < box.length - 0.2)) continue;
+    context ||= jointContext();
+    for (const node of [w.a,w.b]) {
+      const end = bevelEnd(w,node,undefined,context) || branchEnd(w,node,undefined,context);
+      if (!end) continue;
+      include(box,end[1]);
+      include(box,end[-1]);
+      for (const p of end.bends || []) include(box,p);
+      if (end.bridge || end.run) {
+        const arms = byNode[node];
+        let other = arms.first === box ? arms.second : arms.first;
+        if (arms.walls.length>2) {
+          byWall ||= new Map(boxes.map(b=>[b.ref,b]));
+          other=byWall.get(end.walls.find(a=>a!==w && (a.a===node || a.b===node)));
+        }
+        include(other,end[1]);
+        include(other,end[-1]);
+      }
+    }
+  }
+}
+
 function layerOpen(id) {
   if (snapSession) return snapSession.open[id] !== false;
   return !isLayerHidden(id);
@@ -102,7 +148,7 @@ function layerOpen(id) {
 function planIndexRecords(band) {
   var recs = [];
   if (band !== "objects" && layerOpen("structure")) {
-    var byNode = {}, openingHosts = S.openings.length ? new Map() : null;
+    var byNode = {}, openingHosts = S.openings.length ? new Map() : null, boxes = [];
     S.walls.forEach(function (w, i) {
       var g = wallGeom(w);
       var box = g && g.a && g.b ? wallBoxOf(w, g) : null;
@@ -116,6 +162,10 @@ function planIndexRecords(band) {
         box.id = w.id;
         box.ref = w;
         box.ord = i;
+        box.length = g.L;
+        box.ux = g.ux;
+        box.uz = g.uz;
+        boxes.push(box);
         recs.push(box);
       }
       [w.a, w.b].forEach(function (k) {
@@ -130,8 +180,11 @@ function planIndexRecords(band) {
           recs.push(rec);
         }
         rec.walls.push(w.id);
+        if (!rec.first) rec.first = box;
+        else rec.second = box;
       });
     });
+    includeWallTips(boxes, byNode);
     /* An opening takes its whole host wall's box. Its jambs and the cursor
        projection both callers measure from lie on that wall, so the wall's box
        is a superset of anything either could reach — and one that is already
@@ -259,7 +312,7 @@ function hitItem(px, pz) {
 }
 function hitWall(px, pz) {
   if (layerRank("structure") === Infinity) return null;
-  var best = null,
+  var best = null, inside = false, context,
     bd = 1e9,
     hid = hiddenSets();
   /* A wall record's box already carries a full thickness of padding, so a wall
@@ -271,7 +324,13 @@ function hitWall(px, pz) {
     if (hid.walls[w.id]) return;
     var projected = wallProject(w, px, pz);
     var d = projected ? projected.distance : Infinity;
-    if (d < w.thickness / 2 + tolCm(8) && d < bd) {
+    // Centreline distance limits pick slop only. A mitre can extend well
+    // past the projected segment, especially at high zoom.
+    context ||= jointContext();
+    const hit = pointInPoly(px,pz,wallOutline(w,undefined,context) || []);
+    if (!hit && (inside || d >= w.thickness / 2 + tolCm(8))) return;
+    if (hit && !inside || d < bd) {
+      inside = hit;
       bd = d;
       best = w;
     }
@@ -338,7 +397,7 @@ function hitRoom(px, pz) {
     best = null,
     ba = 1e18;
   for (var i = 0; i < rs.length; i++)
-    if (pointInPolyR(px, pz, rs[i].pts) && rs[i].area < ba) {
+    if (inRoom(rs[i], px, pz, pointInPolyR) && rs[i].area < ba) {
       ba = rs[i].area;
       best = rs[i].key;
     }
@@ -358,7 +417,7 @@ function exteriorDoorSwing(wall, s) {
   var rooms = detectRooms();
   function roomSide(sign) {
     var x = c.x + nx * off * sign, z = c.z + nz * off * sign;
-    return rooms.some(function (r) { return pointInPolyR(x, z, r.pts); });
+    return rooms.some(function (r) { return inRoom(r, x, z, pointInPolyR); });
   }
   var inSide = roomSide(1), outSide = roomSide(-1);
   return outSide && !inSide ? "R_OUT" : null;

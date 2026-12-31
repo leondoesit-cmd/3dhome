@@ -15,7 +15,7 @@
    pane keeps its full size under the designer, so the strip and the hint chip
    are re-centred over the part of the pane left uncovered (--b3d-cx /
    --b3d-bottom set on the pane while docked). */
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { onLangChange, t } from "./i18n.js";
 import { fitText } from "./fit_cabinet_strings.js";
 import { wallPlaneText } from "./wall_plane_strings.js";
@@ -40,6 +40,7 @@ let selNote = null, onWallReady = false, selPane = null;
 export function selectionOnWallReady() { return onWallReady; }
 
 function flipSelected() {
+  if (!canEditPlan()) return;
   const it = S.sel && S.sel.kind === "item" ? S.sel.ref : null;
   if (!it || it.locked || it.hold || it.fit) return;
   pushHistory();

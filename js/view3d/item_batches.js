@@ -12,7 +12,7 @@ const FURNITURE_ATTRIBUTES = { position: 3, normal: 3, uv: 2 };
 export function meshDisplayBatchKey(mesh) {
   const { geometry, material } = mesh;
   if (mesh.type !== "Mesh" || !mesh.visible || !mesh.matrixAutoUpdate || mesh.children.length ||
-      material?.type !== "MeshStandardMaterial" || !material.visible || material.transparent ||
+      !(material?.type === "MeshStandardMaterial" || (material?.type === "MeshPhysicalMaterial" && !material.transmission)) || !material.visible || material.transparent ||
       material.alphaTest || material.displacementMap || material.clippingPlanes ||
       material.userData.glow || material.userData.lampShade ||
       !geometry?.attributes.position || !geometry.attributes.normal ||

@@ -2,13 +2,18 @@
    dimensions, lifted out of createDrawingController, split out of
    js/modeler_drawing.js. It shares the editor's state through live imports from
    ../modeler_drawing.js. */
-import { SHEET_SIZES, STANDARD_SCALES, addViewToSheet, canRemoveViewFromSheet, defaultViewLabel, effectiveViewSource, hasHostDimensionReference, nextSectionTag, normalizeViewSource, projectedDimensionBinding, removeViewFromSheet, scaleValue, viewSourceOwner } from "../cad_sheet.js";
+import { isAnnotationTool } from "../drawing_annotation_commands.js";
+import { sheetNotes } from "../cad_drawings.js";
+import { setOrdinateOffset } from "../core/drawing_datum_dims.js";
+import { draggedNote } from "./annotation_tools.js";
+import { boundsRefs, overallDimensions, resolveDim, SHEET_SIZES, STANDARD_SCALES, addViewToSheet, canRemoveViewFromSheet, defaultViewLabel, effectiveViewSource, hasHostDimensionReference, nextSectionTag, normalizeViewSource, projectedDimensionBinding, removeViewFromSheet, scaleValue, viewSourceOwner } from "../cad_sheet.js";
+import { sameDrawingSource } from "../core/drawing_view_source.js";
 import { resolveComponentBalloon } from "../core/assembly_balloon.js";
 import { canAlignedSectionParent, projectAlignedSection } from "../core/drawing_aligned_section.js";
 import { canCropView, cropSplinePoints } from "../core/drawing_crop.js";
 import { DRAWING_PRIMITIVE_TOOLS, snapDrawingPrimitivePoint } from "../core/drawing_primitives.js";
-import { projectionBounds, viewBasis, viewForSight } from "../core/hidden_line.js";
-import { holeLeaderForViews, holeTopologyAnchor } from "../core/hole_callout.js";
+import { isOrthoView, viewAxes, viewBasis, viewForSight } from "../core/hidden_line.js";
+import { holeLeaderForViews, holeTopologyAnchor, overallHoleCallouts, overallHoleNotes } from "../core/hole_callout.js";
 import { planModelItems } from "../core/model_items.js";
 import { normalizeSectionHatch } from "../core/section_hatch.js";
 import { num } from "../modeler_drawing.js";
@@ -16,7 +21,7 @@ import { num } from "../modeler_drawing.js";
 // lifted out of createDrawingController()
 function drawingZoomAndCommands(
   state, toSheetMm, host, scene, signedOffset, snapAt, hitTest, touchPointers, commitLayout,
-  cancelLayout, editPrimitive, editDim, editNote, zoomBy, invalidate,
+  cancelLayout, editPrimitive, editDim, editNote, zoomBy, invalidate, annotationTools,
 ) {
   function pointerMove(event, x, y) {
     if (state.pinching) return true;
@@ -58,6 +63,9 @@ function drawingZoomAndCommands(
              what the arc is drawn at — the same one number, dragged. */
           const vertex = place.toSheet(shown.refs[1] || { u: 0, v: 0 });
           dim.offset = Math.max(4, Math.hypot(sheetPoint.x - vertex.x, sheetPoint.y - vertex.y));
+        } else if (dim.type === "ordinate") {
+          const a = place.toSheet(shown.refs[0]);
+          setOrdinateOffset(host.doc(), dim, dim.axis === "y" ? sheetPoint.x - a.x : a.y - sheetPoint.y);
         } else {
           const a = place.toSheet(shown.refs[0]), b = place.toSheet(shown.refs[1]);
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -71,17 +79,17 @@ function drawingZoomAndCommands(
       return true;
     }
     if (state.drag?.mode === "note") {
-      const note = host.doc().notes.find((entry) => entry.id === state.drag.id);
+      const note = draggedNote(host.doc(), state.drag);
       if (note) {
         const nextX=state.drag.startX + (x - state.drag.x) / state.zoom,nextY=state.drag.startY + (y - state.drag.y) / state.zoom;
         if(state.drag.balloon){note.dx=nextX;note.dy=nextY;note.autoBalloon=false;}
-        else {note.x=nextX;note.y=nextY;}
+        else {const [kx,ky]=state.drag.keys || ["x","y"];note[kx]=nextX;note[ky]=nextY;}
         state.scene = null;
         host.refresh();
       }
       return true;
     }
-    if (state.tool === "dim" || state.tool === "angle" || state.tool === "baseline" || state.tool === "chain") state.snap = snapAt(sheetPoint);
+    if (state.tool === "dim" || state.tool === "angle" || state.tool === "baseline" || state.tool === "chain" || isAnnotationTool(state.tool)) state.snap = snapAt(sheetPoint);
     else if (state.tool !== "select") state.snap = null;
     else state.hover = hitTest(sheetPoint);
     host.refresh();
@@ -128,12 +136,13 @@ function drawingZoomAndCommands(
   function doubleClick(event, x, y) {
     // Rapid neighboring drafting picks can also produce a native dblclick.
     // Keep those picks with the active Paper tool; Select owns annotation editing.
-    if (DRAWING_PRIMITIVE_TOOLS[state.tool] || ['dim','diam','angle'].includes(state.tool)) return true;
+    if (DRAWING_PRIMITIVE_TOOLS[state.tool] || isAnnotationTool(state.tool) || ['dim','diam','angle'].includes(state.tool)) return true;
     const sheetPoint = toSheetMm(x, y);
     const hit = hitTest(sheetPoint);
     if (hit?.kind === 'primitive') { editPrimitive(hit.id); return true; }
     if (hit?.kind === "dim") { editDim(hit.id); return true; }
     if (hit?.kind === "note") { editNote(hit.id); return true; }
+    if (hit?.kind === "annotation") { annotationTools.edit(hit.id, sheetPoint); return true; }
     const built = scene();
     const title = built.items.find((item) => item.type === "rect" && item.style === "frame");
     if (title && sheetPoint.x >= title.x && sheetPoint.x <= title.x + title.w &&
@@ -247,12 +256,13 @@ function drawingZoomAndCommands(
 // lifted out of createDrawingController()
 function drawingAutoDimensions(
   host, state, invalidate, invalidateLayout, scene, projectionFor, fit, finishAlignedSection,
-  commitBrokenOut, commitPrimitive, cancelLayout, setTool,
+  commitBrokenOut, commitPrimitive, cancelLayout, setTool, annotationTools,
 ) {
   function deleteSelection() {
     const doc = host.doc();
     const selection = state.selection;
     if (!selection) return false;
+    if (selection.kind === "annotation") { annotationTools.remove(selection.id); return true; }
     if (selection.kind === "view") {
       const view = doc.views.find((entry) => entry.id === selection.id);
       if (!view) return false;
@@ -328,6 +338,14 @@ function drawingAutoDimensions(
     for (const dimension of doc.dims.filter(item => item.viewId === source.id)) {
       doc.dims.push({ ...structuredClone(dimension), id: "d" + Math.random().toString(36).slice(2, 9), viewId: copy.id });
     }
+    for (const note of (doc.annotations || []).filter(item => (item.viewId || item.leader?.viewId) === source.id)) {
+      const twin = { ...structuredClone(note), id: "a" + Math.random().toString(36).slice(2, 9) };
+      if (note.viewId) twin.viewId = copy.id;
+      if (note.leader) twin.leader.viewId = copy.id;
+      // A hole table stands on the paper: beside the first one, not on top of it.
+      if (note.kind === "holeTable") { twin.x = (Number(note.x) || 0) + 10; twin.y = (Number(note.y) || 0) + 10; }
+      doc.annotations.push(twin);
+    }
     state.selection = { kind: "view", id: copy.id };
     invalidate();
     host.markDirty();
@@ -345,6 +363,12 @@ function drawingAutoDimensions(
      honest about that where an arrow aimed at the nearest circle would not
      be. */
   function addHoleCallouts(options = {}) {
+    const leaderMoved = (note, leader) => {
+      // an overall note keeps the arrow it was placed with until its hole moves
+      if (note.autoHole && note.leader) return !!leader && (note.leader.viewId !== leader.viewId ||
+        Math.hypot(note.leader.u - leader.u, note.leader.v - leader.v) > .1);
+      return JSON.stringify(note.leader) !== JSON.stringify(leader);
+    };
     let doc = host.doc();
     const rows = host.holeCallouts ? host.holeCallouts() || [] : [];
     if (!rows.length) { if (!options.quiet) host.flash(host.t("drawNoHoles")); return 0; }
@@ -353,14 +377,24 @@ function drawingAutoDimensions(
     const place = built.views.find((entry) => entry.id === built.primaryId) || built.views[0];
     if (!place) { if (!options.quiet) host.flash(host.t("drawNoGeometry")); return 0; }
     const basis = place.projection?.basis || null;
-    const plans=rows.map((row,index)=>{
+    // Overall notes store only the first ID. Derive their coverage from
+    // the same live groups used to resolve the text on saved sheets.
+    const grouped = new Set();
+    const overall = new Set(doc.notes?.filter(note => note.autoHole).map(note => note.feature));
+    for (const group of overallHoleCallouts(rows)) {
+      if (overall.has(group.id) && group.ids.length > 1)
+        for (const id of group.ids) if (id !== group.id) grouped.add(id);
+    }
+    const plans=rows.filter(row => !grouped.has(row.id)).map((row,index)=>{
       const existing=(doc.notes || []).find(note=>note.feature===row.id);
       const projected=holeLeaderForViews(row,built.views.filter(v=>!v.projection?.nonlinearProjection));
       const chosen=projected ? built.views.find(v=>v.id===projected.viewId) : place;
       const anchor = holeTopologyAnchor(built.topologyIndex, chosen.projection?.basis || basis, row.id, projected);
-      const from = anchor ? chosen.toSheet(anchor) : { x: chosen.box.x, y: chosen.box.y };
-      const leader=anchor ? { viewId: chosen.id, u: anchor.u, v: anchor.v, pid: anchor.pid, kind: anchor.kind, at: anchor.at } : null;
-      return {row,index,existing,chosen,from,leader,changed:!existing || JSON.stringify(existing.leader)!==JSON.stringify(leader)};
+      const leader=anchor ? { viewId: chosen.id, u: anchor.u, v: anchor.v, pid: anchor.pid, kind: anchor.kind, at: anchor.at }
+        // an overall note was placed from the hole itself, named edge or not
+        : existing?.autoHole && projected ? { viewId: chosen.id, u: projected.u, v: projected.v } : null;
+      const from = leader ? chosen.toSheet(leader) : { x: chosen.box.x, y: chosen.box.y };
+      return {row,index,existing,chosen,from,leader,changed:!existing || leaderMoved(existing,leader)};
     });
     const pending=plans.filter(plan=>plan.changed);
     if (!pending.length) { if (!options.quiet) host.flash(host.t("drawCalloutsDone")); return 0; }
@@ -409,36 +443,7 @@ function drawingAutoDimensions(
     return planned.length + callouts;
   }
 
-  /* Automatic overall dimensions: the two sizes every drawing carries, placed
-     on the primary view so a sheet is useful the moment it is opened. */
-  function autoDimension(seeding) {
-    const built = scene();
-    const targetId = !seeding && state.selection?.kind === "view" ? state.selection.id : built.primaryId;
-    const place = built.views.find((entry) => entry.id === targetId);
-    if (!place?.projection?.bounds) {
-      if (!seeding) host.flash(host.t("drawNoGeometry"));
-      return;
-    }
-    /* The same extents the sheet re-reads on rebuild (see resolveDim), so the
-       dimension does not shift the instant it is placed. */
-    const bounds = place.projection.sourceBounds || projectionBounds(place.projection);
-    if (!bounds) { if (!seeding) host.flash(host.t("drawNoGeometry")); return; }
-    if (!seeding) host.pushUndo(host.t("opAddDim"));
-    const doc = host.doc();
-    doc.dims = (doc.dims || []).filter((dim) => !dim.auto || dim.viewId !== place.id);
-    /* auto:"extent" is a reference in its own right — "how wide this view is" —
-       so the sheet re-reads the bounds on every rebuild. auto:true (what older
-       sheets carry) is a one-shot placement and stays frozen. */
-    doc.dims.push({
-      id: "d" + Math.random().toString(36).slice(2, 9), auto: "extent", viewId: place.id, type: "horizontal",
-      refs: [{ u: bounds.u0, v: bounds.v0 }, { u: bounds.u1, v: bounds.v0 }], offset: -12,
-    });
-    doc.dims.push({
-      id: "d" + Math.random().toString(36).slice(2, 9), auto: "extent", viewId: place.id, type: "vertical",
-      refs: [{ u: bounds.u1, v: bounds.v0 }, { u: bounds.u1, v: bounds.v1 }], offset: 12,
-    });
-    host.markDirty();
-  }
+  const { autoDimension } = buildAutoDimension(scene, state, host, invalidateLayout);
 
   function setSheetOption(key, value) {
     if(key==='viewSectionTag' && !/^[A-Z][A-Z0-9]{0,7}$/.test(String(value || '').trim().toUpperCase()))return;
@@ -448,6 +453,7 @@ function drawingAutoDimensions(
     if (key === "size" && SHEET_SIZES[value]) doc.size = value;
     else if (key === "orientation") doc.orientation = value === "portrait" ? "portrait" : "landscape";
     else if (key === "projection") doc.projection = value === "first" ? "first" : "third";
+    else if (key === "sheetNotes") sheetNotes(doc, value);
     else if (key === "draftingStandard") {
       doc.draftingStandard=["ANSI","ISO"].includes(value)?value:"custom";
       if(value==="ANSI"){doc.units="in";doc.precision=3;doc.trailingZeros=true;doc.projection="third";}
@@ -548,7 +554,26 @@ function drawingAutoDimensions(
     const breakScaleChanged = (key === "scale" || key === "viewScale") && doc.views.some(view => view.breakView);
     if (breakScaleChanged || ["viewSectionAt", "viewHatchPattern", "viewExcludeRibs", "viewDisplayStyle"].includes(key)) invalidate();
     else invalidateLayout();
-    if (key === "size" || key === "orientation") fit();
+    if (key === "size" || key === "orientation") {
+      const notes = doc.notes?.find(note => note.id === "sheet-user-notes");
+      if (notes?.sourceText) sheetNotes(doc, notes.sourceText);
+      fit();
+    }
+    host.markDirty();
+  }
+
+  function seedDrawing() {
+    const doc = host.doc();
+    const built = scene();
+    const views = built.views.map(place => place.view);
+    const dims = overallDimensions(views, view => built.views.find(place => place.id === view.id)?.projection, built.primaryId, false, doc.assemblyLayout);
+    if (!dims.length) { host.markDirty(); return; }
+    doc.seeded = true;
+    doc.dims = doc.dims.filter(dim => !dim.auto).concat(dims);
+    doc.notes = doc.notes.filter(note => !note.autoHole);
+    const available = built.views.filter(place => host.canUseTopologyForView?.(place.view) !== false && !place.projection?.nonlinearProjection);
+    doc.notes.push(...overallHoleNotes(host.holeCallouts?.() || [], available, doc.notes));
+    invalidateLayout();
     host.markDirty();
   }
 
@@ -557,7 +582,7 @@ function drawingAutoDimensions(
     const doc = host.doc();
     doc.views.forEach((view) => { view.x = null; view.y = null; });
     state.scene = null;
-    host.markDirty();
+    seedDrawing();
   }
 
   function keyDown(event) {
@@ -633,9 +658,65 @@ function drawingAutoDimensions(
   }
   return {
     deleteSelection, autoComponentBalloons, addView, duplicateSelectedView, addHoleCallouts,
-    insertModelItems, autoDimension, setSheetOption, relayout, keyDown, draftActions, finishDraft,
+    insertModelItems, autoDimension, seedDrawing, setSheetOption, relayout, keyDown, draftActions, finishDraft,
     cancelDraft,
   };
+}
+
+// lifted out of drawingAutoDimensions()
+function buildAutoDimension(scene, state, host, invalidateLayout) {
+  // Seed the primary view or complete the missing dimensions on the sheet.
+  function autoDimension(seeding) {
+    const built = scene();
+    const selected = !seeding && state.selection?.kind === "view";
+    const targetId = selected ? state.selection.id : built.primaryId;
+    const place = built.views.find(entry => entry.id === targetId);
+    if (!place?.projection?.bounds) {
+      if (!seeding) host.flash(host.t("drawNoGeometry"));
+      return;
+    }
+    const doc = host.doc();
+    const source = effectiveViewSource(doc, place.view);
+    const eligible = built.views.filter(({view, projection}) =>
+      isOrthoView(view.dir) && projection?.bounds && !projection.nonlinearProjection &&
+      !view.section && !view.detail && !view.cropSketch && !view.brokenOut && !view.auxiliary &&
+      !view.alignedSection && !view.breakView && sameDrawingSource(source, effectiveViewSource(doc, view)) &&
+      view.configurationId === place.view.configurationId && view.assemblyState === place.view.assemblyState);
+    const single = seeding || selected;
+    const targets = single ? [place] : eligible;
+    const dims = overallDimensions(targets.map(entry => entry.view),
+      view => targets.find(entry => entry.id === view.id)?.projection, place.id, single);
+    const covered = new Set();
+    for (const dim of doc.dims || []) {
+      if (dim.type !== "horizontal" && dim.type !== "vertical") continue;
+      const entry = eligible.find(v => v.id === dim.viewId) || targets.find(v => v.id === dim.viewId);
+      if (!entry) continue;
+      const {projection} = entry;
+      const bounds = projection.sourceBounds || projection.exactBounds || projection.bounds;
+      const refs = resolveDim(dim, built.topologyIndex, projection.basis, projection).dim.refs;
+      const coord = dim.type === "horizontal" ? "u" : "v";
+      const ends = boundsRefs(dim.type, bounds);
+      const values = refs?.map(ref => ref[coord]).sort((a,b)=>a-b);
+      if (dim.auto === "extent" || (values?.length === 2 &&
+          ends.every((end,i) => Math.abs(end[coord]-values[i]) < 1e-6)))
+        covered.add(viewAxes(entry.view.dir)[dim.type].axis);
+    }
+    const missing = dims.filter(dim => {
+      const view = targets.find(entry => entry.id === dim.viewId).view;
+      return !covered.has(viewAxes(view.dir)[dim.type].axis);
+    });
+    const available = eligible.filter(entry => host.canUseTopologyForView?.(entry.view) !== false);
+    const notes = seeding || source || !available.length ? [] :
+      overallHoleNotes(host.holeCallouts?.() || [], available, doc.notes);
+    if (!missing.length && !notes.length) return;
+    if (!seeding) host.pushUndo(host.t("opAddDim"));
+    const live = host.doc();
+    live.dims.push(...missing);
+    live.notes.push(...notes);
+    invalidateLayout();
+    host.markDirty();
+  }
+  return { autoDimension };
 }
 
 export { drawingAutoDimensions, drawingZoomAndCommands };

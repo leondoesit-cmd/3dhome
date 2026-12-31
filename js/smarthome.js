@@ -1,8 +1,9 @@
+import { inRoom } from "./geometry/room_boundary.js";
 // Smart home: catalogue of controllable furniture, live device state, scenes,
 // automations, voice parsing, energy monitoring, and protocol mapping (Home Assistant / Hue / Shelly).
 // Pure model — no DOM, no network — so Node tests can drive it without THREE.
 import { S, uid, clamp, fin, hexStr } from "./state.js";
-import { detectRooms, roomName, pointInPoly } from "./geometry.js";
+import { detectRooms, roomName } from "./geometry.js";
 
 export const SMART_KINDS = [
   "light",
@@ -281,6 +282,9 @@ export function applyCommand(it, patch, opts) {
     if (fin(p.kWh)) st.kWh = Math.max(0, p.kWh);
   }
 
+  // Scene rules, voice commands and scheduled actions suppress the individual
+  // events. Queue just the affected live pieces, once per id per frame.
+  if (opts?.silent && opts.source !== "hub" && S.items?.includes(it)) S.items3D.set(it.id, "build");
   if (!(opts && opts.silent)) emitSmartChange({ item: it, patch: p, source: (opts && opts.source) || "local" });
   return st;
 }
@@ -358,7 +362,7 @@ export function itemRoomName(it, rooms) {
   rooms = rooms || detectRooms();
   if (!it) return "";
   for (var i = 0; i < rooms.length; i++) {
-    if (pointInPoly(it.x, it.z, rooms[i].pts)) {
+    if (inRoom(rooms[i], it.x, it.z)) {
       return roomName(rooms[i].key) || "";
     }
   }

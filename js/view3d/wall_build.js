@@ -4,24 +4,28 @@
    ../view3d.js. */
 import { wallXrayOpacity } from "../build3d_prefs.js";
 import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
-import { FURN, buildItem as buildFurn, elevOffset, itemVSpan, knownVSpan } from "../furniture.js";
-import { rememberVSpan } from "../furniture_api.js";
+import { FURN, buildItem as buildFurn, elevOffset, itemVSpan } from "../furniture.js";
+import { itemMeshBox, rememberVSpan } from "../furniture_api.js";
 import { initializeDoorPose } from "./door_motion.js";
 import { jointContext, jointOpenings, tJoinStep, wallBandOutline, wallGeom, wallPointAt, wallSolidAtNode, wallSolidTop, wallTangentAt } from "../geometry.js";
 import { fixtureLamp, fixtureOptics } from "../primitives.js";
 import { driveFixture, installFixture } from "./lighting.js";
-import { GLASS, MAT_PROPS, S, WALLC, WOOD, clamp, fin } from "../state.js";
+import { GLASS, MAT_PROPS, S, WALLC, WOOD, clamp } from "../state.js";
 import { THREE } from "../three_lazy.js";
 import { isPhysicsEnabled } from "../physics_facade.js";
 import { limitPaintReflectance } from "../primitives.js";
 import { mergeItemMeshes } from "../view3d/item_merge.js";
 import { tagItemPhysicsRole } from "../view3d/lighting.js";
-import { addWallCaps, buildStraightWall, clipBelow, cutH, frameSpec, localBox, relMatrix } from "../view3d/site_cutaway.js";
+import { addWallCaps, buildStraightWall, clipBelow, cutH, frameSpec, localBox, overviewFixtureCut } from "../view3d/site_cutaway.js";
+import { dressWall } from "./room_finishes3d.js";
+import { addWallCores } from "./wall_cores3d.js";
 import { mepXray } from "../view3d/walk_mode.js";
 import { addXrayEdges } from "../view3d/xray_edges.js";
-import { HALF_WALL_HEIGHT, normalizeWallKind, normalizeWallProfile, verticalSegments, wallProfileHeight } from "../wall_curves.js";
+import { halfWallTop, normalizeWallKind, normalizeWallProfile, sampledWallBreaks, verticalSegments, wallProfileHeight } from "../wall_curves.js";
 import { wallFraming } from "../wall_framing.js";
+import { bevelEnd, branchEnd } from "../wall_junctions.js";
 import { normalizeWall, wallLayerBands, wallPhase, wallThickness, wallTypeById } from "../wall_types.js";
+import { paintRoughness } from "../material_finishes.js";
 import {
   SHADOW_ONLY_LAYER, drawnShadows, itemsRoot, scene, spareLights, structureRoot,
 } from "../view3d.js";
@@ -30,21 +34,6 @@ import {
    straight extrusion.  Build them as short, watertight prisms along arc length.
    Breakpoints are inserted at opening jambs and editable profile controls, so
    openings stay exact and a sloped top does not become a coarse staircase. */
-function sampledWallBreaks(w, gm, openings) {
-  var values = [0, gm.L];
-  var maxStep = gm.kind === "arc" ? Math.max(8, Math.min(30, gm.curve.radius * Math.PI / 24)) : 80;
-  var count = Math.max(1, Math.ceil(gm.L / maxStep));
-  for (var i = 1; i < count; i++) values.push((gm.L * i) / count);
-  normalizeWallProfile(w).forEach(function (p) { values.push(clamp(p.s, 0, gm.L)); });
-  openings.forEach(function (o) {
-    if (o.wall !== w.id) return;
-    values.push(clamp(o.s - o.width / 2, 0, gm.L));
-    values.push(clamp(o.s + o.width / 2, 0, gm.L));
-  });
-  values.sort(function (a, b) { return a - b; });
-  return values.filter(function (v, i) { return !i || v - values[i - 1] > 0.01; });
-}
-
 function sampledEndCorners(w, s, offset0, offset1, atHeight, context) {
   var gm = wallGeom(w);
   var nearA = s <= 0.01, nearB = gm && s >= gm.L - 0.01;
@@ -79,11 +68,52 @@ function sampledEndCorners(w, s, offset0, offset1, atHeight, context) {
   ];
 }
 
+// Clip the actual footprint at jambs and sample stations. Moving just the
+// last two vertices can invert the last slice when a jamb crosses the cut.
+export function clippedBandShape(points,g,start,stop,local) {
+  const station = p => (p.x-g.a.x)*g.ux + (p.z-g.a.z)*g.uz;
+  function clip(ring, at, sign) {
+    const out=[];
+    for (let i=0;i<ring.length;i++) {
+      const p=ring[i], q=ring[(i+1)%ring.length], a=sign*(station(p)-at), b=sign*(station(q)-at);
+      if (a>=0) out.push(p);
+      if ((a<0 && b>0) || (a>0 && b<0)) {
+        const t=a/(a-b);
+        out.push({x:p.x+t*(q.x-p.x),z:p.z+t*(q.z-p.z)});
+      }
+    }
+    return out;
+  }
+  const ring=clip(clip(points,start,1),stop,-1);
+  if (ring.length<3) return null;
+  const contour=ring.map(p=>local
+    ? new THREE.Vector2(station(p),(p.x-g.a.x)*g.uz-(p.z-g.a.z)*g.ux)
+    : new THREE.Vector2(p.x,-p.z));
+  return Math.abs(THREE.ShapeUtils.area(contour))>1e-8 ? new THREE.Shape(contour) : null;
+}
+
 function sampledPrismGeometry(w, s0, s1, offset0, offset1, bottom0, bottom1, top0, top1, context) {
   top0 = Math.max(bottom0, top0);
   top1 = Math.max(bottom1, top1);
   if (s1 - s0 <= 0.001 || (top0 - bottom0 <= 0.001 && top1 - bottom1 <= 0.001)) return null;
   var atHeight = Math.min(bottom0, bottom1);
+  const g=wallGeom(w);
+  if (g.kind==="line" && [w.a,w.b].some(node=>branchEnd(w,node,atHeight,context) ||
+      bevelEnd(w,node,atHeight,context)?.run)) {
+    const band=wallBandOutline(w,offset0,offset1,atHeight,false,context);
+    const shape=clippedBandShape(band.points,g,s0<=0 ? -Infinity:s0,s1>=g.L ? Infinity:s1);
+    if (!shape) return null;
+    const geo=new THREE.ExtrudeGeometry(shape,{depth:1,bevelEnabled:false});
+    geo.rotateX(-Math.PI/2);
+    const pos=geo.attributes.position;
+    for (let i=0;i<pos.count;i++) {
+      const s=(pos.getX(i)-g.a.x)*g.ux+(pos.getZ(i)-g.a.z)*g.uz;
+      const t=Math.min(1,Math.max(0,(s-s0)/(s1-s0)));
+      pos.setY(i,pos.getY(i)>.5 ? top0+t*(top1-top0) : bottom0+t*(bottom1-bottom0));
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
   var c0 = sampledEndCorners(w, s0, offset0, offset1, atHeight, context);
   var c1 = sampledEndCorners(w, s1, offset0, offset1, atHeight, context);
   if (!c0 || !c1) return null;
@@ -111,7 +141,7 @@ function sampledLayerMaterial(w, band, fallbackColor, xray, demolish) {
   var isGeneric = w.wallTypeId === "generic" || band.material === "generic-masonry";
   var color = isGeneric ? fallbackColor : (band.color || fallbackColor);
   var isGlass = band.role === "glazing" || /glass/i.test(String(band.material || ""));
-  var opts = { color: color, roughness: isGlass ? 0.12 : 0.9, metalness: 0, flatShading: true };
+  var opts = { color: color, roughness: isGlass ? 0.12 : paintRoughness(w.sheen), metalness: 0, flatShading: true };
   if (isGlass) Object.assign(opts, { transmission: 0.72, side: THREE.DoubleSide });
   if (demolish) Object.assign(opts, { color: DEMOLITION_COLOR, transparent: true, opacity: DEMOLITION_OPACITY });
   if (xray) Object.assign(opts, { transparent: true, opacity: wallXrayOpacity(), depthWrite: false, userData: { wallXray: true } });
@@ -311,7 +341,10 @@ function addSampledOpening(group, w, o) {
 function neighborJoinHeights(w, context) {
   var cuts = [];
   [w.a, w.b].forEach(function (nodeId) {
-    (context.arms.get(nodeId) || []).forEach(function (ow) {
+    const bevel = bevelEnd(w, nodeId, undefined, context);
+    const branch = branchEnd(w,nodeId,undefined,context);
+    const arms = bevel?.walls || context.arms.get(nodeId) || [];
+    (branch ? arms.concat(branch.walls) : arms).forEach(function (ow) {
       if (ow === w || !wallSolidAtNode(ow, nodeId, undefined, context)) return;
       var top = wallSolidTop(ow);
       if (top > 0.5) cuts.push(top);
@@ -348,7 +381,7 @@ function splitVerticalForJoins(w, segments, context) {
 function buildSampledWall(w, col, demolish, context) {
   normalizeWall(w, S);
   var gm = wallGeom(w), kind = normalizeWallKind(w);
-  if (!gm || gm.L < 1 || kind === "roomDivider") return;
+  if (!gm || kind === "roomDivider" || gm.L < 1 - 1e-9 && !bevelEnd(w,w.a,undefined,context)?.run) return;
   var group = new THREE.Group();
   group.userData.wall = w;
   group.userData.physicsRole = "static";
@@ -356,7 +389,7 @@ function buildSampledWall(w, col, demolish, context) {
   var renderWall = Object.assign({}, w);
   var Hc = cutH(), cutting = Hc < renderWall.height;
   if (cutting) renderWall.height = Hc;
-  if (kind === "half" && renderWall.halfHeight == null && renderWall.capHeight == null) renderWall.halfHeight = Math.min(renderWall.height, HALF_WALL_HEIGHT);
+  if (kind === "half") renderWall.halfHeight = Math.min(renderWall.height, halfWallTop(w));
   if (kind === "railing" && renderWall.railingHeight == null && renderWall.railHeight == null) renderWall.railingHeight = Math.min(renderWall.height, 100);
   var segments = splitVerticalForJoins(renderWall, verticalSegments(renderWall, function (id) { return wallTypeById(S, id); }), context);
   var xray = mepXray("walls");
@@ -365,6 +398,7 @@ function buildSampledWall(w, col, demolish, context) {
     else addSampledRailing(group, renderWall, gm, vertical, col, xray);
   });
   addWallFraming(group, renderWall, xray);
+  addWallCores(group, w, Math.min(renderWall.height, wallSolidTop(w)), context, segments);
   jointOpenings(context, w.id).forEach(function (o) { addSampledOpening(group, renderWall, o); });
   if (cutting) {
     clipBelow(group, Hc);
@@ -376,6 +410,7 @@ function buildWall(w, col, tex, context = jointContext([w.a, w.b])) {
   // structureRoot is read now: see_through.js builds stubs into a swapped root
   var root = structureRoot, before = root ? root.children.length : 0;
   buildWallGeometry(w, col, tex, context);
+  if (root && root.children.length > before) dressWall(w, root.children[root.children.length - 1], col);
   // see-through walls get crease lines so they stay legible (xray_edges.js)
   if (root && mepXray("walls")) for (var i = before; i < root.children.length; i++) addXrayEdges(THREE, root.children[i]);
 }
@@ -385,7 +420,8 @@ function buildWallGeometry(w, col, tex, context) {
   var kind = normalizeWallKind(w), gm = wallGeom(w), phase = wallPhase(w);
   if (kind === "roomDivider") return;
   var demolish = phase === "demolition" && phaseWallDemolish(phase, effectivePhaseView(S.phaseView, S.walls));
-  if (gm.kind === "line" && kind === "normal" && normalizeWallProfile(w).length === 0 && !hasHeightMismatchedJoin(w, context)) {
+  if (gm.kind === "line" && kind === "normal" && normalizeWallProfile(w).length === 0 &&
+      !hasHeightMismatchedJoin(w, context)) {
     var index = structureRoot.children.length;
     buildStraightWall(w, col, demolish ? null : tex, context);
     if (demolish) styleStraightDemolition(structureRoot.children[index]);
@@ -406,23 +442,6 @@ function styleStraightDemolition(group) {
   });
 }
 
-function needsItemSpan(it, cutHeight) {
-  return fin(cutHeight) || fin(it.elev) || fin(it.configuration?.ceilingTop);
-}
-
-function rememberPivotedItemSpan(g, it) {
-  const bounds = new THREE.Box3(), part = new THREE.Box3(), matrix = new THREE.Matrix4();
-  // Match the span probe in the item's own frame, including the new pivots.
-  g.traverse(object => {
-    const geometry = object.geometry;
-    if (!geometry) return;
-    if (!geometry.boundingBox) geometry.computeBoundingBox();
-    part.copy(geometry.boundingBox).applyMatrix4(relMatrix(object, g, matrix));
-    bounds.union(part);
-  });
-  rememberVSpan(it, bounds);
-}
-
 /* Where a piece SITS, as opposed to what it looks like. Split out of buildItem
    so a drag can re-place an existing group instead of regenerating it.
    elevOffset re-hangs a piece whose `elev` was set (a placeholder point on a
@@ -433,7 +452,7 @@ function placeItem(g, it, cabinetPivotsChanged = false) {
   // modeler.js both read back through userData.item.
   g.userData.item = it;
   var hc = cutH(), hideForCut = false;
-  if (cabinetPivotsChanged && needsItemSpan(it, hc) && !knownVSpan(it)) rememberPivotedItemSpan(g, it);
+  if (cabinetPivotsChanged) rememberVSpan(it, itemMeshBox(g));
   g.position.set(it.x, elevOffset(it), it.z);
   g.rotation.y = (-it.rot * Math.PI) / 180;
   /* Ceiling fittings would float in the sky over a cut house, and wall-hung
@@ -449,6 +468,7 @@ function placeItem(g, it, cabinetPivotsChanged = false) {
   // A cut hides the fitting from the eye. Its bulb stays on and its shade
   // continues to intercept light in the shadow cameras.
   if (g.fixture || FURN[it.type]?.lamp || FURN[it.type]?.taskLamp) {
+    hideForCut = overviewFixtureCut(it.type, hideForCut);
     if (g.fixture) driveFixture(g, it, fixtureLamp(FURN[it.type]));
     // A built fixture keeps the same meshes until the group is replaced.
     // Only crossing the cut changes their camera layers.
@@ -503,6 +523,7 @@ function takeLight(type, color, intensity, distance, decay, angle, penumbra) {
   l.position.set(0, 0, 0);
   l.visible = true;
   l.castShadow = false; // fitPracticalLights sets the shadow up again if it casts
+  l.plannerCaster = l.plannerAnchor = undefined;
   l.userData = { pooledLight: true };
   return l;
 }
@@ -525,7 +546,7 @@ function buildItem(it) {
   var g = new THREE.Group();
   buildFurn(g, it);
   // Measure in the builder's frame before placement or draw-call merging.
-  if (needsItemSpan(it, cutH()) && !knownVSpan(it)) rememberVSpan(it, new THREE.Box3().setFromObject(g));
+  rememberVSpan(it, itemMeshBox(g));
   itemsRoot.add(g);
   const lamp = fixtureLamp(f);
   const optics = lamp && fixtureOptics(g, it, THREE, lamp);

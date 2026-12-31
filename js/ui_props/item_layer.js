@@ -1,12 +1,13 @@
 /* Layer controls for the shared desktop and compact item Inspector. */
+import { uiDir } from "../text_dir.js";
 import { pushHistory } from "../history.js";
 import { getLang, t } from "../i18n.js";
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import { assignable, newUserLayer, selectedItems, userChanged } from "../ui_layers/user_rows.js";
 import { assignUserLayer, layerChoiceOf, userLayerById, userLayerOf, userLayers } from "../user_layers.js";
 
 function layerDirection() {
-  return getLang() === "he" ? "rtl" : "ltr";
+  return uiDir(getLang());
 }
 
 function layerOption(value, text, disabled = false) {
@@ -33,7 +34,7 @@ function fillLayerSelect(input, items) {
 }
 
 function applyLayerSelection(items, value) {
-  if (!items.length || S.workspace?.role === "viewer" || !items.every(it => S.items.includes(it))) return false;
+  if (!items.length || !canEditPlan() || !items.every(it => S.items.includes(it))) return false;
   // pieces locked by their current layer stay on it (moving them would unlock them)
   items = assignable(items);
   if (!items.length) return false;
@@ -73,13 +74,13 @@ function fillItemLayer() {
   row.dir = layerDirection();
   row.firstElementChild.textContent = t("ul_base");
   const input = row.lastElementChild;
-  input.disabled = S.workspace?.role === "viewer";
+  input.disabled = !canEditPlan();
   fillLayerSelect(input, items);
 }
 
 export function openLayerChooser() {
   const items = selectedItems();
-  if (!items.length || S.workspace?.role === "viewer" || document.querySelector(".item-layer-chooser[open]")) return;
+  if (!items.length || !canEditPlan() || document.querySelector(".item-layer-chooser[open]")) return;
   const dialog = document.createElement("dialog");
   dialog.className = "pro-dialog item-layer-chooser";
   dialog.style.maxWidth = "20rem";

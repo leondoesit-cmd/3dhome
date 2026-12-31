@@ -32,6 +32,8 @@ export function formSubassembly(assembly,selectedIds,fields,beforeCommit){
  if(children.some(c=>c.componentPattern) || (assembly.componentPatterns || []).some(p=>selected.has(String(p.seedId)) || selected.has(String(p.carrierId))))return failure('unsupported-subassembly-component-pattern');
  if(fields?.id===undefined||fields.id===null||fields.id===''||!fields.key||!String(fields.name||'').trim()
   ||assembly.components.some(c=>String(c.id)===String(fields.id)))return failure('invalid-subassembly-identity');
+ // A linked mirrored copy is placed from its original, so both stay on one level.
+ if((assembly.components||[]).some(c=>c.mirrorOf && selected.has(String(c.id))!==selected.has(String(c.mirrorOf.sourceId))))return failure('unsupported-subassembly-mirror-link');
  const ids=new Set(children.map(c=>c.id)),trial=structuredClone(assembly),before=poseMap(trial),picked=trial.components.filter(c=>ids.has(c.id)),byId=new Map(picked.map(c=>[c.id,c]));
  for(const child of trial.components){
   const context=child.inContext;
@@ -71,16 +73,16 @@ export function formSubassembly(assembly,selectedIds,fields,beforeCommit){
  if((trial.motionStudies||[]).some(study=>(study.motors||[]).some(motor=>internal.some(m=>m.id===motor.mateId))))return failure('unsupported-subassembly-internal-motor');
  // An ungrounded rigid selection gets a local anchor only for its rigidity test.
  const rigidTrial=structuredClone(asm);
- const grounded=picked.some(c=>c.grounded&&!c.inContext);
+ const grounded=picked.some(c=>c.grounded&&!c.inContext&&!c.mirrorOf);
  const supportIds=new Set(picked.filter(c=>c.inContext).map(c=>String(c.inContext.parentId)));
  if(!grounded){
-  const anchor=rigidTrial.components.find(c=>!c.inContext&&supportIds.has(String(c.id))) || rigidTrial.components.find(c=>!c.inContext);
+  const anchor=rigidTrial.components.find(c=>!c.inContext&&!c.mirrorOf&&supportIds.has(String(c.id))) || rigidTrial.components.find(c=>!c.inContext&&!c.mirrorOf);
   if(!anchor)return failure('subassembly-selection-not-rigid');
   anchor.grounded=true;
  }
  const rigidSolve=solveAssemblyMates(rigidTrial);
  const connected=new Set(internal.filter(m=>!m.suppressed).flatMap(idsOf).concat(internalLegacy.flatMap(m=>[m.a,m.b])));
- for(const child of picked)if(child.inContext || supportIds.has(String(child.id)))connected.add(child.id);
+ for(const child of picked)if(child.inContext || child.mirrorOf || supportIds.has(String(child.id)))connected.add(child.id);
  // A context consumes its support's pose. It cannot ground that support.
  // The solver's zero only measures bodies included in a mate cluster.
  const unmeasured=supportIds.size && rigidTrial.components.some(c=>!c.grounded &&
@@ -96,10 +98,13 @@ export function formSubassembly(assembly,selectedIds,fields,beforeCommit){
   const path=Array.isArray(target)?target.map(String):String(target).split('/');
   return selected.has(path[0])?[String(fields.id),...path].join('/'):target;
  });
+ // The numbered instructions name parts by the same paths.
+ for(const step of trial.instructions?.steps||[])step.parts=(step.parts||[]).map(key=>selected.has(String(key).split('/')[0])?String(fields.id)+'/'+key:key);
  const result=solveAssemblyMates(trial);if(!result.ok)return result;
  if(result.degreesOfFreedom!==originalSolve.degreesOfFreedom||!samePoses(before,poseMap(trial,fields.id)))return failure('subassembly-changes-assembly-motion');
  beforeCommit?.();assembly.components=trial.components;assembly.topologyMates=trial.topologyMates;assembly.mates=trial.mates;
  if(trial.explodedViews)assembly.explodedViews=trial.explodedViews;
  if(trial.motionStudies)assembly.motionStudies=trial.motionStudies;
+ if(trial.instructions)assembly.instructions=trial.instructions;
  return {...result,component};
 }

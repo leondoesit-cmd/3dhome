@@ -1,6 +1,7 @@
 /* The CAD editor's FeatureManager tree, rollback bar and diagnostics, split out
    of js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
+import { readsRtl } from "../text_dir.js";
 import { createAppearanceOverride, upsertAppearanceOverride } from "../cad_appearances.js";
 import { reorderFinishFeature } from "../cad_finish_reorder.js";
 import { assemblyDependencyGraph, dependencyVisualization, partDependencyGraph } from "../core/dependency_visualization.js";
@@ -19,15 +20,21 @@ import { cadIcon } from "../modeler_icons.js";
 import { cloneData, partNeedsExactMesh } from "../modeler_part_geometry.js";
 import { t, tf } from "../modeler_strings.js";
 import { issueClipboardText } from "../core/tree_issue_marks.js";
+import { featureSpec } from "../core/feature_catalog.js";
+import { hebrewText, hebrewTreeName } from "./hebrew_texts.js";
+import { copyBodies } from "../core/layout_copies.js";
 import { treeIssueText } from "../tree_issue_strings.js";
 import { renderTreeModel } from "../modeler_tree.js";
 import { parametricRollbackBar, refreshParts, rollbackBar, runDiagnosticAction } from "../modeler/component_mates.js";
 import { currentHistoryNode, pushUndo, scheduleModelerDraft } from "../modeler/document_history.js";
 import { flash } from "./drawing_sheet_touch.js";
+import { isTopologyRepairIssue, showRebuildRecovery, startFeatureReferenceRepair } from "./history_recovery.js";
+import { editReviewText } from "./cad_edit_review.js";
 import { btn, el, namedButton } from "../modeler/editor_dom.js";
 import { openFeatureEditor } from "../modeler/editor_forms.js";
 import { openOffsetPlaneForm } from "../modeler/export_measure.js";
 import { activeLoftCreation, cutTargetFeatureId } from "../modeler/feature_create.js";
+import { activeParts } from "../modeler/library_store.js";
 import { patternMergePreviewBadge } from "../modeler/finish_preview.js";
 import { modelParameterOverrides } from "../modeler/inspector.js";
 import { markLiveDirtyPart, refreshLivePreview } from "../modeler/library_panel.js";
@@ -172,7 +179,7 @@ function updateDependencyPresentation() {
     E.dependencyOptions[key]=value;
     var target=E.dependencyHighlight?.focus;E.dependencyHighlight=null;
     setDependencyHighlight(target || null);
-  });
+  },treeDeps().nameOf);
 }
 
 function treeCollapseState() {
@@ -185,16 +192,17 @@ function currentRollbackBar() {
 }
 
 function treeDeps() {
-  return { el: el, btn: btn, cadIcon: cadIcon, namedButton: namedButton, t: t, rollbackBar: currentRollbackBar };
+  return { el: el, btn: btn, cadIcon: cadIcon, namedButton: namedButton, t: t, rollbackBar: currentRollbackBar,
+    nameOf: function (node) { return node.nameTyped ? node.name : hebrewTreeName(node.name, node.kind === "feature" ? featureSpec(node.icon) : null, featureTypeLabel(node.icon)); } };
 }
 
 function treeLabels() {
   return {
-    metadata: t("treeDocument"), references: "Reference geometry", bodies: t("treeBodies"),
+    metadata: t("treeDocument"), references: t("mkRefGeometry"), bodies: t("treeBodies"),
     sketches: t("sketches"), history: t("featureTree"), noMaterial: t("treeNoMaterial"),
     equations: t("treeEquations"), sharedSketch: t("treeSharedSketch"),
     derivedBody: t("treeDerivedBody"), folder: t("treeFolder"),
-    sketchDriven: t("treeSketchDriven"), profileBroken: t("profileBroken"),
+    sketchDriven: t("treeSketchDriven"), profileBroken: t("profileBroken"), say: hebrewText,
   };
 }
 
@@ -202,6 +210,8 @@ function treeLabels() {
    the feature graph when it has not run yet — the section answers "what exists
    right now", so it must not be empty merely because nothing has regenerated. */
 function treeBodySet() {
+  var copies = E.def && copyBodies(E.def, activeParts(E.def), cutTargetFeatureId);
+  if (copies) return copies;
   var run = E.coreRun;
   var bodies = run && (run.bodies || (run.core && run.core.bodies));
   return Array.isArray(bodies) && bodies.length ? bodies : null;
@@ -222,6 +232,7 @@ function currentTreeModel() {
       : undefined,
     status: treeStatusMap(),
     bodies: treeBodySet(),
+    bodyName: function (body) { return treeBodyPart(body.featureId)?.bodyName; },
     hiddenBodies: E.hiddenBodies || [],
     selection: {
       features: (E.authoring && E.authoring.featureSelection) || [],
@@ -232,7 +243,7 @@ function currentTreeModel() {
     collapsed: treeCollapseState(),
     folders: E.def.treeFolders || [],
     labels: treeLabels(),
-    featureDetail:function(feature){return featureTreeContext(feature,E.def,function(value){return modelLengthText(value,5)+' '+modelLengthUnit();},featureTypeLabel);},
+    featureDetail:function(feature){return featureTreeContext(feature,E.def,function(value){return modelLengthText(value,5)+' '+modelLengthUnit();},featureTypeLabel,hebrewText);},
     definition: E.def,
   });
 }
@@ -289,6 +300,12 @@ function pasteSketchOntoReference(reference) {
 function treeTargetSketch(node) {
   return (E.def.sketches || []).find(function (item) { return item.id === node.targetId; }) || null;
 }
+/* The drawn part of a row in Solid Bodies. */
+function treeBodyPart(id) {
+  return (E.def.parts || []).find(function (item) {
+    return item.featureId === id || item.id === id || cutTargetFeatureId(item) === id;
+  }) || null;
+}
 function treeTargetPart(node) {
   return (E.def.parts || []).find(function (item) { return item.id === node.targetId; }) || null;
 }
@@ -330,10 +347,7 @@ function selectTreeNode(node, model, event) {
     refreshAll(); return;
   }
   if (node.kind === "body") {
-    E.sel = (E.def.parts || []).find(function (item) {
-      return item.featureId === node.targetId || item.id === node.targetId
-        || cutTargetFeatureId(item) === node.targetId;
-    }) || null;
+    E.sel = treeBodyPart(node.targetId);
     refreshAll(); return;
   }
   if (node.kind === "reference") {
@@ -377,7 +391,7 @@ function renameTreeNode(node, model, name) {
   if (node.kind === "feature" && model.mode === "canonical") {
     var renamedFeature = (E.def.features || []).find(function (item) { return item.id === node.targetId; });
     var previousName = renamedFeature && renamedFeature.name;
-    try { updateFeatureDefinition(E.def, node.targetId, { name: name }); }
+    try { updateFeatureDefinition(E.def, node.targetId, { name: name, nameTyped: true }); }
     catch (error) { H.discard(); flash(String(error.message || error)); return; }
     var entry = (E.def.history || []).find(function (item) { return item.targetId === node.targetId; });
     if (entry) entry.name = name;
@@ -386,7 +400,7 @@ function renameTreeNode(node, model, name) {
     // while preserving an intentionally custom body name.
     (E.def.parts || []).filter(function (part) { return part.featureId === node.targetId && (!part.name || part.name === previousName); })
       .forEach(function (part) { part.name = name; });
-    (E.def.referenceGeometry || []).filter(function(r){return r.featureId===node.targetId;}).forEach(function(r){r.name=name;});
+    (E.def.referenceGeometry || []).filter(function(r){return r.featureId===node.targetId;}).forEach(function(r){r.name=name;r.nameTyped=true;});
   } else if (node.kind === "feature") {
     var part = treeTargetPart(node);
     if (!part) { H.discard(); return; }
@@ -394,18 +408,22 @@ function renameTreeNode(node, model, name) {
   } else if (node.kind === "sketch") {
     var sketch = treeTargetSketch(node);
     if (!sketch) { H.discard(); return; }
-    sketch.name = name;
+    sketch.name = name; sketch.nameTyped = true;
     var sketchEntry = (E.def.history || []).find(function (item) { return item.targetId === node.targetId; });
     if (sketchEntry) sketchEntry.name = name;
   } else if (node.kind === "reference") {
     var reference = (E.def.references || []).concat(E.def.referenceGeometry || [])
       .find(function (item) { return item.id === node.targetId; });
     if (!reference) { H.discard(); return; }
-    reference.name = name;
+    reference.name = name; reference.nameTyped = true;
   } else if (node.kind === "folder") {
     var folder = (E.def.treeFolders || []).find(function (item) { return item.id === node.targetId; });
     if (!folder) { H.discard(); return; }
-    folder.name = name;
+    folder.name = name; folder.nameTyped = true;
+  } else if (node.kind === "body") {
+    var body = treeBodyPart(node.targetId);
+    if (!body) { H.discard(); return; }
+    body.bodyName = name; // the feature that made the body keeps its own name
   } else { H.discard(); return; }
   refreshAll();
 }
@@ -607,6 +625,8 @@ function showTreeMenu(node, model, event, api) {
   closeTreeMenu();
   var items = [];
   if (node.can.edit) items.push({ label: t("ctxEditFeature"), icon: "ph-pencil-simple", run: function () { editTreeNode(node, model); } });
+  var brokenReference=E.coreRun?.issues?.find(issue=>issue.featureId===node.targetId && isTopologyRepairIssue(issue));
+  if(brokenReference)items.push({label:editReviewText('Pick replacement reference','בחירת הפניה חלופית'),icon:'ph-crosshair',run:function(){startFeatureReferenceRepair(brokenReference);}});
   if (node.issueCount) items.push({ label: treeIssueText("treeCopyIssue"), icon: "ph-copy-simple", run: function () {
     var text = issueClipboardText(node);
     try { navigator.clipboard.writeText(text).then(function () { flash(treeIssueText("treeIssueCopied")); }, function () { flash(text); }); }
@@ -677,7 +697,7 @@ function openTreeMenu(items, event) {
   });
   root.appendChild(menu);
   var box = root.getBoundingClientRect();
-  menu.style.left = Math.max(4, Math.min(event.clientX - box.left, box.width - menu.offsetWidth - 8)) + "px";
+  menu.style.left = Math.max(4, Math.min(event.clientX - box.left - (readsRtl() ? menu.offsetWidth : 0), box.width - menu.offsetWidth - 8)) + "px";
   menu.style.top = Math.max(4, Math.min(event.clientY - box.top, box.height - menu.offsetHeight - 8)) + "px";
   E.treeMenu = menu;
   setTimeout(function () {
@@ -693,7 +713,8 @@ function treeHandlers(model) {
     onSelect: function (node, event) { selectTreeNode(node, model, event); },
     onEdit: function (node) { editTreeNode(node, model); },
     onRepair: function (node) {
-      var issue=(E.coreRun && E.coreRun.issues || []).find(function(item){return item.featureId===node.targetId || item.sketchId===node.targetId;});
+      var matching=(E.coreRun?.issues || []).filter(item=>item.featureId===node.targetId || item.sketchId===node.targetId);
+      var issue=matching.find(isTopologyRepairIssue) || matching.find(item=>item.severity==='error') || matching[0];
       if(issue)runDiagnosticAction(issue);else editTreeNode(node,model);
     },
     onRename: function (node, name) { renameTreeNode(node, model, name); },
@@ -747,6 +768,11 @@ function refreshModelHistoryPane() {
 
   var model = currentTreeModel();
   var history = findTreeNode(model.nodes, "section:history");
+  if(model.mode==='canonical')showRebuildRecovery(host,function(id){
+    var selected;
+    walkTreeNodes(model.nodes,function(node){if(node.targetId===id && (node.kind==='feature' || node.kind==='sketch'))selected=node;});
+    if(selected)editTreeNode(selected,model);
+  });
   if (!history || !history.children.length) {
     host.appendChild(el("div", "hist-empty", t("noDesignHistory")));
     return;
@@ -765,23 +791,20 @@ function refreshModelHistoryPane() {
    verified conversion is still a conversion. */
 function renderMigrationOffer(host) {
   var analysis = analyzeLegacyMigration(E.def);
-  var row = el("div", "md-part md-tree-migrate" + (analysis.ok ? "" : " md-tree-migrate-blocked"));
-  row.appendChild(el("i", "ph " + (analysis.ok ? "ph-arrow-circle-up" : "ph-info")));
+  if (!analysis.ok) return;
+  var row = el("div", "md-part md-tree-migrate");
+  row.appendChild(el("i", "ph ph-arrow-circle-up"));
   var copy = el("span", "nm");
-  copy.appendChild(el("b", "", analysis.ok ? t("treeMigrate") : t("treeMigrateBlocked")));
-  copy.appendChild(el("small", "", analysis.ok
-    ? t("treeMigrateHint")
-    : ((analysis.blockers[0] && analysis.blockers[0].message) || "")));
+  copy.appendChild(el("b", "", t("treeMigrate")));
+  copy.appendChild(el("small", "", t("treeMigrateHint")));
   row.appendChild(copy);
-  if (analysis.ok) {
-    var migrateButton = btn(t("treeMigrateRun"), function (event) {
-      event.stopPropagation();
-      runVerifiedMigration();
-    }, "btn-accent");
-    migrateButton.dataset.treeMigrate = "run";
-    row.appendChild(migrateButton);
-  }
-  row.dataset.treeMigrationOffer = analysis.ok ? "ready" : "blocked";
+  var migrateButton = btn(t("treeMigrateRun"), function (event) {
+    event.stopPropagation();
+    runVerifiedMigration();
+  }, "btn-accent");
+  migrateButton.dataset.treeMigrate = "run";
+  row.appendChild(migrateButton);
+  row.dataset.treeMigrationOffer = "ready";
   host.appendChild(row);
 }
 

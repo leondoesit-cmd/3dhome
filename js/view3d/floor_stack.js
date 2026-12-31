@@ -18,7 +18,7 @@ import { detectRooms, roomFloor, wallGeom, wallPointAt } from "../geometry.js";
 import { wallElevationSpan } from "../elevation.js";
 import { wallThickness } from "../wall_types.js";
 import { normalizeWallKind } from "../wall_curves.js";
-import { holesForRoom } from "../slab_openings.js";
+import { floorSurface } from "../slab_openings.js";
 import { floorTexture, polyMesh } from "../primitives.js";
 import { FURN, buildItem as buildFurn, elevOffset } from "../furniture.js";
 import { takeLight, releaseItemLights } from "./wall_build.js";
@@ -27,8 +27,8 @@ import { fixtureLamp, fixtureOptics } from "../primitives.js";
 import { driveFixture, installFixture } from "./lighting.js";
 import { wallPathRecords } from "../light_loop.js";
 import { roomSurfaceFinishes } from "../room_bounce.js";
-import { exteriorWindow, bindWindowOccluders, trackDaylightDoor, windowCasterIndex, WINDOW_ANGLE, WINDOW_PENUMBRA } from "./backdrop.js";
-import { cutH, frameSpec } from "../view3d/site_cutaway.js";
+import { exteriorWindow, bindWindowOccluders, trackDaylightDoor, windowCasterIndex, WINDOW_PENUMBRA } from "./backdrop.js";
+import { cutH, daylightOverviewActive, frameSpec, overviewFixtureCut } from "../view3d/site_cutaway.js";
 import { refitStoreyLights } from "../view3d/lighting.js";
 import { isMepOnlyRebuild, keepActiveBand } from "../view3d/stack_band.js";
 import { boxArrays, carriedTop, openingCut, riseAbove, slabDepth, stackedFloors, wallSolidPieces, withFloorScene } from "../floor_stack.js";
@@ -125,7 +125,7 @@ function addWallMesh(g, boxes, color) {
 function addSlabUndersides(g, rooms, depth) {
   if (!(depth > 0.01)) return;
   rooms.forEach(function (r) {
-    var under = polyMesh(r.pts, -depth, 240, slabMat(), holesForRoom(r.pts));
+    var under = polyMesh(r.pts, -depth, 240, slabMat(), floorSurface(r));
     if (under) { under.castShadow = true; under.userData.ownGeometry = true; under.userData.slabUnder = true; g.add(under); }
   });
 }
@@ -142,13 +142,14 @@ function storeyWindows(rooms, group) {
   for (const o of S.openings || []) {
     const w = S.walls.find(wall => String(wall.id) === String(o.wall));
     if (o.type === "door") trackDaylightDoor(o, null);
-    const a = exteriorWindow(o, w, rooms, frameSpec(o));
+    const a = exteriorWindow(o, w, rooms, frameSpec(o), daylightOverviewActive());
     if (!a) continue;
     bindWindowOccluders(a, THREE, casters, group);
-    const light = takeLight("SpotLight", 0xffffff, 0, a.reach, 2, WINDOW_ANGLE, WINDOW_PENUMBRA);
+    const light = takeLight("SpotLight", 0xffffff, 0, a.reach, 2, a.angle, WINDOW_PENUMBRA);
     light.position.set(a.x, a.y, a.z);
     light.target.position.set(a.x + a.nx * 200, a.y - 70, a.z + a.nz * 200);
     light.userData.sourceRadius = Math.sqrt(a.area / Math.PI);
+    light.userData.storeyAperture = a; // a photo opens the same window to its sky
     group.add(light, light.target);
     a.light = light;
     windows.push(a);
@@ -165,7 +166,7 @@ function buildStorey(floor, rise, depth) {
     var rooms = liveRooms();
     var practicals = [];
     rooms.forEach(function (r) {
-      var holes = holesForRoom(r.pts), t = roomFloor(r.key);
+      var holes = floorSurface(r), t = roomFloor(r.key);
       var top = polyMesh(r.pts, 0, TILE[t] || 240, floorMat(t), holes);
       if (top) { top.userData.roomKey = r.key; top.userData.role = "floor"; top.receiveShadow = true; top.userData.ownGeometry = true; g.add(top); }
     });
@@ -187,6 +188,7 @@ function buildStorey(floor, rise, depth) {
         if (optics) {
           installFixture(ig, optics, takeLight);
           driveFixture(ig, it, lamp);
+          if (overviewFixtureCut(it.type, false)) ig.visible = false;
           practicals.push(...ig.fixture.lights);
         }
         g.add(ig);
@@ -243,6 +245,7 @@ export function syncFloorStack(opts) {
   var main = getMainScene();
   if (!main) return;
   var cut = isFinite(cutH());
+  const overview = daylightOverviewActive();
   var wanted = stackedFloors(S.workspace, { hideAbove: cut });
   if (!wanted.length && !fsEntries.size && !fsActive) return;
   if (!fsGroup) {
@@ -269,7 +272,7 @@ export function syncFloorStack(opts) {
     keep.add(e.floor.id);
     var depth = depthUnder(e.dy);
     var entry = fsEntries.get(e.floor.id);
-    if (entry && entry.scene === e.floor.scene && entry.rise === e.rise && entry.depth === depth) {
+    if (entry && entry.scene === e.floor.scene && entry.rise === e.rise && entry.depth === depth && entry.overview === overview) {
       if (entry.group.position.y !== e.dy) { entry.group.position.y = e.dy; changed = true; }
       return;
     }
@@ -277,7 +280,7 @@ export function syncFloorStack(opts) {
     var group = buildStorey(e.floor, e.rise, depth);
     group.position.y = e.dy;
     fsGroup.add(group);
-    fsEntries.set(e.floor.id, { scene: e.floor.scene, rise: e.rise, depth: depth, group: group });
+    fsEntries.set(e.floor.id, { scene: e.floor.scene, rise: e.rise, depth, group, overview });
     changed = true;
   });
   fsEntries.forEach(function (entry, id) {

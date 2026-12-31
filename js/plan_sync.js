@@ -1,807 +1,1075 @@
-import { requestSurveyPhotos, handleSurveyPhoto, forgetSurveyPhotoPeer } from './survey_photo_sync.js';
-import { normalizeSurvey, normalizeSurveyFeatures } from "./survey.js";
-import { markDirty } from "./persist.js";
-import { createPlanAcknowledgments, createSharedPlanHistory, sameSharedTopology } from "./core/shared_plan_history.js";
-import { syncStairVoids } from "./stair_floors.js";
-import { normalizeNavigationProfile } from "./navigation_profile.js";
-import { normalizeBaselines, normalizeRedesign, mergeBaselineArchives } from "./redesign.js";
-/* Live shared plan over the existing WebSocket relay.
+import { requestSurveyPhotos, handleSurveyPhoto, forgetSurveyPhotoPeer } from "./survey_photo_sync.js";
+import { pointerEdit } from "./wall_protection.js";
+import { markDirty, onSharedEdit } from "./persist.js";
+import { FURN } from "./furniture_models.js";
+import { registerProjectMeshModels } from "./mesh_models.js";
+import { loadModeler, modelerNow } from "./modeler_launch.js";
+import { refreshCatalogSelect } from "./model_catalog.js";
+import { t } from "./i18n.js";
+import { rebuildItem, syncDimensionOverrides } from "./core/project.js";
+import { normalizeBaselines, normalizeRedesign } from "./redesign.js";
+import { S, installWallSharing, advancePlanIds, reservePlanIds, usePlanIds, canEditPlan, syncProjectRole, uid } from "./state.js";
+import { NET, on, sendData, sendLarge, receiveLarge, isHome, peerName, roomOwner, acceptRemote, remoteContext, sameProject, pageIdentity } from "./net.js";
+import { switchFloorAndWait } from "./floors.js";
+import { loadProjectBoards } from "./cabinet/custom_boards.js";
+import { createBlobChannel } from "./plan_sync/blobs.js";
+import { canonicalScene, readPlan, diffPlans, personal, optionOf, fieldKey, rows, same } from "./plan_sync/changes.js";
+import { applyBatch } from "./plan_sync/batches.js";
+import { createHost, createGuest, createSteps, decisionLimit } from "./plan_sync/replica.js";
+import { restoreNavigationBranch } from "./edit_history.js";
+import { prepareCorners, writePlan } from "./plan_sync/scene.js";
+import { createVisit, planVersion } from "./plan_sync/visit.js";
+import { closeCabinetForViewer } from "./pro_shell.js";
+import "./plan_sync/plan_strings.js";
 
-   The relay is a dumb room broadcast (server/relay.mjs), so ordering has to be
-   imposed here. THE HOST IS THE ONLY SEQUENCER: it owns `planRev`, and it is
-   the only peer that stamps one. A guest applies its edit locally (every op is
-   an absolute set, so re-applying the host's echo is a no-op) and sends it as
-   a REQUEST; the host applies it, stamps the next revision and rebroadcasts.
-
-   Before this, every peer incremented its own counter and broadcast a stamped
-   op. Two people editing at once both reached rev N, each saw the other's N
-   while already at N, both failed the `next === planRev + 1` check, both asked
-   for a resync, and the host answered each with a full applyData that wiped
-   local selection and any in-flight edit. Two cursors is the case this is for,
-   so it had to be the case that worked.
-
-   Remote ops apply WITHOUT pushing the local undo stack: Ctrl+Z stays "what
-   I did", not "what the other person did". */
-
-import { normalizePlanningGuide } from "./planning_guide.js";
-import { S } from "./state.js";
-import { NET, on, sendData, sendLarge, receiveLarge, isHome, peerName, roomOwner, acceptRemote, remoteContext, sameProject as projectMatches } from "./net.js";
-
-export const cursors = {}; // peerCode -> {x, z, name, at}
-
-var planRev = 0;
-var listening = false;
-var applyingRemote = false;
-const sharedHistory = createSharedPlanHistory();
-const acknowledgments = createPlanAcknowledgments();
-
-/* Fields a peer is allowed to set on an opening. The transport is
-   JSON.parse (js/net.js), which creates `__proto__` as a real own enumerable
-   key, and `o[k] = v` then runs the Object.prototype setter and swaps the
-   opening's prototype. Copying whatever arrives is never worth it. */
-const OPENING_FIELDS = {
-  s: 1, width: 1, height: 1, sill: 1, swingDir: 1,
-  isSliding: 1, isPocket: 1, isDouble: 1, leafA: 1, leafB: 1, slideDir: 1, type: 1,
-};
-
-/* Rebuild a value from scratch, dropping any `__proto__` key at every level.
-   JSON.parse creates it as a real own property, so a nested wall layer or an
-   arc's geometry could carry one in and swap a prototype on assignment. */
-function plainCopy(value) {
-  if (Array.isArray(value)) return value.map(plainCopy);
-  if (!value || typeof value !== "object") return value;
-  var out = {};
-  Object.keys(value).forEach(function (k) {
-    if (k === "__proto__") return;
-    out[k] = plainCopy(value[k]);
-  });
-  return out;
+export const cursors = {};
+const guests = new Map(), channels = new Map();
+let steps = createSteps();
+let start;
+const author = () => NET.code + "/" + start;
+let friendOwner, hostStart, offline = false, switching;
+function channel(code) {
+  if (!channels.has(code)) channels.set(code,{codec:createBlobChannel(),tail:Promise.resolve()});
+  return channels.get(code);
 }
+let listening = false, applyingRemote = false, scheduled = false;
+let host, guest, local, step, sequence = 0, epoch = 0, ui, history;
+let paused = 0, snapshotBarrier, resumeSnapshots;
+let incoming = Promise.resolve(), waiting = false, room, lastCursor = 0;
+let endGesture;
+const projectId = () => S.workspace?.id;
+const documentId = () => ({projectId:projectId(), documentKey:S.workspace?.documentKey});
+const sameDocument = d => sameProject(projectId(), d?.projectId) && d.documentKey === S.workspace?.documentKey;
+export const currentPlanRev = () => host?.rev ?? guest?.rev ?? 0;
+export const isApplyingRemote = () => applyingRemote;
+export const hasSharedPlan = () => !!live();
+const live = () => host?.plan || guest?.live;
 
-/* The fields a wall is allowed to arrive with: the list splitWallAt carries
-   onto a new half, the two that describe its own shape, and the DIMENSION
-   LOCKS.
-
-   The locks are the reason this list is written out rather than copied
-   wholesale, and the reason it is worth checking against a real plan. They are
-   what makes a wall hold the length somebody typed (js/constraint_engine.js);
-   a peer whose walls arrive without them gets geometry that looks identical
-   and comes apart the first time anything is solved, because every wall has
-   quietly forgotten what it was holding. */
-const WALL_FIELDS = [
-  "thickness", "height", "tex", "wallTypeId", "layers", "layersReversed", "datum",
-  "kind", "phase", "upperWallTypeId", "splitHeight", "profile", "railing", "join",
-  "layerOverrides", "dimSide", "loc", "geometry", "curve", "bulge", "radius", "cornerTreatment",
-  "clearL", "lock", "lockL", "lockClearL", "lockAng",
-];
-
-function sanitizeWall(w) {
-  if (!w || w.id == null) return null;
-  if (!Number.isInteger(w.a) || !Number.isInteger(w.b) || w.a < 0 || w.b < 0) return null;
-  var out = { id: w.id, a: w.a, b: w.b };
-  WALL_FIELDS.forEach(function (k) {
-    if (w[k] !== undefined) out[k] = plainCopy(w[k]);
-  });
-  return out;
-}
-
-function sanitizeOpening(o) {
-  if (!o || o.id == null || o.wall == null || !Number.isFinite(Number(o.s))) return null;
-  var out = { id: o.id, wall: o.wall, s: Number(o.s) };
-  Object.keys(OPENING_FIELDS).forEach(function (k) {
-    if (o[k] !== undefined) out[k] = plainCopy(o[k]);
-  });
-  return out;
-}
-
-const ROOM_META_FIELDS = {
-  name: 1, floor: 1, wall: 1, floorTex: 1, floorScale: 1, floorBump: 1, locked: 1, hidden: 1, noRoom: 1, isCorridor: 1,
-  layoutPreferences: 1, relationships: 1, shape: 1, roomType: 1, preset: 1, cx: 1, cz: 1, hid: 1, autoOpenings: 1, tex: 1, ceilTex: 1,
-};
-
-function sanitizeRoomMeta(meta) {
-  var out = {};
-  Object.keys(meta).forEach(function (key) {
-    if (key === "__proto__") return;
-    var entry = meta[key];
-    if (!entry || typeof entry !== "object") return;
-    var copy = {};
-    Object.keys(ROOM_META_FIELDS).forEach(function (k) {
-      if (entry[k] !== undefined) copy[k] = plainCopy(entry[k]);
-    });
-    out[key] = copy;
-  });
-  return out;
-}
-
-export function isApplyingRemote() {
-  return applyingRemote;
-}
-
-export function currentPlanRev() {
-  return planRev;
-}
-
-export function resetPlanRev(n) {
-  planRev = Number(n) || 0;
-}
-
-function projectId() {
-  return (S.workspace && S.workspace.id) || null;
-}
-
-/* A friend can be sitting in a completely different project. Applying their
-   scene over yours because you share a relay room is data loss, not sync. */
-function sameProject(d) {
-  return projectMatches(projectId(), d && d.projectId);
-}
-
-function sceneGetter() {
-  return import("./ui.js").then(function (ui) { return ui.sceneObject(true); });
-}
-
-function applyScene(scene, from) {
-  return import("./ui.js").then(function (ui) {
-    /* The guard has to span the WHOLE apply: applyData is asynchronous when it
-       must fetch the model builder first, and dropping the flag at the end of
-       this tick would let the tail of that apply echo back as a local edit. */
-    /* Set the flag INSIDE the chain: applyData throws synchronously on a
-       malformed payload ("Invalid scene data"), and that throw would escape
-       before Promise.resolve() existed to attach the finally — leaving
-       applyingRemote stuck true, which silently stops every local edit from
-       reaching peers for the rest of the session. */
-    return Promise.resolve().then(async function () {
-      applyingRemote = true;
-      if (!acceptRemote("plan_sync", from, remoteContext())) return false;
-      // Document metadata travels with the snapshot; access and display preferences stay local.
-      const incoming = scene.workspace ? { ...scene, workspace: { ...scene.workspace, role: S.workspace?.role || "editor", quality: S.workspace?.quality || "auto" } } : scene;
-      const previousId = S.workspace?.id, previousKey = S.workspace?.documentKey, previousFloor = S.workspace?.activeFloor;
-      const snapshot = { type:"snapshot" };
-      const before = sharedHistory.capture(S, snapshot);
-      const result = await ui.applyData(incoming);
-      if (result === false) return false;
-      const changedDocument = previousId !== S.workspace?.id || previousKey !== S.workspace?.documentKey;
-      if (changedDocument || previousFloor !== S.workspace?.activeFloor) {
-        if (changedDocument) sharedHistory.clear();
-        acknowledgments.reset();
-        const { resetSharedDocumentHistory } = await import("./history.js");
-        resetSharedDocumentHistory();
-        markDirty();
-      } else if (sharedHistory.record(S, snapshot, before)) markDirty();
-      return result;
-    }).finally(function () {
-      applyingRemote = false;
-      // the adopted scene is the baseline, for the same reason as applyIncoming
-      rebaseStructure();
-    });
-  });
-}
-
-export function applyPlanOp(op, state) {
-  var st = state || S;
-  if (!op || typeof op !== "object") return false;
-  const structural = ["structSet", "openingSet", "nodeMove"].includes(op.type);
-  const pending = structural && st === S && S.action && commonStructure && structureDiffers(structureSignature());
-  const base = commonStructure;
-  let local;
-  if (pending && op.type === "structSet" && sameSharedTopology(base, st)) {
-    local = createSharedPlanHistory();
-    local.record(st, fullStructure, base);
+export const planSyncState = new class extends EventTarget {
+  get refused() { return !!guest && guestRefused; }
+  get pending() { return (guest?.pending.size || 0) + navigationQueue.length; }
+  get status() {
+    if (waiting || visit.joining) return "resyncing";
+    if (offline || host && !NET.connected) return "offline";
+    if (!live()) return "alone";
+    return this.pending ? "pending" : "synced";
   }
-  var applied = applyPlanOpTo(op, st);
-  // Advance the last received state while keeping any unsent local edits
-  // visible to the release-time broadcaster.
-  if (applied && st === S) {
-    if (op.type === "structSet") {
-      rememberStructure();
-      if (local && sameSharedTopology(base, st)) {
-        // A concurrent peer's full packet includes unchanged corners of our
-        // room. Keep our in-flight edits and let actual peer conflicts win.
-        const peer = createSharedPlanHistory();
-        peer.record(st, fullStructure, base);
-        local.restore(st);
-        peer.restore(st);
+}();
+let lastStatus = "alone", lastPending = 0, guestRefused = false, lastRefused = false;
+function updateSyncState() {
+  const {status,pending,refused} = planSyncState;
+  if (lastStatus === status && lastPending === pending && lastRefused === refused) return;
+  lastRefused = refused;
+  lastStatus = status;
+  lastPending = pending;
+  planSyncState.dispatchEvent(new Event("change"));
+}
+
+let cabinetBoundary = 0;
+export function cabinetCheckpoint() {
+  if (!live()) return;
+  syncStructureIfChanged();
+  cabinetBoundary = sequence;
+  return {authority:host ? start : hostStart, sequence, floor:S.workspace.activeFloor, option:optionOf(live())};
+}
+
+export function restoreSharedCabinet(item, saved, confirmed) {
+  const checkpoint = saved.shared;
+  const current = cabinetCheckpoint();
+  const placed = S.items.find(it=>it.id === item.id);
+  if (!current || !checkpoint || !canEditPlan() || (placed && placed !== item) ||
+      (!checkpoint.draft && item.id !== saved.id) ||
+      checkpoint.authority !== current.authority || checkpoint.floor !== current.floor ||
+      checkpoint.option !== current.option) {
+    refusedNotice("conflict");
+    return false;
+  }
+  const result = (host || guest).cabinetChanges(author(),checkpoint,{...saved,id:item.id});
+  if (result.reason) {
+    refusedNotice(result.reason);
+    return false;
+  }
+  const preview = applyBatch(live(),result.changes,undefined,{revert:true});
+  const target = result.concurrent && !preview.reason ? rows(preview.plan,checkpoint.floor,"item").get(item.id) : saved;
+  const matches = plan => {
+    const actual = rows(plan,checkpoint.floor,"item").get(item.id);
+    if (checkpoint.draft) return actual === undefined;
+    return actual && ["cab","w","h","d","cabinetWidthBinding"].every(k=>same(actual[k],target[k]));
+  };
+  if (preview.reason || !matches(preview.plan)) {
+    refusedNotice(preview.reason || "conflict");
+    return false;
+  }
+  if (!result.changes.length) return true;
+  if (!submit(result.changes,step,false,true)) return false;
+  if (guest && confirmed) {
+    guest.pending.get(sequence).confirmed = ok => confirmed(ok && !!guest && matches(guest.confirmed) && matches(live()));
+    return "pending";
+  }
+  return matches(live());
+}
+
+function notice(key, vars) {
+  if (typeof document !== "undefined") ui?.flash(t(key,vars), key === "fl_plan_joining" ? "success" : "error");
+}
+function refusedNotice(reason, requiredOption) {
+  if (reason === "option" && requiredOption != null) {
+    const name = S.workspace.designOption?.order.find(o=>o.id === requiredOption)?.name;
+    if (name) return notice("fl_plan_open_option",{name});
+  }
+  const messages = {option:"option_conflict", conflict:"cabinet_conflict", width:"width",
+    busy:"busy", content:"content", dependency:"dependency", history:"history",
+    locked:"locked", opening:"opening"};
+  notice("fl_plan_" + (messages[reason] || "refused"));
+}
+function accessChanged() {
+  const right = visit.access;
+  if (!right?.edit || offline || navigationQueue[0]?.version !== right.version) cancelNavigation();
+  S.joiningPlan = offline || visit.joining && (sameDocument(visit.target) || friendOwner === roomOwner());
+  S.sharedViewOnly = !!right && !right.edit;
+  usePlanIds(right?.edit ? right.firstId : undefined, roomOwner());
+  syncProjectRole();
+  updateSyncState();
+}
+
+const visit = createVisit({changed:accessChanged, expired:() => abandon()});
+function suspend() {
+  clearAcknowledgements();
+  endGesture?.();
+  endGesture = undefined;
+  waiting = false;
+  channels.delete(roomOwner());
+  offline = !!guest;
+  visit.start(documentId(),{admitted:false});
+  if (offline) notice("fl_plan_waiting");
+}
+function abandon(key = "fl_plan_unavailable") {
+  if (guest) {
+    suspend();
+    notice(key);
+    return;
+  }
+  guest = undefined;
+  onSharedEdit(null);
+  waiting = false;
+  visit.reset();
+  notice(key);
+}
+
+function clearSession(parked = false) {
+  cancelNavigation();
+  const resetPersonal = host && !parked;
+  clearAcknowledgements();
+  endGesture?.();
+  endGesture = undefined;
+  if (guest?.pending.size) notice("fl_plan_refused");
+  for (const batch of guest?.pending.values() || []) batch.confirmed?.(false);
+  offline = false;
+  hostStart = undefined;
+  channels.clear();
+  guest = host = undefined;
+  cabinetBoundary = 0;
+  onSharedEdit(null);
+  guests.clear();
+  waiting = false;
+  visit.reset();
+  if (resetPersonal) {
+    history.resetSharedDocumentHistory();
+    notice("fl_plan_personal_history");
+  }
+}
+
+export function parkHomeHistory() {
+  syncStructureIfChanged();
+  const saved = {host,steps};
+  steps = createSteps();
+  if (host && isHome()) closeSharedHome(local,true);
+  else clearSession(true);
+  return saved;
+}
+
+export function resumeHomeHistory(saved) {
+  clearSession();
+  host = saved.host;
+  steps = saved.steps;
+  local = documentId();
+  if (host) onSharedEdit(schedulePlanCommit);
+  updateSyncState();
+}
+
+function hello() {
+  if (!NET.joined || isHome() || !visit.target || !NET.peers[roomOwner()]) return;
+  cancelNavigation();
+  waiting = true;
+  updateSyncState();
+  visit.wait();
+  const packet = {k:"plan_hello", ...visit.target, friend:friendOwner === roomOwner(), planVersion, page:start, session:visit.session, rev:guest?.rev, pending:guest && [...guest.pending.keys()]};
+  if (!sendData(packet, roomOwner())) abandon();
+}
+
+export function followFriendPlan(code) {
+  friendOwner = code;
+  if (NET.joined && !waiting && (!guest || offline)) join();
+}
+
+function join() {
+  if (isHome()) return;
+  visit.start(documentId(), {admitted:NET.joined});
+  if (NET.joined) notice("fl_plan_joining");
+  hello();
+}
+
+let reopeningShared = false;
+// The handshake rotates the key. Versions from this same sharing session
+// still identify the original document, even after another rotation.
+const sharedKeys = new Set();
+export function isSharedCopy(workspace) {
+  return workspace.id === projectId() && !!workspace.documentKey &&
+    (workspace.documentKey === S.workspace.documentKey || sharedKeys.has(workspace.documentKey));
+}
+export function reopenSharedDocument() {
+  sharedKeys.add(S.workspace.documentKey);
+  reopeningShared = true;
+}
+
+export function closeSharedHome(previous = local, parked = false) {
+  sharedKeys.clear();
+  clearSession(parked);
+  NET.admissions = Object.create(null);
+  epoch++;
+  if (NET.connected) sendData({k:"plan_project", ...previous, start, epoch, closed:true});
+}
+
+export function planDocumentChanged() {
+  syncProjectRole();
+  if (!listening || sameDocument(local)) return;
+  const previous = local;
+  const closing = isHome() && !reopeningShared && (host || Object.keys(NET.admissions).length);
+  if (!reopeningShared) sharedKeys.clear();
+  reopeningShared = false;
+  local = documentId();
+  if (applyingRemote) return;
+  friendOwner = undefined;
+  if (closing) return closeSharedHome(previous);
+  clearSession();
+  steps.clear();
+  epoch++;
+  if (!NET.connected) return;
+  if (isHome()) {
+    sendData({k:"plan_project", ...local, start, epoch, previousId:previous?.projectId, previousKey:previous?.documentKey});
+  } else join();
+}
+
+function announce(packet) {
+  const session = visit.session;
+  const follow = visit.announce(packet, documentId(),friendOwner === roomOwner());
+  if (visit.session !== session && !sameDocument(packet)) {
+    cancelNavigation();
+    if (guest?.pending.size) notice("fl_plan_refused");
+    guest = undefined;
+    onSharedEdit(null);
+    waiting = false;
+    steps.clear();
+  }
+  if (follow) {
+    channels.delete(roomOwner());
+    hello();
+  }
+  accessChanged();
+}
+
+function send(packet, to) {
+  if (isHome()) packet.targetPage = guests.get(to)?.page;
+  const connection = channel(to);
+  const transmission = connection.tail.then(async()=>{
+    const envelope = await connection.codec.encode(packet);
+    if (channels.get(to) !== connection) return {ok:false};
+    if (!Object.keys(envelope.blobs).length && !connection.hasBlobs) return {ok:sendLarge(envelope.payload,to)};
+    connection.hasBlobs = true;
+    return {ok:sendLarge({...envelope,k:packet.k,...documentId(),start:packet.start,sequence:packet.sequence,session:packet.session,
+      targetPage:packet.targetPage,page:packet.page},to)};
+  });
+  connection.tail = transmission.catch(()=>({ok:false}));
+  connection.tail.then(result=>result.ok).then(ok => {
+    if (channels.get(to) !== connection) return;
+    if (ok || !NET.joined) return;
+    if (isHome()) {
+      if (guests.get(to)?.session !== packet.session) return;
+      guests.delete(to);
+      sendData({k:"plan_failed", ...documentId(), session:packet.session, targetPage:packet.targetPage, reason:"transfer"}, to);
+      notice("fl_plan_failed");
+    } else if (packet.session === visit.session) {
+      channels.delete(to);
+      notice("fl_plan_failed");
+      hello();
+    }
+  });
+}
+
+function grant(peer, right) {
+  peer.access = peer.compatible && right === "edit" && canEditPlan() ? "edit" : "view";
+  if (peer.access === "edit") {
+    peer.firstId = reservePlanIds(S);
+    if (!peer.firstId) peer.access = "view";
+  }
+  peer.rightVersion++;
+  return {start,planVersion, targetPage:peer.page, session:peer.session, access:peer.access, firstId:peer.firstId, rightVersion:peer.rightVersion};
+}
+
+function changeRight({code, right}) {
+  const peer = guests.get(code);
+  if (!peer) return;
+  const access = grant(peer, right);
+  if (!sendData({k:"plan_right", ...documentId(), ...access}, code)) notice("fl_plan_failed");
+}
+
+export function pauseStructureSync() {
+  if (!paused++) snapshotBarrier = new Promise(resolve => { resumeSnapshots = resolve; });
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    if (!--paused) {
+      snapshotBarrier = undefined;
+      resumeSnapshots();
+      schedulePlanCommit();
+    }
+  };
+}
+
+export async function readPlanSnapshot(sceneObject) {
+  while (snapshotBarrier) await snapshotBarrier;
+  while (pointerEdit(S)) await pointerEdit(S).settled;
+  return {scene:sceneObject(true), rev:currentPlanRev()};
+}
+
+async function sendSnapshot(from, packet) {
+  while (snapshotBarrier) await snapshotBarrier;
+  while (pointerEdit(S)) await pointerEdit(S).settled;
+  if ((!packet.friend && !sameDocument(packet)) || !acceptRemote("plan_hello", from, remoteContext())) {
+    if (NET.joined && isHome()) sendData({k:"plan_project", ...documentId(), start, epoch}, from);
+    return;
+  }
+  const prior = guests.get(from);
+  const samePage = prior && prior.page === packet.page;
+  if (samePage && !prior.disconnected && packet.session < prior.session) return;
+  channels.delete(from);
+  const compatible = packet.planVersion === planVersion;
+  const peer = samePage && !prior.disconnected && prior.session === packet.session && prior.compatible === compatible ? prior :
+    {page:packet.page, author:from + "/" + packet.page, session:packet.session, compatible, rightVersion:prior?.rightVersion || 0};
+  if (peer !== prior) {
+    guests.set(from,peer);
+    if (samePage && prior.access === NET.admissions[from] && prior.compatible === compatible) {
+      Object.assign(peer,{access:prior.access,firstId:prior.firstId});
+    } else grant(peer, NET.admissions[from]);
+    if (!compatible) sendData({k:"chat",text:t("fl_plan_upgrade")},from);
+  }
+  if (!host) {
+    prepareCorners(S, uid);
+    let candidate;
+    const seeded = createSteps();
+    try {
+      candidate = createHost(readPlan(S));
+      candidate.seed(history.sharedHistorySteps?.(readPlan) || [],author(),seeded);
+    } catch (error) {
+      guests.delete(from);
+      channels.delete(from);
+      throw error;
+    }
+    steps = seeded;
+    host = candidate;
+    updateSyncState();
+    onSharedEdit(schedulePlanCommit);
+  } else {
+    onSharedEdit(schedulePlanCommit);
+    syncStructureIfChanged();
+  }
+  const {scene,rev} = await readPlanSnapshot(ui.sceneObject);
+  if (guests.get(from) !== peer || !packet.friend && !sameDocument(packet)) return;
+  const decisions = (packet.pending || []).map(sequence=>host.decision(peer.author,sequence)?.packet).filter(Boolean)
+    .map(({origin,sequence,reason,rev})=>({origin,sequence,reason,rev}));
+  send({k:"plan_sync", start, epoch, history:host.snapshot(), ...documentId(), planVersion, session:peer.session, access:peer.access,
+    firstId:peer.firstId, rightVersion:peer.rightVersion, scene:structuredClone(scene), rev, decisions},from);
+}
+
+async function applyScene(packet, from) {
+  if (friendOwner === from && packet.session === visit.session && !visit.hostStart && !sameDocument(packet)) {
+    announce(packet);
+    return;
+  }
+  if (!visit.matches(packet) || !packet.scene || !acceptRemote("plan_sync", from, remoteContext())) return;
+  const previous = guest;
+  const restart = hostStart !== packet.start;
+  if (previous && !restart && packet.rev < previous.rev) return;
+  const newDocument = !sameDocument(packet);
+  const scene = packet.scene;
+  const incoming = {...scene, workspace:{...scene.workspace, role:S.workspace?.role || "editor", quality:S.workspace?.quality || "auto"}};
+  if (previous && !newDocument) {
+    for (const key of personal.root) incoming[key] = S[key];
+    for (const key of personal.workspace) if (key !== "activeFloor") incoming.workspace[key] = S.workspace[key];
+    if (incoming.mep) for (const key of personal.mep) incoming.mep[key] = S.mep?.[key];
+    const active = incoming.workspace.floors?.find(f=>f.id === S.workspace.activeFloor);
+    if (active?.scene && active.id !== incoming.workspace.activeFloor) {
+      const selected = canonicalScene(active.scene);
+      Object.assign(incoming,selected);
+      const defaults = (scene.spatial || scene).wallDefaults;
+      if (selected.spatial) incoming.spatial = {...selected.spatial, wallDefaults:defaults};
+      else {
+        delete incoming.spatial;
+        incoming.wallDefaults = defaults;
       }
-      if (st.sel?.kind === "opening" || st.sel?.kind === "wall") {
-        const list = st.sel.kind === "opening" ? st.openings : st.walls;
-        const ref = list.find(e => e.id === st.sel.ref?.id);
-        st.sel = ref ? {...st.sel, ref} : null;
-      }
-    } else if (structural) {
-      if (!pending) lastStructure = structureSignature();
-      if (commonStructure) {
-        for (const [key, next] of sharedHistory.capture(S, op).records) {
-          const existing = commonStructure.records.get(key);
-          if (!existing) continue;
-          const fields = op.type === "nodeMove" ? ["x","z"].filter(f => Number.isFinite(op[f])) : Object.keys(next.value);
-          for (const field of fields) existing.value[field] = structuredClone(next.value[field]);
-        }
-      }
+      incoming.workspace.activeFloor = active.id;
     }
-    if (op.type === "structSet" || op.type === "redesignSet") lastRedesign = redesignSignature();
   }
-  return applied;
+  applyingRemote = true;
+  try {
+    const ok = await ui.applyData(incoming, {beforeApply() {
+      if (!visit.matches(packet)) throw new Error("Visit ended");
+    }});
+    if (!visit.matches(packet)) return;
+    if (!ok) return abandon();
+    prepareCorners(S,uid);
+    const plan = readPlan(S);
+    if (!previous || newDocument || restart) {
+      cancelNavigation();
+      if (previous && restart && previous.pending.size) notice("fl_plan_restarted");
+      for (const batch of previous?.pending.values() || []) batch.confirmed?.(false);
+      guestRefused = false;
+      guest = createGuest(plan, packet.rev, author(), (reason,token,batch,decision) => {
+        guestRefused = true;
+        if (batch.navigation) {
+          cancelNavigation();
+          const {saved,to,ids} = batch.navigation;
+          for (const id of ids) steps.reverse(id);
+          const current = history.captureHistorySession();
+          if (step === to && current.history.seq === saved.history.seq)
+            history.restoreHistorySession(saved,true);
+          else if (restoreNavigationBranch(current.history,saved.history,to,steps.inactive))
+            history.restoreHistorySession(current,true);
+        } else steps.reject(token);
+        const required = decision.requiredOption ?? (batch.option !== optionOf(guest.live) ? batch.option : null);
+        refusedNotice(reason,batch.navigation && required);
+      },packet.history);
+      if (newDocument || previous && restart) history.resetSharedDocumentHistory();
+    } else {
+      guest.snapshot(plan, packet.rev, packet.decisions,{restart,history:packet.history});
+      install(guest.live, diffPlans(plan,guest.live));
+    }
+    waiting = offline = false;
+    clearAcknowledgements();
+    hostStart = packet.start;
+    visit.adopt(packet);
+    for (const batch of guest.pending.values()) {
+      if (batch.deferred && guest.pending.size >= decisionLimit) continue;
+      transmit(batch);
+    }
+    onSharedEdit(schedulePlanCommit);
+    if (visit.access && !visit.access.edit) notice(visit.access.compatible ? "fl_viewer_ro" : "fl_plan_upgrade");
+    requestSurveyPhotos(S.workspace?.survey,from,projectId(),sendData).catch(()=>{});
+  } finally {
+    applyingRemote = false;
+  }
+  drainNavigation();
 }
 
-function applyPlanOpTo(op, st) {
-  if (op.type === "redesignSet") {
-    if (!st.workspace || typeof op.documentKey !== "string" || !op.documentKey) return false;
-    // Adopt document identity through a scene/structure snapshot first.
-    if (st.workspace.documentKey && st.workspace.documentKey !== op.documentKey) return false;
-    const incoming = normalizeBaselines(op.baselines);
-    st.workspace.documentKey = op.documentKey;
-    st.workspace.baselines = mergeBaselineArchives(st.workspace.baselines, incoming);
-    st.workspace.redesign = normalizeRedesign(op.redesign, st.workspace.baselines);
-    return true;
-  }
-  if (op.type === "itemMove") {
-    var it = (st.items || []).find(function (x) { return x.id === op.id; });
-    if (!it) return false;
-    if (Number.isFinite(op.x)) it.x = op.x;
-    if (Number.isFinite(op.z)) it.z = op.z;
-    if (Number.isFinite(op.rot)) it.rot = op.rot;
-    if (Object.prototype.hasOwnProperty.call(op, "elev")) {
-      if (Number.isFinite(op.elev)) it.elev = op.elev;
-      else delete it.elev;
-    }
-    if (Object.prototype.hasOwnProperty.call(op, "on")) {
-      if (op.on != null) it.on = op.on;
-      else delete it.on;
-    }
-    if (Object.prototype.hasOwnProperty.call(op, "hold")) {
-      if (op.hold != null) it.hold = JSON.parse(JSON.stringify(op.hold));
-      else delete it.hold;
-    }
-    if (Object.prototype.hasOwnProperty.call(op, "keep")) {
-      if (Array.isArray(op.keep) && op.keep.length) it.keep = JSON.parse(JSON.stringify(op.keep.slice(0, 3)));
-      else delete it.keep;
-    }
-    if (Object.prototype.hasOwnProperty.call(op, "rotUser")) {
-      if (op.rotUser != null) it.rotUser = op.rotUser;
-      else delete it.rotUser;
-    }
-    if (st === S && it.type === "stairs") syncStairVoids(it);
-    return true;
-  }
-  if (op.type === "openingSet") {
-    var o = (st.openings || []).find(function (x) { return x.id === op.id; });
-    if (!o || !op.fields || typeof op.fields !== "object") return false;
-    var touched = false;
-    Object.keys(op.fields).forEach(function (k) {
-      if (!Object.prototype.hasOwnProperty.call(OPENING_FIELDS, k)) return;
-      o[k] = op.fields[k];
-      touched = true;
+function install(plan, changes, restoring = S.restoringHistory) {
+  if (!changes.length) return;
+  const activation = writePlan(S, plan, changes, switchFloorAndWait);
+  markDirty({remote:true});
+  if (activation) {
+    switching = activation.finally(()=>{
+      switching = undefined;
+      drainNavigation();
     });
-    return touched;
+    return;
   }
-  if (op.type === "slabMove") {
-    var v = (st.slabOpenings || []).find(function (x) { return x.id === op.id; });
-    if (!v) return false;
-    if (Number.isFinite(op.x)) v.x = op.x;
-    if (Number.isFinite(op.z)) v.z = op.z;
-    if (Number.isFinite(op.rot)) v.rot = op.rot;
-    return true;
+  const active = S.workspace.activeFloor;
+  const items = new Map(S.items.map(item=>[item.id,item]));
+  const rebuild = new Set();
+  const definitions = new Set();
+  const kinds = new Set(changes.map(c=>c.kind));
+  if (kinds.has("baseline")) S.workspace.baselines = normalizeBaselines(S.workspace.baselines);
+  if (kinds.has("redesign")) S.workspace.redesign = normalizeRedesign(S.workspace.redesign,S.workspace.baselines);
+  for (const c of changes) {
+    if (c.floor !== active) continue;
+    if (c.kind === "definition") definitions.add(c.id);
+    if (c.kind !== "item") continue;
+    if (c.field === undefined && !c.now) {
+      delete S.parametric?.derived?.[c.id];
+      delete S.parametric?.runtime?.[c.id];
+    } else if (c.field === undefined || ["type","definitionId","parameterOverrides","w","d","h"].includes(c.field)) {
+      rebuild.add(c.id);
+    }
   }
-  if (op.type === "slabAdd") {
-    if (!op.opening || op.opening.id == null) return false;
-    if (!st.slabOpenings) st.slabOpenings = [];
-    if (st.slabOpenings.some(function (x) { return x.id === op.opening.id; })) return true;
-    st.slabOpenings.push(JSON.parse(JSON.stringify(op.opening)));
-    return true;
+  if (definitions.size) for (const item of S.items) if (definitions.has(item.definitionId)) rebuild.add(item.id);
+  const runtime = restoring && rebuild.size ? {items:[], parametric:structuredClone(S.parametric || {})} : null;
+  for (const id of rebuild) {
+    const item = items.get(id);
+    if (!item) continue;
+    if (!restoring) rebuildItem(S,item,FURN[item.type]);
+    else {
+      // Built-in size overrides are derived from the wire dimensions.
+      if (item.definitionId === "builtin:" + item.type && item.parameterOverrides) syncDimensionOverrides(item);
+      const copy = structuredClone(item);
+      runtime.items.push(copy);
+      rebuildItem(runtime,copy,FURN[item.type]);
+      S.parametric.runtime[id] = runtime.parametric.runtime[id];
+      S.parametric.derived[id] = runtime.parametric.derived[id];
+    }
   }
-  if (op.type === "slabRemove") {
-    st.slabOpenings = (st.slabOpenings || []).filter(function (x) { return x.id !== op.id; });
-    return true;
-  }
-  /* Structure, as an absolute set: the corners, the walls, the openings and
-     the room metadata, wholesale.
-   *
-     Everything else in this protocol addresses an entity by a stable id. Walls
-     cannot: they hold their corners as INDICES into st.nodes, so a corner's
-     identity is its position in an append-only array. That works only while
-     every peer's array is the same array, and nothing kept it that way — the
-     nodeMove op below carries a length and refuses when it disagrees, which
-     was an honest guard over a real hole rather than a fix for it. The moment
-     anybody drew a wall, stamped a room or erased a partition, the two plans
-     diverged and stayed diverged until somebody triggered a full resync.
+  advancePlanIds(S, S.idc);
+  if (S.sel?.ref && changes.some(c => !c.field && !c.now && c.id === S.sel.ref.id)) S.sel = null;
+  S.dirty3D = true;
+  import("./plan2d.js").then(p => p.render2D({remote:true}));
+  refreshPanels?.(changes);
+}
 
-     Sending the structure entire is what makes index identity survive: after
-     this op both peers hold the same arrays in the same order by construction,
-     so every id and every index means the same thing again. It is the same
-     absolute-set discipline as the rest of the protocol, and it is strictly
-     cheaper than the full-scene resync it replaces — that one carries the
-     furniture, the finishes and the site as well.
+async function register(packet) {
+  const models = kind => packet.changes.filter(c=>c?.kind === kind && !c.field && c.now).map(c=>c.now);
+  const customModels = models("customModel"), meshModels = models("meshModel");
+  const builder = customModels?.length ? modelerNow() || await loadModeler() : null;
+  if (!sameDocument(packet) || !NET.joined) return false;
+  loadProjectBoards(models("board"));
+  let added = registerProjectMeshModels(meshModels);
+  for (const def of customModels || []) if (builder.registerCustomModel(def)) added++;
+  if (added) refreshCatalogSelect();
+  return packet.changes.every(c => c.kind !== "item" || c.field !== "type" && (c.field || !c.now) ||
+    Object.hasOwn(FURN, c.field ? c.now : c.now.type));
+}
 
-     Nothing here is copied by reference. The transport is JSON.parse, which
-     makes `__proto__` a real own key, and assigning a wall wholesale would run
-     Object.prototype's setter; see the note on OPENING_FIELDS. */
-  if (op.type === "structSet") {
-    if (!Array.isArray(op.nodes) || !Array.isArray(op.walls)) return false;
-    if (st.workspace && typeof op.documentKey === "string" && op.documentKey && st.workspace.documentKey !== op.documentKey) {
-      st.workspace.documentKey = op.documentKey; st.workspace.baselines = Object.freeze([]); st.workspace.redesign = {};
+function publish(packet) {
+  for (const [to, peer] of guests) {
+    if (peer.disconnected) continue;
+    if (!peer.compatible) {
+      sendSnapshot(to, {...documentId(), session:peer.session, page:peer.page}).catch(() => notice("fl_plan_failed"));
+      continue;
     }
-    st.nodes = op.nodes.map(function (n) {
-      if (!n || !Number.isFinite(Number(n.x)) || !Number.isFinite(Number(n.z))) return null;
-      var node = { x: Number(n.x), z: Number(n.z) };
-      /* `vid` is the corner's STABLE identity, and the only thing a dimension
-         anchor resolves through (js/wall_constraints.js). An index says where
-         a corner is in the array; a vid says which corner it is. Dropping it
-         would hand the peer a plan whose every constraint quietly stopped
-         resolving — the geometry would look right and the dimensions would
-         not hold. */
-      if (typeof n.vid === "string") node.vid = n.vid;
-      return node;
-    });
-    st.walls = op.walls.map(sanitizeWall).filter(function (w) {
-      return w && st.nodes[w.a] && st.nodes[w.b] && w.a !== w.b;
-    });
-    var liveWalls = {};
-    st.walls.forEach(function (w) { liveWalls[w.id] = 1; });
-    st.openings = (Array.isArray(op.openings) ? op.openings : [])
-      .map(sanitizeOpening)
-      .filter(function (o) { return o && liveWalls[o.wall]; });
-    if (op.roomMeta && typeof op.roomMeta === "object") st.roomMeta = sanitizeRoomMeta(op.roomMeta);
-    if (op.survey && st.workspace) st.workspace.survey=normalizeSurvey(op.survey);
-    if (op.navigationProfile && st.workspace) st.workspace.navigationProfile=normalizeNavigationProfile(op.navigationProfile);
-    if (op.surveyFeatures) st.surveyFeatures=normalizeSurveyFeatures(op.surveyFeatures);
-    if (op.guidance && st.workspace) st.workspace.guidance = normalizePlanningGuide(op.guidance);
-    /* Dimensions are not carried by this op, so the ones already here have to
-       be checked against the walls that just arrived. A constraint anchored to
-       a wall this structure does not contain cannot be solved and cannot be
-       drawn; keeping it would put a permanent unresolvable warning on the
-       peer's plan for a wall they can no longer see. */
-    if (Array.isArray(st.wallCons) && st.wallCons.length) {
-      st.wallCons = st.wallCons.filter(function (c) {
-        return !c || ["wall", "ref"].every(function (k) {
-          return c[k] == null || liveWalls[c[k]];
-        }) && ["a", "b"].every(function (k) {
-          return !c[k] || c[k].wall == null || liveWalls[c[k].wall];
-        });
-      });
-    }
-    /* Never backwards: a peer that has already handed out an id locally must
-       not be told to hand it out again. */
-    if (Number.isFinite(op.idc)) st.idc = Math.max(Number(st.idc) || 1, op.idc);
+    send({k:"plan_op", ...documentId(), start, session:peer.session, ...packet}, to);
+  }
+}
+
+function reply(from,peer,result) {
+  const {origin,sequence,rev,reason,requiredOption} = result;
+  send({k:reason ? "plan_failed" : "plan_op", ...documentId(), start,session:peer.session,
+    origin,sequence,rev,reason,requiredOption},from);
+}
+
+async function hostRequest(from, packet) {
+  const peer = guests.get(from);
+  if (!host || peer?.disconnected || !peer?.compatible || packet.session !== peer.session || packet.start !== start ||
+      peer.page !== packet.page || !sameDocument(packet) || !Number.isSafeInteger(packet.sequence)) return;
+  const prior = host.decision(peer.author,packet.sequence);
+  if (prior) return reply(from,peer,prior.packet);
+  const allowed = () => guests.get(from) === peer && peer.access === "edit" && canEditPlan() &&
+    packet.rightVersion === peer.rightVersion && acceptRemote("plan_op_req", from, remoteContext()) && sameDocument(packet);
+  let refused;
+  if (!allowed()) refused = "access";
+  else if (packet.option !== optionOf(live())) refused = "option";
+  else if (!Array.isArray(packet.changes) || !await register(packet)) refused = "model";
+  while (snapshotBarrier) await snapshotBarrier;
+  while (pointerEdit(S)) await pointerEdit(S).settled;
+  if (!allowed()) refused = "access";
+  if (!refused) syncStructureIfChanged();
+  if (!refused && packet.option !== optionOf(host.plan)) refused = "option";
+  if (!host || guests.get(from) !== peer) return;
+  const result = host.accept(packet,peer.author,{refused,rightVersion:peer.rightVersion});
+  if (result.reason) return reply(from,peer,result);
+  install(host.plan,result.changes);
+  publish(result);
+}
+
+// Allow a slow transfer and several round trips before starting the separate
+// 30-second snapshot wait. A later send must never extend an older deadline.
+const acknowledgements = new Map();
+function clearAcknowledgements() {
+  for (const timer of acknowledgements.values()) clearTimeout(timer);
+  acknowledgements.clear();
+}
+function transmit(batch) {
+  batch.deferred = false;
+  if (!acknowledgements.has(batch.sequence)) {
+    const timer = setTimeout(()=>{
+      if (!guest?.pending.has(batch.sequence)) return;
+      clearAcknowledgements();
+      offline = true;
+      accessChanged();
+      notice("fl_plan_unsynced");
+      channels.delete(roomOwner());
+      hello();
+    },15000);
+    timer.unref?.();
+    acknowledgements.set(batch.sequence,timer);
+  }
+  const {sequence,changes,rightVersion,pending,group,option,baseRev,revert} = batch;
+  send({k:"plan_op_req", ...documentId(),start:hostStart,session:visit.session,
+    page:start,option,sequence,changes,rightVersion,pending,group,baseRev,revert},roomOwner());
+}
+
+async function guestPacket(packet) {
+  if (!guest || !visit.matches(packet) || waiting || !visit.access?.compatible) return;
+  // A contiguous acknowledgement can settle independently. Replay keeps
+  // earlier requests visible and their own deadlines still cover lost replies.
+  // Reconcile a missing refusal before it can leave the decision window.
+  if (packet.origin === author() && guest.pending.has(packet.sequence) &&
+      packet.sequence - guest.pending.keys().next().value >= decisionLimit - 1) return hello();
+  if (!packet.reason && !packet.changes && packet.rev > guest.rev) return hello();
+  visit.stop();
+  if (packet.changes && !await register(packet)) return hello();
+  while (pointerEdit(S)) await pointerEdit(S).settled;
+  if (!visit.matches(packet)) return;
+  syncStructureIfChanged();
+  const changes = guest.receive(packet);
+  if (!changes) return hello();
+  if (packet.origin === author()) {
+    clearTimeout(acknowledgements.get(packet.sequence));
+    acknowledgements.delete(packet.sequence);
+  }
+  install(guest.live, changes);
+  updateSyncState();
+  if (guest.pending.size < decisionLimit) {
+    const deferred = [...guest.pending.values()].find(batch=>batch.deferred);
+    if (deferred) transmit(deferred);
+  }
+  drainNavigation();
+}
+
+// Reserve one unsent slot. Only replace assignments with the same keys in
+// the same history group, keeping the original dependency list and sequence.
+function queueGuest(batch, optimistic) {
+  // A later acknowledgement can free a slot while an older reply is missing.
+  // Keep that older decision retrievable even if the guest keeps editing.
+  const oldest = guest.pending.keys().next().value ?? batch.sequence;
+  if (batch.sequence - oldest < decisionLimit - 1) return guest.submit(batch,{local:optimistic});
+  const last = [...guest.pending.values()].at(-1);
+  if (last.deferred) {
+    if (!optimistic || last.navigation || last.revert || batch.group !== last.group || batch.option !== last.option ||
+        batch.changes.length !== last.changes.length || batch.changes.some((c,i)=>
+          c.field === undefined || c.path?.at(-1)?.id != null || fieldKey(c) !== fieldKey(last.changes[i])))
+      return {reason:"busy"};
+    batch.sequence = last.sequence;
+    batch.pending = last.pending;
+    batch.baseRev = last.baseRev;
+  } else if (batch.sequence - oldest >= decisionLimit) return {reason:"busy"};
+  batch.deferred = true;
+  const result = guest.submit(batch,{local:optimistic});
+  if (last.deferred && !result.reason) {
+    batch.changes = batch.changes.map((c,i)=>({...c,was:last.changes[i].was}));
+  }
+  return result;
+}
+
+function submit(changes, position, optimistic, revert, unavailable) {
+  if (!changes.length || !live() || offline) return false;
+  if (optimistic) cancelNavigation();
+  const group = steps.group(position);
+  const batch = {sequence:++sequence, changes, revert, baseRev:currentPlanRev(),
+    group:group && cabinetBoundary ? group + "/cabinet/" + cabinetBoundary : group,
+    option:optionOf(live()), token:author() + "/" + sequence,
+    rightVersion:visit.access?.version,pending:guest && [...guest.pending.keys()]};
+  const result = host ? host.accept(batch, author(), {local:optimistic}) : queueGuest(batch,optimistic);
+  if (result.reason) {
+    if (optimistic) install(live(), diffPlans(readPlan(S), live()));
+    if (unavailable) unavailable(result);
+    else refusedNotice(result.reason);
+    return false;
+  }
+  if (host) {
+    const {corrections, ...packet} = result;
+    steps.add(position, packet);
+    publish(packet);
+  } else {
+    steps.add(position, batch);
+    updateSyncState();
+    if (!batch.deferred) transmit(batch);
+  }
+  if (result.skipped) notice("fl_plan_refused");
+  if (!optimistic) install(live(), result.changes, !!changes[0]?.undo);
+  else install(live(), result.corrections);
+  return true;
+}
+
+// Check the proposed dock while its pointer checkpoint still owns the
+// geometry, history and queued success notice.
+function checkDock() {
+  const before = live();
+  if (!before) return false;
+  try {
+    prepareCorners(S, uid);
+    const changes = diffPlans(before,readPlan(S,before));
+    return !applyBatch(before,changes,undefined,{local:true}).reason;
+  } catch {
+    return false;
+  }
+}
+
+export function syncStructureIfChanged(paint = false) {
+  if (paint || paused || applyingRemote || switching || pointerEdit(S) || S.action) return false;
+  endGesture?.();
+  endGesture = undefined;
+  if (!live() || !host && !NET.joined && !offline) return false;
+  prepareCorners(S, uid);
+  const before = live();
+  // Local writes bypass install() and its rebuild. Project legacy size edits
+  // before the diff, which omits matching built-in dimension overrides.
+  const items = rows(before, S.workspace.activeFloor, "item");
+  for (const item of S.items) {
+    const old = items.get(item.id);
+    if (item.parameterOverrides && old && (old.w !== item.w || old.h !== item.h || old.d !== item.d))
+      syncDimensionOverrides(item);
+  }
+  const changes = diffPlans(before, readPlan(S, before));
+  if (!canEditPlan()) {
+    if (offline && changes.length) notice("fl_plan_unsynced");
+    install(before, changes);
+    return false;
+  }
+  return submit(changes, step, true);
+}
+
+export function schedulePlanCommit() {
+  if (scheduled || !(live() || endGesture) || paused || applyingRemote || switching || pointerEdit(S) || S.action) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    syncStructureIfChanged();
+  });
+}
+
+// The tree calls this hook before removing a slab. Coalescing until the end
+// of the current turn includes the removal and all dependent edits.
+export const broadcastPlanOp = schedulePlanCommit;
+
+function skipHistory(id,tree = history.historyTree()) {
+  if (!steps.skip(id)) return false;
+  const label = tree.find(n=>n.i === id)?.label || String(id);
+  notice("fl_plan_skipped",{label});
+  return true;
+}
+
+// Consecutive steps in one direction touch distinct edges. A reversal
+// must wait for those decisions before it can revisit any of them.
+const navigationQueue = [];
+let draining = false;
+function cancelNavigation() {
+  if (!navigationQueue.length) return;
+  navigationQueue.length = 0;
+  notice("fl_plan_queue_cancelled");
+  updateSyncState();
+}
+
+function navigating() {
+  return guest && [...guest.pending.values()].findLast(batch=>batch.navigation)?.navigation;
+}
+function queueNavigation(direction) {
+  if (draining) return false;
+  const pending = navigating();
+  const previous = navigationQueue.at(-1);
+  if (!previous && (!pending || pending.direction === direction)) return false;
+  const edge = history.navigationEdge(direction, previous?.to);
+  const reverse = previous ? previous.from : pending.saved.history.pos;
+  if (!edge || (!previous || previous.direction !== direction) && edge.to !== reverse) {
+    notice("fl_plan_queue_cancelled");
     return true;
   }
-  if (op.type === "nodeMove") {
-    /* Nodes are addressed by array index (walls store a/b as indices), and no
-       op syncs wall creation — so the moment one peer draws a wall the arrays
-       diverge and an index means two different corners. Carry the length and
-       refuse the op when it does not match; the caller resyncs instead. */
-    var nodes = st.nodes || [];
-    if (Number.isFinite(op.n) && op.n !== nodes.length) return false;
-    var n = nodes[op.index];
-    if (!n) return false;
-    if (Number.isFinite(op.x)) n.x = op.x;
-    if (Number.isFinite(op.z)) n.z = op.z;
-    return true;
+  const id = direction === "undo" ? edge.from : edge.to;
+  navigationQueue.push({...edge, version:visit.access?.version, tokens:steps.tokens(id)});
+  updateSyncState();
+  notice("fl_plan_queued");
+  return true;
+}
+function drainNavigation() {
+  if (draining || switching || navigating()) return;
+  while (navigationQueue.length && !navigating() && !switching) {
+    const queued = navigationQueue[0];
+    const {direction,from,to,generation,tokens,version} = queued;
+    const edge = history.navigationEdge(direction);
+    const id = direction === "undo" ? from : to;
+    if (!canEditPlan() || !visit.access?.edit || version !== visit.access.version ||
+        edge?.generation !== generation || edge.from !== from || edge.to !== to ||
+        !tokens || steps.tokens(id) !== tokens) return cancelNavigation();
+    draining = true;
+    try {
+      navigationQueue.shift();
+      if (!history[direction]()) {
+        navigationQueue.unshift(queued);
+        return cancelNavigation();
+      }
+    } finally {
+      draining = false;
+      updateSyncState();
+    }
   }
+}
+
+function refusedStep(id,result,tree,afterSkip) {
+  const {reason,requiredOption,switchConflict} = result;
+  if (reason === "history" && !afterSkip) return skipHistory(id,tree);
+  if (reason === "conflict" || switchConflict) {
+    if (!afterSkip && steps.refused(id,reason)) return skipHistory(id,tree);
+    const label = tree.find(n=>n.i === id)?.label || String(id);
+    notice("fl_plan_retry_skip",{label});
+  } else refusedNotice(reason,requiredOption);
   return false;
 }
 
-export function itemMovePlanOp(item) {
-  if (!item || item.id == null) return null;
-  return { type: "itemMove", id: item.id, x: item.x, z: item.z, rot: item.rot,
-    elev: item.elev == null ? null : item.elev,
-    on: item.on == null ? null : item.on,
-    hold: item.hold == null ? null : JSON.parse(JSON.stringify(item.hold)),
-    keep: Array.isArray(item.keep) && item.keep.length ? JSON.parse(JSON.stringify(item.keep)) : null,
-    rotUser: item.rotUser == null ? null : item.rotUser };
+function beforeRestore(target, workspace, rollback, afterSkip) {
+  if (!live()) return;
+  if (!sameProject(projectId(), workspace?.id) || workspace.documentKey !== local.documentKey)
+    return target != null ? {blocked:true} : {plan:live(),changed:false}; // another home: the cursor stays here
+  let changed = false;
+  if (target != null && !rollback) {
+    if (guest && (offline || waiting || visit.joining)) {
+      notice("fl_plan_unsynced");
+      return {blocked:true};
+    }
+    syncStructureIfChanged();
+    const tree = history.historyTree();
+    const parents = new Map(tree.map(n => [n.i,n.parent]));
+    const path = id => {
+      const result = [];
+      while (id != null) {
+        result.push(id);
+        id = parents.get(id);
+      }
+      return result;
+    };
+    const from = path(step), to = path(target);
+    while (from.length && to.length && from.at(-1) === to.at(-1)) {
+      from.pop();
+      to.pop();
+    }
+    const ids = [...from,...to.reverse()];
+    const direction = from.length ? "undo" : "redo";
+    const pending = navigating();
+    if (pending && (pending.direction !== direction || ids.length !== 1)) {
+      notice("fl_plan_unsynced");
+      return {blocked:true};
+    }
+    const changes = ids.flatMap(id=>steps.reverse(id));
+    // A step that changed nothing is passed over, or it would block every older one.
+    if (!changes.length) return {plan:live(),changed};
+    const saved = guest && history.captureHistorySession();
+    let skipped = false;
+    changed = submit(changes, target, false, false, result=>{
+      for (const id of ids) steps.reverse(id);
+      if (draining) return;
+      if (ids.length === 1) skipped = refusedStep(ids[0],result,tree,afterSkip);
+      else refusedNotice(result.reason);
+    });
+    if (!changed) {
+      if (skipped) return {plan:live(),changed:false,skipped:true};
+      return {blocked:true};
+    }
+    if (guest) guest.pending.get(sequence).navigation = {saved,to:target,ids,direction,
+      confirmed:()=>ids.forEach(id=>steps.confirm(id))};
+    else for (const id of ids) steps.confirm(id);
+  }
+  return {plan:live(),changed};
 }
 
-/* Expand selected roots to their complete carried stacks. A child selected
-   alongside its parent is emitted once, and nested riders are included for
-   both single-item and multi-select 2D/3D gestures. */
-export function itemMovePlanOps(roots, items) {
-  var byParent = new Map(), seen = new Set(), out = [];
-  (items || []).forEach(function(item) {
-    if (!item || item.on == null) return;
-    var key = String(item.on);
-    if (!byParent.has(key)) byParent.set(key, []);
-    byParent.get(key).push(item);
+function restore(plan) {
+  prepareCorners(S, uid);
+  install(plan, diffPlans(readPlan(S),plan));
+}
+
+// A cancelled gesture can clear the action without requesting a repaint.
+// Check only while an incoming operation is actually waiting.
+function waitForGesture() {
+  return new Promise(resolve => {
+    let timer;
+    endGesture = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    function check() {
+      if (pointerEdit(S) || S.action || paused || switching || applyingRemote) timer = setTimeout(check,16);
+      else syncStructureIfChanged();
+    }
+    check();
   });
-  function add(item) {
-    if (!item || seen.has(String(item.id))) return;
-    seen.add(String(item.id));
-    var op = itemMovePlanOp(item);
-    if (op) out.push(op);
-    (byParent.get(String(item.id)) || []).forEach(add);
-  }
-  (roots || []).forEach(add);
-  return out;
 }
 
-function paint() {
-  S.dirty3D = true;
-  import("./plan2d.js").then(function (p) { p.render2D(); });
-}
-
-// Snapshot application is asynchronous. Buffering spans both transport and apply,
-// so a host edit can never be written to the old scene and then overwritten.
-export function createPlanFollower({ applyScene, applyOp, sendHello, covered = () => {}, paint = () => {},
-  getRev, setRev, now = () => Date.now(), maxBuffered = 2000 }) {
-  let revision = 0, phase = null, waitingAt = 0, buffer = [], overflow = false, generation = 0;
-  getRev = getRev || function() { return revision; };
-  setRev = setRev || function(value) { revision = value; };
-  function clear() { phase = null; buffer = []; overflow = false; }
-  function expire() {
-    if (phase === "waiting" && now() - waitingAt >= 15000) clear();
+function onData({from,data}) {
+  if (!data) return;
+  if (data.targetPage !== undefined && data.targetPage !== start) return;
+  if (!acceptRemote(data.k, from, remoteContext()) &&
+      !(data.k === "plan_op_req" && acceptRemote("plan_hello",from,remoteContext()))) return;
+  if (data.k === "plan_project" && data.closed) {
+    if (visit.hostStart && data.start !== visit.hostStart || data.epoch <= visit.epoch) return;
+    clearSession();
+    return import("./visit.js").then(({sharedHomeClosed}) => sharedHomeClosed());
   }
-  function request() {
-    expire();
-    if (phase) return false;
-    phase = "waiting"; waitingAt = now(); buffer = []; overflow = false;
-    sendHello(); return true;
+  if (data.k === "plan_project") return announce(data);
+  if (data.k === "plan_right") {
+    const editing = visit.access?.edit;
+    visit.grant(data);
+    if (visit.access && !visit.access.edit) {
+      const closed = editing && closeCabinetForViewer();
+      notice(closed ? "fl_cabinet_viewer" : "fl_viewer_ro");
+      if (editing) syncStructureIfChanged();
+    }
+    return;
   }
-  function apply(d, from, replay) {
-    const next = Number(d.rev);
-    if (replay && Number.isFinite(next) && next <= getRev()) { covered(d); return true; }
-    if (Number.isFinite(next) && next !== getRev() + 1) return false;
-    try { if (!applyOp(d.op, from, d)) return false; } catch (_) { return false; }
-    if (Number.isFinite(next)) setRev(next);
-    return true;
+  if (data.k === "plan_cursor" && sameProject(projectId(),data.projectId)) {
+    cursors[from] = {x:data.x,z:data.z,name:peerName(from),at:Date.now()};
+    import("./plan2d.js").then(p => p.requestRenderHUD());
+    return;
   }
-  return {
-    request,
-    get syncing() { expire(); return !!phase; },
-    get rev() { return getRev(); },
-    reset() { generation++; clear(); },
-    transfer(ev) {
-      if (ev.state === "start") { phase = "transfer"; }
-      else if (ev.state === "failed") { generation++; clear(); request(); }
-    },
-    op(d, from) {
-      expire();
-      if (phase) {
-        if (buffer.length < maxBuffered) buffer.push({ d, from }); else overflow = true;
+  if (data.k?.startsWith("survey_photo_") && sameProject(projectId(),data.projectId)) {
+    handleSurveyPhoto(data,from,S.workspace?.survey,projectId(),sendData,remoteContext).catch(()=>{});
+    return;
+  }
+  if (data.k === "plan_failed" && data.reason === "transfer" && visit.matches(data)) return abandon();
+  if (!["plan_hello","plan_sync","plan_op_req","plan_op","plan_failed"].includes(data.k)) return;
+  incoming = incoming.then(async () => {
+    if (!acceptRemote(data.k, from, remoteContext()) && data.k !== "plan_op_req") return;
+    if (switching) await switching;
+    while (snapshotBarrier) await snapshotBarrier;
+    if (data.payload) {
+      if (isHome() && data.page !== guests.get(from)?.page) return;
+      if (data.session !== (isHome() ? guests.get(from)?.session : visit.session)) return;
+      const connection = channel(from);
+      try {
+        data = await connection.codec.decode(data);
+      } catch (error) {
+        if (connection !== channels.get(from)) return;
+        if (isHome()) {
+          const peer = guests.get(from);
+          if (data.k !== "plan_op_req" || data.start !== start || !sameDocument(data) ||
+              !peer?.compatible || !Number.isSafeInteger(data.sequence)) throw error;
+          const result = host.accept({sequence:data.sequence,changes:[]},peer.author,{refused:"content"});
+          reply(from,peer,result);
+          await sendSnapshot(from,{...data,planVersion,pending:[data.sequence]});
+        } else if (visit.matches(data)) {
+          channels.delete(from);
+          hello();
+        }
         return;
       }
-      if (apply(d, from, false)) paint(); else request();
-    },
-    async snapshot(d, from) {
-      const current = ++generation;
-      phase = "applying";
-      let applied = false;
-      try { applied = await applyScene(d.scene, from); } catch (_) {}
-      if (current !== generation) return false;
-      if (!applied) { clear(); return false; }
-      setRev(Number(d.rev) || 0);
-      let gap = overflow;
-      if (!gap) for (const packet of buffer) {
-        if (!apply(packet.d, packet.from, true)) { gap = true; break; }
-      }
-      clear();
-      if (gap) request();
-      paint();
-      return true;
-    },
-  };
-}
-
-export function createPlanSyncTriggers({ guestRoom, owner, request, changed = () => {} }) {
-  let previous = null;
-  return {
-    disconnected() { previous = null; changed(); },
-    room() {
-      const current = guestRoom();
-      if (current === previous) return;
-      previous = current; changed();
-      if (current !== null) request();
-    },
-    peerJoin(ev) { if (guestRoom() !== null && ev?.code === owner()) request(); },
-  };
-}
-
-const follower = createPlanFollower({ applyScene, applyOp: applyIncoming,
-  covered(d) { if (d.origin === NET.code) acknowledgments.take(d.requestSequence); },
-  sendHello: function() { sendData({ k: "plan_hello", projectId: projectId(), requestSequence:acknowledgments.version() }, roomOwner()); },
-  paint, getRev: function() { return planRev; }, setRev: function(value) { planRev = value; } });
-function requestResync() { return follower.request(); }
-
-function applyIncoming(op, from, packet) {
-  const arrival = acknowledgments.classify(NET.code, packet);
-  if (arrival !== "remote") {
-    const sent = acknowledgments.take(packet.requestSequence);
-    if (arrival === "echo") {
-      const structural = ["structSet","openingSet","nodeMove"].includes(op.type);
-      const pending = structural && S.action && structureDiffers(structureSignature());
-      const touched = sharedHistory.acknowledge(S, op, sent, (key,field,value,row) => {
-        if (!structural || !commonStructure) return;
-        if (field === null) {
-          if (row) commonStructure.records.set(key,structuredClone(row));
-          else commonStructure.records.delete(key);
-        } else {
-          const existing = commonStructure.records.get(key);
-          if (existing) existing.value[field] = structuredClone(value);
-        }
-      });
-      if (touched.size) {
-        if (structural && !pending) lastStructure = structureSignature();
-        if (op.type === "itemMove") syncStairVoids(S.items.find(it => it.id === op.id));
-        markDirty();
-      }
+      if (connection !== channels.get(from)) return;
     }
-    return true;
-  }
-  const photos = op.type === "structSet" && op.survey ? S.workspace?.survey?.photos || [] : null;
-  const before = sharedHistory.capture(S, op);
-  applyingRemote = true;
-  try {
-    if (!applyPlanOp(op, S)) return false;
-    if (sharedHistory.record(S, op, before)) markDirty();
-    if (photos) {
-      const known = new Set(photos.map(photo => photo.attachmentId));
-      if (S.workspace?.survey?.photos?.some(photo => !known.has(photo.attachmentId)))
-        requestSurveyPhotos(S.workspace.survey, from, projectId(), sendData).catch(() => {});
+    // Keep pointer references and indices stable until the local gesture
+    // settles. Cursor and admission messages are handled above immediately.
+    while (pointerEdit(S) || (S.action && !paused)) {
+      await (pointerEdit(S)?.settled ?? waitForGesture());
+      if (!acceptRemote(data.k, from, remoteContext()) && data.k !== "plan_op_req") return;
     }
-    return true;
-  }
-  finally { applyingRemote = false; }
+    if (data.k === "plan_hello") return sendSnapshot(from,data);
+    if (data.k === "plan_sync") return applyScene(data,from);
+    if (data.k === "plan_op_req") return hostRequest(from,data);
+    return guestPacket(data);
+  }).catch(() => {
+    if (isHome()) {
+      const peer = guests.get(from);
+      if (peer && data.k === "plan_op_req") reply(from,peer,{origin:peer.author,sequence:data.sequence,reason:"invalid"});
+      else sendData({k:"plan_failed", ...documentId(), session:data.session, targetPage:data.page, reason:"transfer"}, from);
+      notice("fl_plan_failed");
+    } else if (visit.matches(data)) abandon();
+  });
 }
 
-function onData(ev) {
-  var from = ev.from, d = ev.data;
-  if (!d || typeof d !== "object") return;
-  if (!sameProject(d)) return;
-  if (!acceptRemote(d.k, from, remoteContext())) return;
-  if(d.k?.startsWith('survey_photo_')){handleSurveyPhoto(d,from,S.workspace?.survey,projectId(),sendData,remoteContext).catch(()=>{});return;}
-
-  if (d.k === "plan_cursor") {
-    if (from === NET.code) return;
-    cursors[from] = { x: d.x, z: d.z, name: peerName(from), at: Date.now() };
-    // cursors live on the HUD (drawPlanCursors in renderHUD): no model repaint
-    import("./plan2d.js").then(function (p) { p.requestRenderHUD(); });
-    return;
+function forgetPeer({code}) {
+  channels.delete(code);
+  const peer = guests.get(code);
+  if (peer) {
+    peer.disconnected = true;
   }
-
-  if (d.k === "plan_hello") {
-    if (!isHome()) return;
-    sceneGetter().then(function (scene) {
-      if (!sameProject(d) || !acceptRemote(d.k, from, remoteContext())) return;
-      sendLarge({ k: "plan_sync", projectId: projectId(), rev: planRev, throughRequest:d.requestSequence, scene: scene }, from);
-    });
-    return;
-  }
-
-  if (d.k === "plan_sync") {
-    if (!d.scene || isHome()) return; // the host never adopts someone else's scene
-    follower.snapshot(d, from).then(function (applied) {
-      if (!applied) return;
-      acknowledgments.discardThrough(d.throughRequest);
-      requestSurveyPhotos(S.workspace?.survey,from,projectId(),sendData).catch(()=>{});
-    });
-    return;
-  }
-
-  /* A guest's edit. Only the host acts on it: apply, stamp, rebroadcast. */
-  if (d.k === "plan_op_req") {
-    if (!isHome() || !d.op) return;
-    if (!applyIncoming(d.op, from)) {
-      // the host could not apply it, so the guest is out of date — resync them
-      sceneGetter().then(function (scene) {
-        if (!sameProject(d) || !acceptRemote(d.k, from, remoteContext())) return;
-        sendLarge({ k: "plan_sync", projectId: projectId(), rev: planRev, throughRequest:d.requestSequence, scene: scene }, from);
-      });
-      return;
-    }
-    planRev += 1;
-    sendData({ k: "plan_op", projectId: projectId(), rev: planRev, origin: from, requestSequence: d.requestSequence, op: d.op });
-    paint();
-    return;
-  }
-
-  /* A sequenced op from the host. Includes the echo of a guest's own request,
-     which is harmless: every op is an absolute set. */
-  if (d.k === "plan_op") {
-    if (isHome() || !d.op) return;
-    follower.op(d, from);
-  }
+  delete cursors[code];
+  forgetSurveyPhotoPeer(code);
+  if (code === roomOwner() && !isHome()) suspend();
 }
 
-function forgetPeer(code) {
-  if (code && cursors[code]) delete cursors[code];
-  if(code)forgetSurveyPhotoPeer(code);
-}
-
-export function initPlanSync() {
+let refreshPanels;
+export function initPlanSync({refresh} = {}) {
+  refreshPanels = refresh ?? refreshPanels;
   if (listening) return;
   listening = true;
-  import("./history.js").then(({setSharedHistoryHooks}) => setSharedHistoryHooks({
-    version: () => ({remote:sharedHistory.version(), local:acknowledgments.version()}),
-    beforeRestore() {
-      if (!NET.connected) return null;
-      return new Map(S.items.map(it => [it.id, JSON.stringify(itemMovePlanOp(it))]));
-    },
-    restore(version) {
-      const moved = sharedHistory.restore(S, version);
-      if (S.workspace?.baselines && !Object.isFrozen(S.workspace.baselines))
-        S.workspace.baselines = normalizeBaselines(S.workspace.baselines);
-      for (const it of S.items) if (moved.has(it.id)) syncStairVoids(it);
-    },
-    publish(previous) {
-      if (!previous) return;
-      for (const it of S.items) {
-        const op = itemMovePlanOp(it);
-        if (previous.has(it.id) && previous.get(it.id) !== JSON.stringify(op)) broadcastPlanOp(op);
-      }
+  start = pageIdentity();
+  local = documentId();
+  room = NET.room;
+  import("./ui.js").then(module => { ui = module; });
+  import("./history.js").then(module => {
+    history = module;
+    installWallSharing({active: hasSharedPlan, publish: schedulePlanCommit, undo: history.undo, checkDock});
+    step = history.currentHistoryId();
+    history.setSharedHistoryHooks({reset:()=>{
+      cancelNavigation();
+      steps.clear();
+    },step:id => {
+      step = id;
+      if (live()) steps.prune(new Set(history.historyTree().map(n=>n.i)));
+    }, flush:syncStructureIfChanged, schedule:schedulePlanCommit, queueNavigation, beforeRestore, restore});
+  });
+  on("data", onData);
+  for (const kind of ["plan_sync","plan_op","plan_op_req"])
+    receiveLarge(kind, (from,header) => (sameProject(projectId(),header.projectId) ||
+      kind === "plan_sync" && from === friendOwner) && acceptRemote(kind,from,remoteContext()));
+  on("transfer", ev => {
+    if (!ev.kind.startsWith("plan_") || ev.from !== roomOwner() || isHome()) return;
+    if (ev.state === "start") visit.wait();
+    if (ev.state === "done" && !waiting) visit.stop();
+    if (ev.state === "failed" && visit.target) hello();
+  });
+  on("joining", () => {
+    room = NET.room;
+    clearSession();
+    if (!isHome()) join();
+  });
+  on("pending", () => { if (!isHome()) suspend(); });
+  on("denied", () => abandon());
+  on("admitted", () => {
+    if (isHome() || !visit.target) return;
+    visit.admit();
+    notice("fl_plan_joining");
+    hello();
+  });
+  on("status", connected => {
+    if (!connected && guest) suspend();
+    else if (!connected && host) {
+      channels.clear();
+      for (const peer of guests.values()) peer.disconnected = true;
     }
-  }));
-  let photoPeerIndex=0,photoRetryBusy=false;
+    else if (!connected) clearSession();
+    else if (!isHome()) join();
+    updateSyncState();
+  });
+  on("room", () => {
+    if (NET.room !== room) {
+      clearSession();
+      room = NET.room;
+    }
+    if (!isHome() && NET.joined && visit.target && !waiting && (!guest || offline)) hello();
+  });
+  on("peer-join", ({code}) => {
+    if (code === roomOwner() && !isHome() && !waiting && (!guest || offline)) {
+      if (visit.target) hello();
+      else join();
+    }
+    if (isHome()) sendData({k:"plan_project", ...documentId(), start, epoch},code);
+  });
+  on("peer-leave", forgetPeer);
+  on("guest-right", changeRight);
+  let photoPeerIndex=0, photoRetryBusy=false;
   setInterval(async()=>{
     if(photoRetryBusy||!NET.connected||!S.workspace?.survey?.photos?.length)return;
-    const peers=Object.keys(NET.peers).filter(code=>acceptRemote('survey_photo_chunk',code,remoteContext()));if(!peers.length)return;
+    const peers=Object.keys(NET.peers).filter(code=>acceptRemote("survey_photo_chunk",code,remoteContext()));
+    if(!peers.length)return;
     photoRetryBusy=true;
-    try{await requestSurveyPhotos(S.workspace.survey,peers[photoPeerIndex++%peers.length],projectId(),sendData);}catch{/* Retry after connectivity or storage recovers. */}
+    try{await requestSurveyPhotos(S.workspace.survey,peers[photoPeerIndex++%peers.length],projectId(),sendData);}
+    catch{/* Retry after connectivity or storage recovers. */}
     finally{photoRetryBusy=false;}
   },15000);
-  on("data", onData);
-  receiveLarge("plan_sync", function(from, header) {
-    return sameProject(header) && acceptRemote("plan_sync", from, remoteContext());
-  });
-  on("transfer", function(ev) {
-    if (ev.kind === "plan_sync" && ev.from === roomOwner() && NET.joined && !isHome()) follower.transfer(ev);
-  });
-  const triggers = createPlanSyncTriggers({ guestRoom: function() { return NET.joined && !isHome() ? NET.room : null; },
-    owner: roomOwner, request: requestResync, changed: function() { acknowledgments.reset(); follower.reset(); } });
-  on("room", triggers.room);
-  on("status", function (connected) { if (connected) rebaseStructure(); else triggers.disconnected(); });
-  /* Imported lazily, and only here: plan2d pulls in most of the planner, and
-     this module is loaded by anything that touches a plan op. */
-  import("./plan2d.js").then(function (p) { p.onAfterRender(syncStructureIfChanged); });
-  on("peer-join", triggers.peerJoin);
-  // a cursor that never prunes is a ghost collaborator on the plan
-  on("peer-leave", function (ev) { forgetPeer(ev && (ev.code || ev.from)); });
 }
 
-var lastCursor = 0;
-export function sendPlanCursor(x, z) {
-  var now = Date.now();
+export function sendPlanCursor(x,z) {
+  const now = Date.now();
   if (now - lastCursor < 80) return;
   lastCursor = now;
-  sendData({ k: "plan_cursor", projectId: projectId(), x: x, z: z });
+  sendData({k:"plan_cursor",projectId:projectId(),x,z});
 }
 
-/* The local edit already happened. The host stamps and broadcasts it; a guest
-   asks the host to. */
-export function broadcastPlanOp(op) {
-  if (applyingRemote || !op) return;
-  // Diagnostic/test seam: this records an accepted local operation request
-  // before the transport gate; it does not mean a network packet was sent.
-  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function")
-    window.dispatchEvent(new CustomEvent("planner-plan-op-requested", { detail: op }));
-  if (!NET.connected) return;
-  if (isHome()) {
-    planRev += 1;
-    sendData({ k: "plan_op", projectId: projectId(), rev: planRev, op: op });
-  } else {
-    const requestSequence = acknowledgments.sent(op, sharedHistory.capture(S,op), sharedHistory.version());
-    sendData({ k: "plan_op_req", projectId: projectId(), requestSequence, op: op }, roomOwner());
-  }
-}
-
-/* ---- keeping the structure in step --------------------------------------
-
-   ONE HOOK, NOT A CALL AT EVERY EDIT. Walls are created, split, welded,
-   de-duplicated and erased from a dozen places — the wall tool, the room
-   stamp, a room drop, an edge resize, the eraser, the bite, the apartment
-   generator, the blueprint importer, a scan merge — and a broadcast bolted to
-   each of them is a list that is wrong the day somebody adds the thirteenth.
-   Instead the plan says what it looks like after every render, and a change in
-   that answer is the trigger. Nothing can edit the structure without the plan
-   redrawing, so nothing can slip past.
-
-   The signature covers geometry AND topology, because a room drag moves four
-   corners without touching a single wall. It deliberately runs only when a
-   gesture has ENDED: mid-drag the finer-grained nodeMove op already carries
-   the live corner, and re-sending the whole structure sixty times a second to
-   describe one wall sliding would be indefensible. */
-var lastStructure = [], lastRedesign = "";
-var baselineStale = false;
-// A locally moving room needs its geometry baseline. The survey, archive
-// and other project metadata do not take part in that gesture.
-const fullStructure = {type:"gestureStructure"};
-let commonStructure;
-function structureDiffers(signature) {
-  return signature.length !== lastStructure.length || signature.some((value, i) => !Object.is(value, lastStructure[i]));
-}
-function rememberStructure(signature = structureSignature()) {
-  lastStructure = signature;
-  commonStructure = structuredClone(sharedHistory.capture(S, fullStructure));
-}
-/* The plan as it stands is what peers already have: taken when the socket
-   opens, and on the first connected paint if that came first. */
-export function rebaseStructure() {
-  rememberStructure();
-  lastRedesign = redesignSignature();
-  baselineStale = false;
-}
-function redesignSignature() {
-  const w = S.workspace || {};
-  return JSON.stringify([w.documentKey, (w.baselines || []).map(b => b.id), w.redesign]);
-}
-export function redesignPlanOp() {
-  const w = S.workspace || {};
-  return { type: "redesignSet", documentKey: w.documentKey, baselines: w.baselines || [], redesign: w.redesign || {} };
-}
-
-const objectField = Symbol("structured field");
-const openingFields = Object.keys(OPENING_FIELDS);
-const roomFields = Object.keys(ROOM_META_FIELDS);
-
-function structureSignature() {
-  // Scalar values, including full texture URLs, can be compared directly.
-  // Snapshot nested fields so an in-place edit to a layer is observable.
-  var nodes = S.nodes || [], walls = S.walls || [], openings = S.openings || [];
-  var roomKeys = Object.keys(S.roomMeta || {}).sort();
-  var out = [nodes.length, walls.length, openings.length, roomKeys.length];
-  function field(value) {
-    if (value && typeof value === "object") out.push(objectField, JSON.stringify(value));
-    else out.push(value);
-  }
-  nodes.forEach(n => out.push(n?.x, n?.z, n?.vid));
-  walls.forEach(w => {
-    out.push(w.id, w.a, w.b);
-    WALL_FIELDS.forEach(k => field(w[k]));
-  });
-  openings.forEach(o => {
-    out.push(o.id, o.wall);
-    openingFields.forEach(k => field(o[k]));
-  });
-  roomKeys.forEach(key => {
-    out.push(key);
-    roomFields.forEach(k => field(S.roomMeta[key]?.[k]));
-  });
-  out.push(JSON.stringify([S.workspace && S.workspace.guidance || null, S.workspace && S.workspace.documentKey,S.workspace?.survey,S.workspace?.navigationProfile,S.surveyFeatures]));
-  return out;
-}
-
-export function structurePlanOp() {
-  return {
-    type: "structSet",
-    documentKey: S.workspace && S.workspace.documentKey,
-    nodes: (S.nodes || []).map(function (n) {
-      if (!n) return null;
-      var out = { x: n.x, z: n.z };
-      if (typeof n.vid === "string") out.vid = n.vid;
-      return out;
-    }),
-    walls: (S.walls || []).map(sanitizeWall).filter(Boolean),
-    openings: (S.openings || []).map(sanitizeOpening).filter(Boolean),
-    roomMeta: sanitizeRoomMeta(S.roomMeta || {}),
-    guidance: normalizePlanningGuide(S.workspace && S.workspace.guidance),
-    survey:normalizeSurvey(S.workspace?.survey),navigationProfile:normalizeNavigationProfile(S.workspace?.navigationProfile),surveyFeatures:normalizeSurveyFeatures(S.surveyFeatures),
-    idc: Number(S.idc) || 1,
-  };
-}
-
-/* Called after every plan render. Cheap and silent unless something actually
-   changed AND there is somebody to tell. */
-export function syncStructureIfChanged() {
-  if (applyingRemote) return false;
-  if (!NET.connected) {
-    // Alone: nobody to tell, so do not build the signatures on every paint
-    // (they serialize the survey). Connecting re-bases (rebaseStructure, on
-    // "status"), so joining a room later does not look like an edit that
-    // never happened.
-    baselineStale = true;
-    return false;
-  }
-  if (baselineStale) rebaseStructure();
-  if (S.action) return false; // mid-gesture; the release will render again
-  const redesignNow = redesignSignature();
-  const redesignChanged = redesignNow !== lastRedesign;
-  var now = structureSignature();
-  const structureChanged = structureDiffers(now);
-  if (structureChanged) { rememberStructure(now); broadcastPlanOp(structurePlanOp()); }
-  // Adopt a new document identity before sending its archive and permissions.
-  if (redesignChanged) { lastRedesign = redesignNow; broadcastPlanOp(redesignPlanOp()); }
-  return structureChanged || redesignChanged;
-}
-
-export function pruneCursors(maxAge) {
-  var now = Date.now(), age = maxAge || 4000;
-  Object.keys(cursors).forEach(function (code) {
-    if (now - cursors[code].at > age) delete cursors[code];
-  });
+export function pruneCursors(maxAge = 4000) {
+  const now = Date.now();
+  for (const code of Object.keys(cursors))
+    if (now - cursors[code].at > maxAge) delete cursors[code];
 }

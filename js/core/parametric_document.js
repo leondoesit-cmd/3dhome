@@ -135,6 +135,16 @@ export function ensureParametricDocument(source, options = {}) {
   for (const feature of document.features) {
     if (["extrude", "extrudeCut"].includes(feature.type) && feature.params?.endCondition == null) feature.params.endCondition = "blind";
   }
+  // Older STEP saves used the legacy adapter. Keep its saved operations and
+  // use the existing import as the first history step, including after Undo.
+  for (const feature of document.features) {
+    if (feature.type !== "import" || feature.params?.sourcePayload?.format !== "brep") continue;
+    const part = document.parts?.find(item => item.kind === "direct" && item.featureId === feature.id);
+    if (!part) continue;
+    part.sourcePayload ??= feature.params.sourcePayload;
+    document.metadata ??= {};
+    document.metadata.authoringSystem = "parametric-v1";
+  }
   discardIncidentalToolboxSketches(document);
   document.sketches.forEach(restoreLocalCircleOffsets);
   normalizeHistory(document);
@@ -147,7 +157,7 @@ export function ensureParametricDocument(source, options = {}) {
    Chamfer; everything else was appended after the rolled-back steps, so the
    book's HOUSING Thread (steps 420–451), authored with the bar above Handle,
    landed after Handle and depended on a sketch that came later than itself. */
-function insertHistoryEntry(document, entry) {
+export function insertHistoryEntry(document, entry) {
   document.history ||= [];
   const n = document.history.length;
   const at = document.rollbackIndex != null && document.rollbackIndex < n ? Math.max(0, document.rollbackIndex) : n;

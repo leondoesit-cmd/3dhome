@@ -1,4 +1,5 @@
 import { moduleSource } from "./helpers/module_source.mjs";
+import { tabs } from "./helpers/shared_plan_app.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 import { readI18nSource } from "./helpers/i18n_source.mjs";
 import test from "node:test";
@@ -42,7 +43,7 @@ test("overall size edits go through the parametric cabinet dimension request", (
   assert.match(chrome, /import \{\s*CAB_LIMITS, syncCabinetDefinition, requestCabinetDimension, applyCabinetDimension,/);
   assert.match(chrome, /function applyOverallSize\(dimension, input\)/);
   assert.match(chrome, /requestCabinetDimension\(E\.it, dimension, value, ceilingHeight\(\)\)/);
-  assert.match(chrome, /applyCabinetDimension\(S, E\.it, result, alternativeId(?:, [^)]+)?\)/);
+  assert.match(chrome, /applyCabinetDimension\(E\.draft \|\| S, E\.it, result, alternativeId(?:, [^)]+)?\)/);
   assert.match(chrome, /function showSizeProposal\(/);
   assert.match(chrome, /id="cbSizeDlg"/);
   assert.doesNotMatch(ui, /dim\.min = 20/);
@@ -116,12 +117,18 @@ test("planner smart-dimension chrome is bilingual", () => {
   assert.doesNotMatch(planner, /Keep current size/);
 });
 
-test("user presets are stored on the spatial project, not localStorage", () => {
+test("user presets survive a project save and load", async t => {
   assert.match(presets, /spatial\.cabinetPresets/);
   assert.match(presets, /touchSpatialProject/);
   assert.doesNotMatch(presets, /localStorage\.setItem\(LS_CAB_PRESETS/);
-  assert.match(planner, /cabinetPresets:d\.spatial\.cabinetPresets/);
-  assert.match(planner, /S\.spatial\.cabinetPresets/);
+  t.mock.method(globalThis,"setInterval",()=>0);
+  const {apps:{host:app}} = await tabs(t,["host"]);
+  const preset = {id:"my-preset",name:"Kitchen",cab:{cols:[{hid:"p1",id:"p1",secs:[]}]}};
+  app.S.spatial.cabinetPresets = [preset];
+  const saved = app.ui.serialize();
+  app.S.spatial.cabinetPresets = [];
+  await app.ui.applyData(saved);
+  assert.deepEqual(app.S.spatial.cabinetPresets,[preset]);
 });
 
 test("paste re-tags duplicate hid values in normalizeSpec rather than skipping them", () => {

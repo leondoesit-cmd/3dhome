@@ -1,25 +1,38 @@
 // Visit flow — enter a friend's apartment and meet them there.
 //
-// Scene authority: the room owner's live session. On joining a friend's room
-// we ask the owner for their current layout (scene_req → scene); the stored
-// model from the friend card is applied immediately as a fallback so offline
-// friends' apartments still work. While visiting, my own home is snapshotted
-// and restored on "go home" — visiting NEVER touches the visited data.
-import { S } from "./state.js";
+// The stored friend card is the offline fallback. Admission starts the
+// revisioned plan handshake in plan_sync.js.
 import { t } from "./i18n.js";
 import { serialize, applyData, flash } from "./ui.js";
 import { isWalk } from "./view3d.js";
 import * as net from "./net.js";
+import { followFriendPlan, parkHomeHistory, resumeHomeHistory } from "./plan_sync.js";
+import { captureHistorySession, resetSharedDocumentHistory, restoreHistorySession } from "./history.js";
 import { friendByCode } from "./friends.js";
+import { keepHome, parkPersonalHome, resumePersonalHome, isDirty } from "./persist.js";
+import { startMsg } from "./studio_shell/start_strings.js";
 
 export const VISIT = {
   friend: null, // the friend whose apartment I'm in (null = home)
   homeSnapshot: null,
 };
 let visitGeneration = 0;
+let homeHistory, homeJournal;
+
+// The parked scene, history and journal belong to the same return trip.
+export function leaveForImport() {
+  if (VISIT.friend) return goHome();
+  if (!net.isHome()) return false;
+}
 
 export function isVisiting() {
   return !!VISIT.friend;
+}
+
+// A visit without a stored model can change rooms without making a scene request.
+export function visitRequestGuard() {
+  const generation = visitGeneration;
+  return () => generation === visitGeneration;
 }
 
 function enterWalk(on) {
@@ -34,13 +47,32 @@ function friendRoomId(friend) {
   return "apt:" + (friend.code || friend.id);
 }
 
+function restoreHomeHistory() {
+  restoreHistorySession(homeHistory,true);
+  resumeHomeHistory(homeJournal);
+  homeHistory = homeJournal = undefined;
+  VISIT.homeSnapshot = null;
+  resumePersonalHome();
+}
+
 /* async because applyData() may have to fetch the model builder before a
    friend's apartment can be applied — `applied` below must not be set until it
    really has. Callers ignore the return value. */
 export async function startVisit(friend) {
   if (!friend) return;
   const generation = ++visitGeneration;
-  if (!VISIT.friend) VISIT.homeSnapshot = serialize();
+  if (!VISIT.friend) {
+    // the cloud parks the home in this tab alone: nothing is given up by a visit
+    if (isDirty() && !globalThis.__modelForgeCloud && !await keepHome(serialize, () => generation === visitGeneration)) {
+      if (generation === visitGeneration) flash(startMsg("keepHomeFailed"), "error");
+      return false;
+    }
+    VISIT.homeSnapshot = serialize();
+    parkPersonalHome(VISIT.homeSnapshot);
+    homeHistory = captureHistorySession();
+    homeJournal = parkHomeHistory();
+  }
+  const previous = VISIT.friend;
   VISIT.friend = friend;
 
   // apply the stored apartment right away (offline-friendly)…
@@ -54,18 +86,20 @@ export async function startVisit(friend) {
   }
   if (generation !== visitGeneration || VISIT.friend !== friend) return false;
   if (friend.model && !applied) {
-    VISIT.friend = null;
+    VISIT.friend = previous;
+    if (!previous) restoreHomeHistory();
     flash(t("fr_noModel"), "error");
     window.dispatchEvent(new CustomEvent("visit:change"));
     return false;
   }
+  resetSharedDocumentHistory();
   // …and ask the live owner for the real thing if they're on the relay
   // always record the room switch — joinRoom is offline-safe (it stores the
   // desired room; a later (re)connect joins it), so no connectivity guard here
   const ownerOnline =
     friend.code && net.NET.roster.some((u) => u.code === friend.code);
   net.joinRoom(friendRoomId(friend));
-  if (ownerOnline) net.sendData({ k: "scene_req" }, friend.code);
+  followFriendPlan(friend.code);
   if (!applied && !ownerOnline) flash(t("fr_noModel"), "error");
 
   enterWalk(true);
@@ -86,66 +120,33 @@ export async function goHome() {
   if (!VISIT.friend) return;
   const friend = VISIT.friend;
   const generation = ++visitGeneration;
-  VISIT.friend = null;
-  if (VISIT.homeSnapshot) {
-    try {
-      const applied = await applyData(JSON.parse(VISIT.homeSnapshot));
-      if (generation !== visitGeneration) return false;
-      if (!applied) { VISIT.friend = friend; return false; }
-    } catch (e) {
-      console.error("home restore failed", e);
-      if (generation === visitGeneration) VISIT.friend = friend;
-      return false;
-    }
-    VISIT.homeSnapshot = null;
+  if (!VISIT.homeSnapshot) return false;
+  try {
+    const applied = await applyData(JSON.parse(VISIT.homeSnapshot));
+    if (generation !== visitGeneration) return false;
+    if (!applied) { VISIT.friend = friend; return false; }
+  } catch (e) {
+    console.error("home restore failed", e);
+    if (generation === visitGeneration) VISIT.friend = friend;
+    return false;
   }
   if (generation !== visitGeneration) return false;
+  VISIT.friend = null;
+  followFriendPlan(undefined);
   net.goHomeRoom(); // offline-safe: records the room for the next (re)connect
+  restoreHomeHistory();
   flash(t("fr_backHome"), "success");
   window.dispatchEvent(new CustomEvent("visit:change"));
   return true;
 }
 
+export async function sharedHomeClosed() {
+  if (!VISIT.friend) return;
+  await goHome();
+  flash(startMsg("sharedClosed"), "error");
+}
+
 export function initVisit() {
-  let sceneRequestedOwner = null;
-  net.on("data", ({ from, data }) => {
-    if (!data || !net.acceptRemote(data.k, from, net.remoteContext())) return;
-    if (data.k === "scene_req") {
-      // I'm the owner being asked for my layout — only answer with MY home
-      // (never re-share someone else's apartment I happen to be visiting)
-      if (!isVisiting()) net.sendData({ k: "scene", json: serialize() }, from);
-    } else if (data.k === "scene") {
-      // live layout from the room owner I'm visiting
-      if (VISIT.friend && from === VISIT.friend.code) {
-        const friend = VISIT.friend;
-        const generation = visitGeneration;
-        try {
-          /* A peer's layout can use custom models this browser has never seen,
-             so applyData may fetch the builder first — announce it only once it
-             has actually landed. */
-          Promise.resolve(applyData(JSON.parse(data.json))).then(function (applied) {
-            if (!applied || generation !== visitGeneration || VISIT.friend !== friend) return;
-            flash(t("fr_liveScene", { name: friend.name }));
-          }, function (e) { console.error("live scene failed to load", e); });
-        } catch (e) {
-          console.error("live scene failed to load", e);
-        }
-      }
-    }
-  });
-
-  // The first request may precede admission; ask once membership is visible.
-  net.on("room", () => {
-    if (!VISIT.friend || !net.NET.joined || !net.NET.peers[VISIT.friend.code]) {
-      sceneRequestedOwner = null;
-      return;
-    }
-    if (sceneRequestedOwner !== VISIT.friend.code) {
-      sceneRequestedOwner = VISIT.friend.code;
-      net.sendData({ k: "scene_req" }, VISIT.friend.code);
-    }
-  });
-
   // if the friend I'm visiting redecorates live, they push updates
   net.on("peer-join", ({ code }) => {
     // someone entered MY home — greet with a toast so I notice

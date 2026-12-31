@@ -15,7 +15,7 @@ test("the views are one group: Plan, 3D, Dollhouse, Split, Drawing", () => {
   assert.deepEqual(VIEW_MODES.map((m) => m.id), ["plan", "3d", "dollhouse", "split", "drawing"]);
   assert.deepEqual(VIEW_MODES.map((m) => m.act), ["viewPlan", "view3d", "viewDollhouse", "viewSplit", "viewDrawing"]);
   // the top bar carries every view as a button, in the same order
-  const pill = /<div class="tb-pill modern-chrome" id="viewModePill"[\s\S]*?<\/div>/.exec(read("index.html"))[0];
+  const pill = /<div class="tb-pill" id="viewModePill"[\s\S]*?<\/div>/.exec(read("index.html"))[0];
   assert.deepEqual([...pill.matchAll(/data-view-mode="([^"]+)"/g)].map((m) => m[1]), VIEW_MODES.map((m) => m.id));
   for (const m of VIEW_MODES) assert.match(pill, new RegExp(`data-act="${m.act}"[^>]*data-view-mode="${m.id}"`));
   // every view action has its branch and its name in the view handler's Set

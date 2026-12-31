@@ -307,3 +307,44 @@ test("railing walls can carry a solid curb beneath a non-solid rail band", () =>
     { role: "railing", bottom: 15, top: 110, solid: false, wallTypeId: "glass" },
   ]);
 });
+
+import { roomCyclesOf, detectRooms } from "../js/geometry.js";
+import { withWallDocument } from "../js/wall_context.js";
+
+for (const bulge of [-0.2,0.2]) {
+  for (const first of [true,false]) {
+    test(`parallel chord arc ${bulge}, arc first ${first}`, () => {
+      const nodes = [{x:0,z:0},{x:400,z:0},{x:400,z:300},{x:0,z:300}];
+      const walls = nodes.map((_,a) => ({id:a+1,a,b:(a+1)%4,thickness:10}));
+      const arc = {...walls[0],id:5,geometry:{type:"arc",bulge}};
+      if (first) walls.unshift(arc);
+      else walls.push(arc);
+      const rooms = roomCyclesOf(walls,nodes);
+      assert.equal(rooms.length,1);
+      assert.equal(rooms[0].key,bulge<0 ? "2,3,4,5" : "1,2,3,4");
+      assert.equal(Math.round(rooms[0].area/100),bulge<0 ? 1097 : 1200);
+    });
+  }
+}
+
+test("an unsplit arc crossing a diagonal retains both saved room boundaries", () => {
+  const nodes = [{x:0,z:0},{x:460,z:0},{x:460,z:250},{x:0,z:250}];
+  const walls = nodes.map((_,a) => ({id:a+1,a,b:(a+1)%4,thickness:10}));
+  walls[0].geometry = {type:"arc",bulge:-0.31};
+  walls.push({id:6,a:0,b:2,thickness:10});
+  assert.deepEqual(roomCyclesOf(walls,nodes).map(r=>r.key).sort(), ["1,2,6","3,4,6"]);
+});
+
+test("a saved name on the outer arc preserves the original boundary and area", () => {
+  const nodes = [{x:0,z:0},{x:400,z:0},{x:400,z:300},{x:0,z:300}];
+  const walls = nodes.map((_,a) => ({id:a+1,a,b:(a+1)%4,thickness:10}));
+  const arc = {...walls[0],id:5,geometry:{type:"arc",bulge:0.2}};
+  const original = roomCyclesOf([...walls.slice(1),arc],nodes)[0];
+  const state = {nodes, walls:[...walls,arc], roomMeta:{[original.key]:{name:"Study"}}};
+  withWallDocument(state, () => {
+    assert.equal(detectRooms()[0].key,original.key);
+    assert.equal(detectRooms()[0].area,original.area);
+    state.roomMeta[original.key].noRoom = true;
+    assert.equal(detectRooms().length,0);
+  });
+});

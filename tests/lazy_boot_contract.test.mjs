@@ -65,7 +65,7 @@ test("only the active locale and icon theme load at boot", () => {
   assert.match(i18n, /import\("\.\/i18n\/he\.js"\)/);
   assert.match(i18n, /import\("\.\/i18n\/en\.js"\)/);
   // the synchronous t() contract rests on this single line
-  assert.match(i18n, /^await loadLang\(lang\);$/m);
+  assert.match(i18n, /^else await loadLang\(lang\);$/m);
   // themes are an index plus one module each, not one 1.2 MB table
   assert.match(iconIndex, /export function loadIconTheme/);
   assert.match(iconIndex, /import\("\.\/icon_themes\//);

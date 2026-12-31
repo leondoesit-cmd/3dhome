@@ -78,6 +78,18 @@ export function endSpan(token) {
   return end - token.start;
 }
 
+// The first feature of a session waits while the CAD kernel loads (seconds).
+// That wait is not the feature's cost, so the build clock leaves it out.
+let kernelLoad = null;
+export function timeKernelLoad(promise, now = clock) {
+  const load = kernelLoad = { start: now(), end: Infinity }, done = () => { load.end = now(); };
+  promise.then(done, done);
+  return promise;
+}
+function kernelWait(start, end) {
+  return kernelLoad ? Math.max(0, Math.min(end, kernelLoad.end) - Math.max(start, kernelLoad.start)) : 0;
+}
+
 // Per-feature build times from a rebuild's progress events. Each
 // `{stage:"rebuild", featureId}` event closes the previous feature and opens
 // the next; `finish()` closes the last one and returns {featureId: ms}. The
@@ -89,7 +101,8 @@ export function featureBuildClock(onProgress = () => {}, now = clock) {
   const close = () => {
     if (currentId === null) return;
     endSpan(current);
-    times[currentId] = (times[currentId] || 0) + Math.max(0, now() - currentStart);
+    const end = now();
+    times[currentId] = (times[currentId] || 0) + Math.max(0, end - currentStart - kernelWait(currentStart, end));
     current = null; currentId = null;
   };
   return {

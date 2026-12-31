@@ -1,3 +1,4 @@
+import { layoutSource } from '../js/core/layout_copies.js';
 import { modelerSource } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,7 +55,7 @@ const bench = () => {
     cloneData: (value) => structuredClone(value),
     resetClonedPartIdentity: (part) => ({ ...structuredClone(part), id: 'p' + ++n, featureId: 'clone' + n }),
     mirrorProjectionPart: (part) => part,
-    addPart: (part) => def.parts.push(part),
+    addPart: (part) => def.parts.push(part), fuseMirroredCopy: () => null,
     partBounds: () => ({ x0: 0, x1: 10, y0: 0, y1: 10, z0: 0, z1: 10 }),
     ensureSketch: () => ({ id: 'sketch1', plane: 'xy', offset: 0 }),
     analyzeSketchChains: () => ({ chains: [{ entityIds: ['rib-line'], points: [{ u: 0, v: 0 }, { u: 5, v: 5 }] }] }),
@@ -134,5 +135,8 @@ test('Mirror copies the merged body as it stands', () => {
 test('the body pattern and its live rebuild agree on the head', () => {
   assert.match(fn('quickPatternPart'), /var source=cutTargetFeatureId\(p\);\s*if\(isCanonicalAuthoring\(\)\)try\{feature=createFeatureDefinition\(E\.def,"pattern",\{inputs:\[source\]/);
   // editing a pattern or mirror finds its seed by the input, which is now the head
-  assert.equal((src.match(/item\.featureId===feature\.inputs\[0\] \|\| cutTargetFeatureId\(item\)===feature\.inputs\[0\]/g) || []).length, 2);
+  const step = { id: 'row', type: 'pattern', inputs: ['combined'] };
+  const body = { featureId: 'boss' }, document = { features: [step], parts: [body, { featureId: 'copy', derivedFeatureId: 'row' }] };
+  assert.equal(layoutSource(document, step, part => part === body ? 'combined' : part.derivedFeatureId), body);
+  assert.equal((src.match(/=layoutSource\(E\.def,feature,cutTargetFeatureId\)/g) || []).length, 2);
 });

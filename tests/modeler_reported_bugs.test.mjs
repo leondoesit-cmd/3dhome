@@ -1,4 +1,10 @@
+import { controlTakesKey } from "../js/core/native_keys.js";
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
+import { sameDrawingSource } from "../js/core/drawing_view_source.js";
+import { isOrthoView, viewAxes } from "../js/core/hidden_line.js";
+import { sheetPrintDocument, overallDimensions, effectiveViewSource, boundsRefs, resolveDim } from "../js/cad_sheet.js";
+import { overallHoleCallouts, overallHoleNotes } from "../js/core/hole_callout.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -114,7 +120,7 @@ test('right splitter follows LTR/RTL pointer direction and schedules 3D layout',
   const handler=listener(source,'resizer','pointermove');
   for(const [dir,expected] of [['ltr','280px'],['rtl','320px']]) {
     const panel={style:{}};let layouts=0,sketches=0;
-    const bindings={rDrag:{startX:100,startW:300},rightPanel:panel,document:{documentElement:{dir}},window:{innerWidth:1200},
+    const bindings={rDrag:{startX:100,startW:300},rightPanel:panel,mirrored:()=>dir==='rtl',window:{innerWidth:1200},
       sizeSketch:()=>sketches++,drawSketch:()=>{},requestAnimationFrame:fn=>fn(),layout3DHost:()=>layouts++};
     const run=new Function(...Object.keys(bindings),'return '+handler)(...Object.values(bindings));
     run({clientX:120});assert.equal(panel.style.width,expected);assert.equal(layouts,1);assert.equal(sketches,1);
@@ -178,16 +184,15 @@ test('Z-axis fillet direction defaults missing/nonfinite X to zero and preserves
   assert.deepEqual(filletGrowDirection({axis:{x:0,y:0,z:1},origin:{x:-5}}),{x:-1,y:0,z:0});
 });
 
-test('drawing settings stay open while preview is pending or fails and close only on success', async () => {
-  const node=findNode(source,n=>n.type==='AssignmentExpression' && n.left?.object?.name==='preview' && n.left?.property?.name==='onclick');
-  const handler=source.slice(node.right.start,node.right.end);
-  for(const success of [false,true]) {
-    let resolve,closed=0,applied=0;
-    const promise=new Promise(done=>{resolve=done;});
-    const run=new Function('apply','showDrawingPreview','dialog','return '+handler)(()=>applied++,()=>promise,{close:()=>closed++});
-    const pending=run();assert.equal(applied,1);assert.equal(closed,0);
-    resolve(success);await pending;assert.equal(closed,success?1:0);
-  }
+test('a failed native preview keeps the sheet and its edits open', async () => {
+  const E={mode:'drawing',assembly:{drawing:{title:{title:'Table'}}}},messages=[];
+  const run=load(source,'showDrawingPreview',{E,rejectFlexibleSpringPreview:()=>false,
+    prepareConfiguredDrawingExport:async()=>{},drawingSvgContent:()=>{throw Error('Scale does not fit');},
+    flash:message=>messages.push(message)});
+  assert.equal(await run(),false);
+  assert.deepEqual(messages,['Scale does not fit']);
+  assert.equal(E.mode,'drawing');
+  assert.equal(E.assembly.drawing.title.title,'Table');
 });
 
 test('mobile drawers use a clean label for state, accessible name and targeted reopening', () => {
@@ -261,9 +266,11 @@ for (const action of ['finishSection','finishDetail','editNote','deleteDim','del
       invalidateLayout:load(drawingSource,'invalidateLayout',{state}),nextSectionTag:()=> 'A',
       viewBasis:()=>({right:{x:1,y:0,z:0},up:{x:0,y:1,z:0}}),viewForSight:()=> 'right',pickDetailScale:()=> '2:1',
       defaultViewLabel:d=>d,projectionBounds:p=>p.bounds,
-      holeLeaderForViews:()=>null,holeTopologyAnchor:()=>null,
+      holeLeaderForViews:()=>null,holeTopologyAnchor:()=>null,overallDimensions,overallHoleCallouts,overallHoleNotes,
+      sameDrawingSource,isOrthoView,viewAxes,effectiveViewSource,boundsRefs,resolveDim,
       planModelItems:()=>[{viewId:'v',type:'horizontal'}],addHoleCallouts:()=>0,
       addViewToSheet:(doc,dir,options)=>{const v={...options,id:'copy',dir};doc.views.push(v);return v;}};
+    if(action==='relayout')b.seedDrawing=load(drawingSource,'seedDrawing',b);
     if(action==='deleteDim'||action==='deleteNote')state.selection={kind:action==='deleteDim'?'dim':'note',id:action==='deleteDim'?'d':'n'};
     const name=action.startsWith('delete')?'deleteSelection':action==='refreshHoleCallouts'?'addHoleCallouts':action;
     const run=load(drawingSource,name,b);
@@ -280,6 +287,13 @@ for (const action of ['finishSection','finishDetail','editNote','deleteDim','del
     if(action==='addHoleCallouts'){assert.equal(after.notes.length,2);assert.equal(after.notes[1].feature,'h');assert.equal(after.notes[1].leader,null);}
     if(action==='insertModelItems'){assert.equal(after.dims.length,2);assert.equal(after.dims[1].viewId,'v');assert.equal(after.dims[1].type,'horizontal');}
     if(action==='duplicateSelectedView')assert.equal(after.dims.length,2);
+    if(action==='autoDimension'||action==='relayout'){
+      assert.deepEqual(after.dims[0],before.dims[0]);
+      assert.deepEqual(after.dims.slice(1).map(d=>[d.viewId,d.auto,d.type]),[
+        ['v','extent','horizontal'],['v','extent','vertical']
+      ]);
+    }
+    if(action==='relayout')assert.deepEqual(after.views,[{...before.views[0],x:null,y:null}]);
     if(action==='refreshHoleCallouts'){assert.equal(after.notes.length,2);assert.equal(after.notes[1].leader,null);}
     assertUndoRedo(h,before,after);
   });
@@ -688,7 +702,7 @@ function keyboardHarness(def,canonical=true) {
   const h=historyHarness(structuredClone(def));
   Object.assign(h.E,{open:true,docType:'part',mode:'3d',sel:h.E.def.parts?.[0]});
   const b={...h.bindings,document:{activeElement:null},root:{querySelector:()=>null},modelerDecisionOpen:()=>false,
-    handleSelectionFilterChord:()=>false,dynKey:()=>false,KEY_VIEW:{},KEY_TOOL:{},isSketchObject:()=>false,isCanonicalAuthoring:()=>canonical,
+    controlTakesKey,handleSelectionFilterChord:()=>false,dynKey:()=>false,KEY_VIEW:{},KEY_TOOL:{},isSketchObject:()=>false,isCanonicalAuthoring:()=>canonical,
     cutTargetFeatureId:p=>p.derivedFeatureId,verifiedExactTopology:()=>null,compileKernelFeatureTree:()=>({features:[]}),
     H:h.H,removeHistoryNode,syncSketchAfterRemoval:noop,markLiveDirtyPart:noop,partNeedsExactMesh:()=>false};
   b.reportOpen=load(source,'reportOpen',b);
@@ -916,9 +930,9 @@ test('batch 4 #1: aligned sections verify their parent before undo and commit to
 test('batch 4 #2: fit dispatches to the drawing sheet, 3D preview or sketch for the current mode',()=>{
   for(const mode of ['drawing','3d','2d']) {
     const calls=[];
-    load(source,'runCommand',{E:{mode},DIRECT_COMMAND_TOOLS:{},commandUnavailableReason:()=>null,
+    load(source,'runCommand',{E:{mode},DIRECT_COMMAND_TOOLS:{},runDrawingAnnotationCommand:()=>false,commandUnavailableReason:()=>null,
       drawingSheet:()=>({fit:()=>calls.push('sheet')}),refreshAll:()=>calls.push('refresh'),
-      fitPreview:()=>calls.push('preview'),fitSketch:()=>calls.push('sketch'),
+      EVALUATE_COMMANDS:{},fitPreview:()=>calls.push('preview'),fitSketch:()=>calls.push('sketch'),
       closeCommandSearch:()=>calls.push('close'),syncCommandManager:()=>calls.push('sync')})('fit');
     assert.deepEqual(calls,[...(mode==='drawing'?['sheet','refresh']:[mode==='3d'?'preview':'sketch']),'close','sync']);
   }
@@ -984,7 +998,7 @@ test('batch 4 #7: evaluation cards tolerate each missing child and still initial
   for(let mask=0;mask<16;mask++) {
     const nodes={'#mdEvalCard':{hidden:true}},E={};
     ids.forEach((id,i)=>{if(mask&(1<<i))nodes[id]={textContent:'old',innerHTML:'old',hidden:false};});
-    const body=load(source,'openEvalCard',{E,root:{querySelector:id=>nodes[id] || null}})('mass','Evaluate','Mass');
+    const body=load(source,'openEvalCard',{endEvaluateTool:()=>{},endMeasure:()=>{},E,root:{querySelector:id=>nodes[id] || null}})('mass','Evaluate','Mass');
     assert.equal(body,nodes['#mdEvalBody'] || null);assert.equal(E.evalCard,'mass');assert.equal(nodes['#mdEvalCard'].hidden,false);
     if(nodes[ids[0]])assert.equal(nodes[ids[0]].textContent,'Evaluate');
     if(nodes[ids[1]])assert.equal(nodes[ids[1]].textContent,'Mass');
@@ -998,7 +1012,7 @@ function printFrameHarness(doc,win) {
   const messages=[],calls=[],frame=eventNode('iframe');
   Object.assign(frame,{contentDocument:doc,contentWindow:win,remove:()=>calls.push('remove')});
   const run=load(source,'printDrawingSheet',{rejectFlexibleSpringPreview:()=>false,prepareConfiguredDrawingExport:async()=>{},
-    drawingSheet:()=>({svg:()=>'<svg/>'}),document:{createElement:()=>frame,body:{appendChild:()=>calls.push('append')}},
+    drawingSheet:()=>({svg:()=>'<svg/>'}),sheetPrintDocument,document:{createElement:()=>frame,body:{appendChild:()=>calls.push('append')}},
     flash:s=>messages.push(s),t:k=>k,setTimeout:(fn,delay)=>{assert.equal(delay,1000);fn();}});
   return {run,messages,calls,frame};
 }
@@ -1064,37 +1078,13 @@ test('batch 4 #11: configurations require the active owner and retain loaded par
   }
 });
 
-function assemblySettingsHarness() {
-  const h=historyHarness({name:'Fixture',customProperties:{Keep:'Unrelated'}}),E=h.E;
-  Object.defineProperty(E,'assembly',{get:()=>E.def,set:doc=>{E.def=doc;}});
-  const fields={},buttons={};let refreshes=0,outputs=0,previews=0,modes=0;
-  const dialog=eventNode('dialog');Object.assign(dialog,{append:noop,showModal:noop,close:noop});
-  const el=(tag,cls,text)=>{const n=eventNode(tag,cls,text);if(tag==='button')buttons[text]=n;return n;};
-  const b={...h.bindings,root:{querySelector:()=>null,appendChild:noop},document:{createElement:tag=>tag==='dialog'?dialog:eventNode(tag)},el,
-    sheetRow:(_dialog,label,field)=>{fields[label]=field;return field;},sheetSelect:(_choices,value)=>({value,setAttribute:noop}),
-    SHEET_SIZES:{A3:{}},t:k=>k,setDocumentProperty,syncHead:noop,refreshAll:()=>refreshes++,
-    exportDrawingSvg:()=>outputs++,showDrawingPreview:async()=>{previews++;return true;},setMode:()=>modes++};
-  load(source,'showAssemblyDrawingSettings',b)();
-  return {h,fields,buttons,get refreshes(){return refreshes;},get outputs(){return outputs;},get previews(){return previews;},get modes(){return modes;}};
-}
-test('batch 4 #12: repeated apply/export/preview/open actions leave unchanged drawing history alone',async()=>{
-  const f=assemblySettingsHarness(),before=structuredClone(f.h.E.def);
-  f.buttons['Apply drawing settings'].onclick();
-  assert.equal(f.h.pushes,1);assert.equal(f.refreshes,1);assert.equal(f.h.E.def.customProperties.Keep,'Unrelated');
-  const saved=structuredClone(f.h.E.def);assertUndoRedo(f.h,before,saved);
-  for(const label of ['Apply drawing settings','Export drawing SVG','Preview drawing','Open native Drawing'])await f.buttons[label].onclick();
-  assert.equal(f.h.pushes,1);assert.equal(f.refreshes,1);assert.deepEqual(f.h.E.def,saved);
-  assert.equal(f.outputs,1);assert.equal(f.previews,1);assert.equal(f.modes,1);
-  // A property-only change still needs undo even when drawingSettings match.
-  f.h.E.def.customProperties.Description='External edit';
-  const propertyBefore=structuredClone(f.h.E.def);
-  f.buttons['Apply drawing settings'].onclick();assert.equal(f.h.pushes,2);
-  assert.equal(f.h.E.def.customProperties.Description,'Fixture');assertUndoRedo(f.h,propertyBefore,saved);
-  f.fields['Drawing notes'].value='  Reviewed  ';
-  f.fields.Number.value='  F-42  ';
-  f.buttons['Apply drawing settings'].onclick();assert.equal(f.h.pushes,3);
-  assert.equal(f.h.E.def.drawingSettings.notes,'Reviewed');assert.equal(f.h.E.def.customProperties.Number,'F-42');
-  assertUndoRedo(f.h,saved,structuredClone(f.h.E.def));
+test('batch 4 #12: opening the native sheet again preserves authored notes and settings',()=>{
+  const E={assembly:{name:'Fixture',customProperties:{Keep:'Unrelated'},drawing:{notes:[{text:'Reviewed'}],title:{number:'F-42'}}}};
+  const before=structuredClone(E.assembly),modes=[];
+  const show=load(source,'showAssemblyDrawingSettings',{E,setMode:mode=>modes.push(mode)});
+  show();show();
+  assert.deepEqual(modes,['drawing','drawing']);
+  assert.deepEqual(E.assembly,before);
 });
 
 test('batch 4 #13: 3MF/AMF exports handle absent definitions and preserve names and draft suffixes',async()=>{
@@ -1279,7 +1269,8 @@ test('batch 5 #6: forced face sketch attachment records undo; absent documents a
   for(const forceNew of [false,true]) {
     const sketch=testPlaneSketch('top'),before={sketches:[sketch],activeSketch:sketch.id};
     const h=historyHarness(structuredClone(before)),attachment={support:{persistentId:'face'},plane:'front',offset:2,frame:{},frameAnchor:'bounds-center'};
-    const attach=load(source,'attachSketchToSelectedFace',{...h.bindings,faceSketchAttachment:()=>attachment,ensureSketch,addSketch});
+    const setFaceSketchFrame=load(source,'setFaceSketchFrame');
+    const attach=load(source,'attachSketchToSelectedFace',{...h.bindings,faceSketchAttachment:()=>attachment,ensureSketch,addSketch,setFaceSketchFrame});
     assert.equal(attach(forceNew),true);assert.equal(h.pushes,1);
     const after=structuredClone(h.E.def);assert.equal(after.sketches[0].support.persistentId,'face');
     assertUndoRedo(h,before,after);
@@ -1372,7 +1363,7 @@ test('batch 5 #14: dimension hit testing accepts label-less geometry and preserv
     assert.deepEqual(hit(sketch,5,0,noop),{constraint,kind:'line'});assert.equal(hit(sketch,100,100,noop),null);
   }
   const toPx=(x,y)=>({x,y});
-  assert.deepEqual(hitSketchDimensionHit(sketch,10,16,toPx),{constraint,kind:'label'});
+  assert.deepEqual(hitSketchDimensionHit(sketch,10,36,toPx),{constraint,kind:'label'});
   assert.deepEqual(hitSketchDimensionHit(sketch,1,20,toPx),{constraint,kind:'line'});
 });
 
@@ -1432,7 +1423,7 @@ test('batch 5 #19: hole callouts initialize notes on the document reacquired aft
       pushUndo:()=>{undos++;if(replaceOnUndo)doc={};},markDirty:()=>{dirty++;assert.equal(state.scene,null);},flash:noop};
     const place={id:'v',view:{},box:{x:20,y:30},toSheet:p=>({x:p.u||0,y:p.v||0})},before=structuredClone(first);
     const count=load(drawingSource,'addHoleCallouts',{host,state,scene:()=>({views:[place],primaryId:'v'}),
-      holeLeaderForViews:()=>null,holeTopologyAnchor:()=>null,invalidateLayout:load(drawingSource,'invalidateLayout',{state})})();
+      holeLeaderForViews:()=>null,holeTopologyAnchor:()=>null,overallHoleCallouts,invalidateLayout:load(drawingSource,'invalidateLayout',{state})})();
     assert.equal(count,1);assert.equal(undos,1);assert.equal(dirty,1);assert.equal(doc.notes.length,1);
     assert.equal(doc.notes[0].feature,'hole');assert.equal(doc.notes[0].leader,null);
     assert.deepEqual(state.selection,{kind:'note',id:doc.notes[0].id});

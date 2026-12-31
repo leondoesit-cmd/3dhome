@@ -9,7 +9,7 @@ import {buildTreeModel,findTreeNode} from '../js/core/tree_model.js';
 import {meshDataBounds} from '../js/core/kernel_body.js';
 import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 
-const names=['exactDisplayBody','queueExactMesh','publishExactBodies','regenerateExactModelNow','rebuildFailureMessage'];
+const names=['carriesFusedCopies','exactDisplayBody','queueExactMesh','publishExactBodies','regenerateExactModelNow','rebuildFailureMessage'];
 const production=modelerFunctionTexts(names).join('\n');
 const flush=()=>new Promise(setImmediate);
 const healthy=()=>({ok:true,issues:[],status:[{historyId:'step',targetId:'base',state:'rebuilt'}]});
@@ -30,7 +30,8 @@ function rig() {
   let node={};
   const jobs=[],released=[],disposed=[],counts={status:0,refresh:0,warnings:0,transfers:0};
   const noop=()=>{};
-  const context={E,createExactPublicationDraft,captureExactDiagnostics,captureExactTopology,withKernelFailures,
+  const timed=[];
+  const context={E,noteFeatureTimes:(document,run)=>timed.push([document,run.buildMs]),createExactPublicationDraft,captureExactDiagnostics,captureExactTopology,withKernelFailures,
     publishFeatureRebuildStatus,publishRebuildStatus,meshDataBounds,cloneData:structuredClone,
     currentHistoryNode:()=>node,cutTargetFeatureId:p=>p.featureId,
     compileKernelFeatureTree:d=>({ok:true,document:{...d},features:d.features}),
@@ -54,7 +55,7 @@ function rig() {
     console:{warn:()=>counts.warnings++,error:noop},
   };
   vm.runInNewContext(production,context);
-  return {part,doc,E,jobs,released,disposed,counts,context,setNode:value=>{node=value;}};
+  return {part,doc,E,timed,jobs,released,disposed,counts,context,setNode:value=>{node=value;}};
 }
 
 async function replaceBody(f) {
@@ -186,6 +187,7 @@ test('a current viewport mesh publishes timings and warnings immediately, and a 
   await flush();
   assert.equal(f.doc.lastRebuild.ok,true);
   assert.deepEqual(f.doc.lastRebuild.buildMs,{base:42});
+  assert.deepEqual(f.timed,[[f.doc,{base:42}]]);
   assert.equal(f.doc.history[0].status,'warning');
   assert.equal(featureRow(f.doc).severity,'warning');
   assert.equal(featureRow(f.doc).buildMs,42);
@@ -211,6 +213,7 @@ test('full rebuild publication keeps the same worker warning and build time',asy
   const run=exactRun('loose shell');run.buildMs={base:42};run.issues=[looseShell];
   f.jobs[0].resolve(run);
   assert.equal(await pending,run);
+  assert.deepEqual(f.timed,[[f.doc,{base:42}]]);
   assert.equal(f.doc.lastRebuild.ok,true);
   assert.equal(featureRow(f.doc).severity,'warning');
   assert.equal(featureRow(f.doc).buildMs,42);

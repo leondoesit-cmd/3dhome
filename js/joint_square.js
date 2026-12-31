@@ -1,4 +1,5 @@
-import { S, fin } from "./state.js";
+import { fin } from "./state.js";
+import { S } from "./wall_context.js";
 import { wallGeom, nodeDegree } from "./geometry.js";
 import { pinnedNodes } from "./wall_constraints.js";
 
@@ -16,7 +17,7 @@ function offAxis(deg) {
   return m > 45 ? 90 - m : m;
 }
 /* Unsigned angle between two bearings, 0..180. */
-function between(p, q) {
+export function between(p, q) {
   var d = Math.abs(p - q) % 360;
   return d > 180 ? 360 - d : d;
 }
@@ -153,8 +154,12 @@ export function placeSquareArm(ni, pick, pins) {
   while (rel > Math.PI) rel -= 2 * Math.PI;
   var target = base + (rel >= 0 ? Math.PI / 2 : -Math.PI / 2);
 
-  far.x = joint.x + Math.cos(target) * L;
-  far.z = joint.z + Math.sin(target) * L;
+  // Rotate the chord by the change in the outgoing tangent. For a fixed
+  // bulge the tangent retains its offset from the chord at either end.
+  const chord = Math.atan2(far.z - joint.z, far.x - joint.x);
+  const bearing = chord + target - cur;
+  far.x = joint.x + Math.cos(bearing) * L;
+  far.z = joint.z + Math.sin(bearing) * L;
 
   var gm = wallGeom(pick.move.wall),
     targetDeg = (gm.ang * 180) / Math.PI;

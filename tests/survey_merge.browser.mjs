@@ -49,10 +49,14 @@ for(const constrained of [false,true])for(const lang of ['en','he'])test(`partia
    S.mep={...S.mep,nodes:[{id:6,wall:1,s:350,x:350,z:0,y:120,kind:'socket'}],runs:[]};
    S.workspace.survey=normalizeSurvey({enabled:true,observations:[{id:'reading',target:{kind:'wall',id:1,floorId:S.workspace.activeFloor},field:'length',value:400,status:'checked'}]});
    if(constrained){
-    S.wallCons=[{id:7,type:'dist',a:{k:'node',id:S.nodes[0].vid,wall:1,end:'a'},b:{k:'node',id:S.nodes[1].vid,wall:1,end:'b'},value:400,hold:'a'}];
+    const {nodeAnchor,addDistance,conCurrent}=await import('/js/wall_constraints.js');
+    const distance=addDistance(nodeAnchor(0,1,'a'),nodeAnchor(1,1,'b'),400,'a');
+    if(conCurrent(distance)!==400)throw new Error('Expected a 400 cm span before merging');
     const rooms=await import('/js/room_cons.js');
     rooms.addRoomArea('1,2,3,4',rooms.roomAreaM2('1,2,3,4'),'exact');rooms.addRoomMinDim('1,2,3,4',rooms.roomMinDim('1,2,3,4'));
    }
+   if(constrained)(await import('/js/item_align.js')).reseatHeldItems();
+   const heldAt=constrained?{x:S.items[0].x,z:S.items[0].z}:null;
    const snapshot=()=>JSON.stringify([S.nodes,S.walls,S.openings,S.mep,S.roomMeta,S.workspace.survey,S.wallCons,S.roomCons,S.items]);
    const before=snapshot();
    const scan=roomScanFromPoints([{x:100,z:0},{x:300,z:0},{x:300,z:-200},{x:100,z:-200}]);scan.source='Manual test';
@@ -73,9 +77,9 @@ for(const constrained of [false,true])for(const lang of ['en','he'])test(`partia
     after.held={x:S.items[0].x,z:S.items[0].z,gap:S.items[0].hold.gap,side:S.items[0].hold.side,hostStart:S.nodes[S.walls.find(w=>w.id===S.items[0].hold.wall).a].x};
     after.solverStable=JSON.stringify(S.nodes.map(n=>({x:n.x,z:n.z})))===geometry;
    }
-   undo();return {previewText,unchanged,after,restored:snapshot()===before};
+   undo();return {previewText,unchanged,after,heldAt,restored:snapshot()===before};
   },constrained);
-  if(constrained){assert.equal(result.after.dimension,400);assert.equal(result.after.requirements,true);assert.equal(result.after.solverStable,true);assert.equal(result.after.reseated,0);assert.deepEqual(result.after.held,{x:350,z:40,gap:5,side:1,hostStart:300});}
+  if(constrained){assert.equal(result.after.dimension,400);assert.equal(result.after.requirements,true);assert.equal(result.after.solverStable,true);assert.equal(result.after.reseated,0);assert.deepEqual(result.after.held,{...result.heldAt,gap:5,side:1,hostStart:300});}
   assert.equal(result.after.error,null,JSON.stringify(result));assert.equal(result.unchanged,true);assert.equal(result.after.closed,true,JSON.stringify(result));
   assert.equal(result.after.correction,'SURVEY_MORE_MEASUREMENTS');assert.equal(result.after.walls,9);assert.equal(result.after.rooms,2);assert.equal(result.after.name,true);
   assert.equal(result.after.openingX,250);assert.equal(result.after.serviceX,350);assert.equal(result.after.value,400);assert.equal(result.after.status,'unresolved');assert.equal(result.after.splits,1);assert.equal(result.restored,true,JSON.stringify(result));

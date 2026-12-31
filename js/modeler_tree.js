@@ -9,8 +9,9 @@
 // DOM helpers arrive as `deps` rather than being imported, so this module stays
 // loadable (and testable) without the editor's 13k-line chrome.
 
+import { keepSizes, readsRtl } from "./text_dir.js";
 import { flattenTree, findTreeNode } from "./core/tree_model.js";
-import { issueTooltip } from "./core/tree_issue_marks.js";
+import { formatBuildTime, issueTooltip } from "./core/tree_issue_marks.js";
 import { treeIssueText, withTreeIssueText } from "./tree_issue_strings.js";
 
 const NAV_KEYS = new Set(["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"]);
@@ -44,7 +45,7 @@ function buildRow(node, depth, deps, handlers, state) {
   caret.type = "button";
   if (node.children.length) {
     caret.innerHTML = '<i class="ph ' + (node.collapsed ? "ph-caret-right" : "ph-caret-down") + '"></i>';
-    caret.setAttribute("aria-label", node.collapsed ? "Expand" : "Collapse");
+    caret.setAttribute("aria-label", treeIssueText(node.collapsed ? "treeExpand" : "treeCollapse") + ": " + (deps.nameOf ? deps.nameOf(node) : node.name));
     caret.addEventListener("click", (event) => { event.stopPropagation(); handlers.onToggleCollapse(node); });
   } else {
     caret.classList.add("md-tree-caret-empty");
@@ -63,23 +64,33 @@ function buildRow(node, depth, deps, handlers, state) {
 
   const label = deps.el("span", "nm");
   const name = deps.el("b", "md-tree-name");
-  name.textContent = node.name;
+  const shown = deps.nameOf ? deps.nameOf(node) : node.name;
+  name.textContent = shown;
   // the tooltip repeats the (possibly ellipsised) name; the internal id stays on the element
-  name.title = node.name;
+  name.title = shown + (Number.isFinite(node.buildMs) ? "\n" + treeIssueText("treeBuiltIn") + " " + formatBuildTime(node.buildMs) : "");
   if (node.technicalDetail) name.dataset.technical = node.technicalDetail;
   label.appendChild(name);
   if (node.detail) {
     const detail = deps.el("small", "");
-    detail.textContent = node.detail;
+    // "Extrude 1 · Extrude · 20 mm deep": a type the name already says is not said twice
+    const [type, ...rest] = String(node.detail).split(" · ");
+    detail.textContent = keepSizes(rest.length && shown.startsWith(type) ? rest.join(" · ") : node.detail);
     label.appendChild(detail);
   }
+  if (Number.isFinite(node.buildMs)) {
+    const time=deps.el('small','md-tree-build-time');
+    time.textContent=formatBuildTime(node.buildMs);
+    time.dataset.buildMs=String(node.buildMs);
+    time.title=treeIssueText('treeBuiltIn')+' '+time.textContent;
+    label.appendChild(time);
+  }
   row.appendChild(label);
-  if (node.shared) row.appendChild(deps.el("span", "md-tree-badge", "shared"));
+  if (node.shared) row.appendChild(deps.el("span", "md-tree-badge", treeIssueText("treeShared")));
   // The mark is the row's own worst issue, or for a folder/section the worst
   // issue inside it. Errors and warnings differ by icon and class, not colour alone.
   const mark = node.worst || (node.error ? "error" : null);
   if (mark) {
-    row.title = issueTooltip(node, withTreeIssueText(deps.t));
+    row.title = issueTooltip({ ...node, name: shown }, withTreeIssueText(deps.t));
     row.dataset.issue = mark;
     const own = node.severity || (node.error ? "error" : null);
     const message = (node.issues && node.issues[0] && node.issues[0].message) || node.error || "";
@@ -91,7 +102,7 @@ function buildRow(node, depth, deps, handlers, state) {
       if(!own){handlers.onToggleCollapse(node);return;}            // a folder: open it to show the row
       if(handlers.onRepair)handlers.onRepair(node);else handlers.onEdit(node);});
     row.appendChild(warning);
-  } else if (Number.isFinite(node.buildMs)) row.title = issueTooltip(node, withTreeIssueText(deps.t));
+  } else if (Number.isFinite(node.buildMs)) row.title = issueTooltip({ ...node, name: shown }, withTreeIssueText(deps.t));
 
   const actions = deps.el("span", "md-history-actions");
   // The same eye means different things on different rows: on a feature or a
@@ -228,7 +239,7 @@ export function beginRename(row, node, deps, handlers) {
   input.type = "text";
   input.className = "md-tree-rename";
   input.value = original;
-  input.setAttribute("aria-label", "Rename");
+  input.setAttribute("aria-label", treeIssueText("treeRename"));
   label.hidden = true;
   label.after(input);
   let done = false;
@@ -273,10 +284,10 @@ function wireKeyboard(container, model, deps, handlers, state) {
     else if (event.key === "ArrowUp") focusAt(currentIndex - 1);
     else if (event.key === "Home") focusAt(0);
     else if (event.key === "End") focusAt(visible.length - 1);
-    else if (event.key === "ArrowRight") {
+    else if (event.key === (readsRtl() ? "ArrowLeft" : "ArrowRight")) {
       if (current.children.length && current.collapsed) handlers.onToggleCollapse(current);
       else if (current.children.length) focusAt(currentIndex + 1);
-    } else if (event.key === "ArrowLeft") {
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       if (current.children.length && !current.collapsed) handlers.onToggleCollapse(current);
       else {
         const parent = parentOf(model.nodes, current.id);

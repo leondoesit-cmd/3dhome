@@ -1,19 +1,28 @@
+import { canTranslateAssembly, fitItemToSurfaces, surfaceTurnPosition } from "../js/item_surface_limits.js";
 import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 import { runInNewContext } from "node:vm";
-import { detectRooms, hiddenSets, itemsInRoom, roomByKey, usedNodes } from "../js/geometry.js";
+import { detectRoomCycles, detectRooms, hiddenSets, itemsInRoom, roomByKey, usedNodes } from "../js/geometry.js";
 import { categoryState, itemCategory, itemCategoryLocked } from "../js/item_categories.js";
 import { canDrag, isLayerLocked, layerOf, layerRank, resetLayers } from "../js/layers.js";
 import { carryChildren, inLockedStack, orphanChildren, refreshSupport, releaseLockedRiders, rotateWith } from "../js/stack.js";
-import { S } from "../js/state.js";
+import { wallPhase } from "../js/wall_types.js";
+import { S, canEditPlan, validateDraftTargets } from "../js/state.js";
+import { createHistory } from "../js/edit_history.js";
+import { removeStairVoids } from "../js/stair_floors.js";
+import { slabOpenings, removeSlabOpening } from "../js/slab_openings.js";
 import { captureTextureMisses } from "../js/texture_dependencies.js";
 import { itemUserUnpickable, itemUserVis, refLocked, userLayerOf } from "../js/user_layers.js";
+import { plannerOwnsShortcut, plannerShortcutKey } from "../js/ui/keyboard_input.js";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
 
 const noop = () => {};
 const interaction = moduleSource("js/interaction.js");
 const readFunction = (src, name, env) => runInNewContext(`(${sourceFunctionText(src, name)})`, env);
+const applyRemove = readFunction(interaction, "applyRemove", {
+  S, canEditPlan, refLocked, orphanChildren, releaseLockedRiders, removeStairVoids, leaveEditorsOf: noop,
+});
 
 beforeEach(() => {
   resetLayers();
@@ -30,11 +39,61 @@ function item(type = "floorLamp", id = type) {
   return it;
 }
 
+test("a viewer cannot delete an opening through its tree row", () => {
+  S.workspace.role = "viewer";
+  const opening = { id: 1, w: 100, d: 200 };
+  S.slabOpenings = [opening];
+  let snapshots = 0, broadcasts = 0;
+  const element = () => ({ children: [], appendChild(child) { this.children.push(child); } });
+  const body = element();
+  const append = readFunction(moduleSource("js/ui_tree.js"), "appendVoidsGroup", {
+    S, canEditPlan, slabOpenings, removeSlabOpening, document: { createElement: element },
+    t: key => key, voidDisplayName: noop, pushHistory: () => snapshots++,
+    broadcastPlanOp: () => broadcasts++, refreshTree: noop, render2D: noop,
+  });
+  append(body);
+  body.children[1].children[1].onclick({ stopPropagation: noop });
+  assert.deepEqual(S.slabOpenings, [opening]);
+  assert.deepEqual([snapshots, broadcasts], [0, 0]);
+});
+
+test("a history jump rechecks permission after a role change", () => {
+  let value = 1;
+  const history = createHistory({ get: () => value, set: v => { value = v; }, canNavigate: canEditPlan });
+  history.push("edit");
+  const earlier = history.position();
+  value = 2;
+  history.push("edit again");
+  S.workspace.role = "viewer";
+  assert.equal(history.jump(earlier), false);
+  assert.equal(value, 2);
+});
+
+test("tree deletion removes a flight's bound upstairs opening and detaches its rider", () => {
+  const flight = item("stairs", 1);
+  const rider = item("tableLamp", 2);
+  rider.on = flight.id;
+  const other = { id: 4 };
+  S.workspace.activeFloor = "ground";
+  S.workspace.floors = [
+    { id: "ground", scene: {} },
+    { id: "upper", scene: { slabOpenings: [{ id: 3, stairsId: 1, stairsFloorId: "ground" }, other] } },
+  ];
+  const del = readFunction(moduleSource("js/ui_tree.js"), "deleteItem", {
+    S, canEditPlan, refLocked, applyRemove,
+    pushHistory: noop, select: noop, refreshTree: noop, render2D: noop,
+  });
+  del(flight);
+  assert.deepEqual(S.workspace.floors[1].scene.slabOpenings, [other]);
+  assert.deepEqual(S.items, [rider]);
+  assert.equal(rider.on, undefined);
+});
+
 test("tree deletion refuses a group-locked item before touching history or the selection", () => {
   const lamp = item();
   let snapshots = 0;
   const del = readFunction(moduleSource("js/ui_tree.js"), "deleteItem", {
-    S, refLocked, orphanChildren, releaseLockedRiders, pushHistory: () => snapshots++,
+    S, canEditPlan, refLocked, applyRemove, pushHistory: () => snapshots++,
     select: sel => { S.sel = sel; }, refreshTree: noop, render2D: noop,
   });
   categoryState("lighting").locked = true;
@@ -58,8 +117,9 @@ test("deleting a room keeps its group-locked lamp at the same position", () => {
   Object.assign(lamp, { on: table.id, elev: 80 });
   const [room] = detectRooms();
   assert.deepEqual(itemsInRoom(room), [table, lamp]);
-  const deleteRoom = readFunction(interaction, "deleteRoom", {
-    S, roomByKey, detectRooms, itemsInRoom, refLocked, orphanChildren, releaseLockedRiders,
+  const deleteRoom = readFunction(interaction, "removeRoom", {
+    S, canEditPlan, roomByKey, detectRoomCycles, validateDraftTargets, wallPhase, wallById: id => S.walls.find(w => w.id === id), itemsInRoom, refLocked, applyRemove,
+    afterWallEdit: (_,notify)=>notify(),
     pushHistory: noop, detachNodesFromWalls: noop, pruneCons: noop,
     refreshTree: noop, render2D: noop, flash: noop, t: key => key,
   });
@@ -78,23 +138,24 @@ test("arrow nudges and keyboard rotation refuse group-locked items before taking
   let snapshots = 0;
   const interactionLocals = { modelerKeyboardOwnsInput: () => false };
   const turnItem = readFunction(moduleSource("js/ui.js"), "turnItem", {
-    refLocked, releaseLockedRiders, rotateWith, markManualRot: noop, syncStairVoids: noop, touchItem3D: noop,
+    fitItemToSurfaces, surfaceTurnPosition, refLocked, releaseLockedRiders, rotateWith, markManualRot: noop, syncStairVoids: noop, touchItem3D: noop,
   });
   readFunction(interaction, "wirePlanListeners", {
-    S, refLocked, canDrag, inLockedStack, interactionLocals, carryChildren, refreshSupport, releaseLockedRiders, turnItem,
+    S, canEditPlan, refLocked, canTranslateAssembly, canDrag, inLockedStack, interactionLocals, carryChildren, refreshSupport, releaseLockedRiders, turnItem,
+    plannerOwnsShortcut, plannerShortcutKey,
     plan: { addEventListener: noop },
     window: { addEventListener: (_, handler) => { keydown = handler; } },
-    document: { activeElement: { tagName: "BODY" } },
+    document: { addEventListener: noop, activeElement: { tagName: "BODY" } },
     isWalk: () => false, isElevation: () => false, hudKeydown: () => false, gripModeKey: () => false,
     pushHistory: () => snapshots++, rotStep: () => 15,
     releaseIfMoved: noop, fillProps: noop, render2D: noop,
     touchItem3D: noop, syncStairVoids: noop, broadcastItemDrag: noop,
   })();
-  const press = key => keydown({ key, preventDefault: noop });
+  const press = (key, code) => keydown({ key, code, preventDefault: noop });
   const lighting = categoryState("lighting");
   lighting.locked = true;
   press("ArrowRight");
-  press("R");
+  press("ר", "KeyR");
   assert.deepEqual([lamp.x, lamp.rot, snapshots], [100, 0, 0]);
   assert.equal(interactionLocals.nudgeT, undefined);
 
@@ -112,7 +173,7 @@ test("arrow nudges and keyboard rotation refuse group-locked items before taking
   interactionLocals.nudgeT = 0;
   lighting.locked = false;
   press("ArrowRight");
-  press("R");
+  press("ר", "KeyR");
   assert.deepEqual([lamp.x, lamp.rot, snapshots], [102, 15, 3]);
 });
 
@@ -120,7 +181,7 @@ test("single and multi-item rotation respect group locks", async () => {
   const lamp = item();
   let snapshots = 0;
   const rotate = readFunction(moduleSource("js/ui.js"), "runSelectionAction", {
-    S, refLocked, uiLocals: { AL_ACTS: {} }, pushHistory: () => snapshots++,
+    S, canEditPlan, refLocked, uiLocals: { AL_ACTS: {} }, pushHistory: () => snapshots++,
     rotStep: () => 15, turnItem: (it, deg) => { it.rot = deg; }, fillProps: noop, render2D: noop,
     // Single-item rotL/rotR run item.move (tests/panel_item_rotation_actions.test.mjs);
     // here only runSelectionAction's lock guard is under test.
@@ -179,7 +240,7 @@ test("elevation fading covers the fill, outline and label and leaves the item un
     FURN: { floorLamp: {} }, fcolor: () => "#fff", flabel: () => "Lamp",
     X: x => x, Y: y => -y, TF: { ox: 0, y0: 0, sc: 1 },
     itemURange: () => ({ lo: 70, hi: 130 }), itemVSpan: () => ({ lo: 0, hi: 140 }),
-    projDepth: () => 100, elevationHitMarker: noop, elevationHitOpening: noop,
+    projDepth: () => 100, zoneFocusItems: items => items, elevationHitMarker: noop, elevationHitOpening: noop,
   };
   env.shown = readFunction(src, "shown", env);
   const draw = readFunction(src, "drawItemElev", env);
@@ -236,7 +297,7 @@ test("drag reports the category after rank, layer, pin and user-layer locks", ()
   S.workSet = "structure";
   let event;
   const blockedDrag = readFunction(interaction, "blockedDrag", {
-    layerOf, layerRank, isLayerLocked, userLayerOf, itemCategory, itemCategoryLocked,
+    canEditPlan, layerOf, layerRank, isLayerLocked, userLayerOf, itemCategory, itemCategoryLocked,
     inputIs3D: () => false, CustomEvent,
     window: { dispatchEvent: next => { event = next; } },
   });
@@ -265,7 +326,7 @@ test("the category unlock pill names the group and commits its unlock without hi
   let commits = 0;
   const flashes = [];
   const env = {
-    S, categoryState, commit: () => commits++, hidePill: noop,
+    S, canEditPlan, categoryState, commit: () => commits++, hidePill: noop,
     pillDetail: { reason: "category", category: "lighting", layer: "furniture", sel: S.sel },
     pillMsg: {}, pillFix: {}, pillHint: {}, labelOf: id => id,
     t: (key, vars) => ({ lay_cat_lighting: "Lighting", lp_cat: `The ${vars?.name} group is locked`,

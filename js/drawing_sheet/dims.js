@@ -11,6 +11,7 @@
    Plane coordinates: model cm, x right and z down the page, as the sheet.
    Sizes in `sz` are model cm already (the caller turns paper mm into them). */
 import { planDimensionChains } from "../planner_drawing.js";
+import { pointFromRoomFrame, pointToRoomFrame } from "../room_summary.js";
 import { openingFrame } from "./annotations.js";
 import { PENS, PEN_INK, PEN_FACE, textWidthMm } from "./pens.js";
 
@@ -126,37 +127,49 @@ export function exteriorDimGeometry(wallPolys, openings, sz) {
    overprint). */
 export function interiorDimGeometry(rooms, openings, sz) {
   const lines = [], ticks = [], texts = [];
-  const span = (a, b, horiz, at, side) => {
+  const span = (a, b, horiz, at, side, frame) => {
     const len = Math.abs(b - a);
     if (len < 1) return;
-    const P = (u) => (horiz ? { x: u, z: at } : { x: at, z: u });
+    const P = (u, v = at) => pointFromRoomFrame(horiz ? { x: u, z: v } : { x: v, z: u }, frame);
     lines.push({ a: P(Math.min(a, b) - sz.over), b: P(Math.max(a, b) + sz.over) });
     ticks.push(P(a), P(b));
-    const mid = P((a + b) / 2);
-    texts.push({ x: horiz ? mid.x : mid.x + side * sz.textOff, z: horiz ? mid.z + side * sz.textOff : mid.z, len, along: horiz ? "x" : "z", dir: side, row: 0, inside: true });
+    const mid = P((a + b) / 2, at + side * sz.textOff);
+    const text = { ...mid, len, along: horiz ? "x" : "z", dir: side, row: 0, inside: true };
+    if (frame) {
+      const tilt = Math.atan2(frame.uz, frame.ux) * 180 / Math.PI;
+      text.rotation = horiz ? tilt : tilt + (tilt > 0 ? -90 : 90);
+    }
+    texts.push(text);
   };
   (rooms || []).forEach((r) => {
-    const c = r.clear;
+    const frame = r.clearFrame, c = frame?.bounds || r.clear;
     if (!c || !(c.x1 - c.x0 > sz.minRoom) || !(c.z1 - c.z0 > sz.minRoom)) return;
-    const blocked = sz.blocked || (() => false);
+    const blocked = (x0, z0, x1, z1) => {
+      if (!sz.blocked) return false;
+      if (!frame) return sz.blocked(x0, z0, x1, z1);
+      const corners = [{x:x0,z:z0},{x:x1,z:z0},{x:x1,z:z1},{x:x0,z:z1}].map(p => pointFromRoomFrame(p, frame));
+      const xs = corners.map(p => p.x), zs = corners.map(p => p.z);
+      return sz.blocked(Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs));
+    };
     const th = sz.textH || 0, tw = sz.textW || (() => 0);
     const tries = (lo, hi) => [lo + sz.inset, lo + sz.inset * 2, hi - sz.inset * 2, lo + sz.inset * 3];
     const w = c.x1 - c.x0, d = c.z1 - c.z0;
     const zAt = tries(c.z0, c.z1).find((z) => !blocked((c.x0 + c.x1) / 2 - tw(w) / 2, z, (c.x0 + c.x1) / 2 + tw(w) / 2, z + sz.textOff + th)) ?? c.z0 + sz.inset;
     const xAt = tries(c.x0, c.x1).find((x) => !blocked(x, (c.z0 + c.z1) / 2 - tw(d) / 2, x + sz.textOff + th, (c.z0 + c.z1) / 2 + tw(d) / 2)) ?? c.x0 + sz.inset;
-    span(c.x0, c.x1, true, zAt, 1);
-    span(c.z0, c.z1, false, xAt, 1);
+    span(c.x0, c.x1, true, zAt, 1, frame);
+    span(c.z0, c.z1, false, xAt, 1, frame);
   });
   (openings || []).forEach((op) => {
     if (!op.poly || op.poly.length < 4) return;
-    const f = openingFrame(op.poly);
-    const horiz = Math.abs(f.ux) > 0.9, vert = Math.abs(f.uz) > 0.9;
-    if (!horiz && !vert) return;
-    const half = (op.width > 0 ? op.width : 0) / 2 || f.halfThick;
+    const world = openingFrame(op.poly);
     for (const r of rooms || []) {
-      const c = r.clear;
+      const frame = r.clearFrame, c = frame?.bounds || r.clear;
       // a passage narrower than a room has no space for locating strings
       if (!c || Math.min(c.x1 - c.x0, c.z1 - c.z0) < (sz.minLocateRoom || 0)) continue;
+      const f = frame ? openingFrame(op.poly.map(p => pointToRoomFrame(p, frame))) : world;
+      const horiz = Math.abs(f.ux) > 0.9, vert = Math.abs(f.uz) > 0.9;
+      if (!horiz && !vert) continue;
+      const half = (op.width > 0 ? op.width : 0) / 2 || f.halfThick;
       const along = horiz ? f.cx : f.cz, lo = horiz ? c.x0 : c.z0, hi = horiz ? c.x1 : c.z1;
       if (!(along > lo && along < hi)) continue;
       const across = horiz ? f.cz : f.cx, near0 = horiz ? c.z0 : c.x0, near1 = horiz ? c.z1 : c.x1;
@@ -167,8 +180,8 @@ export function interiorDimGeometry(rooms, openings, sz) {
       const j0 = along - half, j1 = along + half, left = j0 - lo, right = hi - j1;
       const at = face + into * sz.openInset;
       const least = sz.minLocate || 1;
-      if (left >= least && (left <= right || right < least)) span(lo, j0, horiz, at, into);
-      else if (right >= least) span(j1, hi, horiz, at, into);
+      if (left >= least && (left <= right || right < least)) span(lo, j0, horiz, at, into, frame);
+      else if (right >= least) span(j1, hi, horiz, at, into, frame);
       break;
     }
   });
@@ -187,7 +200,9 @@ export function dimsSVG(geom, ctx) {
     return `<line x1="${d2(x - t)}" y1="${d2(y + t)}" x2="${d2(x + t)}" y2="${d2(y - t)}" stroke-width="${tickW}"/>`;
   });
   const words = geom.texts.map((tx) => {
-    const x = d2(X(tx.x)), y = d2(Y(tx.z)), rot = tx.along === "z" ? ` transform="rotate(-90 ${x} ${y})"` : "";
+    const x = d2(X(tx.x)), y = d2(Y(tx.z));
+    const angle = tx.rotation ?? (tx.along === "z" ? -90 : 0);
+    const rot = angle ? ` transform="rotate(${d2(angle)} ${x} ${y})"` : "";
     return `<text x="${x}" y="${y}" font-size="${ts}" text-anchor="middle" dominant-baseline="middle" stroke="#fff" stroke-width="${mm(0.6)}" paint-order="stroke"${rot}>${dimEsc(fmt(tx.len))}</text>`;
   });
   return `<g class="dims" stroke="${PEN_INK}" stroke-width="${lineW}" fill="none">${out.join("")}${marks.join("")}</g>` +

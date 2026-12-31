@@ -4,6 +4,7 @@ import {setComponentPattern,replayComponentPatterns,removeComponentPattern} from
 import {solveTopologyMates} from '../js/cad_mates.js';
 import {flattenAssembly} from '../js/core/assembly_structure.js';
 import {generateBOM} from '../js/cad_interference.js';
+import {mirroredOccurrence,mirrorPlane} from '../js/core/assembly_mirror.js';
 import {formSubassembly} from '../js/core/assembly_form_subassembly.js';
 
 const assembly=()=>({components:[
@@ -95,4 +96,18 @@ test('pattern dependencies cannot be detached by forming a subassembly, and bad 
   a.components[0].transform.rz=Infinity;
   assert.match(replayComponentPatterns(a)[0].message,/finite/);
   assert.equal(copies(a).length,0);
+});
+
+test('a linked mirrored seed keeps its copies apart, also after a reload and a move of the original',()=>{
+  const a=assembly(),screw=a.components[1];
+  a.components.push(mirroredOccurrence(screw,{id:'twin',plane:mirrorPlane('right'),axis:'y',centre:{x:0,y:.5,z:0},linked:true,name:'Twin'}));
+  // A copy left behind by the older code still carries the link.
+  a.components.push({...a.components[2],id:'component-pattern:P:1,0',componentPattern:{patternId:'P',seedId:'twin',indices:[1,0]}});
+  assert.deepEqual(setComponentPattern(a,{...spec,seedId:'twin'}),[]);
+  const check=live=>{const seed=live.components.find(c=>c.id==='twin');assert.ok(seed.mirrorOf);
+    assert.deepEqual(copies(live).map(c=>Math.round((c.transform.x-seed.transform.x)*1e6)/1e6),[2,4]);
+    assert.ok(copies(live).every(c=>!c.mirrorOf));near(seed.transform.x,-live.components.find(c=>c.id==='screw').transform.x);};
+  check(a);
+  const cold=JSON.parse(JSON.stringify(a));cold.components.find(c=>c.id==='screw').transform.x=4;flattenAssembly(cold);check(cold);
+  assert.equal(generateBOM(a).find(row=>row.name==='Screw').quantity,4);
 });

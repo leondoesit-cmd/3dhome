@@ -1,3 +1,4 @@
+import { inRoom } from "./geometry/room_boundary.js";
 // Placeholder points on the 2D plan and elevations.
 //
 // A point is a marked spot in the model — snapped to a corner, a wall or the
@@ -21,11 +22,17 @@
 //   - the link is stored as an item id and resolved on demand, so deleting the
 //     piece simply leaves the point free again — no dangling state to clean up.
 import { S, uid, fin } from "./state.js";
+import { sceneDefaults } from "./core/spatial_project.js";
 import { FURN, mkItem, flabel, itemVSpan, isLamp } from "./furniture.js";
 import { detectRooms, pointInPoly, roomName, wallGeom, wallById, distSeg } from "./geometry.js";
 import { itemCorners, markerClearMap } from "./measure.js";
 import { itemPlaceCommand, executeCommand } from "./commands/index.js";
 import { layerRank } from "./layers.js";
+import { wallBackClearance } from "./wall_plane_snap.js";
+import { embedDepth } from "./item_embedding.js";
+import { constrainItemPosition, fitItemHeight } from "./item_surface_limits.js";
+import { wallReferenceOffset } from "./wall_types.js";
+import { presetParams } from "./catalog/placing.js";
 
 export const SURFACES = ["floor", "wall", "ceiling"];
 
@@ -126,12 +133,13 @@ export function markerDesc(m) {
 export function markerSeat(m, it) {
   if (!m || m.surface !== "wall" || !(m.nx || m.nz)) return { x: m.x, z: m.z };
   var L = Math.hypot(m.nx, m.nz) || 1, nx = m.nx / L, nz = m.nz / L,
-    half = fin(it && it.d) ? it.d / 2 : 0, fx = m.x, fz = m.z;
+    fx = m.x, fz = m.z;
   var w = m.wall != null ? wallById(m.wall) : null, g = w && wallGeom(w);
+  const half = wallBackClearance(it, w?.thickness ?? Infinity);
   if (g && (!g.kind || g.kind === "line") && g.L > 0) {
     var s = (m.x - g.a.x) * g.ux + (m.z - g.a.z) * g.uz,
       side = nx * -g.uz + nz * g.ux >= 0 ? 1 : -1,
-      t = (fin(w.thickness) ? w.thickness : 0) / 2;
+      t = (fin(w.thickness) ? w.thickness : 0) / 2 - side * (w.datum ? wallReferenceOffset(w, S) : 0);
     fx = g.a.x + g.ux * s - g.uz * side * t;
     fz = g.a.z + g.uz * s + g.ux * side * t;
   }
@@ -172,7 +180,7 @@ export function seatItem(m, it) {
   var sp = itemVSpan(probe),
     hgt = sp.hi - sp.lo;
   if (m.surface === "ceiling") {
-    it.elev = m.y - hgt;
+    it.elev = m.y - hgt + embedDepth(it, "ceiling", hgt);
   } else if (m.y > 0.5) {
     it.elev = m.y - hgt / 2;
   } else {
@@ -180,6 +188,8 @@ export function seatItem(m, it) {
     // dropped on a floor-level wall point still hangs where its model says
     delete it.elev;
   }
+  Object.assign(it, constrainItemPosition(it, it.x, it.z));
+  fitItemHeight(it);
 }
 
 // Centre a piece on the point and record the pairing. A point holds at most one
@@ -202,7 +212,7 @@ export function detachMarker(m) {
 // if the type is unknown or the point somehow holds a non-finite position.
 export function placeOnMarker(m, type) {
   if (!m || !FURN[type] || !fin(m.x) || !fin(m.z)) return null;
-  var result = executeCommand(itemPlaceCommand, { type: type, x: m.x, z: m.z }, {
+  var result = executeCommand(itemPlaceCommand, { type: type, x: m.x, z: m.z, ...presetParams(type) }, {
     domain: "planner",
     state: S,
     itemCatalog: FURN,
@@ -314,7 +324,7 @@ export function markerInfo(m, ceil) {
   // reads as "Room" so "outside the plan" stays distinguishable from "unnamed"
   var room = null;
   detectRooms().forEach(function (r) {
-    if (!room && pointInPoly(m.x, m.z, r.pts)) room = r;
+    if (!room && inRoom(r, m.x, m.z)) room = r;
   });
   var mounted = m.surface === "wall" && m.wall != null ? wallById(m.wall) : null;
   var nw = nearestWall(m.x, m.z),
@@ -371,6 +381,7 @@ export function hitMarker(px, pz, scale=S.SC) {
 // to an id that is not in the file is simply a free point. Points saved before
 // points had a height load as floor points, which is what they were.
 export function normalizeMarkers(list, items) {
+  const defaults = sceneDefaults.marker;
   var ids = {};
   (items || []).forEach(function (it) {
     ids[it.id] = 1;
@@ -383,16 +394,16 @@ export function normalizeMarkers(list, items) {
       return {
         id: m.id || uid(),
         x: m.x,
-        y: fin(m.y) ? m.y : 0,
+        y: fin(m.y) ? m.y : defaults.y,
         z: m.z,
-        name: typeof m.name === "string" ? m.name : "",
-        surface: SURFACES.indexOf(m.surface) === -1 ? "floor" : m.surface,
-        wall: m.wall != null ? m.wall : null,
-        nx: fin(m.nx) ? m.nx : 0,
-        nz: fin(m.nz) ? m.nz : 0,
-        req: fin(m.req) ? m.req : null,
-        note: typeof m.note === "string" ? m.note : "",
-        itemId: m.itemId != null && ids[m.itemId] ? m.itemId : null,
+        name: typeof m.name === "string" ? m.name : defaults.name,
+        surface: SURFACES.indexOf(m.surface) === -1 ? defaults.surface : m.surface,
+        wall: m.wall ?? defaults.wall,
+        nx: fin(m.nx) ? m.nx : defaults.nx,
+        nz: fin(m.nz) ? m.nz : defaults.nz,
+        req: fin(m.req) ? m.req : defaults.req,
+        note: typeof m.note === "string" ? m.note : defaults.note,
+        itemId: m.itemId != null && ids[m.itemId] ? m.itemId : defaults.itemId,
       };
     });
 }

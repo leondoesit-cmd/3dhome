@@ -162,7 +162,8 @@ test("the AI may move furniture on a layer that is only auto-locked, never past 
   }
   // Only the AI's own paths carry the exemption; the layout tools keep the rule.
   const runtime = src("agent_runtime.js");
-  assert.equal((runtime.match(/previewPlannerCommand\([^)]*, AI\)/g) || []).length, 5);
+  assert.equal((runtime.match(/previewPlannerCommand\([^)]*, (AI|\{ \.\.\.AI, [^)]*\})\)/g) || []).length, 5);
+  assert.equal((runtime.match(/previewPlannerCommand\(/g) || []).length, 5, "every preview the AI asks for");
   assert.doesNotMatch(src("ui_layout_tools.js"), /ai: true/);
   assert.match(moduleSource("js/interaction.js"), /\(ai \? aiCanMove : canDrag\)\(\{ kind: "item", ref: item \}\)/);
 });

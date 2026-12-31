@@ -12,6 +12,19 @@ import { holdToWall, reseatHeldItems } from "../js/item_align.js";
 import { cleanRemoteComment } from "../js/collaboration.js";
 import { bomCsv } from "../js/modeler_commands.js";
 import { fitPlanTransform, rotatePx, sx, sz } from "../js/plan_view.js";
+
+test("empty recreation frames 13.5 m across portrait, split and wide canvases", () => {
+  const bounds = { minx: 0, minz: 0, maxx: 400, maxz: 300, emptyRecreation: true };
+  const pad = { worldPad: 40, pixelPad: 65 };
+  for (const [w, h] of [[360, 780], [720, 480], [1920, 540]]) {
+    const tx = fitPlanTransform(bounds, w, h, 0, pad);
+    assert.ok(Math.abs(w / tx.sc - 1350) < 1e-8);
+    assert.equal(tx.ox + 200 * tx.sc, w / 2);
+    assert.equal(tx.oy + 150 * tx.sc, h / 2);
+  }
+  assert.equal(fitPlanTransform(bounds, 0, 500, 0, pad), null);
+  assert.ok(fitPlanTransform({ ...bounds, emptyRecreation: false }, 800, 600, 0, pad).sc > 800 / 1350);
+});
 import { today } from "../js/sheet_print.js";
 
 const width = (a, b, options) => convertGeoJsonToWalls({ type: "LineString", coordinates: [a, b] }, options || {}).bounds.widthCm;

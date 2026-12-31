@@ -27,7 +27,7 @@ export const CREATABLE_ENTITY_INVENTORY = Object.freeze([
   { kind: "node", classification: "solver/internal-only", source: "wall topology materialization; constraint_engine.js" },
   { kind: "opening", classification: "implemented command", commandId: "opening.place", source: "pointer, elevation, corridor and generator clients; scan import is a document boundary" },
   { kind: "item", classification: "implemented command", commandId: "item.place", source: "item.place and item.duplicate clients; scan import and marker replacement are composite boundaries" },
-  { kind: "room", classification: "implemented command", commandId: "room.create", source: "derived wall-loop room creation" },
+  { kind: "room", classification: "implemented command", commandId: "room.create", source: "derived wall-loop room creation and room.resize via wall slides" },
   { kind: "marker", classification: "explicit temporary exception", source: "markers.js" },
   { kind: "slab-opening", classification: "explicit temporary exception", source: "slab_openings.js, floors.js" },
   { kind: "wall-constraint", classification: "explicit temporary exception", source: "wall_constraints.js" },
@@ -46,14 +46,15 @@ export const CREATABLE_ENTITY_INVENTORY = Object.freeze([
 // rejects both a new file and growth inside an existing boundary. Counts may
 // only move down as the remaining gesture/import commands land.
 export const DIRECT_CREATION_BOUNDARIES = Object.freeze([
+  { file: "js/generator/frame.js", maxDirectPushes: 1, reason: "Trial pieces while arrangements are compared; all are removed again and the chosen ones go through item.place" },
   // interaction.js's six, after the split into js/interaction/
   { file: "js/interaction/wall_edit.js", maxDirectPushes: 4, reason: "wall split/materialization topology service" },
   { file: "js/interaction/mep_tools.js", maxDirectPushes: 1, reason: "offset-wall gesture (commitOffsetWall)" },
   { file: "js/interaction/room_tools.js", maxDirectPushes: 1, reason: "arc-wall gesture (arcWallPoint)" },
   { file: "js/ui_room_scan.js", maxDirectPushes: 4, reason: "scan document merge/import boundary" },
   { file: "js/ui_site.js", maxDirectPushes: 2, reason: "site-footprint document import" },
-  { file: "js/ui.js", maxDirectPushes: 1, reason: "temporary topology snapshot restoration" },
   { file: "js/constraint_engine.js", maxDirectPushes: 1, reason: "solver-owned node materialization" },
+  { file: "js/wall_solve_plan.js", maxDirectPushes: 1, reason: "solver-owned joint where a wall edit cuts a wall in two" },
 ]);
 
 export function validateEntityInventory(inventory = CREATABLE_ENTITY_INVENTORY, capabilities = []) {

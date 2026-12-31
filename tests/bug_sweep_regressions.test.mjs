@@ -70,16 +70,19 @@ test("the Units pane's suffix and feet-inches switches reach the app's readouts"
 });
 
 test("IFC GUIDs start with 0-3, as the 128-bit compressed form requires", () => {
-  const walls = S.walls, items = S.items;
+  const walls = S.walls, items = S.items, nodes = S.nodes;
   try {
-    S.walls = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, a: 0, b: 1 }));
-    S.items = Array.from({ length: 40 }, (_, i) => ({ id: 100 + i, type: "sofa" }));
-    const guids = [...toIFC().matchAll(/IFC\w+\('([^']+)'/g)].map((m) => m[1]);
-    assert.equal(guids.length, 80);
+    S.nodes = [{ x: 0, z: 0 }, { x: 300, z: 0 }];
+    S.walls = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, a: 0, b: 1, thickness: 10, height: 270 }));
+    S.items = Array.from({ length: 40 }, (_, i) => ({ id: 100 + i, type: "sofa", x: 0, z: 0, w: 200, d: 90, h: 80 }));
+    const guids = [...toIFC().matchAll(/=IFC\w+\('([^']{22})',/g)].map((m) => m[1]);
+    assert.ok(guids.length >= 80);
+    assert.equal(new Set(guids).size, guids.length);
     for (const guid of guids) assert.match(guid, /^[0-3][0-9A-Za-z_$]{21}$/);
   } finally {
     S.walls = walls;
     S.items = items;
+    S.nodes = nodes;
   }
 });
 

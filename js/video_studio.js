@@ -1,9 +1,11 @@
 // Video Studio: capture multi-angle screenshots, synthesize rapid timelapses & reels,
 // render transitions, and export video clips (WebM/MP4) or frame bundles.
-import { has3D, init3D, snapshot3D, setOrbitCamera, getOrbitCamera, ensureBuilt } from "./view3d.js";
+import { has3D, init3D, snapshot3D, setOrbitCamera, getOrbitCamera, ensureBuilt, frameView } from "./view3d.js";
+import { picture3D } from "./client_views.js";
 import { openModal } from "./ui.js";
 import { t } from "./i18n.js";
-import { getReadyMadeReels } from "./video_presets.js";
+import { uploadPictures, videoWord } from "./video_studio_strings.js";
+import { appendFrameCard, markCurrentFrame } from "./video_studio/frame_card.js";
 /* Since the plan was split into a model canvas and a HUD canvas, `#plan` holds
    only the model half — reading its pixels would drop selection chrome, guides
    and cursors from every captured frame. planImageCanvas() paints both
@@ -11,19 +13,21 @@ import { getReadyMadeReels } from "./video_presets.js";
 import { planImageCanvas } from "./plan2d.js";
 
 var activeStudioModal = null;
-var activeAnimationId = null;
 
 export class VideoStudio {
   constructor(options = {}) {
     this.frames = []; // array of { id, src, img, label, durationMs, type, meta }
     this.currentIndex = 0;
     this.isPlaying = false;
+    this.animationId = null;
+    this.closed = false;
+    this.restoreCamera = null;
     this.playbackMode = options.playbackMode || "loop"; // "loop" | "pingpong" | "once"
     this.playDirection = 1; // 1 forward, -1 backward (for pingpong)
     this.fps = options.fps || 12; // default 12 FPS for rapid presentation
     this.speedMultiplier = options.speedMultiplier || 1.0;
     this.transition = options.transition || "crossfade"; // "cut" | "crossfade" | "wipe_left" | "wipe_right" | "zoom" | "flash"
-    this.showHud = options.showHud !== false;
+    this.showHud = options.showHud === true; // a film for a client carries no frame counter
     this.titleText = options.titleText || "ModelForge Reel";
     this.lastFrameTime = 0;
     this.transitionProgress = 0; // 0..1
@@ -129,7 +133,7 @@ export class VideoStudio {
   }
 
   play() {
-    if (this.isPlaying || this.frames.length === 0) return;
+    if (this.closed || this.isPlaying || this.frames.length === 0) return;
     this.isPlaying = true;
     this.lastFrameTime = performance.now();
     this.transitionProgress = 0;
@@ -140,9 +144,9 @@ export class VideoStudio {
   pause() {
     if (!this.isPlaying) return;
     this.isPlaying = false;
-    if (activeAnimationId) {
-      cancelAnimationFrame(activeAnimationId);
-      activeAnimationId = null;
+    if (this.animationId != null) {
+      cancelAnimationFrame(this.animationId);
+      this.animationId = null;
     }
     if (this.onStateChange) this.onStateChange("playback");
   }
@@ -214,7 +218,7 @@ export class VideoStudio {
     }
 
     if (this.isPlaying) {
-      activeAnimationId = requestAnimationFrame((t) => this.tick(t));
+      this.animationId = requestAnimationFrame((t) => this.tick(t));
     }
   }
 
@@ -265,7 +269,9 @@ export class VideoStudio {
     const targetRatio = w / h;
     let dw, dh, dx, dy;
 
-    if (imgRatio > targetRatio) {
+    // a picture of nearly the film's shape fills it; any other is shown whole
+    const fills = Math.abs(Math.log(imgRatio / targetRatio)) < 0.25;
+    if ((imgRatio > targetRatio) !== fills) {
       dw = w * scale;
       dh = (w / imgRatio) * scale;
       dx = (w - dw) / 2 + offsetX;
@@ -442,84 +448,98 @@ export class VideoStudio {
   }
 }
 
+async function withCaptureCamera(studio, capture) {
+  if (studio?.closed || studio?.restoreCamera) return;
+  const initial = getOrbitCamera();
+  let restored = false;
+  function restore() {
+    if (restored) return;
+    restored = true;
+    if (studio) studio.restoreCamera = null;
+    if (initial) setOrbitCamera(initial);
+  }
+  if (studio) studio.restoreCamera = restore;
+  try {
+    await capture(initial);
+  } finally {
+    restore();
+  }
+}
+
 export async function captureOrbitTurntable(shotsCount = 16, studio = null) {
   // three is late-bound; build the scene rather than falling straight through
   // to the flat 2D plan capture just because nobody has opened 3D yet.
   if (!has3D()) await init3D();
+  if (studio?.closed) return;
   if (!has3D()) {
     const plan = document.getElementById("plan");
     if (plan && studio) {
-      studio.addFrame({ src: planImageCanvas().toDataURL("image/png"), label: "2D Plan Overview" });
+      studio.addFrame({ src: planImageCanvas().toDataURL("image/png"), label: t("video_studio_f_plan") });
     }
     return;
   }
 
-  ensureBuilt();
-  const initialCam = getOrbitCamera();
-  const origTheta = (initialCam && initialCam.theta) || 0.92;
-  const origPhi = (initialCam && initialCam.phi) || 0.95;
-  const radius = (initialCam && initialCam.radius) || 800;
-
-  for (let i = 0; i < shotsCount; i++) {
-    const angle = origTheta + (i / shotsCount) * 2 * Math.PI;
-    setOrbitCamera({ theta: angle, phi: origPhi, radius: radius });
-    await new Promise((r) => setTimeout(r, 60));
-    const dataUrl = await snapshot3D();
-    if (dataUrl && studio) {
-      const deg = Math.round(((i / shotsCount) * 360) % 360);
-      studio.addFrame({
-        src: dataUrl,
-        label: `360° Orbit ${deg}°`,
-        meta: { angleDeg: deg, theta: angle },
-      });
+  await withCaptureCamera(studio, async () => {
+    if (!document.body.classList.contains("used-3d")) frameView();
+    await picture3D(() => studio?.closed);
+    if (studio?.closed) return;
+    const { theta = 0.92, phi = 0.95, radius = 800 } = getOrbitCamera() || {};
+    for (let i = 0; i < shotsCount; i++) {
+      const angle = theta + (i / shotsCount) * 2 * Math.PI;
+      setOrbitCamera({ theta: angle, phi, radius });
+      await new Promise((r) => setTimeout(r, 60));
+      if (studio?.closed) return;
+      const dataUrl = await snapshot3D();
+      if (studio?.closed) return;
+      if (dataUrl && studio) {
+        const deg = Math.round(((i / shotsCount) * 360) % 360);
+        studio.addFrame({ src: dataUrl, label: `${deg}°`, meta: { angleDeg: deg, theta: angle } });
+      }
     }
-  }
-
-  if (initialCam) setOrbitCamera(initialCam);
+  });
 }
 
 export async function captureMultiViewAngles(studio = null) {
-  if (!studio) return;
-  const initialCam = has3D() ? getOrbitCamera() : null;
+  if (!studio || studio.closed) return;
 
   const plan = document.getElementById("plan");
   if (plan) {
-    studio.addFrame({ src: planImageCanvas().toDataURL("image/png"), label: "Top Blueprint View" });
+    studio.addFrame({ src: planImageCanvas().toDataURL("image/png"), label: t("video_studio_f_plan") });
   }
 
   if (has3D()) {
     ensureBuilt();
     const views = [
-      { name: "Isometric 3D", theta: 0.92, phi: 0.95 },
-      { name: "Front Elevation", theta: Math.PI / 2, phi: Math.PI / 2 },
-      { name: "Right Elevation", theta: 0, phi: Math.PI / 2 },
-      { name: "Rear Elevation", theta: -Math.PI / 2, phi: Math.PI / 2 },
-      { name: "Left Elevation", theta: Math.PI, phi: Math.PI / 2 },
-      { name: "Bird's Eye Perspective", theta: 0.92, phi: 0.3 },
+      { name: t("video_studio_f_corner"), theta: 0.92, phi: 0.95 },
+      { name: t("video_studio_f_front"), theta: Math.PI / 2, phi: Math.PI / 2 },
+      { name: t("video_studio_f_right"), theta: 0, phi: Math.PI / 2 },
+      { name: t("video_studio_f_rear"), theta: -Math.PI / 2, phi: Math.PI / 2 },
+      { name: t("video_studio_f_left"), theta: Math.PI, phi: Math.PI / 2 },
+      { name: t("video_studio_f_above"), theta: 0.92, phi: 0.3 },
     ];
 
-    for (const v of views) {
-      setOrbitCamera({ theta: v.theta, phi: v.phi, radius: initialCam ? initialCam.radius : 800 });
-      await new Promise((r) => setTimeout(r, 60));
-      const url = await snapshot3D();
-      if (url) {
-        studio.addFrame({ src: url, label: v.name });
+    await withCaptureCamera(studio, async initialCam => {
+      for (const v of views) {
+        setOrbitCamera({ theta: v.theta, phi: v.phi, radius: initialCam ? initialCam.radius : 800 });
+        await new Promise((r) => setTimeout(r, 60));
+        if (studio.closed) return;
+        const url = await snapshot3D();
+        if (studio.closed) return;
+        if (url) studio.addFrame({ src: url, label: v.name });
       }
-    }
-
-    if (initialCam) setOrbitCamera(initialCam);
+    });
   }
 }
 
 export async function captureCurrentSnapshot(studio = null, customLabel = null) {
-  if (!studio) return;
+  if (!studio || studio.closed) return;
   if (has3D()) {
-    ensureBuilt();
-    const url = await snapshot3D();
+    const url = await picture3D(() => studio.closed);
+    if (studio.closed) return;
     if (url) {
       studio.addFrame({
         src: url,
-        label: customLabel || `3D Snapshot (${studio.frames.length + 1})`,
+        label: customLabel || `${t("video_studio_f_view")} ${studio.frames.length + 1}`,
       });
       return;
     }
@@ -529,7 +549,7 @@ export async function captureCurrentSnapshot(studio = null, customLabel = null) 
   if (plan) {
     studio.addFrame({
       src: planImageCanvas().toDataURL("image/png"),
-      label: customLabel || `Plan Snapshot (${studio.frames.length + 1})`,
+      label: customLabel || `${t("video_studio_f_plan")} ${studio.frames.length + 1}`,
     });
   }
 }
@@ -575,20 +595,26 @@ export function openVideoStudio(options = {}) {
   prevBtn.type = "button";
   prevBtn.innerHTML = '<i class="ph ph-skip-back"></i>';
   prevBtn.title = t("video_studio_prev_frame");
+  prevBtn.setAttribute("aria-label", prevBtn.title);
 
   const nextBtn = document.createElement("button");
   nextBtn.type = "button";
   nextBtn.innerHTML = '<i class="ph ph-skip-forward"></i>';
   nextBtn.title = t("video_studio_next_frame");
+  nextBtn.setAttribute("aria-label", nextBtn.title);
 
   const scrubSlider = document.createElement("input");
   scrubSlider.type = "range";
   scrubSlider.className = "video-studio-scrub";
+  scrubSlider.title = videoWord("scrub");
+  scrubSlider.setAttribute("aria-label", scrubSlider.title);
   scrubSlider.min = "0";
   scrubSlider.max = "0";
   scrubSlider.value = "0";
 
   const speedSelect = document.createElement("select");
+  speedSelect.title = videoWord("speed");
+  speedSelect.setAttribute("aria-label", speedSelect.title);
   speedSelect.className = "video-studio-select";
   [
     ["0.5", "0.5x"],
@@ -606,6 +632,8 @@ export function openVideoStudio(options = {}) {
   });
 
   const transSelect = document.createElement("select");
+  transSelect.title = videoWord("transition");
+  transSelect.setAttribute("aria-label", transSelect.title);
   transSelect.className = "video-studio-select";
   [
     ["crossfade", t("video_studio_trans_crossfade")],
@@ -624,6 +652,7 @@ export function openVideoStudio(options = {}) {
   const loopBtn = document.createElement("button");
   loopBtn.type = "button";
   loopBtn.className = "video-studio-toggle active";
+  loopBtn.title = videoWord("repeat");
   loopBtn.innerHTML = '<i class="ph ph-repeat"></i><span>' + t("video_studio_loop") + "</span>";
 
   ctrlBar.appendChild(playBtn);
@@ -638,25 +667,6 @@ export function openVideoStudio(options = {}) {
 
   const sidePanel = document.createElement("div");
   sidePanel.className = "video-studio-side";
-
-  const reelsBar = document.createElement("div");
-  reelsBar.className = "video-studio-reels-bar";
-  const readyReels = getReadyMadeReels();
-  readyReels.forEach((r) => {
-    const rBtn = document.createElement("button");
-    rBtn.type = "button";
-    rBtn.className = "video-studio-reel-chip";
-    rBtn.innerHTML = `<i class="ph ${r.icon}"></i><span>${r.title}</span>`;
-    rBtn.addEventListener("click", () => {
-      studio.clear();
-      r.frames.forEach((f) => studio.addFrame(f));
-      studio.fps = r.fps || 12;
-      studio.transition = r.transition || "crossfade";
-      studio.play();
-    });
-    reelsBar.appendChild(rBtn);
-  });
-  sidePanel.appendChild(reelsBar);
 
   const presetsGroup = document.createElement("div");
   presetsGroup.className = "video-studio-presets";
@@ -675,13 +685,13 @@ export function openVideoStudio(options = {}) {
 
   const fileInput = document.createElement("input");
   fileInput.type = "file";
-  fileInput.accept = "image/*,video/*";
+  fileInput.accept = "image/*";
   fileInput.multiple = true;
   fileInput.style.display = "none";
 
   const btnUpload = document.createElement("button");
   btnUpload.type = "button";
-  btnUpload.innerHTML = '<i class="ph ph-upload-simple"></i><span>' + t("video_studio_upload_media") + "</span>";
+  btnUpload.innerHTML = '<i class="ph ph-upload-simple"></i><span>' + uploadPictures() + "</span>";
   btnUpload.addEventListener("click", () => fileInput.click());
 
   presetsGroup.appendChild(btnOrbit16);
@@ -731,10 +741,7 @@ export function openVideoStudio(options = {}) {
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.textContent = t("close");
-  closeBtn.addEventListener("click", () => {
-    studio.pause();
-    m.close();
-  });
+  closeBtn.addEventListener("click", m.close);
 
   m.actions.appendChild(exportProgress);
   m.actions.appendChild(exportVideoBtn);
@@ -753,60 +760,14 @@ export function openVideoStudio(options = {}) {
 
     if (change === "playback") return;
     if (change !== "append") timelineStrip.replaceChildren();
-    function appendCard(frame, idx) {
-      const card = document.createElement("div");
-      card.className = "video-studio-frame-card" + (idx === studio.currentIndex ? " active" : "");
-      card.dataset.index = String(idx);
-
-      const thumb = document.createElement("img");
-      thumb.src = frame.src;
-      thumb.alt = frame.label;
-
-      const badge = document.createElement("span");
-      badge.className = "video-studio-frame-badge";
-      badge.textContent = `${idx + 1}`;
-
-      const name = document.createElement("small");
-      name.textContent = frame.label;
-
-      const actions = document.createElement("div");
-      actions.className = "video-studio-frame-actions";
-
-      const leftBtn = document.createElement("button");
-      leftBtn.innerHTML = '<i class="ph ph-caret-left"></i>';
-      leftBtn.addEventListener("click", (e) => { e.stopPropagation(); studio.moveFrame(idx, idx - 1); });
-
-      const rightBtn = document.createElement("button");
-      rightBtn.innerHTML = '<i class="ph ph-caret-right"></i>';
-      rightBtn.addEventListener("click", (e) => { e.stopPropagation(); studio.moveFrame(idx, idx + 1); });
-
-      const delBtn = document.createElement("button");
-      delBtn.innerHTML = '<i class="ph ph-trash"></i>';
-      delBtn.addEventListener("click", (e) => { e.stopPropagation(); studio.removeFrame(idx); });
-
-      actions.appendChild(leftBtn);
-      actions.appendChild(rightBtn);
-      actions.appendChild(delBtn);
-
-      card.appendChild(thumb);
-      card.appendChild(badge);
-      card.appendChild(name);
-      card.appendChild(actions);
-
-      card.addEventListener("click", () => {
-        studio.goToFrame(idx);
-      });
-
-      timelineStrip.appendChild(card);
-    }
-    if (change === "append") appendCard(studio.frames.at(-1), studio.frames.length - 1);
-    else studio.frames.forEach(appendCard);
+    const append = (frame, idx) => appendFrameCard(timelineStrip, studio, frame, idx);
+    if (change === "append") append(studio.frames.at(-1), studio.frames.length - 1);
+    else studio.frames.forEach(append);
   }
 
   studio.onFrameChange = (idx) => {
     scrubSlider.value = String(idx);
-    const cards = timelineStrip.querySelectorAll(".video-studio-frame-card");
-    cards.forEach((c, i) => c.classList.toggle("active", i === idx));
+    markCurrentFrame(timelineStrip, idx);
   };
 
   studio.onStateChange = updateTimeline;
@@ -834,7 +795,7 @@ export function openVideoStudio(options = {}) {
       loopBtn.innerHTML = '<i class="ph ph-arrows-left-right"></i><span>' + t("video_studio_pingpong") + "</span>";
     } else if (studio.playbackMode === "pingpong") {
       studio.playbackMode = "once";
-      loopBtn.innerHTML = '<i class="ph ph-arrow-right"></i><span>' + t("video_studio_play") + "</span>";
+      loopBtn.innerHTML = '<i class="ph ph-arrow-right"></i><span>' + videoWord("once") + "</span>";
       loopBtn.classList.remove("active");
     } else {
       studio.playbackMode = "loop";
@@ -853,8 +814,10 @@ export function openVideoStudio(options = {}) {
     } finally {
       btnOrbit16.disabled = false;
       exportProgress.hidden = true;
-      studio.goToFrame(0);
-      studio.play();
+      if (!studio.closed) {
+        studio.goToFrame(0);
+        studio.play();
+      }
     }
   });
 
@@ -864,7 +827,7 @@ export function openVideoStudio(options = {}) {
       await captureMultiViewAngles(studio);
     } finally {
       btnMultiView.disabled = false;
-      studio.goToFrame(0);
+      if (!studio.closed) studio.goToFrame(0);
     }
   });
 
@@ -878,7 +841,7 @@ export function openVideoStudio(options = {}) {
       if (f.type.startsWith("image/")) {
         const reader = new FileReader();
         reader.onload = (ev) => {
-          studio.addFrame({ src: ev.target.result, label: f.name.replace(/\.[^/.]+$/, "") });
+          if (!studio.closed) studio.addFrame({ src: ev.target.result, label: f.name.replace(/\.[^/.]+$/, "") });
         };
         reader.readAsDataURL(f);
       }
@@ -908,19 +871,15 @@ export function openVideoStudio(options = {}) {
   });
 
   m.onClose(() => {
+    studio.closed = true;
     studio.pause();
+    studio.restoreCamera?.();
     if (activeStudioModal === m) activeStudioModal = null;
   });
-
   if (Array.isArray(options.frames) && options.frames.length > 0) {
     options.frames.forEach((f) => studio.addFrame(f));
   } else if (studio.frames.length === 0) {
-    const defaultReels = getReadyMadeReels();
-    if (defaultReels.length > 0 && defaultReels[0].frames && defaultReels[0].frames.length > 0) {
-      defaultReels[0].frames.forEach((f) => studio.addFrame(f));
-    } else {
-      captureCurrentSnapshot(studio);
-    }
+    btnOrbit16.click(); // the first film is a turn around the home that is open
   } else {
     updateTimeline();
   }

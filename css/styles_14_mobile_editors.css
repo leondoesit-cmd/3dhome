@@ -709,11 +709,11 @@ body.dock-rail #md-sheet {
   transform: translateX(100%);
 }
 html[dir="rtl"] body.dock-rail #md-sheet,
-html[lang="he"] body.dock-rail #md-sheet {
+html[data-text-dir="rtl"] body.dock-rail #md-sheet {
   transform: translateX(-100%);
 }
 html[dir="rtl"] body.dock-rail #md-sheet.on,
-html[lang="he"] body.dock-rail #md-sheet.on {
+html[data-text-dir="rtl"] body.dock-rail #md-sheet.on {
   transform: none;
   visibility: visible;
   pointer-events: auto;
@@ -1359,6 +1359,7 @@ body.dock-rail #cabdes.cb-compact .cb-m-sizebar .cb-number {
   bottom: auto;
   top: 8px;
   max-width: calc(100% - 20px);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }

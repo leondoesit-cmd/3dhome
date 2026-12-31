@@ -81,7 +81,7 @@ test("worker passes share a repaint cooldown measured from the end of each raw p
   }
   const photo = loadPhotoMode({
     Worker, performance: { now: () => now }, navigator: { hardwareConcurrency: 17 },
-    extractPTScene: () => ({ camera: { aspect: 1 } }), t: key => key,
+    extractPTScene: () => ({ camera: { aspect: 1 } }), t: key => key, currentLens: () => ({ aperture: 0 }),
   });
   Object.assign(photo, {
     RES: { tiny: { h: 16 } }, qSel: { value: "tiny" }, aspectSel: { value: "1" },

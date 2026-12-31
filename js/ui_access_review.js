@@ -1,11 +1,12 @@
 import {S} from './state.js';
+import {workspaceStamp} from './workspace_stamp.js';
 import {t} from './i18n.js';
 import {planningPlacementScene} from './planning_scene.js';
-import {wallPointAt} from './geometry.js';
+import {detectRooms,wallPointAt} from './geometry.js';
 import {openingCorners} from './slab_openings.js';
 import {watchPlanningActivity} from './planning_activity.js';
 let worker=null,result=null,stamp=null;
-const fingerprint=()=>JSON.stringify([S.nodes,S.walls,S.wallTypes,S.items,S.openings,S.slabOpenings,S.workspace]);
+const fingerprint=()=>JSON.stringify([S.nodes,S.walls,S.wallTypes,S.items,S.openings,S.slabOpenings,detectRooms().map(room=>room.key),workspaceStamp(S.workspace)]);
 const notify=()=>window.dispatchEvent(new CustomEvent('planner-analysis-change'));
 export function accessReviewSection(helpers,guide,edit){
  const {section,el,field,button}=helpers,node=section('access-review','access_title');

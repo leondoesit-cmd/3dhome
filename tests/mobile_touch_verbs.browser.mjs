@@ -25,32 +25,26 @@ const FIXTURE = `async () => {
   render2D();
 }`;
 
-const rowLabels = () =>
-  [...document.querySelectorAll("#m-ctx button")].map((b) => b.getAttribute("aria-label"));
-
-test("the contextual row offers each kind the verb that kind answers to", opts, async () => {
+test("the selected object's sheet offers each kind the verb that kind answers to", opts, async () => {
   // 360px is the narrowest phone the compact layout claims to serve: the row
   // has to hold its widest state there without becoming a swipeable rail.
   const page = await openPage({ width: 360, height: 780, lang: "en", mobile: true, touch: true });
   try {
-    // This is the classic full-width context row's no-scroll contract.
-    // Round-6 intentionally relocates it into a narrower scrolling dock;
-    // pro_compact.browser.mjs covers that separate presentation.
-    await page.eval(() => localStorage.setItem("mf.proSkin", "0"));
-    await page.goto("/");
     await page.eval(new Function("return (" + FIXTURE + ")()"));
     const rows = await page.eval(async () => {
       const { S } = await import("./js/state.js");
       const { select } = await import("./js/ui.js");
-      const bar = document.getElementById("m-ctx");
       const out = {};
+      const settled = async () => { for (let i = 0; i < 200; i++) { const pick = document.querySelector(".st-pick"); if (S.sel ? pick?.selectionRef === S.sel.ref : !pick) return; await new Promise((r) => setTimeout(r, 25)); } };
       const snap = async (tag, sel) => {
         select(sel);
-        await new Promise((r) => setTimeout(r, 320));
-        out[tag] = {
-          labels: [...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
-          overflow: bar.scrollWidth - bar.clientWidth,
-        };
+        await settled();
+        const row = document.querySelector(".st-pick-actions");
+        out[tag] = row ? {
+          labels: [...row.querySelectorAll("button")].map((b) => b.textContent.trim()),
+          overflow: row.scrollWidth - row.clientWidth,
+          short: [...row.querySelectorAll("button")].filter((b) => b.offsetHeight < 40).length,
+        } : null;
       };
       await snap("item", { kind: "item", ref: S.items[0] });
       await snap("door", { kind: "opening", ref: S.openings[0] });
@@ -58,13 +52,14 @@ test("the contextual row offers each kind the verb that kind answers to", opts, 
       await snap("none", null);
       return out;
     });
-
-    assert.deepEqual(rows.item.labels, ["Undo", "Redo", "Rotate 90°", "Finish", "Edit", "More"]);
-    assert.deepEqual(rows.door.labels, ["Undo", "Redo", "Flip swing", "Edit", "Delete"]);
-    assert.deepEqual(rows.wall.labels, ["Undo", "Redo", "Add door", "Finish", "Add window", "More"]);
-    assert.deepEqual(rows.none.labels, ["Undo", "Redo", "Center view", "OSNAP", "ORTHO", "GRID"], "Undo/Redo stay first while classic framing and drafting aids remain available");
-    Object.entries(rows).forEach(([tag, row]) =>
-      assert.ok(row.overflow <= 0, `the ${tag} row fits 360px without scrolling (${row.overflow}px over)`));
+    assert.deepEqual(rows.item.labels, ["Rotate 90°", "Duplicate", "Variants", "Finish", "Delete"]);
+    assert.deepEqual(rows.door.labels, ["Flip", "Delete"]);
+    assert.deepEqual(rows.wall.labels, ["Door", "Window", "Texture", "Demolish", "Delete"]);
+    assert.equal(rows.none, null, "nothing selected, no sheet");
+    for (const tag of ["item", "door", "wall"]) {
+      assert.ok(rows[tag].overflow <= 0, `the ${tag} row fits 360px without scrolling (${rows[tag].overflow}px over)`);
+      assert.equal(rows[tag].short, 0, tag + ": finger-sized");
+    }
   } finally {
     await page.close();
   }
@@ -79,8 +74,8 @@ test("Rotate and Flip swing are single taps and are undoable", opts, async () =>
       const { select } = await import("./js/ui.js");
       const { undo } = await import("./js/history.js");
       const press = (label) =>
-        document.querySelector('#m-ctx button[aria-label="' + label + '"]').click();
-      const settle = () => new Promise((r) => setTimeout(r, 320));
+        [...document.querySelectorAll(".st-pick-actions button")].find((b) => b.textContent.trim() === label).click();
+      const settle = async () => { for (let i = 0; i < 200; i++) { const pick = document.querySelector(".st-pick"); if (S.sel ? pick?.selectionRef === S.sel.ref : !pick) return; await new Promise((r) => setTimeout(r, 25)); } };
 
       select({ kind: "item", ref: S.items[0] });
       await settle();
@@ -94,7 +89,7 @@ test("Rotate and Flip swing are single taps and are undoable", opts, async () =>
       await settle();
       const swings = [S.openings[0].swingDir];
       for (let i = 0; i < 4; i++) {
-        press("Flip swing");
+        press("Flip");
         swings.push(S.openings[0].swingDir);
       }
       return { rotBefore, rotAfter, rotUndone, swings };
@@ -285,7 +280,8 @@ test("double-tapping a room floor opens a picker of real swatches", opts, async 
         clientX: box.left + S.OX + 200 * S.SC,
         clientY: box.top + S.OY + 200 * S.SC,
       }));
-      await new Promise((r) => setTimeout(r, 400));
+      // the picker's module loads on first use: wait for it, not a fixed time
+      for (let i = 0; i < 60 && !document.querySelector(".floor-pick-body [data-floor]"); i++) await new Promise((r) => setTimeout(r, 50));
       const modal = document.querySelector(".bp-overlay .floor-pick-body");
       const tiles = modal ? [...modal.querySelectorAll("[data-floor]")] : [];
       const swatch = tiles[0] && tiles[0].querySelector("img");
@@ -349,6 +345,8 @@ test("picking a preset drops an uploaded floor image, and undo brings both back"
       const geom = await import("./js/geometry.js");
       const key = geom.detectRooms()[0].key;
       select({ kind: "room", ref: key });
+      const shown = async (css) => { for (let i = 0; i < 100 && !document.querySelector(css); i++) await new Promise((r) => setTimeout(r, 100)); };
+      await shown('#m-ctx button[aria-label="Floor"]');
       await new Promise((r) => setTimeout(r, 340));
       const row = [...document.querySelectorAll("#m-ctx button")].map((b) => b.getAttribute("aria-label"));
       const bar = document.getElementById("m-ctx");
@@ -357,6 +355,7 @@ test("picking a preset drops an uploaded floor image, and undo brings both back"
       meta.floor = "wood";
       meta.floorTex = "data:image/png;base64,AAAA";
       document.querySelector('#m-ctx button[aria-label="Floor"]').click();
+      await shown('.floor-tile[data-floor="marble"]');
       await new Promise((r) => setTimeout(r, 400));
       const marked = [...document.querySelectorAll(".floor-tile.on")].map((t) => t.dataset.floor);
       document.querySelector('.floor-tile[data-floor="marble"]').click();

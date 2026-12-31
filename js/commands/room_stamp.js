@@ -20,10 +20,14 @@
  * nothing to show would make the ghost disappear exactly when the user most
  * needs to see where it is.
  */
+import { wallHeights } from "../wall_curves.js";
+import { wallDefault } from "../wall_limits.js";
 import { planningGuide, assignChecklistRoom } from "../planning_guide.js";
 import { roomPreset, presetRect, rectInterior } from "../room_presets.js";
 import { solveDock, corridorRect, translateRect } from "../room_dock.js";
 import { rectOverlapsRooms, DEFAULT_WALL_SPEC } from "../room_graph.js";
+import { manuallyLocked } from "../layers.js";
+import { hasWallProtection } from "../wall_protection.js";
 import { placeRoom, proposeInsert } from "../room_stamp.js";
 
 export const ROOM_STAMP_CODES = Object.freeze([
@@ -32,6 +36,8 @@ export const ROOM_STAMP_CODES = Object.freeze([
   "ROOM_TOO_SMALL",
   "ROOM_OVERLAPS",
   "ROOM_STAMP_FAILED",
+  "ROOM_LOCKED",
+  "SPLIT_RELATION",
 ]);
 
 /* SNAP_GRID's value, as a literal. Every module under commands/ keeps its own
@@ -61,9 +67,13 @@ function traceOf(env) {
   return typeof fn === "function" ? fn() : null;
 }
 
-function specOf(params) {
+function specOf(params, state) {
   const spec = Object.assign({}, DEFAULT_WALL_SPEC);
   const wanted = params.spec || params;
+  if (!wanted.type && !wanted.wallTypeId && wanted.thickness == null) {
+    const project = wallDefault(state || {}, params.preset === "safeRoom" ? "mamad" : "interior");
+    if (project) Object.assign(spec, { wallTypeId: project.typeId, thickness: project.thickness });
+  }
   ["thickness", "height"].forEach((key) => {
     if (finite(Number(wanted[key])) && Number(wanted[key]) > 0) spec[key] = Number(wanted[key]);
   });
@@ -73,6 +83,9 @@ function specOf(params) {
     if (wanted[key]) spec[key] = String(wanted[key]);
   });
   if (finite(Number(wanted.dimSide))) spec.dimSide = Number(wanted.dimSide);
+  if (wanted.layersReversed === true) spec.layersReversed = true;
+  Object.assign(spec, wallHeights(wanted), {height:spec.height});
+  if (wanted.ulayer != null) spec.ulayer = wanted.ulayer;
   return spec;
 }
 
@@ -92,7 +105,7 @@ export function prepareRoomStamp(params, env) {
         : (traceOf(env) || []).some((room) => state.roomMeta[room.key]?.hid === entry.roomHid)))
       return fail("ROOM_ALREADY_ASSIGNED");
   }
-  const spec = specOf(params);
+  const spec = specOf(params, state);
   const width = finite(Number(params.w)) ? Number(params.w) : preset.w;
   const depth = finite(Number(params.d)) ? Number(params.d) : preset.d;
   if (width < 20 || depth < 20) return fail("ROOM_TOO_SMALL");
@@ -124,7 +137,9 @@ export function prepareRoomStamp(params, env) {
     usedDock = insert;
   }
 
-  return {
+  const corridor = usedDock?.mode === "corridor" ? corridorRect(rect,usedDock) : null;
+  if (manuallyLocked(state,"wall",spec)) return fail("ROOM_LOCKED",{rect});
+  const result = {
     ok: true,
     plan: {
       command: "room.stamp",
@@ -135,7 +150,7 @@ export function prepareRoomStamp(params, env) {
         checklistName: entry ? entry.name : "",
         rect: rect,
         dock: usedDock || null,
-        corridor: usedDock && usedDock.mode === "corridor" ? corridorRect(rect, usedDock) : null,
+        corridor,
         spec: spec,
         connect: params.connect !== false,
         connMode: params.connMode || "auto",
@@ -144,6 +159,12 @@ export function prepareRoomStamp(params, env) {
       },
     },
   };
+  if (state && (hasWallProtection(state) || state.wallCons?.length)) {
+    const trial = previewStampLocks(result.plan.params,state,rooms);
+    if (trial?.relation) return fail(trial.reason,{rect,relation:trial.relation});
+    if (trial?.reason === "ROOM_LOCKED") return fail(trial.reason,{rect});
+  }
+  return result;
 }
 
 export function previewRoomStamp(plan) {
@@ -164,12 +185,37 @@ export function previewRoomStamp(plan) {
   };
 }
 
-export function applyRoomStamp(plan, env) {
-  const params = plan && plan.params;
-  const state = env && env.state;
-  if (!params || !params.rect || !state) return fail("ROOM_STAMP_FAILED");
+// Only the proposed outline and its corridor can split a wall or cut a door.
+// Use the graph's own splitter on detached records. The live planner splitter
+// also updates anchors, MEP and history, none of which a preview needs.
+function previewStampLocks(params,state,rooms) {
+  const {rect,corridor} = params;
+  const x0 = Math.min(rect.x0,corridor?.x0 ?? rect.x0)-2;
+  const x1 = Math.max(rect.x1,corridor?.x1 ?? rect.x1)+2;
+  const z0 = Math.min(rect.z0,corridor?.z0 ?? rect.z0)-2;
+  const z1 = Math.max(rect.z1,corridor?.z1 ?? rect.z1)+2;
+  const walls = [];
+  const ids = new Set();
+  for (const wall of state.walls) {
+    const a = state.nodes[wall.a], b = state.nodes[wall.b];
+    if (!a || !b || Math.max(a.x,b.x)<x0 || Math.min(a.x,b.x)>x1 ||
+        Math.max(a.z,b.z)<z0 || Math.min(a.z,b.z)>z1) continue;
+    walls.push({...wall});
+    ids.add(wall.id);
+  }
+  const openings = (state.openings || []).filter(o=>ids.has(o.wall)).map(o=>({...o}));
+  const local = {
+    nodes:state.nodes.slice(), walls, openings, idc:state.idc,
+    wallTypes:state.wallTypes, wallDefaults:state.wallDefaults, layers:state.layers,
+    workspace:{userLayers:state.workspace?.userLayers}, structLocked:state.structLocked,
+    roomMeta:{...state.roomMeta}, wallCons:structuredClone(state.wallCons || [])
+  };
+  return placeRoom(local,{...params,rooms});
+}
+
+function buildStamp(params,env) {
   const services = env.services || {};
-  const out = placeRoom(state, {
+  return placeRoom(env.state, {
     preset: params.preset,
     rect: params.rect,
     dock: params.dock,
@@ -181,7 +227,14 @@ export function applyRoomStamp(plan, env) {
     detectRooms: typeof services.detectRooms === "function" ? services.detectRooms : undefined,
     splitWall: typeof services.splitWall === "function" ? services.splitWall : undefined,
   });
-  if (!out.ok) return fail(out.reason || "ROOM_STAMP_FAILED", { room: out.room });
+}
+
+export function applyRoomStamp(plan, env) {
+  const params = plan && plan.params;
+  const state = env && env.state;
+  if (!params || !params.rect || !state) return fail("ROOM_STAMP_FAILED");
+  const out = buildStamp(params,env);
+  if (!out.ok) return fail(out.reason || "ROOM_STAMP_FAILED", { room: out.room, relation:out.relation });
 
   if (params.checklistId) {
     const assignment = assignChecklistRoom(state, params.checklistId, out.key);

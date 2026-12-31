@@ -187,9 +187,10 @@ body.compact-nav .mobile-toggle {
   #cad-entry {
     inset-inline: 8px;
     inset-inline-start: 8px !important;
-    bottom: 44px !important;
+    bottom: 58px !important;
     flex-wrap: wrap;
   }
+  .cad-e-end button { min-height: 40px; }
   #cad-entry .cad-e-hint {
     display: none;
   }

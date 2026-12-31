@@ -21,7 +21,7 @@ function canvas() {
 test('same-size 2D resizes preserve backing storage and changing DPR resizes both canvases', () => {
   const plan = canvas(), planHud = canvas();
   const ctx = vm.createContext({ plan, planHud, mc: plan.getContext(), hc: planHud.getContext(),
-    S: { CW: 400, CH: 300, OX: 10, OY: 20, SC: 1 }, window: { devicePixelRatio: 2 }, fittingView: false });
+    S: { CW: 400, CH: 300, OX: 10, OY: 20, SC: 1 }, window: { devicePixelRatio: 2 }, fittingView: false, fitWaiting: false });
   vm.runInContext(sourceFunctionText(source, 'sizeCanvas'), ctx);
   ctx.sizeCanvas();
   assert.equal(plan.width, 800);
@@ -43,11 +43,11 @@ test('room cache paints at backing resolution, blits at CSS size and reuses unch
   const cache = canvas(), draws = [];
   let paints = 0, hiddenQueries = 0;
   const ctx = vm.createContext({
-    S: { CW: 400, CH: 300, OX: 0, OY: 0, SC: 1 }, plan: { width: 800, height: 600 },
+    tracingPicture: () => false, S: { CW: 400, CH: 300, OX: 0, OY: 0, SC: 1 }, plan: { width: 800, height: 600 },
     detectRooms: () => [], hiddenSets: () => { hiddenQueries++; return {}; }, roomsTopologyKey: () => 'room',
     roomLayer: { key: '', canvas: null }, set_roomLayer(value) { return ctx.roomLayer = value; },
     document: { createElement: () => cache },
-    paintRooms: () => { paints++; }, pc: { drawImage: (...args) => draws.push(args) },
+    paintRooms: () => { paints++; }, pc: { save() {}, restore() {}, drawImage: (...args) => draws.push(args) },
     planStyle: () => 'technical',
   });
   vm.runInContext(sourceFunctionText(source, 'drawCachedRooms'), ctx);
@@ -68,7 +68,7 @@ test('room cache paints at backing resolution, blits at CSS size and reuses unch
 test('3D resize reuses render targets unless dimensions or pixel ratio change', () => {
   const view = moduleSource("js/view3d.js");
   let allocations = 0, projections = 0, ratio = 2;
-  const ctx = vm.createContext({ ready3D: true, needsRender: false, settle: 0, SETTLE_FRAMES: 6,
+  const ctx = vm.createContext({ ready3D: true, needsRender: false, settle: 0, SETTLE_FRAMES: 6, lensFov: () => 45,
     set_needsRender(value) { return ctx.needsRender = value; }, set_settle(value) { return ctx.settle = value; },
     renderer: { getPixelRatio: () => ratio, setSize: () => allocations++ },
     camera: { updateProjectionMatrix: () => projections++ },

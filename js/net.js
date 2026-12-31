@@ -41,6 +41,12 @@ function randToken() {
   return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+// Keep operation identity independent of the persistent friend credentials.
+let pageId;
+export function pageIdentity() {
+  return pageId ||= randToken();
+}
+
 export const NET = {
   code: null, // my friend code (persistent identity)
   token: null, // private proof that this browser owns the friend code
@@ -66,10 +72,10 @@ export function acceptRemote(kind, from, ctx) {
   const host = ctx.code === ctx.owner;
   const right = Object.hasOwn(ctx.admissions || {}, from) ? ctx.admissions[from] : null;
   const admitted = right === "view" || right === "edit";
-  if (["plan_sync", "plan_op", "scene", "project_present"].includes(kind))
+  if (["plan_sync", "plan_op", "plan_project", "plan_failed", "plan_right", "project_present"].includes(kind))
     return !host && from === ctx.owner;
   if (kind === "plan_op_req") return host && right === "edit";
-  if (kind === "plan_hello" || kind === "scene_req") return host && admitted;
+  if (kind === "plan_hello") return host && admitted;
   if (kind === "survey_photo_request") return host ? admitted : from === ctx.owner;
   if (kind === "survey_photo_chunk") return host ? right === "edit" : from === ctx.owner;
   if (["project_comment", "plan_cursor", "rtc"].includes(kind)) return host ? admitted : true;
@@ -77,6 +83,14 @@ export function acceptRemote(kind, from, ctx) {
 }
 export function sameProject(mine, theirs) {
   return typeof mine === "string" && !!mine && typeof theirs === "string" && !!theirs && mine === theirs;
+}
+export function changeGuestRight(code, right) {
+  if (!isHome() || !NET.joined || !Object.hasOwn(NET.peers, code) ||
+      !Object.hasOwn(NET.admissions, code) || !["edit","view"].includes(right)) return false;
+  NET.admissions[code] = right;
+  emit("guest-right", {code, right});
+  emit("knocks");
+  return true;
 }
 export function answerKnock(code, right) {
   if (!Object.hasOwn(NET.knocks, code) || !["view", "edit", "deny"].includes(right)) return false;
@@ -169,7 +183,7 @@ function emit(ev, arg) {
 // for cursors/poses and receiver acks; 64 M chars bounds reassembly memory.
 export const TRANSFER = Object.freeze({ chunkChars: 256 * 1024, window: 8, partIntervalMs: 20,
   highWater: 4 * 1024 * 1024, stallMs: 30000, maxChars: 64 * 1024 * 1024,
-  maxPartChars: 1024 * 1024, maxIncoming: 2 });
+  maxPartChars: 1024 * 1024, maxIncoming: 3 });
 
 export function transferBounds(text, chunkChars) {
   if (!Number.isInteger(chunkChars) || chunkChars < 2) throw new RangeError("chunkChars must be >= 2");
@@ -187,6 +201,7 @@ export function createTransfers({ send, bufferedAmount = () => 0, emit = () => {
   limits = TRANSFER, now = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout,
   randomId = () => randToken().slice(0, 32) }) {
   const cfg = { ...TRANSFER, ...limits }, outgoing = new Map(), incoming = new Map();
+  const queues = new Map();
   let timer = null, nextPartAt = -Infinity;
   function wire(data, to) { try { return send(data, to) !== false; } catch (_) { return false; } }
   function event(record, state) { emit("transfer", { from: record.from, kind: record.kind, id: record.id, state }); }
@@ -195,6 +210,7 @@ export function createTransfers({ send, bufferedAmount = () => 0, emit = () => {
     if (!outgoing.delete(record.id)) return;
     if (!ok && notify) cancel(record.id, record.to);
     record.resolve(ok);
+    advance(record.to);
   }
   function fail(record, notify = true) {
     if (incoming.get(record.from) !== record) return;
@@ -237,22 +253,49 @@ export function createTransfers({ send, bufferedAmount = () => 0, emit = () => {
   }
   function allowed(kind, from, header) { try { return admit(kind, from, header) === true; } catch (_) { return false; } }
   function validId(id) { return typeof id === "string" && id.length >= 1 && id.length <= 64; }
+  function advance(to) {
+    const queue = queues.get(to);
+    if (!queue) return;
+    while (queue.length) {
+      const record = queue.shift();
+      if (record.text.length <= cfg.chunkChars) {
+        record.resolve(wire(JSON.parse(record.text), to));
+        continue;
+      }
+      const id = randomId();
+      if (!validId(id) || outgoing.has(id)) {
+        record.resolve(false);
+        continue;
+      }
+      const bounds = transferBounds(record.text, cfg.chunkChars);
+      outgoing.set(id, { ...record, id, bounds, n:bounds.length - 1, next:0, ack:-1, at:now() });
+      schedule();
+      return;
+    }
+    queues.delete(to);
+  }
+  function discard(to) {
+    for (const record of queues.get(to) || []) record.resolve(false);
+    queues.delete(to);
+  }
   return {
     send(data, to) {
       if (typeof to !== "string" || !to) return Promise.resolve(false);
       let text;
       try { text = JSON.stringify(data); } catch (_) { return Promise.resolve(false); }
       if (typeof text !== "string" || text.length > cfg.maxChars) return Promise.resolve(false);
-      for (const record of outgoing.values()) if (record.to === to && record.kind === data.k) finish(record, false);
-      if (text.length <= cfg.chunkChars) { schedule(); return Promise.resolve(wire(data, to)); }
-      if (typeof data.k !== "string" || !data.k || data.k.length > 64) return Promise.resolve(false);
-      const id = randomId();
-      if (!validId(id) || outgoing.has(id)) return Promise.resolve(false);
-      const bounds = transferBounds(text, cfg.chunkChars);
+      let queued = text.length;
+      for (const record of outgoing.values()) queued += record.text.length;
+      for (const queue of queues.values()) for (const record of queue) queued += record.text.length;
+      if (queued > (cfg.maxQueuedChars ?? cfg.maxChars * 2)) return Promise.resolve(false);
+      if (text.length > cfg.chunkChars && (typeof data.k !== "string" || !data.k || data.k.length > 64))
+        return Promise.resolve(false);
       return new Promise(resolve => {
-        outgoing.set(id, { id, kind: data.k, to, text, bounds, n: bounds.length - 1, next: 0, ack: -1,
-          projectId: typeof data.projectId === "string" ? data.projectId : undefined, at: now(), resolve });
-        schedule();
+        const busy = queues.has(to);
+        if (!busy) queues.set(to, []);
+        queues.get(to).push({to, text, kind:data.k, resolve,
+          projectId: typeof data.projectId === "string" ? data.projectId : undefined});
+        if (!busy) advance(to);
       });
     },
     receive(from, d) {
@@ -289,7 +332,12 @@ export function createTransfers({ send, bufferedAmount = () => 0, emit = () => {
         schedule(); return true;
       }
       if (d.i === 0) {
-        if (record) incoming.delete(from);
+        if (record) {
+          if (record.id === d.id) fail(record);
+          else cancel(d.id, from);
+          schedule();
+          return true;
+        }
         let total = d.total;
         for (const active of incoming.values()) total += active.total;
         if (incoming.size >= cfg.maxIncoming || total > cfg.maxChars) {
@@ -318,11 +366,13 @@ export function createTransfers({ send, bufferedAmount = () => 0, emit = () => {
       schedule(); return true;
     },
     dropPeer(code) {
+      discard(code);
       for (const record of outgoing.values()) if (record.to === code) finish(record, false);
       const record = incoming.get(code); if (record) fail(record);
       schedule();
     },
     reset() {
+      for (const to of queues.keys()) discard(to);
       for (const record of outgoing.values()) finish(record, false);
       for (const record of incoming.values()) fail(record);
       nextPartAt = -Infinity; schedule();
@@ -441,11 +491,13 @@ function send(obj) {
 // ---- rooms ----------------------------------------------------------------
 export function joinRoom(room) {
   NET.room = room;
+  NET.admissions = Object.create(null);
   NET.joined = false;
   transfers.reset();
   NET.peers = {};
   closeAllVoice(); // per-room mesh; the new room re-establishes it
   send({ t: "join", room });
+  emit("joining", {room});
   emit("room");
 }
 export function goHomeRoom() {

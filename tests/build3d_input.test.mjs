@@ -34,7 +34,7 @@ test("a finger on a drawing tool keeps the mouse event type (no 2D loupe) but ge
   const mouse = dispatched("wall", "mouse");
   assert.equal(mouse.coarse, false);
   // wiring Node cannot run (pointerDown needs the DOM): the flag sizes the pick slop
-  const [down] = moduleFunctionTexts("js/interaction.js", ["pointerDown"]);
+  const [down] = moduleFunctionTexts("js/interaction.js", ["startPlanPress"]);
   assert.match(down, /setPickSlop\(e\.coarse \? "touch" : e\.pointerType\)/);
 });
 

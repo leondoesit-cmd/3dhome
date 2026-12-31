@@ -1,10 +1,11 @@
+import { canEditPlan } from "../state.js";
 import { normalizeBaselines, redesignPolicy } from "../redesign.js";
 
 export const redesignCommand = Object.freeze({
   id: "project.redesign",
   prepare(params, env) {
     const state = env.state, workspace = state.workspace;
-    if (!workspace || workspace.role === "viewer") return { ok: false, reason: "READ_ONLY" };
+    if (!workspace || !canEditPlan(state)) return { ok: false, reason: "READ_ONLY" };
     const floorId = workspace.activeFloor;
     const policy = redesignPolicy(state);
     if (params.action === "start") {

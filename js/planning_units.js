@@ -8,6 +8,7 @@ const UNIT_ALIAS=Object.freeze({
   m:"m",metre:"m",meter:"m",metres:"m",meters:"m",
   in:"in",inch:"in",inches:"in",'"':"in",
   ft:"ft",foot:"ft",feet:"ft","'":"ft",
+  'ס"מ':"cm",'מ"מ':"mm","מ'":"m","מטר":"m",
 });
 
 function aliasUnit(value){
@@ -23,7 +24,9 @@ function finiteNumber(value){
 /* Architectural length entry: 2.74m, 274cm, 9'-6", 108in, or a bare number in
    the current display unit. Stored coordinates stay centimetres. */
 export function parseLength(text,defaultUnit){
-  const raw=String(text==null?"":text).trim();
+  // Hebrew marks and direction signs are read like the plain quote marks.
+  const raw=String(text==null?"":text).replace(/[\u200e\u200f\u2066-\u2069]/g,"")
+    .replace(/״/g,'"').replace(/׳/g,"'").trim();
   if(!raw)return NaN;
   const fallback=PLANNING_UNITS[defaultUnit]?defaultUnit:"cm";
   const feetInches=raw.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:'|ft|foot|feet)\s*-?\s*(?:((?:\d+(?:\.\d*)?|\.\d+))\s*(?:"|in|inch|inches)?)?$/i);
@@ -36,7 +39,7 @@ export function parseLength(text,defaultUnit){
     const sign=raw.startsWith("-")?-1:1;
     return sign*(Math.abs(feet)*PLANNING_UNITS.ft+inches*PLANNING_UNITS.in);
   }
-  const unitValue=raw.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z'"]+)?$/);
+  const unitValue=raw.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-zא-ת'"]+)?$/);
   if(!unitValue)return NaN;
   const amount=finiteNumber(unitValue[1]);
   if(!Number.isFinite(amount))return NaN;
@@ -90,7 +93,7 @@ export function parseArea(text,defaultUnit){
   if(!raw)return NaN;
   const fallback=PLANNING_UNITS[defaultUnit]?defaultUnit:(defaultUnit==="sqft"||defaultUnit==="sq_ft"?"ft":"cm");
   const imperial=fallback==="ft"||fallback==="in";
-  const labeled=raw.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*(sq\.?\s*ft|sqft|ft²|ft2|sq\.?\s*m|m²|m2)?$/i);
+  const labeled=raw.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*(sq\.?\s*ft|sqft|ft²|ft2|sq\.?\s*m|m²|m2|מ["״]ר)?$/i);
   if(!labeled)return NaN;
   const amount=finiteNumber(labeled[1]);
   if(!Number.isFinite(amount))return NaN;

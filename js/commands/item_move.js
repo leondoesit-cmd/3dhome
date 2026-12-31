@@ -1,5 +1,10 @@
 // Move one explicit item to one explicit plan position. The normalized plan
 // records both positions so preview and delayed confirmation cannot drift.
+import { commandSurfacePose } from "./item_surface_pose.js";
+import { S } from "../state.js";
+import { stackFitsAt } from "../item_surface_limits.js";
+import { findSupport } from "../stack.js";
+import { manualLayerLocked } from "../layers.js";
 
 export const ITEM_MOVE_CODES = Object.freeze([
   "AMBIGUOUS_ITEM_TARGET",
@@ -24,7 +29,7 @@ export function prepareItemMove(params, env) {
   var state = env && env.state, items = state && Array.isArray(state.items) ? state.items : [];
   var item = items.find(function(entry) { return String(entry.id) === String(params.itemId); });
   if (!item) return fail("ITEM_SOURCE_NOT_FOUND");
-  if (item.locked) return fail("ITEM_LOCKED");
+  if (item.locked || manualLayerLocked(state,"item",item)) return fail("ITEM_LOCKED");
   if (env && env.services && typeof env.services.canPlaceItem === "function" &&
       !env.services.canPlaceItem(item)) return fail("PERMISSION_DENIED");
   var activeFloor = state && state.workspace && state.workspace.activeFloor != null
@@ -50,13 +55,23 @@ export function prepareItemMove(params, env) {
   if (holdWallId != null && !(state.walls || []).some(function(wall) {
     return wall && String(wall.id) === String(holdWallId);
   })) return fail("INVALID_ITEM_POSITION");
+  const resolved = commandSurfacePose({ ...item, rot: rot ?? item.rot }, x, z, state);
+  if (!resolved || (state === S && !stackFitsAt(item, resolved, hasRotation ? rot - (item.rot || 0) : 0)))
+    return fail("INVALID_ITEM_POSITION");
+  /* Applying stands the piece on whatever is under it there: a fridge over a
+     desk would go through the ceiling. Say so now, not after "Apply". A piece
+     that leaves in the same step (env.movingItemIds) carries nothing. */
+  const host = state === S && resolved.elev == null ? findSupport(item, resolved.x, resolved.z) : null;
+  if (host && !(env.movingItemIds || []).some(id => String(id) === String(host.id)) &&
+      !stackFitsAt(item, resolved, hasRotation ? rot - (item.rot || 0) : 0, host))
+    return { ...fail("INVALID_ITEM_POSITION"), blockedBy: [{ itemId: host.id, type: host.type }] };
   return { ok: true, plan: {
     command: "item.move",
     expectedVersion: params.expectedVersion != null ? params.expectedVersion : versionOf(env),
     params: {
       itemId: item.id,
       from: { x: fromX, z: fromZ },
-      to: { x: x, z: z },
+      to: resolved,
       type: item.type,
       width: Number(item.w) || 0,
       depth: Number(item.d) || 0,
@@ -81,7 +96,8 @@ export function previewItemMove(plan, env) {
     itemId: params.itemId,
     type: params.type,
     from: params.from,
-    center: params.to,
+    center: { x: params.to.x, z: params.to.z },
+    ...(params.to.elev != null && { elev: params.to.elev }),
     width: params.width,
     depth: params.depth,
     rotation: params.rotationSpecified ? params.rotation : Number(item && item.rot) || 0,
@@ -96,13 +112,17 @@ export function applyItemMove(plan, env) {
     return String(entry.id) === String(params.itemId);
   });
   if (!item) return fail("ITEM_SOURCE_NOT_FOUND");
-  if (item.locked) return fail("ITEM_LOCKED");
+  if (item.locked || manualLayerLocked(state,"item",item)) return fail("ITEM_LOCKED");
   if (env && env.services && typeof env.services.canPlaceItem === "function" &&
       !env.services.canPlaceItem(item)) return fail("PERMISSION_DENIED");
   var commit = env && env.services && env.services.commitItemPlacement;
   if (typeof commit !== "function") return fail("PLACEMENT_SERVICE_UNAVAILABLE");
+  const target = { ...item, rot: params.rotation ?? item.rot, ...(params.to.elev != null && {elev:params.to.elev}) };
+  const final = commandSurfacePose(target, params.to.x, params.to.z, state);
+  if (!final || Math.abs(final.x - params.to.x) > 0.001 || Math.abs(final.z - params.to.z) > 0.001 || final.elev != null)
+    return fail("PLACEMENT_GEOMETRY_CHANGED");
   var committed = commit(item, {
-    x: params.to.x, z: params.to.z,
+    ...params.to,
     rotation: params.rotation,
     rotationSpecified: params.rotationSpecified === true,
     markRotationUser: params.markRotationUser === true,

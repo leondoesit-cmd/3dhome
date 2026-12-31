@@ -28,6 +28,7 @@ import { openingPlaceCommand } from "../js/commands/opening_place.js";
 import { ITEM_PLACE_CODES, itemPlaceCommand } from "../js/commands/item_place.js";
 import { ITEM_DUPLICATE_CODES } from "../js/commands/item_duplicate.js";
 import { ITEM_MOVE_CODES } from "../js/commands/item_move.js";
+import { ITEM_REPLACE_CODES } from "../js/commands/item_replace.js";
 import { WALL_DRAW_CODES, wallDrawCommand } from "../js/commands/wall_draw.js";
 import { ROOM_CREATE_CODES, roomCreateCommand } from "../js/commands/room_create.js";
 import { plannerCommand, plannerCommandManifest } from "../js/commands/index.js";
@@ -62,7 +63,7 @@ test("registry distinguishes curated UI tools/actions from model commands", () =
 
 test("programmatic clients can enumerate and resolve every initial command", () => {
   assert.deepEqual(plannerCommandManifest().map((entry) => entry.id), [
-    "item.duplicate", "item.move", "item.place", "opening.place", "room.create", "room.stamp", "wall.draw",
+    "item.duplicate", "item.move", "item.place", "item.replace", "opening.place", "room.create", "room.resize", "room.stamp", "wall.draw",
   ]);
   assert.equal(plannerCommand("room.create"), roomCreateCommand);
   assert.equal(plannerCommand("missing.command"), null);
@@ -124,7 +125,7 @@ test("direct entity pushes cannot grow outside the shrinking source allow-list",
 test("registered command failure codes have diagnostic-help coverage", () => {
   const known = new Set(DIAGNOSTIC_CODES);
   assert.deepEqual(validateRegistryConformance({ hasDiagnostic: (code) => known.has(code) }), []);
-  [...EXECUTOR_FAILURE_CODES, ...ITEM_PLACE_CODES, ...ITEM_DUPLICATE_CODES, ...ITEM_MOVE_CODES, ...WALL_DRAW_CODES, ...ROOM_CREATE_CODES].forEach((code) => {
+  [...EXECUTOR_FAILURE_CODES, ...ITEM_PLACE_CODES, ...ITEM_DUPLICATE_CODES, ...ITEM_MOVE_CODES, ...ITEM_REPLACE_CODES, ...WALL_DRAW_CODES, ...ROOM_CREATE_CODES].forEach((code) => {
     assert.equal(hasDiagnosticHelp(code), true, code);
   });
 });

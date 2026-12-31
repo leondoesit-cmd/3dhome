@@ -157,8 +157,8 @@ test("the plan's pointer handlers hand the fitcab tool and gesture to the tool m
   var move = readFileSync(new URL("../js/interaction/plan_move.js", import.meta.url), "utf8");
   var up = readFileSync(new URL("../js/interaction/pointer_up.js", import.meta.url), "utf8");
   assert.match(down, /if \(S\.tool === "fitcab" && !S\.conPick\) \{ fitCabDown\(e, px, pz\); return; \}/);
-  assert.match(move, /if \(S\.action === "fitcab"\) \{ fitCabMove\(px, pz\); return; \}/);
-  assert.match(move, /if \(S\.tool === "fitcab" && !S\.action\) \{ fitCabHover\(px, pz\); return; \}/);
+  assert.match(move, /if \(editable && S\.action === "fitcab"\) \{ fitCabMove\(px, pz\); return; \}/);
+  assert.match(move, /if \(editable && S\.tool === "fitcab" && !S\.action\) \{ fitCabHover\(px, pz\); return; \}/);
   assert.match(up, /if \(S\.action === "fitcab"\) fitCabUp\(\);/);
   assert.match(up, /if \(active === "fitcab"\) cancelFitCab\(\);/);
 });

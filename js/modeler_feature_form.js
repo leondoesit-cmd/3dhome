@@ -11,6 +11,10 @@ import { toolboxFamily } from "./cad_toolbox.js";
 import {formatDocumentLength,lengthFromDocument,lengthToDocument,documentLengthUnit} from './core/document_length_units.js';
 import {createHelixRegionEditor} from './helix_region_form.js';
 
+export function holePlacementStatus(error, translate) {
+  return error?.code === "holeNeed" ? translate("holeNeed") : String(error.message || error);
+}
+
 export function featureControlValue(control) {
   if(control.field.type==='feature-seeds')return control.input.getSeedIds();
   if(control.field.type==='helix-regions')return control.input.getRegionRows();
@@ -133,13 +137,34 @@ export function renderLoftSectionPicker(host, sketches, selected, {el, title, hi
   return sync;
 }
 
+/* One labelled select per row: field.rows [{value,label}], field.choices the
+   answers. The collector's value is the JSON of { row: answer }. */
+function createChoiceRows(el, field, value) {
+  var host = el("div", "md-feature-seed-collector md-choice-rows"), selects = [];
+  (field.rows || []).forEach(function (row) {
+    var line = el("label", "md-choice-row"), name = el("bdi"), select = el("select");
+    name.textContent = row.label; line.appendChild(name);
+    field.choices.forEach(function (choice) {
+      var option = el("option"); option.value = choice.value; option.textContent = choice.label; select.appendChild(option);
+    });
+    select.value = value && value[row.value] || field.choices[0].value;
+    selects.push({ key: row.value, select: select });
+    line.appendChild(select); host.appendChild(line);
+  });
+  Object.defineProperty(host, "value", { get: function () {
+    return JSON.stringify(Object.fromEntries(selects.map(function (row) { return [row.key, row.select.value]; })));
+  } });
+  return host;
+}
+
 export function featureField(host, field, value, options) {
   options = options || {};
   var el = options.el;
   var inputLengthUnit=documentLengthUnit(field.inputUnit || options.units?.length);
-  var wrap = el(["helix-regions","feature-seeds"].includes(field.type)?"div":"label", "md-quick-field type-" + field.type);
+  var wrap = el(["helix-regions","feature-seeds","choice-rows"].includes(field.type)?"div":"label", "md-quick-field type-" + field.type);
   wrap.dataset.parameter = field.key;
-  var caption = el("span", "md-feature-field-label", field.label);
+  var caption = el("span", "md-feature-field-label");
+  caption.appendChild(el("span", "md-feature-caption", field.label));
   if (field.unit) {
     var units = options.units || { length: "mm", angle: "deg" };
     caption.appendChild(el("small", "md-feature-unit", field.unit === "angle" ? (units.angle || "deg") : inputLengthUnit));
@@ -156,6 +181,8 @@ export function featureField(host, field, value, options) {
     });
     input.getSeedIds=function(){return Array.from(input.querySelectorAll('input:checked')).map(function(check){return check.value;});};
     wrap.appendChild(input);
+  } else if(field.type==='choice-rows'){
+    input=createChoiceRows(el,field,value);wrap.appendChild(input);
   } else if(field.type==='helix-regions'){
     input=createHelixRegionEditor(value,{...options,evaluateNumber:evaluateFeatureNumber});wrap.appendChild(input);
   } else if (field.type === "boolean") {
@@ -375,13 +402,14 @@ export function renderFeatureParameterForm(host, type, state, onLive, options) {
     }
     if (type === "fillet") {
       var variable = controls.find(function (item) { return item.field.key === "variableRadius"; });
-      var endRadius = controls.find(function (item) { return item.field.key === "endRadius"; });
-      var endWrap = endRadius && endRadius.input.closest(".md-quick-field");
-      if (endWrap) endWrap.classList.toggle("parameter-hidden", !(variable && variable.input.checked));
       var fullRound=controls.find(function(item){return item.field.key==="fullRound";});
       ["radius","variableRadius","multipleRadius","endRadius","propagation","continuity"].forEach(function(key){
         var control=controls.find(function(item){return item.field.key===key;}),wrap=control?.input.closest(".md-quick-field");
-        if(wrap)wrap.classList.toggle("parameter-hidden",!!fullRound?.input.checked || (key==="endRadius" && !variable?.input.checked));
+        if(wrap){
+          wrap.hidden=!!fullRound?.input.checked || (key==="endRadius" && !variable?.input.checked);
+          wrap.classList.toggle("parameter-hidden",wrap.hidden);
+          if(key==="endRadius")control.input.disabled=wrap.hidden;
+        }
       });
     }
     if (type === "chamfer" && mode) {
@@ -402,12 +430,6 @@ export function renderFeatureParameterForm(host, type, state, onLive, options) {
     /* A field the current mode ignores is a field the user has to scroll past
        and wonder about. End radius means nothing until the fillet is variable,
        and a chamfer uses either a second distance or an angle, never both. */
-    if (type === "fillet") {
-      var variable = controls.find(function (item) { return item.field.key === "variableRadius"; });
-      var endWrap = (controls.find(function (item) { return item.field.key === "endRadius"; }) || {}).input;
-      endWrap = endWrap && endWrap.closest(".md-quick-field");
-      if (endWrap) endWrap.classList.toggle("parameter-hidden", !(variable && variable.input.checked));
-    }
     if (type === "chamfer") {
       var chamferMode = controls.find(function (item) { return item.field.key === "mode"; });
       var mode = chamferMode && chamferMode.input.value;

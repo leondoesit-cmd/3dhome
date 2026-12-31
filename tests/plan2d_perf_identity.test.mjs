@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { S } from "../js/state.js";
 import { wallGeom, distSeg } from "../js/geometry.js";
+import { dimensionWallBounds } from "../js/dim_chain.js";
 import { isLamp } from "../js/furniture.js";
 import {
   DIRS4, itemCorners, measure4, measureFootprintBuilds, rayToCorners, withMeasureObstacles,
@@ -184,7 +185,7 @@ function oldChainSides(Sx, walls) {
 }
 
 test("chainSides: the same sides and shell from one first-match thickness map", () => {
-  const ctx = vm.createContext({ S: {}, Map });
+  const ctx = vm.createContext({ S: {}, Map, dimensionWallBounds });
   vm.runInContext(sourceFunctionText(chainSrc, "chainSides") + "\nthis.chainSides = chainSides;", ctx);
   const r = rng(11);
   for (let k = 0; k < 80; k++) {

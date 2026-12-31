@@ -2,8 +2,13 @@
    rendering, split out of drawing_sheet.js, split out of
    js/modeler/drawing_sheet.js. It shares the editor's state through live
    imports from ./drawing_sheet.js. */
+import { annotationToolHint } from "../drawing_annotation_commands.js";
+import { assemblyDrawingText } from "./assembly_drawing_text.js";
 import { drawingMaterialName } from "../cad_appearances.js";
 import { drawWokenSnaps } from "./woken_snap_marks.js";
+import { drawSketchMobility } from "./sketch_mobility_overlay.js";
+import { drawSketchConflictPreview } from "./sketch_conflict_review.js";
+import { draftSnapCaption } from "./sketch_snap_cycle.js";
 import { assemblyHasExplodedOffsets } from "../cad_exploded_view.js";
 import { ensureSheetDoc, scaleLabel } from "../cad_sheet.js";
 import { ensureAssemblyDrawingDoc } from "../core/assembly_drawing_settings.js";
@@ -34,7 +39,7 @@ import { fin } from "../state.js";
 import { THREE } from "../three_lazy.js";
 import { syncContextActions } from "./command_manager.js";
 import { dynDrawHud, pointToLineDistance } from "./dimension_entry.js";
-import { activeSketchFrame, currentHistoryNode, invalidateSketchProjection, partUV, pathUvCircleArc, pathUvEllipse, positiveArcSweep, pushUndo, sameSketchContext, scheduleModelerDraft, sketchProjection, standardPlaneFrame, strokeUvCircle, strokeUvRect, toPx } from "./document_history.js";
+import { activeSketchFrame, currentHistoryNode, invalidateSketchProjection, partUV, pathUvCircleArc, pathUvEllipse, positiveArcSweep, pushUndo, sameSketchContext, scheduleModelerDraft, sketchProjection, standardPlaneFrame, strokeUvCircle, strokeUvRect, toPx, toUV } from "./document_history.js";
 import { assemblyDrawingBOMRows, assemblyDrawingBalloonTargets } from "./document_io.js";
 import { sketchOpenPathReadiness } from "./document_save.js";
 import { buildSheetPanel, chooseDrawingImage, chooseDrawingProjectImage, sheetForm, sheetPrompt, syncDanglingDims } from "./drawing_sheet_forms.js";
@@ -45,6 +50,7 @@ import { defBounds, renderedParts } from "./library_store.js";
 import { instanceLabels, refusalHint } from "./sketch_dimension_editor.js";
 import { sizeSketch, syncStatus } from "./sketch_entities.js";
 import { modelLengthUnit } from "./sketch_workflow.js";
+import { lengthToDocument } from "../core/document_length_units.js";
 import { fitPreview } from "./view_modes.js";
 import { addOverlayPolyline } from "./viewport_decorations.js";
 import {
@@ -79,6 +85,8 @@ function syncSheetPanel() {
   set("#mdSheetOrientation", doc.orientation);
   set("#mdSheetScale", doc.scale === "fit" ? "fit" : scaleLabel(doc.scale));
   set("#mdSheetUnits", doc.units);
+  set("#mdSheetBOMScope", E.assembly?.drawingSettings?.bomScope === "indented" ? "indented" : "partsOnly");
+  set("#mdSheetNotes", doc.notes.find(note => note.id === "sheet-user-notes")?.sourceText || "");
   set("#mdSheetStandard",doc.draftingStandard||"custom");
   set("#mdSheetSecondaryUnits",doc.secondaryUnits||"");
   set("#mdSheetSecondaryPrecision",String(doc.secondaryPrecision??2));
@@ -107,6 +115,7 @@ function drawingHintText() {
   if(tool==='insertprojectimage')return 'Click the paper, enter an app-served PNG/JPEG URL, then set position and size in paper mm';
   if(tool==='editimage')return 'Click an inserted image to edit its paper position and size';
   if(tool==='removeimage')return 'Click an inserted image to remove it; Undo restores it';
+  if (annotationToolHint(tool)) return annotationToolHint(tool);
   if (tool === "dim") return t("drawDimHint");
   if (tool === "angle") return t("drawAngleHint");
   if (tool === "baseline") return t("drawBaselineHint");
@@ -128,7 +137,7 @@ function drawingHintText() {
   if (tool === "sheetarc") return t("drawPaperArcHint");
   if (tool === "sheetellipse") return t("drawPaperEllipseHint");
   if (["sheetline","sheetpolyline","sheetrect","sheetcircle"].includes(tool)) return t("drawPaperHint");
-  return t("drawingHint");
+  return assemblyDrawingText("hint");
 }
 
 function drawingDocument() {
@@ -136,7 +145,7 @@ function drawingDocument() {
   if (!owner) return null;
   var isNew=!owner.drawing;
   var doc=E.docType==='assembly'?ensureAssemblyDrawingDoc(owner):ensureSheetDoc(owner);
-  if(isNew&&owner.documentProperties){var defaults=documentDefaults(owner);doc.units=defaults.lengthUnit;doc.draftingStandard=defaults.draftingStandard;doc.projection=defaults.projection;doc.precision=defaults.lengthPrecision;doc.anglePrecision=defaults.anglePrecision;doc.secondaryUnits=defaults.dualDimensions?(defaults.lengthUnit==='in'?'mm':'in'):null;}
+  if(isNew&&E.docType!=='assembly'&&owner.documentProperties){var defaults=documentDefaults(owner);doc.units=defaults.lengthUnit;doc.draftingStandard=defaults.draftingStandard;doc.projection=defaults.projection;doc.precision=defaults.lengthPrecision;doc.anglePrecision=defaults.anglePrecision;doc.secondaryUnits=defaults.dualDimensions?(defaults.lengthUnit==='in'?'mm':'in'):null;}
   doc.assemblyLayout=E.docType==='assembly';
   return doc;
 }
@@ -172,9 +181,9 @@ function drawingSheet() {
       topology: function(){return E.docType==='part'&&E.def?.drawing?.views.some(function(v){return configuredViewId(E.def,v);})?null:drawingTopology();},
       /* The live spelling of every hole, re-read on each build so a callout
          cannot outlive the parameters it was placed from. */
-      callouts: function () { return calloutTextById(E.def); },
+      callouts: function () { return calloutTextById(E.docType === 'assembly' ? E.assembly : E.def, drawingDocument()); },
       holeCallouts: function () {
-        return holeCallouts(E.def).map(function (row) { return { ...row, text: calloutText(row) }; });
+        return holeCallouts(E.docType === 'assembly' ? E.assembly : E.def, drawingDocument()).map(function (row) { return { ...row, text: calloutText(row) }; });
       },
       bodiesToken: function () { return E.sheetToken; },
       meta: function () {
@@ -184,7 +193,7 @@ function drawingSheet() {
       bom: function () {
         if (E.docType !== "assembly" || !E.assembly) return null;
         return assemblyDrawingBOMRows().map(function (row, index) {
-          return { item: row.item ?? index + 1, qty: row.quantity, name: row.name, description: row.description, partNumber: row.partNumber, material: row.material || "" };
+          return { ...row, item: row.item ?? index + 1, qty: row.quantity };
         });
       },
       componentBalloons:function(){return E.docType==='assembly'?assemblyDrawingBalloonTargets():[];},
@@ -418,6 +427,20 @@ function planeClipper(proj) {
     },
   };
 }
+export function sketchSheetReach(grid, sketch, view) {
+  let reach = 20 * grid;
+  for (const p of view) reach = Math.max(reach, Math.abs(p.u), Math.abs(p.v));
+  for (const p of sketch.points || []) reach = Math.max(reach, Math.abs(p.x), Math.abs(p.y));
+  for (const e of sketch.entities || []) {
+    const radius = Math.max(e.radius || 0, e.rx || 0, e.ry || 0);
+    if (radius) {
+      const center = sketch.points.find(p => p.id === e.c);
+      if (center) reach = Math.max(reach, Math.abs(center.x) + radius, Math.abs(center.y) + radius);
+    }
+  }
+  return Math.ceil(reach / grid) * grid + grid;
+}
+
 function drawSketch() {
   // openModeler builds the phone chrome (which can fire a resize) before the
   // document is loaded; there is nothing to draw until it is
@@ -444,7 +467,11 @@ function drawSketch() {
   c.lineWidth = 1;
   var projected = sketchProjection();
   if (projected) {
-    var reach = E.grid * 20, spacing = E.grid * (E.scl < 1.2 ? 4 : 1);
+    var view = [toUV(0,0), toUV(W,0), toUV(W,H), toUV(0,H)];
+    var reach = sketchSheetReach(E.grid, ensureSketch(E.def), view);
+    var spacing = E.grid * (E.scl < 1.2 ? 4 : 1);
+    while (reach / spacing > 200) spacing *= 2;
+    var gridReach = Math.floor(reach / spacing) * spacing;
     /* A quiet sheet tint separates the aligned sketch plane from the shaded
        solid without hiding either one. It is projected through the same camera
        as the geometry, so orbiting reads as a real drawing plane rather than a
@@ -462,7 +489,7 @@ function drawSketch() {
     if (planeCorners.length > 2) { c.closePath(); c.fill(); c.stroke(); }
     c.restore();
     c.beginPath();
-    for (var g = -reach; g <= reach + 1e-6; g += spacing) {
+    for (var g = -gridReach; g <= gridReach + 1e-6; g += spacing) {
       clip.segment(c, -reach, g, reach, g);
       clip.segment(c, g, -reach, g, reach);
     }
@@ -625,22 +652,14 @@ function drawSketch() {
       c.setLineDash([]);
       // Only the selected line states its own size. Labelling every segment
       // duplicates whatever dimensions the sketch already carries and buries
-      // the constraint glyphs underneath the text.
-      if (selected) {
+      // the constraint glyphs underneath the text; so does labelling every
+      // side of a shape that is selected only because it was just drawn.
+      if (selected && !(E.sselAuto && E.ssel.length > 1)) {
         var len = Math.hypot(b.x - a.x, b.y - a.y);
         var ang = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
-        var infoText = Math.round(len * 10) / 10 + " cm · " + Math.round(ang * 10) / 10 + "°";
-        var tx = (sa.x + sb.x) / 2 + 5, ty = (sa.y + sb.y) / 2 - 7;
-        if (c.fillRect) {
-          c.save();
-          c.fillStyle = isDark ? "rgba(15, 23, 42, 0.85)" : "rgba(255, 255, 255, 0.85)";
-          var tw = (c.measureText ? c.measureText(infoText).width : infoText.length * 6.5) + 6;
-          c.fillRect(tx - 3, ty - 10, tw, 13);
-          c.restore();
-        }
-        c.fillStyle = isDark ? "#fb923c" : "#e08030";
-        c.font = "11px sans-serif";
-        c.fillText(infoText, tx, ty);
+        var infoText = drawnLength(len) + " · " + Math.round(ang * 10) / 10 + "°";
+        var tx = (sa.x + sb.x) / 2 + 22 /* right of the relation glyph */, ty = (sa.y + sb.y) / 2 - 7;
+        drawValueTag(c, infoText, tx, ty, isDark);
       }
     } else if (entity.type === "point") {
       var standalone = spts.get(entity.p);
@@ -653,17 +672,8 @@ function drawSketch() {
       c.setLineDash([]);
       if (selected) {
         var ec = toPx(el2.center.x, el2.center.y);
-        var infoText = Math.round(el2.rx * 10) / 10 + " × " + Math.round(el2.ry * 10) / 10;
-        if (c.fillRect) {
-          c.save();
-          c.fillStyle = isDark ? "rgba(15, 23, 42, 0.85)" : "rgba(255, 255, 255, 0.85)";
-          var tw = (c.measureText ? c.measureText(infoText).width : infoText.length * 6.5) + 6;
-          c.fillRect(ec.x + 1, ec.y - 12, tw, 13);
-          c.restore();
-        }
-        c.fillStyle = isDark ? "#fb923c" : "#e08030";
-        c.font = "11px sans-serif";
-        c.fillText(infoText, ec.x + 4, ec.y - 4);
+        var infoText = drawnLength(el2.rx) + " × " + drawnLength(el2.ry);
+        drawValueTag(c, infoText, ec.x + 4, ec.y - 4, isDark);
       }
     } else {
       var o = circleData(entity, spts);
@@ -674,17 +684,8 @@ function drawSketch() {
       c.stroke();
       c.setLineDash([]);
       if (selected) {
-        var infoText = "R " + Number(Number(o.radius).toFixed(3));
-        if (c.fillRect) {
-          c.save();
-          c.fillStyle = isDark ? "rgba(15, 23, 42, 0.85)" : "rgba(255, 255, 255, 0.85)";
-          var tw = (c.measureText ? c.measureText(infoText).width : infoText.length * 6.5) + 6;
-          c.fillRect(sc.x + 1, sc.y - 12, tw, 13);
-          c.restore();
-        }
-        c.fillStyle = isDark ? "#fb923c" : "#e08030";
-        c.font = "11px sans-serif";
-        c.fillText(infoText, sc.x + 4, sc.y - 4);
+        var infoText = "R " + drawnLength(o.radius);
+        drawValueTag(c, infoText, sc.x + 4, sc.y - 4, isDark);
       }
     }
     c.restore();
@@ -796,7 +797,7 @@ function drawSketch() {
     c.fillRect(ws0.x - 4, ws0.y - 4, 8, 8);
     var liveL = Math.hypot(w1.u - w0.u, w1.v - w0.v);
     var liveA = (Math.atan2(w1.v - w0.v, w1.u - w0.u) * 180) / Math.PI;
-    if (!E.dynInput) c.fillText(Math.round(liveL * 10) / 10 + " cm · " + Math.round(liveA * 10) / 10 + "°", ws1.x + 10, ws1.y - 10);
+    if (!E.dynInput) c.fillText(drawnLength(liveL) + " · " + Math.round(liveA * 10) / 10 + "°", ws1.x + 10, ws1.y - 10);
     c.restore();
   }
 
@@ -897,6 +898,10 @@ function drawSketch() {
     c.stroke();
     c.setLineDash([]);
   }
+  if (live) {
+    drawSketchConflictPreview(c, sketch, toPx, isDark);
+    drawSketchMobility(c, sketch, toPx, isDark);
+  }
   drawWokenSnaps(c, E, toPx); // hover-woken points and their dotted guide
   // OSNAP marker: □ endpoint, △ midpoint, ○ center, ◇ quadrant, ✛ origin
   if (E._osnap) {
@@ -910,6 +915,19 @@ function drawSketch() {
     else if (k === "q") { c.moveTo(sp.x, sp.y - 6); c.lineTo(sp.x + 6, sp.y); c.lineTo(sp.x, sp.y + 6); c.lineTo(sp.x - 6, sp.y); c.closePath(); }
     else { c.moveTo(sp.x - 7, sp.y); c.lineTo(sp.x + 7, sp.y); c.moveTo(sp.x, sp.y - 7); c.lineTo(sp.x, sp.y + 7); }
     c.stroke();
+    var snapCaption = draftSnapCaption();
+    if (snapCaption) {
+      c.save();
+      c.font = "700 11px sans-serif";
+      c.textAlign = "left";
+      var snapWidth = c.measureText(snapCaption).width, labelX = Math.max(2, Math.min(sp.x + 12, W - snapWidth - 12));
+      var labelY = Math.max(16, Math.min(sp.y + 23, H - 4));
+      c.fillStyle = isDark ? "#172435" : "#ffffff";
+      c.fillRect(labelX - 3, labelY - 11, snapWidth + 8, 15);
+      c.fillStyle = isDark ? "#fcd34d" : "#854d0e";
+      c.fillText(snapCaption, labelX, labelY);
+      c.restore();
+    }
     if (k === "h" || k === "v" || k === "par" || k === "perp" || k === "ext") {
       c.fillStyle = "#c8a018"; c.font = "700 11px sans-serif";
       c.fillText(({ h: "H", v: "V", par: "∥", perp: "⊥", ext: "⋯" })[k], sp.x + 8, sp.y - 8);
@@ -935,6 +953,24 @@ function drawSketch() {
     var hud = toPx(E._mouse.u, E._mouse.v);
     dynDrawHud(c, hud.x, hud.y);
   }
+}
+
+// The size a selected edge or circle states beside itself, on a small plate.
+function drawValueTag(c, text, x, y, isDark) {
+  c.font = "11px sans-serif";
+  if (c.fillRect) {
+    var width = (c.measureText ? c.measureText(text).width : text.length * 6.5) + 6;
+    c.fillStyle = isDark ? "rgba(15, 23, 42, 0.85)" : "rgba(255, 255, 255, 0.85)";
+    c.fillRect(x - 3, y - 10, width, 13);
+  }
+  c.fillStyle = isDark ? "#fb923c" : "#e08030";
+  c.fillText(text, x, y);
+}
+
+// A length on the drawing, in the document's own unit.
+function drawnLength(cm) {
+  var unit = modelLengthUnit();
+  return Math.round(lengthToDocument(cm, unit) * 100) / 100 + " " + unit;
 }
 
 export {

@@ -73,13 +73,13 @@ export function proposalParts(proposal, scene) {
   var items = scene.items || [], parts = [];
   commandsOf(proposal).forEach(function (command) {
     var id = command && command.commandId, p = paramsOf(command), view = command && command.preview || {};
-    if (id === "item.move") {
+    if (id === "item.move" || id === "item.replace") {
       var item = items.find(function (it) { return String(it.id) === String(p.itemId); });
       var to = p.to || view.center || {};
       parts.push({
         kind: "item", action: "move", id: p.itemId, name: itemName(scene, item || { id: p.itemId, type: p.type || view.type }),
         at: { x: num(to.x), z: num(to.z) },
-        footprint: placed(p.itemId, (item && item.type) || p.type, to, view.width || (item && item.w), view.depth || (item && item.d),
+        footprint: placed(p.itemId, id === "item.replace" ? p.type : (item && item.type) || p.type, to, view.width || (item && item.w), view.depth || (item && item.d),
           view.rotation != null ? view.rotation : item && item.rot, item),
       });
     } else if (id === "item.place") {
@@ -109,6 +109,10 @@ export function proposalParts(proposal, scene) {
         kind: p.type === "window" ? "window" : p.type === "door" ? "door" : "opening", action: "new", id: null, name: "",
         at: { x: num(oc.x), z: num(oc.z) }, hostWallId: p.wallId != null ? p.wallId : view.wallId, width: num(view.width || p.width),
       });
+    } else if (id === "room.resize" && view.room) {
+      var resized = (scene.rooms || []).find(function (r) { return r.key === view.room.roomKey; });
+      parts.push({ kind: "room", action: "resize", name: view.room.name, resize: view, area: view.area ?? view.room.to.width * view.room.to.depth / 10000,
+        at: { x: num(resized?.cx), z: num(resized?.cz) } });
     } else if (id === "room.create") {
       var outline = view.outline || [], cx = 0, cz = 0;
       outline.forEach(function (q) { cx += num(q.x); cz += num(q.z); });

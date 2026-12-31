@@ -41,7 +41,7 @@ test('turning right (az up) brings the right face round, with right on the right
 
 test('the 3D view syncs the cube after every render and hides it outside 3D', () => {
   const source = readFileSync(new URL('../js/modeler/view_modes.js', import.meta.url), 'utf8');
-  assert.match(source, /afterRender: function \(view\) \{[\s\S]*syncViewCube\(view, \{ visible: E\.mode === "3d", setView: setView \}\);/);
+  assert.match(source, /afterRender: function \(view\) \{[\s\S]*syncViewCube\(view, \{ visible: E\.mode === "3d", setView: id => \{ view\.userFramed = true; setView\(id\); \} \}\);/);
 });
 
 test('visible cube faces keep their DOM nodes through an orbit and accept keyboard activation', () => {

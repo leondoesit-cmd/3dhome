@@ -97,6 +97,18 @@ test('warm lamp moves reuse the vendored renderer node-builder states', async t 
   assert.ok(casters > 0);
   const group = v.itemCache.get(lamp.id).g;
   assert.ok(group.fixture.lights.some(l => l.castShadow));
+  const { settlePracticalLights } = await import('../js/view3d/lighting.js');
+  const warmKey = node.getCacheKey(true);
+  for (const lightOn of [false, true, false, true]) {
+    Object.assign(lamp, { lightOn, lightI: lightOn ? .75 : 0, lightColor: 0x80ddff });
+    S.items3D.set(lamp.id, 'build');
+    applyItemOps();
+    compileMeshes();
+    assert.equal(node.getCacheKey(true), warmKey);
+    settlePracticalLights(performance.now() + 1000);
+    compileMeshes();
+    assert.equal(builds, warm, 'neither a switch nor settling builds a receiver, fixture or depth shader');
+  }
   for (let i = 0; i < 30; i++) {
     lamp.x += 10;
     S.items3D.set(lamp.id, 'move');

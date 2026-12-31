@@ -4,11 +4,16 @@ import { S, uid, fin, MOUNTH, WALL_H, WALL_T } from "./state.js";
 import { setSkin, clearGroup } from "./primitives.js";
 import { captureTextureMisses } from "./texture_dependencies.js";
 import { FURN, variantOf } from "./furniture_models.js";
+import { finishSwaps } from "./item_finishes.js";
 import { ensureItemDefinition, rebuildItem } from "./core/project.js";
 import { cloneDomain } from "./core/schema.js";
+import { catalogEmbedding, placementBottom, itemBoundsKey as vSpanKey, cachePlacementFootprint,
+  clearPlacementFootprints, invalidatePlacementFootprint } from "./item_embedding.js";
 import { designNewStairs } from "./stair_floors.js";
 import { setLayoutSetId } from "./group_frame.js";
 import { reseat } from "./stack.js";
+import { setPieceHeights } from "./commands/room_resize.js";
+import { finishSkin, mirrorBuiltItem } from "./item_look.js";
 
 // build a piece into `g` with its variant finish applied. Every caller that
 // renders furniture (3D scene, vertical-span probe, modeler import) goes
@@ -59,9 +64,15 @@ export function buildItem(g, it, projectState = S) {
       allTexColor: it.texTint ? parseInt(it.texTint.replace("#", "0x"), 16) : null,
     };
   }
+  if (it && it.finishColor) sk = finishSkin(sk, f, it.finishColor);
+  // finishes chosen part by part go over the variant's own colours
+  const parts = it && finishSwaps(it.materialOverrides);
+  if (parts) sk = { ...sk, swap: { ...(sk && sk.swap), ...parts } };
   setSkin(sk);
   try {
-    f.build(g, it);
+    // a piece with a cabinet design is that design: what the parts list and quote are for
+    (it && it.cab ? FURN.cabsys : f).build(g, it);
+    if (it && it.mirrored) mirrorBuiltItem(g, THREE);
   } finally {
     setSkin(null);
   }
@@ -77,6 +88,7 @@ export function buildItemPicture(g, source) {
 }
 // plan/elevation/thumbnail fill color, honoring the variant's own `col`
 export function fcolor(it) {
+  if (it.finishColor) return it.finishColor;
   var v = variantOf(it);
   return (v && v.col) || (FURN[it.type] && FURN[it.type].col) || "#c9bfa6";
 }
@@ -97,6 +109,7 @@ export function fcolor(it) {
    type+size. */
 var vSpanCache = new Map();
 export function clearVSpanCache(type) {
+  clearPlacementFootprints(type);
   if (type === undefined) return vSpanCache.clear();
   const prefix = type + ":";
   for (const key of vSpanCache.keys()) {
@@ -105,6 +118,7 @@ export function clearVSpanCache(type) {
 }
 
 export function invalidateItemVSpan(it) {
+  invalidatePlacementFootprint(it);
   vSpanCache.delete(vSpanKey(it));
 }
 
@@ -115,12 +129,20 @@ export function clearCabinetVSpanCache() {
   for (const type of types) clearVSpanCache(type);
 }
 
-// variant is part of the key: a wall-hung toilet or a four-poster bed
-// occupies a different vertical span than the model's default shape
-function vSpanKey(it) {
-  // a modular cabinet builds at its spec's own elevation (a wall unit hangs): that is part of its span
-  var cabElev = it.cab && Number(it.cab.elev) ? ":e" + Number(it.cab.elev) : "";
-  return it.type + ":" + it.w + "x" + it.d + "x" + it.h + ":" + (it.variant || "") + cabElev;
+// Include only material geometry, in the item's own frame even if already
+// placed. Runtime lights, targets and helper lines do not occupy wall space.
+export function itemMeshBox(group) {
+  const bounds = new THREE.Box3(), box = new THREE.Box3(), matrix = new THREE.Matrix4();
+  group.updateWorldMatrix(true, true);
+  const inverse = group.matrixWorld.clone().invert();
+  group.traverse(object => {
+    if (!object.isMesh || object.userData.helper || !object.geometry) return;
+    const source = object.boundingBox === undefined ? object.geometry : object;
+    if (!source.boundingBox) source.computeBoundingBox();
+    matrix.multiplyMatrices(inverse, object.matrixWorld);
+    bounds.union(box.copy(source.boundingBox).applyMatrix4(matrix));
+  });
+  return bounds;
 }
 // The span the piece's own geometry occupies, before any per-item offset.
 function baseVSpan(it) {
@@ -148,10 +170,11 @@ function baseVSpan(it) {
     // A temporary height probe must not make a surrounding structure build
     // depend on a furniture finish it never draws.
     captureTextureMisses(() => buildItem(g, it));
-    g.updateMatrixWorld(true);
-    var bb = new THREE.Box3().setFromObject(g);
-    if (fin(bb.min.y) && fin(bb.max.y) && bb.max.y > bb.min.y)
+    var bb = itemMeshBox(g);
+    if (fin(bb.min.y) && fin(bb.max.y) && bb.max.y > bb.min.y) {
       span = { lo: bb.min.y, hi: bb.max.y };
+      cachePlacementFootprint(key, footprintOfBox(bb), true);
+    }
   } catch (e) {
     // a builder that needs more than a bare group — fall back to floor-standing
   } finally {
@@ -165,10 +188,13 @@ function baseVSpan(it) {
   vSpanCache.set(key, span);
   return span;
 }
-// baseVSpan()'s rule for turning a built piece's Box3 into its span
+function footprintOfBox({ min, max }) {
+  return { w: max.x - min.x, d: max.z - min.z, offsetX: (min.x + max.x) / 2, offsetZ: (min.z + max.z) / 2 };
+}
+// The sprite cache persists this record, including the local footprint.
 export function spanOfBox(box, it) {
   return box && box.min && box.max && fin(box.min.y) && fin(box.max.y) && box.max.y > box.min.y
-    ? { lo: box.min.y, hi: box.max.y } : { lo: 0, hi: (it && it.h) || 0 };
+    ? { lo: box.min.y, hi: box.max.y, footprint: footprintOfBox(box) } : { lo: 0, hi: (it && it.h) || 0 };
 }
 /* A caller that has just built the piece anyway (the presentation-plan
    picture bake, js/plan_sprites.js) hands its bounding box over, so the
@@ -177,7 +203,9 @@ export function spanOfBox(box, it) {
    Returns true when it was new. */
 export function rememberVSpan(it, box) {
   if (!it || !FURN[it.type] || !box || !threeLoaded()) return false;
-  return seedVSpan(vSpanKey(it), spanOfBox(box, it));
+  const key = vSpanKey(it), span = spanOfBox(box, it);
+  cachePlacementFootprint(key, span.footprint, true);
+  return seedVSpan(key, span);
 }
 /* The cache key of a piece's span, and a span learnt elsewhere under it:
    the presentation plan keeps each picture's span with the picture on disk,
@@ -189,7 +217,9 @@ export function vSpanKeyOf(it) {
   return it && FURN[it.type] ? vSpanKey(it) : null;
 }
 export function seedVSpan(key, span) {
-  if (!key || !span || !fin(span.lo) || !fin(span.hi) || vSpanCache.has(key)) return false;
+  if (!key || !span || !fin(span.lo) || !fin(span.hi)) return false;
+  cachePlacementFootprint(key, span.footprint, false);
+  if (vSpanCache.has(key)) return false;
   vSpanCache.set(key, { lo: span.lo, hi: span.hi });
   toMeasure.delete(key);
   return true;
@@ -210,10 +240,15 @@ export function elevOffset(it) {
   return fin(ceiling) ? ceiling - baseVSpan(it).hi : 0;
 }
 export function itemVSpan(it) {
+  if (it?.cab) {
+    const lo = placementBottom(it);
+    return { lo, hi: lo + it.h };
+  }
   var b = baseVSpan(it);
   var off = elevOffset(it);
   return off ? { lo: b.lo + off, hi: b.hi + off } : b;
 }
+setPieceHeights(itemVSpan);
 
 /* For paint paths, where measuring is too slow to do inline: a first paint
    of a generated home would build every distinct piece (~90 ms of one task)
@@ -222,7 +257,7 @@ export function itemVSpan(it) {
    measureVSpanSoon() measures it in idle moments, a few pieces per slice,
    then dispatches "vspan:ready" once so the plan repaints. */
 export function knownVSpan(it) {
-  if (!it || !FURN[it.type]) return itemVSpan(it);
+  if (!it || it.cab || !FURN[it.type]) return itemVSpan(it);
   return vSpanCache.has(vSpanKey(it)) ? itemVSpan(it) : null;
 }
 /* Before three has loaded nothing can be measured: a span asked for then waits
@@ -300,6 +335,7 @@ export function mkItem(type, x, z, rot, host) {
     d: f.d || 60,
     h: f.h || 80,
     rot: rot || 0,
+    ...(f.embed && f.embed !== catalogEmbedding(type) && { embed: cloneDomain(f.embed) }),
     ...(host && { on: host.id, elev: itemVSpan(host).hi }),
   };
 }
@@ -316,6 +352,7 @@ export function emptyScene() {
   S.rectDraft = null;
   S.placeType = null;
   S.wallCons = [];
+  S.acceptedAngles = {};
 }
 
 export function defaultScene() {

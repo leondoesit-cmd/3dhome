@@ -13,6 +13,7 @@ function photoHarness() {
   const context = vm.createContext({
     Worker, performance: { now: () => 0 }, navigator: { hardwareConcurrency: 3 },
     extractPTScene: () => ({ camera: { aspect: 1 } }), has3D: () => true, t: key => key,
+    currentLens: () => ({ aperture: 0 }), getLang: () => "",
   });
   vm.runInContext(moduleSource("js/photomode.js").replace(/^import .*;$/gm, "").replace(/^export /gm, ""), context);
   Object.assign(context, {
@@ -22,7 +23,8 @@ function photoHarness() {
       putImageData: image => paints.push(Array.from(image.data)),
     }) },
     progEl: {}, dnEl: { value: "40" }, sppEl: { value: "40" },
-    overlay: { classList: { add() {}, remove() {} } },
+    overlay: { focus() {}, classList: { add() {}, remove() {}, contains: () => true } },
+    syncBatch() {}, showPreview() {},
   });
   context.start();
   function report(worker, y0) {

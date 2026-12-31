@@ -52,7 +52,7 @@ test('texture cards render API names as text and allow only hex badge colors', a
   const createCard = await renderer('ui_textures.js', 'createTextureCard', {
     document: { createElement: tag => new Element(tag) }, getLang: () => 'en',
     selectedTexture: null, previewBackground: () => 'url("https://example.com/thumb.jpg")',
-    isFavorite: () => false, applySelectedTexture() {},
+    isFavorite: () => false, isFinish: () => false, applySelectedTexture() {}, tileSize: cm => cm + ' cm',
   });
   const attack = '<img src=x onerror="alert(1)"> & "name"';
   for (const color of ['#abc', '#ABCD', '#123456', '#12ab34CD', undefined, '', 'red', '#12', '#123456789', '#ggg', 'url(https://bad.test)', '#abc; color:red', '#abc" onmouseover="alert(1)']) {

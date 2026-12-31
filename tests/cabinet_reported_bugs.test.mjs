@@ -7,7 +7,13 @@ import { captureCabinetSession, restoreCabinetSession } from '../js/cabinet_sess
 import { syncCabinetDefinition } from '../js/parametric_cabinet.js';
 import { parseCabinetDimension } from '../js/cabinet_units.js';
 import { numInput } from '../js/ui_cabinet_ctx.js';
+import { pickCabinetPanelDrawing } from '../js/ui_cabinet_panel_selection.js';
 import { loadUnitSettings, saveUnitSettings } from '../js/unit_settings.js';
+import { createHistory } from '../js/edit_history.js';
+import { commitSheetSize } from '../js/studio_shell/place_bar.js';
+import { executeCommand, itemPlaceCommand } from '../js/commands/index.js';
+import { readPlan, diffPlans, rows } from '../js/plan_sync/changes.js';
+import { createGuest, createHost } from '../js/plan_sync/replica.js';
 
 // Exercise the actual UI functions with controlled DOM/dependencies, without
 // importing their GPU/browser graph. Acorn keeps nested callbacks intact.
@@ -75,6 +81,177 @@ function fixture(cols = [{ w: 50, secs: [{ t: 'shelves', h: 100 }, { t: 'shelves
   return { ...cabinet, E, api, calls, sp: () => E.it?.cab, T: key => key, isEn: () => true };
 }
 
+test('rail fit reserves the dock and its inset even before the toolbar mounts', () => {
+  const classes = new Set(['pro-compact', 'dock-rail']);
+  let dock = null;
+  const { dockClearance } = functions('ui_cabinet_view', ['dockClearance'], {
+    E: { host: { querySelector: () => dock } },
+    document: { body: { classList: { contains: name => classes.has(name) } } },
+    css: name => name === '--ps-dock-h' ? '108px' : '',
+  });
+  assert.equal(1112 - dockClearance(), 994);
+  dock = { getBoundingClientRect: () => ({height: 60}) };
+  assert.equal(1112 - dockClearance(), 1042);
+  classes.delete('dock-rail');
+  assert.equal(dockClearance(), 0);
+  classes.clear();
+  assert.equal(dockClearance(), 0);
+});
+
+function cabinetSession(draft) {
+  const f = fixture(), { E } = f;
+  const it = Object.assign(E.it, {id: 10, type: 'cabsys', x: 0, z: 0, rot: 0});
+  const previous = draft ? {kind: 'wall', ref: {id: 1}} : {kind:'item', ref:it};
+  const S = {items: draft ? [] : [it], idc: 10, sel: previous};
+  const fields = ['w','d','h'].map(() => new EventTarget());
+  const events = [];
+  const history = createHistory({
+    get: () => JSON.stringify({items:S.items, idc:S.idc}),
+    set: s => Object.assign(S, JSON.parse(s)),
+  }).seed();
+  history.push('earlier edit');
+  S.idc++;
+  history.undo();
+  if (!draft) S.items[0]=it;
+  const env = {state:S, domain:'planner', itemCatalog:{cabsys:it}, version:{current:()=>history.position()}, history:{
+    begin: () => history.begin(), commit: () => history.commit('place'), abort: () => history.abort(),
+  }};
+  Object.assign(E, { open:true, host:{style:{},querySelector:()=>null}, draft: draft ? {items:[], env} : null });
+  E.placementDraft=E.draft;
+  const fillProps = () => {
+    if (S.sel.kind === 'item') ['w','d','h'].forEach((key,i) => { fields[i].value = String(S.sel.ref[key]); });
+  };
+  const noop = () => {};
+  const bindings = Object.fromEntries(('closeCabinetShop cancelRuntimePreview dismissSizeDlg closeSizeEdit isKeysOpen ' +
+    'disposeCabinetMobile dockOnClose updateCost render2D syncDimInputs syncOpenUI followRun clearCabinetVSpanCache ' +
+    'draw updatePreview fillInspector fillLook fillTechnical fillHardware fillSite fillChecks fillBOM ' +
+    'showCabinetPanelSelection fillIdCard fillStatusBar syncSessionStatus commit').split(' ').map(key => [key,noop]));
+  const ui = functions('ui_cabinet', ['stateOf','stateKey','isEdited','changed','refreshCabinet','placeDraft','revert','restoreDesign','cancelCabinet','closeCabinet'], {
+    ...f, ...bindings, S, captureCabinetSession, restoreCabinetSession, syncCabinetDefinition, fillProps,
+    captureHistorySession:()=>({history:history.saveSession(),items:S.items.slice(),idc:S.idc,sel:S.sel}),
+    restoreHistorySession:saved=>{
+      Object.assign(S,{items:saved.items,idc:saved.idc,sel:saved.sel});
+      history.loadSession(saved.history);
+      return true;
+    },
+    editScope: () => 'instance', confirm: () => true, uid: () => S.idc++, executeCommand, itemPlaceCommand,
+    flashHint: message => assert.fail(message),
+    select: sel => { S.sel = sel; fillProps(); }, window:{dispatchEvent: event => events.push(event.type)}, CustomEvent,
+  });
+  ui.changed(true, false);
+  E.base = ui.stateOf();
+  fillProps();
+  return {ui, S, it, previous, fields, events, history};
+}
+
+test('Done and Escape refresh all three inspector values before the phone commits a size', () => {
+  for (const cancel of [false,true]) {
+    const {ui, S, it, fields} = cabinetSession(false);
+    Object.assign(it, {w: 200, h: 200});
+    ui.changed();
+    if (cancel) ui.cancelCabinet();
+    else ui.closeCabinet();
+    assert.deepEqual(fields.map(field => field.value), cancel ? ['120','60','240'] : ['200','60','200']);
+    fields[0].addEventListener('blur', () => { it.w = Number(fields[0].value); });
+    commitSheetSize(S, S.sel, fields[0], fields[0].value);
+    assert.equal(it.w, cancel ? 120 : 200);
+  }
+});
+
+test('an untouched switch blank leaves selection, undo, redo, definitions and placement events alone', () => {
+  for (const exit of ['closeCabinet','cancelCabinet']) {
+    const {ui, S, previous, events, history, it} = cabinetSession(true);
+    const before = history.tree();
+    it.cab.open = 0.5;
+    ui.changed();
+    ui[exit]();
+    assert.equal(S.sel, previous);
+    assert.deepEqual(S.items, []);
+    assert.equal(S.parametric, undefined);
+    assert.equal(S.idc, 10);
+    assert.deepEqual(events, []);
+    assert.deepEqual(history.tree(), before);
+    history.redo();
+    assert.equal(S.idc, 11);
+  }
+});
+
+test('B3 cabinet_session cancels a placed personal draft and preserves planner undo and redo', () => {
+  const {ui, S, it, history}=cabinetSession(true);
+  const chair={id:1,type:'chair',x:300,z:0,w:40,h:80,d:40,rot:0};
+  S.items.push(chair);
+  history.push('Move chair');
+  chair.x=350;
+  const before=history.tree();
+  it.w=200;
+  ui.changed();
+  assert.equal(S.items.length,2);
+  ui.cancelCabinet();
+  assert.deepEqual(S.items,[chair]);
+  assert.deepEqual(history.tree(),before);
+  assert.ok(history.undo());
+  assert.equal(S.items.length,1);
+  assert.equal(S.items[0].x,300);
+  assert.ok(history.redo());
+  assert.equal(S.items.length,1);
+  assert.equal(S.items[0].x,350);
+});
+
+test('B3 cabinet_session cancels an existing cabinet edit without removing the cabinet', () => {
+  const {ui,S,it}=cabinetSession(false);
+  it.w=200;
+  ui.changed();
+  ui.cancelCabinet();
+  assert.deepEqual(S.items,[it]);
+  assert.equal(it.w,120);
+});
+
+test('the first design edit places exactly one cabinet, undoable in the plan', () => {
+  const {ui, S, it, events, history} = cabinetSession(true);
+  it.w = 200;
+  ui.changed();
+  it.h = 200;
+  ui.changed();
+  ui.closeCabinet();
+  assert.deepEqual(S.items, [it]);
+  assert.equal(S.sel.ref, it);
+  assert.deepEqual(events, ['planner-item-created', 'planner-items-placed']);
+  assert.ok(S.parametric.definitions[it.definitionId]);
+  history.undo();
+  assert.deepEqual(S.items, []);
+  history.redo();
+  assert.equal(S.items[0].h, 200);
+});
+
+test('front selection and its dimensions use the body accent once per draw', () => {
+  const f = fixture();
+  const strokes = [], dimensions = [];
+  const noop = () => {};
+  const cx = {
+    clearRect: noop, fillRect: noop, fillText: noop, save: noop, restore: noop,
+    strokeRect() { if (this.lineWidth === 3) strokes.push(this.strokeStyle); },
+  };
+  Object.assign(f.E, { open: true, cx, vw: 600, vh: 600, axis: 'front' });
+  const body = {}, layout = {
+    sp: {}, cols: [{ x0: -50, x1: 50, w: 100, secs: [{ y0: 0, y1: 100, ref: { t: 'shelves' } }] }],
+  };
+  let accent, reads = 0;
+  const { draw } = functions('ui_cabinet_view', ['draw', 'css'], {
+    ...f, document: { body }, getComputedStyle(element) {
+      assert.equal(element, body);
+      return { getPropertyValue(name) { if (name === '--accent') { reads++; return accent; } return ''; } };
+    },
+    layoutCab: () => layout, hintPad: () => 84, viewZoom: 1, viewPanX: 0, viewPanY: 0,
+    drawSecDetail: noop, legibleInk: () => 'black', dimLen: String, dimTick: noop,
+    dimTickV(c, a, b, x, label, color, overall) { if (!overall) dimensions.push(color); },
+    drawElevationExtras: noop, drawCabinetPanelTargets: noop, partCorners: noop,
+  });
+  for (accent of [' #c2311b ', '#1c7549', '']) draw();
+  assert.equal(reads, 3);
+  assert.deepEqual(strokes, ['#c2311b', '#1c7549', '#3b82f6']);
+  assert.deepEqual(dimensions, strokes);
+});
+
 test('#1 BOM render and export tolerate missing definitions and metadata', () => {
   const f = fixture(), wrap = new Node();
   f.E.it.definitionId = 'def';
@@ -82,8 +259,8 @@ test('#1 BOM render and export tolerate missing definitions and metadata', () =>
   const S = {};
   const ui = functions('ui_cabinet_inspect', ['fillBOM', 'exportBOM'], {
     ...f, S, el, layoutCab: () => ({}), cutList: () => [], hardwareList: () => [], cabPrice: () => 0,
-    bandById: () => null, bandMeters: () => 0, document: { createElement: el },
-    URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} }, setTimeout: fn => fn(),
+    bandById: () => null, bandMeters: () => 0, cabinetProductionParts: () => ({parts: []}), document: { createElement: el },
+    URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} }, setTimeout: fn => fn(), desT: key => key, shapeNote: () => '', escHTML: String,
   });
   for (const parametric of [undefined, {}, { definitions: {} }, { definitions: { def: {} } }, { definitions: { def: { metadata: { manufacturingReviewRequired: true } } } }]) {
     S.parametric = parametric;
@@ -151,7 +328,7 @@ function wire(f, hit) {
   const cv = new Node('canvas');
   Object.assign(f.E, { cv, open: true, mode: '2d', axis: 'front', view: {} });
   functions('ui_cabinet_view', ['wireCanvas'], {
-    ...f, hit, resetElevationView() {}, toModel: event => event, draw() {}, queueDraw() {},
+    ...f, hit, pickCabinetPanelDrawing, resetElevationView() {}, toModel: event => event, draw() {}, queueDraw() {},
     displayUnit: () => 'cm', toDisp: value => value, fromDisp: value => value,
     fin: Number.isFinite, ...f.overrides,
   }).wireCanvas();
@@ -328,6 +505,7 @@ test('#17 incomplete joinery panel dimensions cannot crash production drawings',
   const { cabinetProductionDrawingHTML } = functions('cabinet_production_drawings', ['cabinetProductionDrawingHTML'], {
     cabinetProductionStaleness: () => ({ stale: false }), cabinetManufacturingReport: () => ({ items: [], issues: [] }),
     cabinetSavedJoineryReport: () => ({ plans: [{ valid: true, request: {}, report: { operations: [{ panelId: 'p', setup: 'edge' }] } }], issues: [] }),
+    roleLabelHe: cabinet.roleLabelHe,
     esc: value => String(value ?? ''), size: () => '', view: () => '', number: String,
   });
   const html = cabinetProductionDrawingHTML({ manifest: { parts: [{ id: 'p' }] } }, []);
@@ -337,12 +515,24 @@ test('#17 incomplete joinery panel dimensions cannot crash production drawings',
 test('#18 section paste names the action correctly and pasted parts shed copied IDs', () => {
   for (const kind of ['sec', 'col']) {
     const f = fixture();
+    Object.assign(f.E.it,{id:1,type:"cabsys",x:0,z:0});
+    f.normalizeSpec(f.sp(),f.E.it.w,f.E.it.h,f.E.it.d);
+    const state = {items:[f.E.it]};
+    const host = createHost(readPlan(state)), guest = createGuest(host.plan,0,"guest");
     f.E.clip = { kind, json: JSON.stringify(kind === 'sec' ? { hid: 'S1', t: 'shelves', h: 20 } : { hid: 'C1', w: 30, secs: [{ hid: 'S1', t: 'shelves', h: 100 }] }) };
     functions('ui_cabinet', ['pasteColumn'], { ...f, act: f.api.act, touch: f.api.touch, changed: f.api.changed }).pasteColumn();
     assert.deepEqual(f.calls[0], ['act', kind === 'sec' ? 'pasteSec' : 'pasteCol']);
     const pasted = kind === 'sec' ? f.sp().cols[0].secs[1] : f.sp().cols[1];
     assert.equal(pasted.hid, undefined);
     if (pasted.secs) assert.equal(pasted.secs[0].hid, undefined);
+    // The real designer normalizes dimensions and assigns fresh ids in changed().
+    f.normalizeSpec(f.sp(),f.E.it.w,f.E.it.h,f.E.it.d);
+    const batch = {sequence:1,changes:diffPlans(guest.live,readPlan(state))};
+    assert.equal(guest.submit(batch,{local:true}).reason,undefined);
+    const packet = host.accept(batch,"guest");
+    assert.equal(packet.reason,undefined);
+    assert.ok(guest.receive(packet));
+    assert.deepEqual(rows(host.plan,"floor-1","item").get(1).cab,f.sp());
   }
 });
 
@@ -352,6 +542,7 @@ test('#19 carcass stock updates matching shelves and preserves a custom shelf th
     f.sp().shelf = shelf;
     f.E.host = { querySelector: () => new Node() };
     functions('ui_cabinet_inspect', ['fillLook'], {
+      withFocusPreserved: (_, cb) => cb(), grainSection() {}, trimSection() {}, boardsSection() {}, stockPicked() {}, customBoards: () => [],
       ...f, el, layoutCab: () => ({}), fitCtx: () => ({}), FRONTS: {}, FINISH: {}, BANDING: [],
       sheetsFor: role => role === 'carcass' ? [{ id: 'sheet', t: 2.5 }] : [],
       sheetLabel: () => '', sheetPrice: () => 0, sheetById: () => ({ t: 2.5 }),
@@ -536,7 +727,7 @@ test('#28 preset previews tolerate absent specs, unknown families and zero total
   f.E.it.cab = null;
   let cols = [{ w: 0, secs: [{ h: 0 }, { h: 0 }] }];
   const { presetPreview } = functions('ui_cabinet_inspect', ['presetPreview'], {
-    ...f, formatCm: String, makeSpec: (...values) => { args.push(values); return { cols }; },
+    ...f, formatCm: String, desLen: String, makeSpec: (...values) => { args.push(values); return { cols }; },
   });
   let html = presetPreview({ id: 'custom', fam: 'unknown' });
   assert.ok(html.includes('<svg')); assert.doesNotMatch(html, /NaN|Infinity/);
@@ -579,7 +770,7 @@ test('#30 inspector door leaf controls fall back safely before elevation layout 
     layoutCab: () => ({ cols: [{}] }), fitCtx: () => ({ w: 50, colH: 200, d: 60 }),
     splitColumn() {}, dupColumn() {}, delColumn() {},
     moveBtn: () => new Node(), columnsEven: () => true, evenWidths() {}, mirrorCabinet() {},
-    moveColumnBy() {}, moveSectionBy() {},
+    moveColumnBy() {}, moveSectionBy() {}, fillMultiPanel: () => false, multiButton() {}, applianceSection() {}, hobSection() {},
   });
   for (const view of [null, {}, { L: null }, { L: {} }, { L: { cols: [] } }, { L: { cols: [{ doorLeaves: 2 }] } }]) {
     labels.length = 0; f.E.view = view; fillInspector();
@@ -649,7 +840,7 @@ test('#35 user presets record an action, touch the new spec and disarm drawing t
   f.api.touch = () => { f.sp().auto = false; f.calls.push(['touch']); };
   f.api.setTool = value => { f.E.tool = value; f.calls.push(['setTool', value]); };
   functions('ui_cabinet_inspect', ['fillMine'], {
-    ...f, el, btn, document: { createElement: el }, cabinetPresets: () => [preset], matches: () => true,
+    keepClientPage: (_, cab) => cab, ...f, el, btn, document: { createElement: el }, cabinetPresets: () => [preset], matches: () => true,
     fillPresets() {}, fillFamilies() {}, normalizeSpec() {},
   }).fillMine();
   wrap.children[0].click();
@@ -663,7 +854,7 @@ test('#36 hardware inspector initializes missing hardware and its controls updat
   const f = fixture(), picks = [], checks = [];
   f.E.host = { querySelector: () => new Node() };
   const { fillHardware } = functions('ui_cabinet_inspect', ['fillHardware'], {
-    ...f, el, row: (_, node) => node,
+    withFocusPreserved: (_, cb) => cb(), handleSection() {}, ...f, el, row: (_, node) => node,
     select: (_, __, cb) => { picks.push(cb); return new Node(); },
     checkbox: (_, __, cb) => { checks.push(cb); return new Node(); },
   });

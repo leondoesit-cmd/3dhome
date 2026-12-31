@@ -86,8 +86,8 @@ test("the context row never holds more than four verbs; the rest go behind More"
   assert.match(shell, /key === "overflow"\) buildOverflowSheet\(\)/);
 });
 
-test("Finish opens the material library on rooms, walls and pieces", () => {
-  assert.match(shell, /finishBtn = \{[^}]*run\("openTextureGallery"\)/);
+test("Finish opens the finish window on a piece, the material library on rooms and walls", () => {
+  assert.match(shell, /finishBtn = \{[^}]*run\(kind === "item" \? "openFinishes" : "openTextureGallery"\)/);
   for (const kind of ["item", "wall", "room"])
     assert.match(shell, new RegExp('if \\(kind === "' + kind + '"\\)[\\s\\S]*?finishBtn'), kind);
 });
@@ -137,7 +137,7 @@ test("double-click acts on what it landed on, not on the standing selection", ()
   assert.match(block, /var op = hitOpening\(px, pz\);[\s\S]*?flipSwing/);
   assert.match(block, /var it = hitItem\(px, pz\);[\s\S]*?rotSel90/);
   assert.match(block, /if \(S\.tool && S\.tool !== "select"\) return;/);
-  assert.match(block, /role === "viewer"/, "a read-only viewer cannot edit by double-clicking");
+  assert.match(block, /!canEditPlan\(\)/, "a read-only viewer cannot edit by double-clicking");
   assert.match(block, /isElevation\(\)/, "the elevation pane is a side view, not a plan");
 });
 

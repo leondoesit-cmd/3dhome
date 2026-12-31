@@ -1,6 +1,7 @@
 /* The CAD editor's buildDOM: the editor shell, ribbon, panes and their event
    wiring, split out of js/modeler.js. It shares the editor's state through live
    imports from ../modeler.js. */
+import { mirrored } from "../text_dir.js";
 import "../core/command_shortcuts.js";
 import "../core/custom_properties.js";
 import "../core/temporary_axes.js";
@@ -61,7 +62,7 @@ function buildDOM() {
   });
   leftResizer.addEventListener("pointermove", function (e) {
     if (!lDrag) return;
-    var direction = document.documentElement.dir === "rtl" ? -1 : 1;
+    var direction = mirrored() ? -1 : 1;
     var dx = (e.clientX - lDrag.startX) * direction;
     var newW = Math.max(210, Math.min(lDrag.startW + dx, window.innerWidth - 420));
     leftPanel.style.width = newW + "px";
@@ -74,7 +75,7 @@ function buildDOM() {
   leftResizer.addEventListener("keydown", function (e) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
-    var direction = document.documentElement.dir === "rtl" ? -1 : 1;
+    var direction = mirrored() ? -1 : 1;
     var delta = (e.key === "ArrowRight" ? 16 : -16) * direction;
     leftPanel.style.width = Math.max(210, Math.min(leftPanel.offsetWidth + delta, window.innerWidth - 420)) + "px";
     sizeSketch(); drawSketch(); requestAnimationFrame(layout3DHost);
@@ -90,7 +91,7 @@ function buildDOM() {
   });
   resizer.addEventListener("pointermove", function (e) {
     if (!rDrag) return;
-    var direction = document.documentElement.dir === "rtl" ? -1 : 1;
+    var direction = mirrored() ? -1 : 1;
     var dx = (rDrag.startX - e.clientX) * direction;
     var newW = Math.max(240, Math.min(rDrag.startW + dx, window.innerWidth - 420));
     rightPanel.style.width = newW + "px";
@@ -103,7 +104,7 @@ function buildDOM() {
   resizer.addEventListener("keydown", function (e) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
-    var direction = document.documentElement.dir === "rtl" ? -1 : 1;
+    var direction = mirrored() ? -1 : 1;
     var delta = (e.key === "ArrowLeft" ? 16 : -16) * direction;
     rightPanel.style.width = Math.max(260, Math.min(rightPanel.offsetWidth + delta, window.innerWidth - 420)) + "px";
     sizeSketch(); drawSketch(); requestAnimationFrame(layout3DHost);

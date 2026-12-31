@@ -10,6 +10,15 @@
  * openPath / closeAll.
  */
 
+import { readsRtl } from "./text_dir.js";
+
+/* A submenu opens onward from its row, and on the other side when there is no room. */
+export function submenuLeft(row, menuWidth, width, rtl) {
+  const before = row.left - menuWidth - 4, after = row.right + 4, fits = x => x >= 8 && x + menuWidth <= width - 8;
+  const [first, second] = rtl ? [before, after] : [after, before];
+  return fits(first) || !fits(second) ? Math.max(8, Math.min(first, width - menuWidth - 8)) : second;
+}
+
 let instance = null;
 
 export function getMenuController() {
@@ -118,10 +127,9 @@ export function createMenuController(doc, options) {
     }
     const r = trigger.getBoundingClientRect();
     const mw = Math.max(menu.offsetWidth, 190);
-    const isRTL = doc.documentElement && doc.documentElement.dir === "rtl";
+    const isRTL = doc.documentElement?.getAttribute?.("data-mirror") === "1";
     if (nested) {
-      let x = isRTL ? r.left - mw - 4 : r.right + 4;
-      x = Math.max(8, Math.min(x, width - mw - 8));
+      const x = submenuLeft(r, mw, width, readsRtl(doc));
       let y = r.top;
       const mh = menu.offsetHeight;
       if (y + mh > height - 8) y = Math.max(8, height - mh - 8);
@@ -132,9 +140,13 @@ export function createMenuController(doc, options) {
     let x = isRTL ? r.right - mw : r.left;
     x = Math.max(8, Math.min(x, width - mw - 8));
     menu.style.left = x + "px";
-    let top = r.bottom + 8;
-    const mh = menu.offsetHeight;
-    if (r.bottom + 8 + mh > height - 8) top = Math.max(8, r.top - 8 - mh);
+    // never over its own button: under it, or above it, and scrolling where neither is tall enough
+    menu.style.maxHeight = "";
+    const mh = menu.offsetHeight, below = height - 16 - r.bottom, above = r.top - 16;
+    const under = mh <= below || (mh > above && below >= above);
+    menu.style.boxSizing = "border-box";
+    if (mh > (under ? below : above)) menu.style.maxHeight = (under ? below : above) + "px";
+    const top = under ? r.bottom + 8 : r.top - 8 - Math.min(mh, above);
     menu.style.top = top + "px";
   }
 
@@ -305,7 +317,7 @@ export function createMenuController(doc, options) {
       else open(dd, { focusFirst: false });
     });
     btn.addEventListener("keydown", function (e) {
-      if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " " || (parentDropdown(dd) && e.key === (readsRtl(doc) ? "ArrowLeft" : "ArrowRight"))) {
         e.preventDefault();
         open(dd, { focusFirst: true });
       } else if (e.key === "ArrowUp") {
@@ -329,7 +341,7 @@ export function createMenuController(doc, options) {
       } else if (e.key === "End") {
         e.preventDefault();
         focusMenuItem(menu, -1);
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" || (e.key === (readsRtl(doc) ? "ArrowRight" : "ArrowLeft") && parentDropdown(dd))) {
         e.preventDefault();
         pop({ refocus: true });
       } else if (e.key === "Tab") {

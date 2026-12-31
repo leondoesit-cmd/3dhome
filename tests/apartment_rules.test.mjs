@@ -58,7 +58,7 @@ test("generated furniture keeps its back on the wall and its composition rules",
       // bedside lamps stand on nightstands, desk lamps on desks
       S.items.filter(it => it.type === "tableLamp").forEach(lamp => {
         const support = S.items.find(it => it.id === lamp.on);
-        assert.ok(support && ["nightstand", "desk"].includes(support.type), "a table lamp needs a table");
+        assert.ok(support && ["nightstand", "desk", "sideTable"].includes(support.type), "a table lamp needs a table");
       });
       // every bedroom with a bed has at least one bedside lamp
       detectRooms().forEach(room => {

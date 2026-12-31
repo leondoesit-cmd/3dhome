@@ -28,11 +28,11 @@ test("applyData reports whether it applied, and only the latest request may comm
   // Every valid request receives an ordering token before it can wait for the
   // builder. Incrementing only on commit makes the oldest waiter win.
   assert.match(ui, /var applyRequestGeneration = 0;/);
-  assert.match(ui, /return applyDataRequest\(d, \+\+applyRequestGeneration, floorSwitch\);/);
+  assert.match(ui, /return applyDataRequest\(d, \+\+applyRequestGeneration, floorSwitch, beforeApply\);/);
   // A deferred request keeps its original token through the retry and drops
   // itself when anything newer has started.
   assert.match(ui, /if \(applyRequestGeneration !== requestGeneration\) return false;/);
-  assert.match(ui, /return applyDataRequest\(d, requestGeneration, floorSwitch\);/);
+  assert.match(ui, /return applyDataRequest\(d, requestGeneration, floorSwitch, beforeApply\);/);
   // and the ordinary path resolves truthy so callers can tell the two apart
   assert.match(ui, /return Promise\.resolve\(true\);/);
 });
@@ -53,12 +53,8 @@ test("the remote-apply guard cannot be stranded by a synchronous throw", () => {
   // silently stops every local edit from reaching peers.
   const applyScene = planSync.slice(planSync.indexOf("function applyScene"));
   const body = applyScene.slice(0, applyScene.indexOf("\n}"));
-  assert.match(body, /Promise\.resolve\(\)\.then\((?:async )?function \(\) \{\s*applyingRemote = true;/);
-  assert.match(body, /\.finally\(function \(\) \{\s*applyingRemote = false;/);
-  assert.ok(
-    body.indexOf("Promise.resolve()") < body.indexOf("applyingRemote = true"),
-    "the flag must be set inside the promise chain, not before it",
-  );
+  assert.match(body, /applyingRemote = true;\s*try \{/);
+  assert.match(body, /finally \{\s*applyingRemote = false;/);
 });
 
 test("visit transitions cannot finish after a newer transition or dropped apply", () => {

@@ -22,7 +22,7 @@ import { proLabel } from "./pro_catalog.js";
 
 var EDITORS = [
   // id, full name (desktop), short name (phone, fold) — both in PRO_HE
-  ["plan", "Planner", "Plan"],
+  ["plan", "Planner", "Planner"],
   ["model", "Model editor", "Model"],
   ["cab", "Cabinet designer", "Cabinet"],
 ];
@@ -59,7 +59,7 @@ var PLACEHOLDER = {
   },
   model: {
     ai: ["Ask: “set height to 430”, “round the top edges”, “add a hole for a cable”", "שאלו: „גובה 430”, „עגלו את הקצוות העליונים”, „חור לכבל”", "Ask: “round the top edges”", "שאלו: „עגלו את הקצוות”"],
-    cmd: ["Type a command: “Extrude”, “Fillet”, “Hole wizard”…", "הקלידו פקודה: „שליפה”, „עיגול פינה”, „אשף חורים”…", "Type a command: “Extrude”…", "הקלידו פקודה: „שליפה”…"],
+    cmd: ["Type a command: “Extrude”, “Fillet”, “Hole wizard”…", "הקלידו פקודה: „שליפה”, „עיגול פינה”, „אשף קדחים”…", "Type a command: “Extrude”…", "הקלידו פקודה: „שליפה”…"],
   },
   cab: {
     ai: ["Ask: “make it 800 wide”, “3 drawers in the left column”, “glass doors”", "שאלו: „רוחב 800”, „3 מגירות בעמודה השמאלית”, „דלתות זכוכית”", "Ask: “glass doors”", "שאלו: „דלתות זכוכית”"],
@@ -77,6 +77,17 @@ export function registerEditor(id, hooks) {
   editors[id] = Object.assign(editors[id] || {}, hooks);
 }
 
+export function editorCommandReason(editor, command) {
+  return editors[editor]?.commandReason?.(command) || "";
+}
+
+export function closeCabinetForViewer() {
+  const cabinet = editors.cab;
+  if (!cabinet?.isOpen()) return false;
+  cabinet.leave();
+  return true;
+}
+
 /** Before `items` are deleted: an editor open on one of them (its `editing`
  *  hook) leaves through its own `leave` first, rather than editing a piece
  *  that is no longer in the plan. */
@@ -92,6 +103,34 @@ export function activeEditor() {
   if (editors.model && editors.model.isOpen && editors.model.isOpen()) return "model";
   if (editors.cab && editors.cab.isOpen && editors.cab.isOpen()) return "cab";
   return "plan";
+}
+
+export async function openProductionWindow(load = () => import("./ui_nest.js")) {
+  const cabinet = activeEditor() === "cab" ? editors.cab.editing() : null;
+  const nest = await load();
+  if (!nest.isNestOpen() || (cabinet && nest.nestCabinet() !== cabinet)) nest.openNest(cabinet);
+  return nest.nestScopeLabel();
+}
+
+export async function runProductionTool(binding, reveal, doc = document, load) {
+  await openProductionWindow(load);
+  const target = doc.querySelector(binding.value);
+  if (!target) return false;
+  // an export also shows the part of the window it belongs to
+  reveal?.(target);
+  if (binding.kind === "nestgo") target.click();
+  return true;
+}
+
+export async function showShopPackage(message, doc = document, load) {
+  const scope = await openProductionWindow(load);
+  const share = doc.getElementById("nzProductionPackageShare");
+  if (share) {
+    for (let section = share.closest("details"); section; section = section.parentElement?.closest("details")) section.open = true;
+    share.scrollIntoView({ block: "center" }); share.focus();
+  }
+  const status = doc.getElementById("nzProductionPackageStatus");
+  if (status) status.textContent = scope + " · " + message;
 }
 
 export function proToast(msg) {
@@ -178,7 +217,9 @@ export function placeholderFor(row, lang, inputWidth, charPx) {
   var i = lang === "he" ? 1 : 0;
   var full = row[i], short = row[2 + i] || full;
   if (!(inputWidth > 0)) return full;
-  return full.length * (charPx || 6.6) <= inputWidth ? full : short;
+  var fits = function (text) { return text.length * (charPx || 6.6) <= inputWidth; };
+  // narrower still: just the verb ("Ask…"), never an example cut in half
+  return fits(full) ? full : fits(short) ? short : row[2 + i] ? short.split(":")[0] + "…" : full;
 }
 function fitPlaceholder(bar) {
   var input = bar.querySelector(".ps-cmd-input");
@@ -201,6 +242,7 @@ export function setAiOn(on) {
 /* What the shell acts on:
      projectName() canRename() renameProject(name) share()
      ask(text) -> bool               the planner's AI helper (tool names first)
+     askAssistant(text) -> bool      explicit request, bypassing command recognition
      runTool(editor, text) -> bool   an exact tool name in that editor
      suggest(editor, text) -> [{label, sub, run}] */
 var shell = {};
@@ -218,6 +260,11 @@ export function runShellTool(editor, label) { return !!(shell.runTool && shell.r
 function aiModeAvailable(editor) {
   if (!aiOn()) return false;
   return editor === "plan" ? !!shell.ask : !!(shell.canAskEditor && shell.canAskEditor(editor));
+}
+/** The assistant of one editor, for the new layout's search field. */
+export function canAsk(editor) { return editor === "plan" ? !!shell.ask : !!(shell.canAskEditor && shell.canAskEditor(editor)); }
+export function askShell(editor, text, bar) {
+  return !!(editor === "plan" ? shell.askAssistant && shell.askAssistant(text) : shell.askEditor && shell.askEditor(editor, text, bar));
 }
 function barMode(editor) { return aiModeAvailable(editor) && store(LS_MODE) !== "cmd" ? "ai" : "cmd"; }
 
@@ -275,7 +322,7 @@ export function wireShell(root, editor) {
   });
   root._psAi = undefined;
   // the model editor's and cabinet designer's catalog ribbon (js/pro_ribbon.js)
-  if (editor && editor !== "plan" && shell.mountEditorRibbon) shell.mountEditorRibbon(editor, root);
+  if (editor && editor !== "plan" && shell.mountEditor) shell.mountEditor(editor, root);
   syncShell();
 }
 function once(el, fn) {
@@ -315,6 +362,23 @@ export function syncShell() {
     });
     root.querySelectorAll(".ps-cmdbar").forEach(syncBar);
   });
+}
+
+export function relabelCommandBar(bar) {
+  bar.querySelector(".ps-modes").setAttribute("aria-label", M("modes"));
+  bar.querySelectorAll("[data-ps-mode]").forEach(b => {
+    const mode = b.dataset.psMode;
+    b.lastChild.textContent = (mode === "ai" ? " " : "") + M(mode);
+    if (mode === "ai" && b.title) b.title = M(aiOn() ? "aiPlanOnly" : "aiIsOff");
+  });
+  const mic = bar.querySelector(".ps-mic");
+  mic.title = M("mic");
+  mic.setAttribute("aria-label", mic.title);
+  bar.querySelector(".ps-suggest").setAttribute("aria-label", M("suggest"));
+  const input = bar.querySelector(".ps-cmd-input");
+  input.setAttribute("aria-label", P(bar.dataset.psBar, bar.dataset.mode));
+  if (bar.classList.contains("listening")) input.placeholder = M("listening");
+  else fitPlaceholder(bar);
 }
 
 function syncBar(bar) {
@@ -466,6 +530,17 @@ export function wireVoice(input, mic, holder, onFinal, placeholder) {
   mic.title = M("mic");
   if (!Rec) { mic.addEventListener("click", function () { proToast(M("micOff")); }); return; }
   var rec = null;
+  function reset() {
+    holder.classList.remove("listening");
+    input.placeholder = placeholder();
+    rec = null;
+  }
+  holder.addEventListener("cancel-voice", function () {
+    if (!rec) return;
+    var active = rec;
+    reset();
+    active.abort();
+  });
   mic.addEventListener("click", function () {
     if (rec) { rec.stop(); return; }
     rec = new Rec();
@@ -475,7 +550,9 @@ export function wireVoice(input, mic, holder, onFinal, placeholder) {
     holder.classList.add("listening");
     input.placeholder = M("listening");
     var finalText = "";
+    var session = rec;
     rec.onresult = function (ev) {
+      if (rec !== session) return;
       var interim = "";
       for (var i = ev.resultIndex; i < ev.results.length; i++) {
         if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript;
@@ -485,9 +562,8 @@ export function wireVoice(input, mic, holder, onFinal, placeholder) {
     };
     rec.onerror = function () { /* onend still runs and resets the box */ };
     rec.onend = function () {
-      holder.classList.remove("listening");
-      input.placeholder = placeholder();
-      rec = null;
+      if (rec !== session) return;
+      reset();
       if (finalText.trim() && onFinal(finalText)) input.value = "";
     };
     rec.start();

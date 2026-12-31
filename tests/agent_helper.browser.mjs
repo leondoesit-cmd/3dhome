@@ -30,8 +30,11 @@ test("AI helper has connection settings, projected context, and a separate dock"
       const registered = [];
       document.modelContext = { registerTool(definition) { registered.push(definition); } };
       (await import("/js/agent_runtime.js")).installAgentBridge();
+      const snapshot = await registered.find((tool) => tool.name === "modelforge_plan_snapshot").execute({
+        queries: [{ kind: "walls", fields: ["id"], limit: 2 }, { kind: "rooms", fields: ["name"] }],
+      });
       return {
-        settings,
+        settings, snapshot,
         dockOpen: document.getElementById("agent-dock").classList.contains("on"),
         friendsSeparate: !!document.getElementById("chat-dock"),
         commands: bridge.commands().map((entry) => entry.id),
@@ -44,8 +47,13 @@ test("AI helper has connection settings, projected context, and a separate dock"
     assert.deepEqual(result.settings, { provider: true, endpoint: true, confirmationCopy: true });
     assert.equal(result.dockOpen, true);
     assert.equal(result.friendsSeparate, true);
-    assert.deepEqual(result.commands, ["item.duplicate", "item.move", "item.place", "opening.place", "room.create", "room.stamp", "wall.draw"]);
+    assert.deepEqual(result.commands, ["item.duplicate", "item.move", "item.place", "item.replace", "opening.place", "room.create", "room.resize", "room.stamp", "wall.draw"]);
     assert.equal(result.context.domain, "planner");
+    assert.equal(result.snapshot.documentVersion, result.context.documentVersion);
+    assert.equal(result.snapshot.results[0].total, result.context.counts.walls);
+    assert.equal(result.snapshot.results[1].total, result.snapshot.counts.rooms);
+    assert.ok(result.snapshot.results[0].objects.length <= 2);
+    assert.equal("capabilities" in result.snapshot, false);
     assert.ok(result.context.spatial);
     assert.ok(Array.isArray(result.context.spatial.walls));
     assert.equal("namedWalls" in result.context.spatial, false);
@@ -131,7 +139,7 @@ test("Gemini mutation requests require a tool and stop as soon as the ghost is r
       const requestBodies = [];
       const toolMessage = { choices: [{ message: { role: "assistant", content: "", tool_calls: [{
         id: "gemini-snap", type: "function", function: {
-          name: "preview_item_snap", arguments: JSON.stringify({ itemId: fridge.id, face: "east" }),
+          name: "preview_item_snap", arguments: JSON.stringify({ itemId: fridge.id, face: "west" }),
         },
       }] } }], usage: { prompt_tokens: 80, completion_tokens: 12 } };
       const fake = async (_url, options) => {
@@ -141,7 +149,7 @@ test("Gemini mutation requests require a tool and stop as soon as the ghost is r
       const turn = await runtime.runAgentTurn({ provider: "gemini",
         endpoint: "https://generativelanguage.googleapis.com/v1beta/openai",
         model: "gemini-3.7-flash", fullContext: true },
-      [{ role: "user", content: "rotate the fridge to face east" }], { fetch: fake });
+      [{ role: "user", content: "rotate the fridge to face west" }], { fetch: fake });
       return { calls: requestBodies.length, toolChoice: requestBodies[0].tool_choice,
         reasoning: requestBodies[0].reasoning_effort,
         streamed: requestBodies[0].stream,
@@ -156,6 +164,28 @@ test("Gemini mutation requests require a tool and stop as soon as the ghost is r
     assert.deepEqual(result.toolNames, ["preview_item_snap"]);
     assert.doesNotMatch(JSON.stringify(result.schema), /anyOf|additionalProperties/);
     assert.equal(result.commandId, "item.move");
+  } finally { await page.close(); }
+});
+
+test("a turn that does not fit says what is in the way, and an identical retry ends the loop", opts, async () => {
+  const page = await openPage({ width: 1100, height: 760, lang: "en", mobile: false, touch: false });
+  try {
+    const result = await page.eval(async () => {
+      const runtime = await import("/js/agent_runtime.js"), { S } = await import("/js/state.js");
+      const fridge = S.items.find((item) => item.type === "fridge"), bodies = [];
+      const answer = { choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "snap", type: "function",
+        function: { name: "preview_item_snap", arguments: JSON.stringify({ itemId: fridge.id, face: "east" }) } }] } }], usage: {} };
+      const turn = await runtime.runAgentTurn({ provider: "gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta/openai", model: "m", fullContext: true },
+        [{ role: "user", content: "rotate the fridge to face east" }],
+        { fetch: async (_url, options) => { bodies.push(JSON.parse(options.body)); return { ok: true, status: 200, json: async () => answer }; } });
+      return { calls: bodies.length, told: JSON.parse(bodies[1].messages.find((m) => m.role === "tool").content), said: turn.message.content, proposal: turn.proposal };
+    });
+    assert.equal(result.calls, 2);
+    assert.equal(result.told.reason, "NO_PLACEMENT_FIT");
+    assert.deepEqual(result.told.blockedBy.map((x) => x.type).sort(), ["base", "upper"]);
+    assert.ok(result.told.facesThatFit.includes("west") && !result.told.facesThatFit.includes("east"));
+    assert.match(result.said, /in the way is (?:base, upper|upper, base)/);
+    assert.equal(result.proposal, null);
   } finally { await page.close(); }
 });
 
@@ -467,7 +497,7 @@ test("item move shows only a ghost and Yes, Cancel, How to fix before applying",
         itemId: id, deltaX: -50, deltaZ: 0,
       });
       window.dispatchEvent(new CustomEvent("agent-external-proposal", { detail: proposal }));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (let i = 0; i < 400 && !document.querySelector(".agent-proposal"); i++) await new Promise((resolve) => setTimeout(resolve, 30)); // a busy PC draws it late
       const card = document.querySelector(".agent-proposal");
       const before = state.S.items.find((item) => item.id === id).x;
       const buttons = [...card.querySelectorAll("button")].map((button) => button.textContent.trim());
@@ -526,7 +556,7 @@ test("two requested moves become one two-ghost atomic confirmation", opts, async
         [{ role: "user", content: "move both items" }], { fetch: fake },
       );
       window.dispatchEvent(new CustomEvent("agent-external-proposal", { detail: turn.proposal }));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (let i = 0; i < 400 && !document.querySelector(".agent-proposal"); i++) await new Promise((resolve) => setTimeout(resolve, 30)); // a busy PC draws it late
       const card = document.querySelector(".agent-proposal");
       const destinations = document.querySelectorAll(".agent-preview-destination").length;
       [...card.querySelectorAll("button")].find((button) => button.textContent.trim() === "Yes").click();
@@ -557,6 +587,7 @@ test("same-target uncertainty shows every A/B candidate at once, and only Apply 
     const result = await page.eval(async () => {
       const runtime = await import("/js/agent_runtime.js");
       const state = await import("/js/state.js");
+      state.S.items = []; // the sample home has a desk where option B goes
       const id = state.S.idc++;
       state.S.items.push({ id, type: "fridge", x: 300, z: 50, w: 75, d: 75, h: 190, rot: 0 });
       let call = 0;
@@ -571,7 +602,7 @@ test("same-target uncertainty shows every A/B candidate at once, and only Apply 
         [{ role: "user", content: "move the fridge left" }], { fetch: fake },
       );
       window.dispatchEvent(new CustomEvent("agent-external-proposal", { detail: turn.proposal }));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (let i = 0; i < 400 && !document.querySelector(".agent-choice-proposal"); i++) await new Promise((resolve) => setTimeout(resolve, 30)); // a busy PC draws it late
       const card = document.querySelector(".agent-choice-proposal");
       const firstTitle = card.querySelector("strong").textContent.trim();
       const onPlan = document.querySelectorAll(".agent-candidate").length;
@@ -585,6 +616,7 @@ test("same-target uncertainty shows every A/B candidate at once, and only Apply 
       const xAfterPick = state.S.items.find((item) => item.id === id).x;
       const actions = [...card.querySelectorAll(".agent-choice-actions button")].map((button) => button.textContent.trim());
       [...card.querySelectorAll("button")].find((button) => button.textContent.trim() === "Apply B").click();
+      for (let i = 0; i < 100 && state.S.items.find((item) => item.id === id).x === xAfterPick; i++) await new Promise((resolve) => setTimeout(resolve, 30));
       return {
         commandId: turn.proposal.commandId,
         choiceCount: turn.proposal.choices.length,
@@ -615,6 +647,9 @@ test("wall snap without facing offers A keep / B face into the room with fridge 
       // This scenario needs a 400 cm room with a top-wall kitchen run,
       // independently of whichever apartment the startup demo currently uses.
       (await import("/js/furniture_api.js")).defaultScene();
+      // turned into the room the TV would cover the window's sill and meet the coffee table
+      state.S.openings = state.S.openings.filter((opening) => opening.type !== "window");
+      state.S.items = state.S.items.filter((item) => item.type !== "coffee");
       const tv = state.S.items.find((item) => item.type === "tv");
       const fridge = state.S.items.find((item) => item.type === "fridge");
       const cooktop = state.S.items.find((item) => item.type === "cooktop");
@@ -653,7 +688,8 @@ test("wall snap without facing offers A keep / B face into the room with fridge 
     assert.match(result.labels[1], /Rotate to face into the room/);
     assert.equal(result.tvRot, 90);
     assert.equal(result.tvX, 375);
-    assert.equal(result.fridgeX, 240);
+    // flush with the cooktop's real footprint, a few mm past its nominal width
+    assert.ok(Math.abs(result.fridgeX - 240) < 0.5, String(result.fridgeX));
     assert.equal(result.fridgeZ, 40);
     assert.equal(result.fridgeRot, 0);
   } finally { await page.close(); }
@@ -667,22 +703,35 @@ test("command JSON dumped in chat is recovered as a confirmable preview", opts, 
       const state = await import("/js/state.js");
       const tv = state.S.items.find((item) => item.type === "tv");
       const fridge = state.S.items.find((item) => item.type === "fridge");
+      const all = state.S.items;
+      state.S.items = [tv, fridge];
       const ops = [
         { commandId: "item.move", params: { itemId: tv.id, x: 375, z: 28, rot: 90 } },
         { commandId: "item.move", params: { itemId: fridge.id, x: 240, z: 42 } },
       ];
       const fence = String.fromCharCode(96, 96, 96);
-      const dumped = fence + "json\n" + JSON.stringify(ops) + "\n" + fence;
+      const dumped = () => fence + "json\n" + JSON.stringify(ops) + "\n" + fence;
       const fake = async () => ({
         ok: true, status: 200,
-        json: async () => ({ choices: [{ message: { role: "assistant", content: dumped } }] }),
+        json: async () => ({ choices: [{ message: { role: "assistant", content: dumped() } }] }),
       });
-      const turn = await runtime.runAgentTurn(
+      const ask = () => runtime.runAgentTurn(
         { provider: "openai", endpoint: "https://model.invalid/v1", model: "test", fullContext: true },
         [{ role: "user", content: "snap tv to the right wall and snap fridge to the right of cooktop" }],
         { fetch: fake },
       );
+      const turn = await ask();
+      state.S.items = all; // a wardrobe stands where the TV should go
+      const half = (await ask()).proposal;
+      // the wardrobe leaves in the same answer, so it blocks nothing
+      const wardrobe = all.find((item) => item.type === "wardrobe");
+      ops.push({ commandId: "item.move", params: { itemId: wardrobe.id, x: 700, z: 600 } });
+      state.S.items = [tv, fridge, wardrobe];
+      const joint = (await ask()).proposal;
+      state.S.items = all;
       return {
+        half: half && { incomplete: half.incomplete, reasons: (half.failures || []).map((entry) => entry.reason) },
+        joint: joint && { count: joint.commands && joint.commands.length, incomplete: !!joint.incomplete },
         commandId: turn.proposal && turn.proposal.commandId,
         count: turn.proposal && turn.proposal.commands && turn.proposal.commands.length,
         kinds: (turn.proposal && turn.proposal.commands || []).map((entry) => entry.preview && entry.preview.kind),
@@ -690,6 +739,8 @@ test("command JSON dumped in chat is recovered as a confirmable preview", opts, 
     });
     assert.equal(result.commandId, "batch");
     assert.equal(result.count, 2);
+    assert.deepEqual(result.half, { incomplete: true, reasons: ["INVALID_ITEM_POSITION"] });
+    assert.deepEqual(result.joint, { count: 3, incomplete: false });
     assert.deepEqual(result.kinds, ["item-move", "item-move"]);
   } finally { await page.close(); }
 });

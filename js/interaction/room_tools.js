@@ -3,27 +3,33 @@
    ../interaction.js. */
 import { executePrepared, prepareCommand, roomStampCommand } from "../commands/index.js";
 import { captureClear, captureLock, settleNewWalls } from "../constraint_engine.js";
-import { detectRooms, pendingCuts, reconcileRoomMeta, roomByKey, roomEdgeHandles, usedNodes, wallById, wallGeom, wallProject } from "../geometry.js";
+import { detectRoomCycles, detectRooms, reconcileRoomMeta, roomByKey, roomEdgeHandles, usedNodes, wallById, wallGeom, wallProject } from "../geometry.js";
+import { wallRoomFaces } from "../room_finishes.js";
 import { pushHistory } from "../history.js";
 import { t, tTouch } from "../i18n.js";
 import { pointInPolyR } from "../interaction/hit_test.js";
 import { weldCoincidentNodes } from "../interaction/layout_drag.js";
-import { commitRectFromTo, setTool, wallPoint } from "../interaction/mep_tools.js";
-import { agentCommandEnvironment, getOrMakeNode, resolveLanding, splitWallAt } from "../interaction/wall_edit.js";
-import { broadcastPlanOp } from "../plan_sync.js";
+import { manuallyLocked } from "../layers.js";
+import { commitRectFromTo, setTool, wallPoint, splitCrossedByNewWall } from "../interaction/mep_tools.js";
+import { agentCommandEnvironment, blockedWallBody, landingClearance, draftLanding, resolveAfterSplit, getOrMakeNode, guardedWallTool, sayWallLocked, resolveLanding, splitWallAt } from "../interaction/wall_edit.js";
 import { render2D } from "../plan2d.js";
 import { inputScale } from "../planner_input.js";
+import { wallPhase, wallLocationOffset } from "../wall_types.js";
 import { roomMetaKey } from "../room_graph.js";
+import { afterWallEdit, guardWallEdit, pointerEdit, refuseWallEdit, transferDockFinish } from "../wall_protection.js";
+import { fusedWallZones } from "../wall_face_finish.js";
 import { dockFaces } from "../room_dock.js";
+import { turnOpening } from "../opening_turn.js";
 import { CONNECTION_MODES, rectInterior, roomPreset } from "../room_presets.js";
 import { connectionForWall, cutOpening, placeRoom } from "../room_stamp.js";
 import { openingFromRect } from "../slab_openings.js";
-import { S, WALL_H, WALL_T, fin, uid } from "../state.js";
+import { canEditPlan, validateDraftTargets, S, WALL_H, WALL_T, fin, uid } from "../state.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { flash, refreshTree, select } from "../ui.js";
 import { prepareStableAnchors, pruneCons } from "../wall_constraints.js";
-import { makeArcFromThreePoints } from "../wall_curves.js";
-import { applyWallDrawDefaults, resolveWallDrawDefaults } from "../wall_draw.js";
+import { saySplitRelation } from "./wall_edit.js";
+import { makeArcFromThreePoints, wallHeights } from "../wall_curves.js";
+import { applyWallDrawDefaults, resolveWallDrawDefaults, wallRunForLength } from "../wall_draw.js";
 import { applyCornerRestore, applyCornerTreatmentUpdate, applyWallChamfer, applyWallFillet, proposeCornerRestore, proposeCornerTreatmentUpdate, proposeWallChamfer, proposeWallFillet } from "../wall_fillet.js";
 
 /* ---- preset rooms --------------------------------------------------------
@@ -47,6 +53,7 @@ import { applyCornerRestore, applyCornerTreatmentUpdate, applyWallChamfer, apply
    one of those is the difference between a tool and a chore. Escape or the
    right button disarms it. */
 export function armRoomStamp(presetId, options) {
+  if (!canEditPlan()) return false;
   var preset = roomPreset(presetId);
   if (!preset) return null;
   var opts = options || {};
@@ -133,15 +140,16 @@ export function setRoomStampSize(w, d) {
 }
 
 function roomStampSpec() {
-  var defaults = resolveWallDrawDefaults();
+  var defaults = resolveWallDrawDefaults(S.roomStamp?.id === "safeRoom" ? "mamad" : undefined);
   return {
     thickness: defaults.thickness,
-    height: defaults.height,
+    ...wallHeights(defaults),
     wallTypeId: defaults.typeId,
     kind: defaults.kind,
     loc: defaults.loc,
     dimSide: defaults.dimSide,
     datum: defaults.datum,
+    layersReversed: defaults.layersReversed,
     phase: defaults.phase,
   };
 }
@@ -212,10 +220,13 @@ function roomCommandEnvironment() {
 }
 
 export function commitRoomStamp() {
+  if (!canEditPlan()) return false;
   var ghost = S.roomGhost, st = S.roomStamp, prepared = S.roomPrepared;
   if (!ghost || !st) return null;
   if (!prepared || !prepared.ok) {
     var prepareReason = prepared && prepared.reason;
+    if (prepared?.relation) return saySplitRelation(prepared.relation);
+    if (prepareReason === "ROOM_LOCKED") return sayWallLocked();
     flash(prepareReason === "ROOM_OVERLAPS" ? t("rp_overlap")
       : t("rp_failed_reason", { reason: prepareReason || "ROOM_STAMP_FAILED" }), "error");
     return null;
@@ -225,6 +236,8 @@ export function commitRoomStamp() {
      the guarantee worth having here: what is committed is what was shown. */
   var result = executePrepared(prepared, roomCommandEnvironment(), { label: t("rp_placed") });
   if (!result.ok) {
+    if (result.reason === "ROOM_LOCKED") return sayWallLocked();
+    if (result.relation) return saySplitRelation(result.relation);
     ghost.blocked = ghost.blocked || true;
     ghost.blockedReason = result.reason || "ROOM_STAMP_FAILED";
     S.roomPrepared = null;
@@ -245,19 +258,19 @@ export function commitRoomStamp() {
   reconcileRoomMeta();
   render2D();
   refreshTree();
-  window.dispatchEvent(new CustomEvent("planner-room-created", { detail: { walls: walls } }));
+  afterWallEdit(S,()=>window.dispatchEvent(new CustomEvent("planner-room-created", { detail: { walls: walls } })));
   var dock = prepared.plan.params.dock;
   var opened = result.created.some(function (entry) { return entry.kind === "opening"; });
   var isConnOpen = prepared.plan.params.connMode === "open";
   /* Docked but unopened is worth saying out loud: it means the shared wall was
      too short, or too full, to take a door, and the room is sealed until the
      user cuts one. */
-  flash(dock && isConnOpen ? t("rp_placedOpen")
+  afterWallEdit(S,()=>flash(dock && isConnOpen ? t("rp_placedOpen")
     : dock && dock.mode === "corridor" ? t("rp_placedCorridor")
     : dock && dock.mode === "insert" ? t("rp_placedInsert")
     : opened ? t("rp_placedDocked")
     : dock ? t("rp_noDoor") : t("rp_placed"),
-    dock && dock.mode !== "insert" && dock.mode !== "corridor" && !opened && !isConnOpen ? "error" : undefined);
+    dock && dock.mode !== "insert" && dock.mode !== "corridor" && !opened && !isConnOpen ? "error" : undefined));
   S.roomPrepared = null;
   if (st.checklistId) { disarmRoomStamp(); setTool("select"); }
   return result;
@@ -382,18 +395,19 @@ function buildDragCorridor(drag) {
     detectRooms: detectRooms,
     splitWall: splitPlannerWallAt,
   });
-  if (!built.ok) return;
+  if (!built.ok) return built;
   var live = detectRooms();
   var opened = 0;
   built.shared.forEach(function (id) {
-    if (!wallById(id)) return;
+    const wall = wallById(id);
+    if (!wall || manuallyLocked(S,"wall",wall)) return;
     if (cutOpening(S, id, connectionForWall(S, id, live))) opened++;
   });
   settleNewWalls(built.created, false); // as a stamped room: re-read, never moved
   S.dirty3D = true;
   reconcileRoomMeta();
   refreshTree();
-  flash(opened ? t("rp_placedCorridor") : t("rp_placed"));
+  afterWallEdit(S,()=>flash(opened ? t("rp_placedCorridor") : t("rp_placed")));
 }
 
 /* The walls a dragged room owns outright — both ends among the corners the
@@ -459,6 +473,12 @@ function adoptMergedRoomMeta(before) {
  *
  * A drop that touches nothing does nothing here. */
 function fuseDroppedRoom(drag) {
+  const result = guardWallEdit(S,()=>fuseRoomSides(drag),"ROOM_LOCKED",{force:true});
+  if (result?.reason === "wall_join_finishes" && !pointerEdit(S)) flash(t(result.reason),"error");
+  return result;
+}
+
+function fuseRoomSides(drag) {
   if (!drag || !drag.orig || !drag.orig.length) return null;
   /* Corners the room owns. It GROWS: splitting one of the room's own walls
      gives it a new corner, and both halves are still the room's. */
@@ -488,7 +508,7 @@ function fuseDroppedRoom(drag) {
     if (!p) return null;
     for (var k = 0; k < S.walls.length; k++) {
       var w = S.walls[k];
-      if (!accept(w) || w.a === ni || w.b === ni) continue;
+      if (wallPhase(w) === "demolition" || !accept(w) || w.a === ni || w.b === ni) continue;
       var g = wallGeom(w), hit = wallProject(w, p.x, p.z);
       if (!g || !hit || !fin(g.L) || hit.distance > 2) continue;
       if (hit.s <= 2 || hit.s >= g.L - 2) continue;
@@ -497,9 +517,16 @@ function fuseDroppedRoom(drag) {
     }
     return null;
   }
+  // After splitting, every piece has its own room boundary. Welding would
+  // make both rooms trace the same wall and lose the other face's owner.
+  const cycles = detectRoomCycles(), sides = new Map();
+  for (const w of S.walls) {
+    const faces = wallRoomFaces(w,cycles);
+    if (faces.length === 1) sides.set(w.id,faces[0].side);
+  }
   weldCoincidentNodes();
-  var fused = dedupeCoincidentWalls();
-  if (!fused.length) return fused;
+  var fused = dedupeCoincidentWalls(sides);
+  if (fused?.ok === false || !fused.length) return fused;
   S.dirty3D = true;
   reconcileRoomMeta();
   refreshTree();
@@ -518,52 +545,67 @@ function connectFusedWalls(fused) {
   var live = detectRooms();
   var opened = 0;
   fused.forEach(function (id) {
-    if (!wallById(id)) return;
+    const wall = wallById(id);
+    if (!wall || manuallyLocked(S,"wall",wall)) return;
     var made = cutOpening(S, id, connectionForWall(S, id, live));
     if (made) opened++;
   });
   if (opened) S.dirty3D = true;
-  flash(opened ? t("rp_placedDocked") : t("rp_placed"));
+  afterWallEdit(S,()=>flash(opened ? t("rp_placedDocked") : t("rp_placed")));
 }
 
 /* Two walls between the same pair of corners are one wall. The survivor is the
    older one — it is the wall the rest of the drawing already refers to, in
    dimensions, in constraints and in whatever the user has selected. Returns
    the ids of the walls that turned out to be shared. */
-function dedupeCoincidentWalls() {
+function dedupeCoincidentWalls(sides) {
   var byPair = {}, fused = [], dead = {};
-  S.walls.forEach(function (w) {
+  for (let w of S.walls) {
     var lo = Math.min(w.a, w.b), hi = Math.max(w.a, w.b), key = lo + "_" + hi;
+    if (wallGeom(w).kind !== "line" || wallPhase(w) === "demolition") continue;
     var keep = byPair[key];
-    if (!keep) { byPair[key] = w; return; }
-    dead[w.id] = keep.id;
+    if (!keep) { byPair[key] = w; continue; }
+    // A protected boundary takes precedence over the older wall.
+    if (manuallyLocked(S,"wall",w) && !manuallyLocked(S,"wall",keep)) {
+      byPair[key] = w;
+      [keep,w] = [w,keep];
+    }
+    const length = wallGeom(w).L, finish = fusedWallZones(keep,w,length,
+      {keepSide:sides.get(keep.id),dropSide:sides.get(w.id)});
+    if (!finish) {
+      refuseWallEdit(S, "wall_join_finishes");
+      return {ok:false, reason:"wall_join_finishes"};
+    }
+    if (finish.look) transferDockFinish(S,keep,finish.look);
+    else if (finish.zones?.length) keep.finishZones = finish.zones;
+    sides.delete(keep.id);
+    dead[w.id] = {host:keep.id, reverse:w.a !== keep.a, length};
     if (fused.indexOf(keep.id) === -1) fused.push(keep.id);
-  });
+  }
   if (!fused.length) return fused;
-  /* The openings of the wall that goes come with it — but only where the
-     survivor has room for them. Two rooms pushed together, each with a door in
-     the wall they are about to share, is the ordinary case, and moving both
-     doors across leaves two of them stacked at the same station: one wall, two
-     coincident doors, drawn on top of each other and both real in 3D.
-
-     Two passes, because one is not enough: the survivor's OWN openings have to
-     be known before any are moved onto it. Checking against "everything seen so
-     far" made the winner whichever door happened to come first in the array —
-     which is to say, the wall that happened to be drawn first. */
-  var staying = S.openings.filter(function (o) { return !dead[o.wall]; });
-  var moved = [];
-  S.openings.forEach(function (o) {
-    if (!dead[o.wall]) return;
-    var host = dead[o.wall];
-    var taken = staying.concat(moved).some(function (q) {
-      return q.wall === host && q.s + q.width / 2 > o.s - o.width / 2
-        && q.s - q.width / 2 < o.s + o.width / 2;
-    });
-    if (taken) return; // the survivor already has a way through, there
-    o.wall = host;
-    moved.push(o);
-  });
-  S.openings = staying.concat(moved);
+  // Check final stations against the survivor and earlier transfers before
+  // changing any opening. The enclosing press owns the rollback.
+  const staying = S.openings.filter(o => !dead[o.wall]);
+  const moved = [];
+  for (const opening of S.openings) {
+    const transfer = dead[opening.wall];
+    if (!transfer) continue;
+    const {host, reverse, length} = transfer;
+    const s = reverse ? length - opening.s : opening.s;
+    if (staying.concat(moved).some(q => q.wall === host &&
+        Math.abs(q.s - s) < (q.width + opening.width) / 2)) {
+      refuseWallEdit(S, "room_dock_openings");
+      return {ok:false, reason:"room_dock_openings"};
+    }
+    moved.push({opening, wall:host, s, width:opening.width, reverse});
+  }
+  for (const {opening, wall, s, reverse} of moved) {
+    if (reverse) turnOpening(opening);
+    opening.wall = wall;
+    opening.s = s;
+  }
+  // Publish the transferred openings through the spatial project binding.
+  S.openings = staying.concat(moved.map(entry=>entry.opening));
   S.walls = S.walls.filter(function (w) { return !dead[w.id]; });
   pruneCons();
   if (S.sel && S.sel.kind === "wall" && dead[S.sel.ref.id]) select(null);
@@ -591,7 +633,6 @@ function commitSlabFromTo(a, b) {
   render2D();
   refreshTree();
   select({ kind: "slabvoid", ref: o });
-  broadcastPlanOp({ type: "slabAdd", opening: JSON.parse(JSON.stringify(o)) });
   return o;
 }
 
@@ -603,7 +644,10 @@ export function filletSelectedWalls(radius) {
   var walls = S.sel && S.sel.kind === "walls" ? S.sel.refs : null;
   if (!walls || walls.length !== 2) return { ok: false, reason: "selection" };
   var proposal = proposeWallFillet(S, walls[0], walls[1], radius);
-  if (!proposal.ok) return proposal;
+  if (!proposal.ok) {
+    if (proposal.reason === "locked") sayWallLocked();
+    return proposal;
+  }
   pushHistory();
   prepareStableAnchors();
   var result = applyWallFillet(S, walls[0], walls[1], radius, { makeId: uid });
@@ -627,7 +671,10 @@ export function chamferSelectedWalls(distance) {
   var walls = S.sel && S.sel.kind === "walls" ? S.sel.refs : null;
   if (!walls || walls.length !== 2) return { ok: false, reason: "selection" };
   var proposal = proposeWallChamfer(S, walls[0], walls[1], distance);
-  if (!proposal.ok) return proposal;
+  if (!proposal.ok) {
+    if (proposal.reason === "locked") sayWallLocked();
+    return proposal;
+  }
   pushHistory();
   prepareStableAnchors();
   var result = applyWallChamfer(S, walls[0], walls[1], distance, { makeId: uid });
@@ -649,7 +696,10 @@ export function chamferSelectedWalls(distance) {
 export function restoreSelectedSharpCorner() {
   var connector = S.sel && S.sel.kind === "wall" ? S.sel.ref : null;
   var proposal = proposeCornerRestore(S, connector);
-  if (!proposal.ok) return proposal;
+  if (!proposal.ok) {
+    if (proposal.reason === "locked") sayWallLocked();
+    return proposal;
+  }
   pushHistory();
   prepareStableAnchors();
   var result = applyCornerRestore(S, connector);
@@ -668,7 +718,10 @@ export function restoreSelectedSharpCorner() {
 export function updateSelectedCornerTreatment(type, value) {
   var connector = S.sel && S.sel.kind === "wall" ? S.sel.ref : null;
   var proposal = proposeCornerTreatmentUpdate(S, connector, type, value);
-  if (!proposal.ok) return proposal;
+  if (!proposal.ok) {
+    if (proposal.reason === "locked") sayWallLocked();
+    return proposal;
+  }
   pushHistory();
   prepareStableAnchors();
   var result = applyCornerTreatmentUpdate(S, connector, type, value);
@@ -688,14 +741,22 @@ export function updateSelectedCornerTreatment(type, value) {
    Endpoints participate in the normal topology/splitting model; the through
    point is geometric control only. */
 export function arcWallPoint(p) {
+  return guardedWallTool(()=>arcWallPointEdit(p), true);
+}
+
+function arcWallPointEdit(p) {
+  if (!canEditPlan() || !validateDraftTargets(() => flash(t("draft_removed"), "error"))) return null;
   if (!p || !fin(p.x) || !fin(p.z)) return null;
   var draft = S.arcDraft;
   if (!draft) {
     p = resolveLanding(p, true);
-    if (p.blockedOpening != null) { flash(t("wall_opening_blocked"), "error"); return null; }
+    if (p.blockedOpening != null || p.missing) {
+      refuseWallEdit(S,"wall_end_in_opening");
+      return {ok:false,reason:"OPENING_BLOCKED"};
+    }
     // Keep the first point detached until a complete arc can be committed.
     // Cancelling or switching views must not leave a node or split a host.
-    S.arcDraft = { startNode: p.node ?? null, startPoint: { x: p.x, z: p.z }, through: null };
+    S.arcDraft = { startNode: p.node ?? null, startPoint: p.node == null ? draftLanding(p) : null, through: null };
     S.previewPt = { x: p.x, z: p.z };
     render2D();
     return null;
@@ -707,25 +768,38 @@ export function arcWallPoint(p) {
     return null;
   }
   p = resolveLanding(p, true);
-  if (p.blockedOpening != null) { flash(t("wall_opening_blocked"), "error"); return null; }
-  var start = S.nodes[draft.startNode] || draft.startPoint, arc = makeArcFromThreePoints(start, draft.through, p);
+  if (p.blockedOpening != null || p.missing) {
+    refuseWallEdit(S,"wall_end_in_opening");
+    return {ok:false,reason:"OPENING_BLOCKED"};
+  }
+  const start = S.nodes[draft.startNode] || draft.startPoint;
+  const first = draft.startNode == null ? resolveLanding({...start,wall:wallById(start.wallId)}) : null;
+  const arc = makeArcFromThreePoints(start,draft.through,p.anchor || p);
   if (!arc) { flash(t("f_placeFail"), "error"); return null; }
   pushHistory();
-  var startNode = draft.startNode ?? getOrMakeNode(resolveLanding(start, true));
-  var endNode = getOrMakeNode(resolveLanding({ x: p.x, z: p.z }, true)), made = null;
-  if (endNode !== startNode) {
-    made = applyWallDrawDefaults({
-      id: uid(), a: startNode, b: endNode, thickness: WALL_T, height: WALL_H,
-      geometry: { type: "arc", bulge: arc.bulge },
-    });
-    S.walls.push(made);
-    captureLock(made); captureClear(made);
-    settleNewWalls([made.id], false);
+  const startClearance = landingClearance(first), endClearance = landingClearance(p);
+  const startNode = draft.startNode ?? getOrMakeNode(first,p);
+  p = resolveAfterSplit(p);
+  if (p.blockedOpening != null) {
+    refuseWallEdit(S,"wall_end_in_opening");
+    return {ok:false,reason:"OPENING_BLOCKED"};
   }
+  const endNode = getOrMakeNode(p);
+  if (endNode === startNode) return {ok:false,reason:"ZERO_LENGTH_WALL"};
+  const made = applyWallDrawDefaults({
+    id: uid(), a: startNode, b: endNode, thickness: WALL_T, height: WALL_H,
+    geometry: { type: "arc", bulge: arc.bulge },
+  });
+  if (blockedWallBody(made,startClearance,endClearance)) return {ok:false,reason:"OPENING_BLOCKED"};
+  S.walls.push(made);
+  captureLock(made); captureClear(made);
+  const run = [made.id];
+  splitCrossedByNewWall(made,run);
+  settleNewWalls(run, false);
   S.arcDraft = { startNode: endNode, through: null };
   S.previewPt = { x: S.nodes[endNode].x, z: S.nodes[endNode].z };
   S.dirty3D = true;
-  if (made) captureLock(made);
+  captureLock(made);
   render2D(); refreshTree();
   return made;
 }
@@ -736,15 +810,17 @@ export function arcWallPoint(p) {
    here and the same pair read back off a selected wall are the same numbers. */
 export function wallPointPolar(len, angDeg) {
   if (!S.drawing || S.drawFrom == null) return null;
-  var a = S.nodes[S.drawFrom];
+  if (!validateDraftTargets(key => flash(t(key), "error"))) return null;
+  var a = (S.drawLanding || S.nodes[S.drawFrom]);
   if (!a || !fin(len) || len <= 0) return null;
   var r = (angDeg * Math.PI) / 180;
   /* A typed length is an INTERIOR measurement like every other length in the
      editor, so the corner this wall grows out of is added back before the far
      end is placed — type 300 next to a 10 cm wall and the finished wall reads
      300 inside, not 295. */
-  var run = len + (S.interiorDims !== false ? pendingCuts(S.drawFrom, null) : 0);
+  var run = wallRunForLength(S.drawFrom, len, r);
   return wallPoint({
+    typedLength:len,
     x: a.x + Math.cos(r) * run,
     z: a.z + Math.sin(r) * run,
     node: null,
@@ -755,13 +831,20 @@ export function wallPointPolar(len, angDeg) {
 /* The rectangle / slab-void tools' second corner from a typed width and depth
    (js/cad_hud.js). Same outcome as the second click: commit, then back to
    select. Signs pick the quadrant the rubber band was pointing into. */
-export function rectPointTyped(w, d) {
+export function rectPointTyped(w, d, inside, accepted) {
   if (!S.rectDraft || (S.tool !== "rect" && S.tool !== "slabvoid")) return null;
   if (!fin(w) || !fin(d) || !w || !d) return null;
   var a = S.rectDraft;
+  if (S.tool === "rect" && !inside) {
+    const defaults = resolveWallDrawDefaults();
+    const border = defaults.thickness + 2 * wallLocationOffset(defaults, S);
+    inside = {width: Math.abs(w) - border, depth: Math.abs(d) - border};
+  }
   var to = { x: a.x + w, z: a.z + d };
-  var made = S.tool === "rect" ? commitRectFromTo(a, to) : commitSlabFromTo(a, to);
-  if (made) setTool("select");
+  var made = S.tool === "rect" ? commitRectFromTo(a, to, {inside, accepted}) : commitSlabFromTo(a, to);
+  if (made?.adjustment) return made;
+  if (!made) return null;
+  setTool("select");
   S.rectDraft = null;
   S.previewPt = null;
   render2D();

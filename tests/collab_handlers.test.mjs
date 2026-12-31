@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
-import { createPlanFollower } from "../js/plan_sync.js";
-import { createPlanAcknowledgments } from "../js/core/shared_plan_history.js";
+import {pauseStructureSync,readPlanSnapshot} from "../js/plan_sync.js";
 import { acceptRemote, sameProject } from "../js/net.js";
 import { cleanRemoteComment } from "../js/collaboration.js";
 
@@ -17,64 +16,22 @@ const host = { code: "owner", owner: "owner", joined: true, members: { viewer: {
 const guest = { code: "viewer", owner: "owner", joined: true, members: { owner: {}, editor: {} }, admissions: {} };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("plan handler gates snapshots, requests and edits before reading or mutating the plan", async () => {
-  let ctx = host, reads = 0, writes = 0, snapshots = 0;
-  const sent = [];
-  const handle = await load("plan_sync.js", "onData", {
-    acceptRemote, sameProject: (d) => sameProject("project", d.projectId), remoteContext: () => ctx,
-    isHome: () => ctx.code === ctx.owner, sceneGetter: async () => { reads++; return {}; },
-    applyIncoming: () => { writes++; return true; }, applyScene: async () => { snapshots++; return true; },
-    sendLarge: (data, to) => sent.push({ data, to }),
-    follower: createPlanFollower({ applyScene: async () => { snapshots++; return true; },
-      applyOp: () => { writes++; return true; }, sendHello() {} }),
-    sendData: (data, to) => sent.push({ data, to }), projectId: () => "project", planRev: 0,
-    requestSurveyPhotos: async () => {}, acknowledgments: createPlanAcknowledgments(), S: {}, paint() {}, requestResync() {},
-  });
-  const packet = (from, k, extra = {}) => handle({ from, data: { k, projectId: "project", ...extra } });
-  packet("stranger", "plan_hello");
-  packet("viewer", "plan_op_req", { op: {} });
-  handle({ from: "editor", data: { k: "plan_op_req", op: {} } });
-  assert.equal(reads, 0); assert.equal(writes, 0); assert.equal(sent.length, 0);
-  packet("viewer", "plan_hello"); await tick();
-  assert.equal(reads, 1); assert.equal(sent[0].to, "viewer");
-  packet("editor", "plan_op_req", { op: {} });
-  assert.equal(writes, 1); assert.equal(sent.at(-1).data.k, "plan_op");
-  // Authority is checked again after a deferred scene read.
-  packet("editor", "plan_hello"); ctx = { ...host, joined: false }; await tick();
-  assert.equal(sent.length, 2);
-  ctx = guest;
-  packet("editor", "plan_sync", { scene: {} });
-  packet("editor", "plan_op", { op: {}, rev: 2 });
-  assert.equal(snapshots, 0); assert.equal(writes, 1);
-  packet("owner", "plan_sync", { scene: {} }); await tick();
-  assert.equal(snapshots, 1);
-  packet("owner", "plan_op", { op: {}, rev: 1 });
-  assert.equal(writes, 2);
-});
-
-test("visit handler answers admitted visitors and adopts only the owner's scene after admission", async () => {
-  let ctx = host, applied = 0;
-  const callbacks = {}, sent = [], visit = { friend: null };
-  const init = await load("visit.js", "initVisit", {
-    net: { on: (event, fn) => { callbacks[event] = fn; }, acceptRemote, remoteContext: () => ctx,
-      sendData: (data, to) => sent.push({ data, to }), NET: {} },
-    VISIT: visit, visitGeneration: 0, isVisiting: () => !!visit.friend, serialize: () => "home",
-    applyData: () => { applied++; return true; }, t: () => "", flash() {}, console,
-  });
+test("Friends visits use the plan handshake and never answer legacy scene requests", async () => {
+  const callbacks = {}, sent = [];
+  const net = { on: (event, fn) => { callbacks[event] = fn; },
+    sendData: (data, to) => sent.push({data,to}), NET:{roster:[{code:"owner"}]}, joinRoom:room=>sent.push(room) };
+  const services = {net, VISIT:{friend:null},visitGeneration:0, serialize:()=>"home", friendRoomId:()=>"apt:owner",
+    followFriendPlan:code=>sent.push(code), enterWalk(){},flash(){},t:()=>"",window:{dispatchEvent(){}},CustomEvent,
+    isVisiting:()=>false, captureHistorySession:()=>null, parkHomeHistory:()=>null, resetSharedDocumentHistory:()=>{},
+    isDirty:()=>true, keepHome:async()=>{ sent.push("kept"); return true; }, parkPersonalHome:home=>sent.push("parked " + home)};
+  const init = await load("visit.js","initVisit",services);
+  const visit = await load("visit.js","startVisit",services);
   init();
-  callbacks.data({ from: "stranger", data: { k: "scene_req" } });
-  assert.equal(sent.length, 0);
-  callbacks.data({ from: "viewer", data: { k: "scene_req" } });
-  assert.equal(sent.length, 1); assert.equal(sent[0].data.json, "home");
-  visit.friend = { code: "owner" }; ctx = guest;
-  callbacks.data({ from: "editor", data: { k: "scene", json: "{}" } });
-  assert.equal(applied, 0);
-  ctx = { ...guest, joined: false };
-  callbacks.data({ from: "owner", data: { k: "scene", json: "{}" } });
-  assert.equal(applied, 0);
-  ctx = guest;
-  callbacks.data({ from: "owner", data: { k: "scene", json: "{}" } });
-  await tick(); assert.equal(applied, 1);
+  await visit({code:"owner"});
+  assert.deepEqual(sent,["kept","parked home","apt:owner","owner"], "unsaved work is kept before the visit starts");
+  assert.equal(callbacks.data,undefined);
+  assert.equal(acceptRemote("scene_req","viewer",host),false);
+  assert.equal(acceptRemote("scene","owner",guest),false);
 });
 
 test("collaboration handler ignores unadmitted comments and missing project IDs", async () => {
@@ -123,4 +80,16 @@ test("approval cards expose all three actions and isolate friend codes in Hebrew
     actions.children.forEach((button) => button.click());
     assert.deepEqual(decisions, [[code, "view"], [code, "edit"], [code, "deny"]]);
   }
+});
+
+test("a snapshot waits for the restored scene and its revision", async () => {
+  const resume = pauseStructureSync(), nested = pauseStructureSync();
+  let floor = "upper", read = false;
+  const result = readPlanSnapshot(() => { read = true; return {floor}; });
+  resume();
+  await tick();
+  assert.equal(read,false);
+  floor = "ground";
+  nested();
+  assert.deepEqual(await result,{scene:{floor:"ground"},rev:0});
 });

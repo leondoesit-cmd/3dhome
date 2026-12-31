@@ -3,6 +3,8 @@
 // commands discoverable without maintaining a second copy of every menu.
 import { getLang, onLangChange } from "./i18n.js";
 import { seedCuratedToolMetadata } from "./core/tool_registry.js";
+import { proLabel } from "./pro_catalog.js";
+import { toolPlace } from "./studio_tasks.js";
 
 var TXT = {
   en: {
@@ -21,20 +23,21 @@ var TXT = {
     use: "Use command",
     keys: "↑↓ navigate · Enter details · Esc close",
     dynamicHow: "Choose this command in the indicated area. If it edits a selection, select the object first.",
-    top: "Top toolbar",
-    drawing: "Plan view › floating drawing toolbar",
-    library: "Left panel › Library",
-    structure: "Left panel › Structure",
-    tree: "Left panel › Tree",
-    inspector: "Right inspector",
-    file: "Top toolbar › File",
-    edit: "Top toolbar › Edit",
-    export: "Top toolbar › Export",
-    more: "Top toolbar › More",
-    modeler: "Model editor ribbon",
+    top: "Header",
+    drawing: "Plan view",
+    library: "Furnish › Library",
+    structure: "Layers › Structure",
+    tree: "Layers › Tree",
+    inspector: "Details",
+    file: "Project menu",
+    edit: "Header › Undo and redo",
+    export: "Output",
+    more: "More menu",
+    modeler: "Model editor",
     cabinet: "Cabinet designer",
-    ribbon: "Tool ribbon",
+    ribbon: "Planner",
     cmdbar: "Bottom command bar › light bulb",
+    view3d: "3D view › navigation bar",
   },
   he: {
     placeholder: "חיפוש כלי או פעולה שרוצים לבצע…",
@@ -52,20 +55,21 @@ var TXT = {
     use: "השתמש בפקודה",
     keys: "↑↓ ניווט · Enter לפרטים · Esc לסגירה",
     dynamicHow: "בחרו בפקודה באזור המצוין. אם היא עורכת בחירה, בחרו תחילה את האובייקט.",
-    top: "סרגל כלים עליון",
-    drawing: "תצוגת תוכנית › סרגל כלי השרטוט הצף",
-    library: "חלונית שמאל › ספרייה",
-    structure: "חלונית שמאל › מבנה",
-    tree: "חלונית שמאל › עץ",
-    inspector: "חלונית מאפיינים ימנית",
-    file: "סרגל עליון › קובץ",
-    edit: "סרגל עליון › עריכה",
-    export: "סרגל עליון › ייצוא",
-    more: "סרגל עליון › עוד",
-    modeler: "סרגל עורך המודלים",
+    top: "הכותרת",
+    drawing: "תצוגת התוכנית",
+    library: "ריהוט › ספרייה",
+    structure: "שכבות › מבנה",
+    tree: "שכבות › עץ",
+    inspector: "פרטים",
+    file: "תפריט פרויקט",
+    edit: "הכותרת › ביטול וביצוע מחדש",
+    export: "הפקה",
+    more: "תפריט עוד",
+    modeler: "עורך המודלים",
     cabinet: "מעצב הארונות",
-    ribbon: "סרגל הכלים",
+    ribbon: "מתכנן",
     cmdbar: "סרגל הפקודות התחתון › נורה",
+    view3d: "תצוגת 3D › סרגל הניווט",
   },
 };
 
@@ -99,7 +103,7 @@ export var TOOL_SEARCH_ENTRIES = [
   { id: "select", label: bi("Select and edit", "בחירה ועריכה"), icon: "ph-cursor", tool: "select", location: "drawing",
     keywords: "pointer choose move resize properties inspect edit select סמן בחר הזז שנה מאפיינים ערוך",
     help: bi("Click a wall, room or item. Its editable properties appear in the right inspector.", "לחצו על קיר, חדר או פריט. המאפיינים הניתנים לעריכה יופיעו בחלונית הימנית.") },
-  { id: "measure", label: bi("Add a reference point", "הוסף נקודת ייחוס"), icon: "ph-crosshair", tool: "point", location: "drawing",
+  { id: "measure", catalogLabel: "Reference point", label: bi("Add a reference point", "הוסף נקודת ייחוס"), icon: "ph-crosshair", tool: "point", location: "drawing",
     keywords: "point marker reference measure annotation coordinate נקודה סימון ייחוס מדידה קואורדינטה",
     help: bi("Place a reference point on the plan, then edit its coordinates, name and note in the inspector.", "מקמו נקודת ייחוס בתוכנית ואז ערכו קואורדינטות, שם והערה בחלונית המאפיינים.") },
   { id: "fitcab", label: bi("Draw cabinet", "צייר ארון"), icon: "ph-arrows-in-line-horizontal", tool: "fitcab", location: "drawing",
@@ -117,6 +121,9 @@ export var TOOL_SEARCH_ENTRIES = [
   { id: "blueprint", label: bi("Trace a floor plan", "עקוב אחר תוכנית קומה"), icon: "ph-blueprint", action: "importBlueprintTrace", selector: '[data-act="importBlueprintTrace"]', location: "file",
     keywords: "blueprint image pdf trace upload plan background calibrate import שרטוט תמונה תוכנית עקיבה העלאה כיול ייבוא",
     help: bi("Upload a plan image, calibrate it with one known measurement, then trace the walls over the reference.", "העלו תמונת תוכנית, כיילו אותה לפי מידה ידועה אחת ואז עקבו אחר הקירות מעל תמונת הייחוס.") },
+  { id: "finishes", label: bi("Finishes, wall paint and styles", "גימורים, צבע קירות וסגנונות"), icon: "ph-swatches", action: "openFinishes", selector: '[data-act="openFinishes"]', location: "more",
+    keywords: "style palette scheme paint colour color upholstery fabric leather wood lacquer metal sheen scandinavian japandi industrial סגנון פלטה צבע ריפוד בד עור לכה מתכת ברק סקנדינבי תעשייתי",
+    help: bi("Select a piece to refinish its upholstery, timber or fronts, paint walls from the colour cards, or put a whole style on a room or the home.", "בחרו רהיט כדי לשנות ריפוד, עץ או חזיתות, צבעו קירות מכרטיסי הצבע, או החילו סגנון שלם על חדר או על הבית.") },
   { id: "textures", label: bi("Change materials and textures", "שנה חומרים וטקסטורות"), icon: "ph-paint-brush-broad", action: "openTextureGallery", selector: '[data-act="openTextureGallery"]', location: "more",
     keywords: "material color paint finish surface texture wall floor wood tile חומר צבע גמר משטח טקסטורה קיר רצפה עץ אריח",
     help: bi("Open Texture Gallery, choose or import an image, then apply it to the selected wall, floor or item.", "פתחו את גלריית הטקסטורות, בחרו או ייבאו תמונה והחילו אותה על הקיר, הרצפה או הפריט שנבחרו.") },
@@ -139,8 +146,11 @@ export var TOOL_SEARCH_ENTRIES = [
     keywords: "professional drawing sheet working drawing permit print construction plan DIN NCS standard dimensions title block שרטוט מקצועי גיליון תוכנית עבודה היתר הדפסה תוכנית ביצוע מידות",
     help: bi("Draws the floor plan as a working drawing to your region's drafting standard (dimensions, opening labels, levels, title block), with a preview, then Print or Download SVG.", "משרטט את תוכנית הקומה כתוכנית עבודה לפי תקן השרטוט של האזור (מידות, סימון פתחים, מפלסים, טבלת זיהוי), עם תצוגה מקדימה, ואז הדפסה או הורדת SVG.") },
   { id: "photo", label: bi("Create a photorealistic image", "צור תמונה פוטוריאליסטית"), icon: "ph-camera", action: "photo", selector: '[data-act="photo"]', location: "more",
-    keywords: "render photo lighting path trace realistic image camera רינדור צילום תאורה מציאותי תמונה מצלמה",
+    keywords: "batch views depth of field focus aperture white balance transparent png 16 bit exposure עומק שדה איזון לבן רקע שקוף render photo lighting path trace realistic image camera רינדור צילום תאורה מציאותי תמונה מצלמה",
     help: bi("Frame the 3D view first, then open Photo rendering and choose quality and lighting settings.", "מסגרו תחילה את תצוגת ה־3D, פתחו רינדור פוטו ובחרו הגדרות איכות ותאורה.") },
+  { id: "cameraViews", label: bi("Saved camera views", "מבטי מצלמה שמורים"), icon: "ph-bookmark-simple", action: "cameraViews", selector: ".pn-views", location: "view3d",
+    keywords: "camera view viewpoint bookmark save recall angle lens focal scene מצלמה מבט זווית שמירה סימנייה עדשה",
+    help: bi("In the 3D view, open Views to save the current viewpoint with its lens and hour, and return to it with one click. Photo mode can render all of them in one go.", "בתצוגת ה־3D פתחו את מבטים כדי לשמור את נקודת המבט הנוכחית עם העדשה והשעה, ולחזור אליה בלחיצה. מצב צילום יכול לרנדר את כולם ברצף.") },
   { id: "coach", label: bi("What can I do here?", "מה אפשר לעשות כאן?"), icon: "ph-lightbulb", action: "coachTips", selector: ".ps-coach", location: "cmdbar",
     keywords: "help tips what to do hint next step stuck explain light bulb עזרה טיפים מה לעשות רמז הסבר נורה",
     help: bi("Opens a short tip for what is on screen now — an empty upper floor, selected stairs or a new plan — with buttons that do the next step.", "פותח טיפ קצר על מה שמוצג עכשיו — קומה עליונה ריקה, מדרגות שנבחרו או תוכנית חדשה — עם כפתורים שמבצעים את הצעד הבא.") },
@@ -160,6 +170,17 @@ export var TOOL_SEARCH_ENTRIES = [
     keywords: "automatic apartment layout generate rooms magic create דירה אוטומטי פריסה חדרים יצירה",
     help: bi("Open the generator, enter the apartment requirements, then review the generated rooms before refining them.", "פתחו את המחולל, הזינו את דרישות הדירה ובדקו את החדרים שנוצרו לפני המשך העריכה.") },
 ];
+
+// Where a tool is: its task on the rail ("Draw › Openings"), from the same table
+// that draws the rail; "" for a command no task holds.
+export function searchPlace(entry, lang) {
+  const editor = entry.location === "modeler" ? "model" : entry.location === "cabinet" ? "cab" : "plan";
+  const bind = entry.bind || (entry.tool ? "tool:" + entry.tool : "act:" + entry.action);
+  const label = entry.catalogLabel || val(entry.label, "en");
+  const at = toolPlace(editor, { bind, label }, lang, name => proLabel(name, lang));
+  return at && editor !== "plan" ? TXT[lang][entry.location] + " › " + at : at;
+}
+TOOL_SEARCH_ENTRIES.forEach(function (entry) { entry.place = searchPlace(entry, "en") || TXT.en[entry.location] || ""; });
 
 // Search owns presentation metadata only. The semantic registry receives a
 // JSON-safe projection; executable command implementations never live here.
@@ -231,6 +252,7 @@ function dynamicEntries(existing) {
     var icon = el.querySelector("i");
     out.push({
       id: "dom-" + key.replace(":", "-"),
+      catalogLabel: action === "importjson" ? "Import JSON" : label,
       label: label,
       icon: icon ? Array.from(icon.classList).find(function (c) { return c.indexOf("ph-") === 0 && c !== "ph"; }) : "ph-command",
       tool: tool || null,
@@ -309,6 +331,7 @@ export function initToolSearch() {
 
   function lang() { return getLang() === "he" ? "he" : "en"; }
   function text(key) { return TXT[lang()][key]; }
+  function placeText(entry) { return searchPlace(entry, lang()) || text(entry.location || "top"); }
   function local(entry, key) { return val(entry[key], lang()); }
 
   function applyLanguage() {
@@ -350,7 +373,7 @@ export function initToolSearch() {
     head.append(glyph, title);
     var where = document.createElement("p");
     var whereLabel = document.createElement("b"); whereLabel.textContent = text("where") + ": ";
-    where.append(whereLabel, document.createTextNode(text(entry.location || "top")));
+    where.append(whereLabel, document.createTextNode(placeText(entry)));
     var how = document.createElement("p");
     var howLabel = document.createElement("b"); howLabel.textContent = text("how") + ": ";
     how.append(howLabel, document.createTextNode(local(entry, "help") || text("dynamicHow")));
@@ -404,7 +427,7 @@ export function initToolSearch() {
       var glyph = document.createElement("i"); glyph.className = "ph " + (entry.icon || "ph-command");
       var copy = document.createElement("span");
       var name = document.createElement("strong"); name.textContent = local(entry, "label");
-      var place = document.createElement("small"); place.textContent = text(entry.location || "top");
+      var place = document.createElement("small"); place.textContent = placeText(entry);
       copy.append(name, place);
       var arrow = document.createElement("i"); arrow.className = "ph ph-caret-right";
       row.append(glyph, copy, arrow);

@@ -77,7 +77,7 @@ test("applyEnv and applySite apply the backdrop look", () => {
   assert.ok(src.includes("renderer.toneMappingExposure = photometry.exposure"));
   assert.ok(src.includes("scene.environmentIntensity = photometry.envStrength"));
   assert.match(src, /skyDome\.visible = !showSV && !studio/);
-  assert.match(src, /groundPlaneRef\.visible = !studio && /);
+  assert.match(src, /groundPlaneRef\.visible = [^;]*!studio && /);
   assert.match(src, /studioFloor\(THREE, scene, studio/);
 });
 

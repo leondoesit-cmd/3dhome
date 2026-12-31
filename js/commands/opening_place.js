@@ -1,7 +1,10 @@
 // Domain command for placing one door, window, or passage on one explicit wall.
 // This module deliberately knows nothing about history, selection, rendering,
 // DOM events, or the global planner state.
+import { wallLocationOffset } from "../wall_types.js";
+import { canEditPlan, allocatePlanId } from "../state.js";
 import { pointAtWall, wallCurveGeom } from "../wall_curves.js";
+import { manualLayerLocked } from "../layers.js";
 
 export const OPENING_PLACE_CODES = Object.freeze([
   "AMBIGUOUS_TARGET",
@@ -53,13 +56,13 @@ function wallOf(state, wallId) {
    face-authored straight wall therefore needs the same derived translation as
    geometry.wallAxisNodes(). Kept state-parameterized here so Node tests and
    non-browser command clients never depend on global S. */
-function wallAxisNodes(wall, nodes) {
+function wallAxisNodes(wall, nodes, state) {
   if (!wall || wall.loc !== "face" || (wall.dimSide !== 1 && wall.dimSide !== -1) ||
       wall.geometry || wall.curve || wall.bulge) return nodes;
   var a = nodes[wall.a], b = nodes[wall.b];
   if (!a || !b) return nodes;
   var dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz) || 1;
-  var offset = -wall.dimSide * (Number(wall.thickness) || 0) / 2;
+  var offset = wallLocationOffset(wall, state);
   var out = {};
   out[wall.a] = { x: a.x + (-dz / length) * offset, z: a.z + (dx / length) * offset };
   out[wall.b] = { x: b.x + (-dz / length) * offset, z: b.z + (dx / length) * offset };
@@ -70,18 +73,24 @@ function fail(reason) {
   return { ok: false, reason: reason };
 }
 
+export function openingSeparation(o, width, sill, height) {
+  const base = o.sill || 0;
+  return Math.min(base + o.height, sill + height) > Math.max(base, sill) ? (o.width + width) / 2 + 1 : 0;
+}
+
 export function prepareOpeningPlace(params, env) {
   params = params || {};
   var state = stateOf(env);
   if (params.wallId == null) return fail("AMBIGUOUS_TARGET");
   var wall = wallOf(state, params.wallId);
   if (!wall) return fail("HOST_WALL_NOT_FOUND");
-  if(state.workspace?.role==="viewer"||state.structLocked||state.layers?.structure?.locked||wall.locked)return fail("HOST_WALL_LOCKED");
+  if(!canEditPlan(state)||state.structLocked||state.layers?.structure?.locked||wall.locked)return fail("HOST_WALL_LOCKED");
+  if (manualLayerLocked(state,"wall",wall) || manualLayerLocked(state,"opening",params)) return fail("HOST_WALL_LOCKED");
   var type = String(params.type || "");
   var defaults = OPENING_DEFAULTS[type];
   if (!defaults) return fail("INVALID_OPENING_TYPE");
   var nodes = state && Array.isArray(state.nodes) ? state.nodes : [];
-  var geometry = wallCurveGeom(wall, wallAxisNodes(wall, nodes));
+  var geometry = wallCurveGeom(wall, wallAxisNodes(wall, nodes, state));
   if (!geometry || !finite(geometry.L) || geometry.L <= 0) return fail("INVALID_HOST_WALL");
 
   var width = params.width == null ? defaults.width : Number(params.width);
@@ -97,7 +106,7 @@ export function prepareOpeningPlace(params, env) {
   if(width+2*margin>geometry.L+1e-6||sill+height>Number(wall.height||270)+1e-6)return fail("OPENING_OUT_OF_BOUNDS");
   // The pointer preview and commit share this safe station; dimensions never shrink.
   s = clamp(s, width/2+margin, geometry.L-width/2-margin);
-  if((state.openings||[]).some(o=>String(o.wall)===String(wall.id)&&Math.abs(o.s-s)<(o.width+width)/2+1&&Math.min((o.sill||0)+o.height,sill+height)>Math.max(o.sill||0,sill)))return fail("OPENING_OVERLAP");
+  if((state.openings||[]).some(o=>String(o.wall)===String(wall.id)&&Math.abs(o.s-s)<openingSeparation(o,width,sill,height)))return fail("OPENING_OVERLAP");
   return {
     ok: true,
     plan: {
@@ -105,6 +114,7 @@ export function prepareOpeningPlace(params, env) {
       expectedVersion: params.expectedVersion != null ? params.expectedVersion : versionOf(env),
       params: {
         wallId: wall.id,
+        ...(params.ulayer != null && {ulayer:params.ulayer}),
         type: type,
         s: s,
         width: width,
@@ -121,7 +131,7 @@ export function previewOpeningPlace(plan, env) {
   var wall = params && wallOf(state, params.wallId);
   if (!wall) return null;
   var nodes = state && Array.isArray(state.nodes) ? state.nodes : [];
-  var center = pointAtWall(wall, params.s, wallAxisNodes(wall, nodes));
+  var center = pointAtWall(wall, params.s, wallAxisNodes(wall, nodes, state));
   if (!center || !finite(center.x) || !finite(center.z)) return null;
   return {
     kind: "opening",
@@ -143,7 +153,7 @@ export function applyOpeningPlace(plan, env) {
   if (!Array.isArray(state.openings) || !finite(Number(state.idc)))
     return fail("INVALID_OPENING_VALUE");
   var opening = {
-    id: state.idc++,
+    id: allocatePlanId(state),
     type: params.type,
     wall: wall.id,
     s: params.s,
@@ -152,6 +162,7 @@ export function applyOpeningPlace(plan, env) {
     sill: params.sill,
   };
   if (params.swingDir) opening.swingDir = params.swingDir;
+  if (params.ulayer != null) opening.ulayer = params.ulayer;
   state.openings.push(opening);
   return {
     ok: true,

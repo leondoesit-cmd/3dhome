@@ -2,12 +2,14 @@
    dimension/note resolution, split out of js/cad_sheet.js. It shares the
    editor's state through live imports from ../cad_sheet.js. */
 import { layoutViews } from "../cad_sheet/layout.js";
+import { annotationSceneItems, captionBaseline, clearsCaption } from "../cad_sheet/annotations.js";
 import { axisCentrelines, centreMark, detailMarker, noteItems, sectionMarker } from "../cad_sheet/markers.js";
-import { bomTableItems, layoutBomTable, titleBlockItems, zoneMarks } from "../cad_sheet/title.js";
+import { bomTableItems, layoutBomTable, sheetTextWidth, titleBlockItems, zoneMarks } from "../cad_sheet/title.js";
 import { resolveComponentBalloon } from "../core/assembly_balloon.js";
 import { layoutBalloonCenters } from "../core/balloon_layout.js";
 import { resolveDimensionTolerance } from "../core/dimension_tolerance.js";
 import { alignedSectionMarkerItems } from "../core/drawing_aligned_section.js";
+import { ordinateItems, ordinateLabelPositions } from "../core/drawing_datum_dims.js";
 import { alternatePositionItems } from "../core/drawing_alternate_position.js";
 import { breakBoundaryItems, clipBreakEdges } from "../core/drawing_break.js";
 import { coneDraftAngle } from "../core/drawing_cone_angle.js";
@@ -15,6 +17,7 @@ import { clipCropEdges } from "../core/drawing_crop.js";
 import { drawingImageItem } from "../core/drawing_image.js";
 import { drawingPrimitiveItems } from "../core/drawing_primitives.js";
 import { derivedParentId, effectiveViewSource, sameDrawingSource, viewSourceOwner } from "../core/drawing_view_source.js";
+import { automaticRevisionBox } from "../core/drawing_revision_table.js";
 import { circleCropArcs, cropProjection, isOrthoView, projectionBounds, viewBasis } from "../core/hidden_line.js";
 import { analyzeSectionBoundaries } from "../core/section_boundaries.js";
 import { sectionHatchCaption, sectionHatchSegments } from "../core/section_hatch.js";
@@ -35,7 +38,7 @@ function arrowHead(x, y, dx, dy, scale = 1) {
     { x, y },
     { x: tail.x + px * ARROW_WIDTH * scale, y: tail.y + py * ARROW_WIDTH * scale },
     { x: tail.x - px * ARROW_WIDTH * scale, y: tail.y - py * ARROW_WIDTH * scale },
-  ], "fill", { fill: LINE_STYLES.dim.color, closed: true });
+  ], "fill", { fill: LINE_STYLES.dim.color, closed: true, arrowhead:true });
 }
 
 /* Scanline hatch of the loops a section plane carved, at 45° and even-odd so
@@ -115,6 +118,8 @@ export function formatLength(modelValue, doc) {
    writes "2×⌀5" over the measured number has not withdrawn the fit beside
    it. */
 export function dimensionText(dim, doc) {
+  // ASME writes ordinates without a sign; ISO 129 gives the coordinate its sign.
+  if(dim.type==="ordinate" && dim.measure<0 && doc?.draftingStandard!=="ISO")dim={...dim,measure:-dim.measure};
   if(dim.reference)return "("+dimensionText({...dim,reference:false},doc)+")";
   if(Number.isInteger(dim.quantity) && dim.quantity>1)return dim.quantity+"X "+dimensionText({...dim,quantity:1},doc);
   const suffix = dim.tolerance ? " " + dim.tolerance : "";
@@ -148,6 +153,7 @@ export function measureDim(dim) {
     return dim.type === "diameter" ? radius * 2 : radius;
   }
   if (!a || !b) return 0;
+  if (dim.type === "ordinate") return dim.axis === "y" ? b.v - a.v : b.u - a.u;
   if (dim.type === "horizontal") return Math.abs(b.u - a.u);
   if (dim.type === "vertical") return Math.abs(b.v - a.v);
   if (dim.type === "angle") {
@@ -487,7 +493,8 @@ export function resolveNote(note, callouts, index, basis, doc, properties) {
     } else {result.dangling=true;result.missing.push(id);}
   }
   if (note.feature && callouts) {
-    const text = typeof callouts.get === "function" ? callouts.get(note.feature) : callouts[note.feature];
+    const key = note.autoHole ? "overall:" + note.feature : note.feature;
+    const text = typeof callouts.get === "function" ? callouts.get(key) : callouts[key];
     if (text) patch.text = text;
     else { result.dangling = true; result.missing.push(note.feature); }
   }
@@ -518,6 +525,9 @@ export function sheetDimIssues(scene) {
   }
   for (const [id, entry] of scene?.notes || []) {
     if (entry.dangling) out.push({ kind: "note", id, viewId: entry.note.leader?.viewId || null, missing: entry.missing.slice() });
+  }
+  for (const [id, entry] of scene?.annotations || []) {
+    if (entry.dangling) out.push({ kind: "annotation", id, viewId: entry.note.viewId || entry.note.leader?.viewId || null, missing: entry.missing.slice() });
   }
   return out;
 }
@@ -553,6 +563,7 @@ function dimensionItems(dim, place, doc, options = {}) {
   }
   const a = toSheet(dim.refs?.[0] || { u: 0, v: 0 });
   const b = toSheet(dim.refs?.[1] || { u: 0, v: 0 });
+  if (dim.type === "ordinate") return ordinateItems(dim, a, b, label, style, options.position);
   if (dim.type === "angle") {
     const vertex = toSheet(dim.refs?.[1] || { u: 0, v: 0 });
     const arm = (point) => Math.atan2(point.y - vertex.y, point.x - vertex.x);
@@ -686,6 +697,8 @@ export function explodeLeaderItems(place, leaders) {
 export function buildSheetScene(doc, provider, options = {}) {
   const bomLayout = provider?.bom?.length ? layoutBomTable(doc, provider.bom) : null;
   if (bomLayout) doc = { ...doc, bomRowCount: provider.bom.length, bomHeight: bomLayout.height };
+  const revisionBox = automaticRevisionBox(doc);
+  if (revisionBox) doc = { ...doc, revisionBox };
   const items = [], diagnostics = [];
   const frame = sheetFrame(doc), paper = frame.paper;
   /* null, not an empty index: "no topology was offered" and "this id is gone"
@@ -749,7 +762,7 @@ export function buildSheetScene(doc, provider, options = {}) {
     };
     const record = {
       id: view.id, view, x: place.x, y: place.y, w: place.w, h: place.h, scale, k,
-      centre, align: place.align, toSheet, box: frameBox, projection,
+      centre, align: place.align, toSheet, box: frameBox, projection, foreign: !!lacksHostGeometry(view),
       toModel: (point) => {
         const mapped={u:centre.u+(point.x-place.x)/k,v:centre.v-(point.y-place.y)/k};
         return projection?.breakMap ? projection.breakMap.inverse(mapped) : mapped;
@@ -935,6 +948,7 @@ export function buildSheetScene(doc, provider, options = {}) {
 
   const byId = new Map(placements.map((place) => [place.id, place]));
   const dims = new Map();
+  const ordinates = ordinateLabelPositions(doc.dims, id => byId.get(id), (dim, place) => resolveDim(dim, indexFor(place.view), place.projection?.basis || viewBasis(place.view.dir), place.projection, provider?.model).dim);
   for (const dim of doc.dims || []) {
     const place = byId.get(dim.viewId);
     if (!place) continue;
@@ -956,7 +970,7 @@ export function buildSheetScene(doc, provider, options = {}) {
     }
     const measured = Object.assign({}, resolved.dim, { measure: measureDim(resolved.dim) });
     for (const item of dimensionItems(measured, place, doc, {
-      selected: options.selectedDim === dim.id, dangling: resolved.dangling,
+      selected: options.selectedDim === dim.id, dangling: resolved.dangling, position: ordinates.get(dim.id),
     })) {
       items.push(Object.assign(item, { dimId: dim.id, viewId: dim.viewId }));
     }
@@ -1004,13 +1018,17 @@ export function buildSheetScene(doc, provider, options = {}) {
     catch { diagnostics.push({code:'invalid-drawing-annotation',primitiveId:primitive?.id}); }
   }
 
+  const annotations = annotationSceneItems({ doc, byId, provider, indexFor, selected: options.selectedAnnotation });
+  items.push(...annotations.items);diagnostics.push(...annotations.diagnostics);
+
   /* View captions go on LAST, below whatever that view ended up carrying: a
      label parked at the outline's edge lands inside the overall dimension the
      same view is dimensioned with. */
   for (const label of labels) {
     let bottom = label.record.box.y + label.record.box.h;
+    const captionWidth = sheetTextWidth(label.caption, TEXT_SIZES.view);
     for (const item of items) {
-      if (item.viewId !== label.record.id) continue;
+      if (item.viewId !== label.record.id || clearsCaption(item, label.record.x, captionWidth)) continue;
       const low = item.type === "line" ? Math.max(item.y1, item.y2)
         : item.type === "text" ? item.y + item.size
           : item.type === "arc" ? arcLowerBound(item)
@@ -1018,10 +1036,11 @@ export function buildSheetScene(doc, provider, options = {}) {
             : item.type === "poly" ? Math.max(...item.pts.map((point) => point.y)) : -Infinity;
       if (Number.isFinite(low) && low > bottom && (item.balloon || low < label.record.box.y + label.record.box.h + 60)) bottom = low;
     }
-    items.push(text(label.record.x, bottom + 7, label.caption, {
+    const at = captionBaseline(label.record, items, placements, bottom + 7, captionWidth);
+    items.push(text(label.record.x, at, label.caption, {
       size: TEXT_SIZES.view, anchor: "middle", weight: "bold", viewLabel: label.record.id,
     }));
-    if(label.patternCaption)items.push(text(label.record.x,bottom+10.8,label.patternCaption,{
+    if(label.patternCaption)items.push(text(label.record.x,at+3.8,label.patternCaption,{
       size:2.5,anchor:"middle",weight:"bold",viewLabel:label.record.id,hatchPatternLabel:true,
     }));
   }
@@ -1037,7 +1056,7 @@ export function buildSheetScene(doc, provider, options = {}) {
   return {
     diagnostics,
     paper, frame, items, views: placements, scale: layout.sheetScale,
-    projections, primaryId: layout.primaryId, dims, notes, topologyIndex,
+    projections, primaryId: layout.primaryId, dims, notes, annotations: annotations.resolved, topologyIndex,
   };
 }
 

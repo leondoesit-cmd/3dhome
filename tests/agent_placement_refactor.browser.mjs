@@ -19,7 +19,7 @@ test("the A-D carousel stops permanently after the user engages with it", opts, 
         detail: { ok: true, commandId: "choices", choices,
           preview: { kind: "choice-carousel", previews: choices.map((choice) => choice.preview) } },
       }));
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      for (let i = 0; i < 1000 && !document.querySelector(".agent-choice-proposal"); i++) await new Promise((resolve) => setTimeout(resolve, 10));
       const card = document.querySelector(".agent-choice-proposal");
       const before = card.querySelector("strong").textContent.trim();
       card.dispatchEvent(new PointerEvent("pointerenter"));
@@ -47,15 +47,20 @@ test("external bridge snap calls dispatch the same normalized ghost proposal", o
       state.S.items.push({ id, type: "chair", x: 2000, z: 2000, w: 50, d: 50, h: 90, rot: 0 });
       const previousSettings = localStorage.getItem("modelforge_agent_settings_v1");
       const nativeFetch = window.fetch;
-      let replied = null;
+      let replied = null, asked = false;
       bridge.stopExternalAgentBridge();
       config.saveAgentConfig({ externalBridge: true });
       config.setAgentBridgeToken("test-bridge-token");
       window.fetch = async (url, options = {}) => {
-        if (String(url).includes("/poll")) return {
-          ok: true, status: 200,
-          json: async () => ({ id: "external-snap", name: "preview_item_snap", args: { itemId: id, face: "west" } }),
-        };
+        if (String(url).includes("/poll")) {
+          // One call, then silence, as the relay does.
+          if (asked) { await new Promise(resolve => setTimeout(resolve, 200)); return { ok: true, status: 204 }; }
+          asked = true;
+          return {
+            ok: true, status: 200,
+            json: async () => ({ id: "external-snap", name: "preview_item_snap", args: { itemId: id, face: "west" } }),
+          };
+        }
         if (String(url).includes("/reply")) {
           replied = JSON.parse(options.body);
           return { ok: true, status: 200, json: async () => ({ ok: true }) };
@@ -63,12 +68,14 @@ test("external bridge snap calls dispatch the same normalized ghost proposal", o
         return nativeFetch(url, options);
       };
       const proposal = await new Promise((resolve) => {
-        const timeout = setTimeout(() => resolve(null), 500);
+        const timeout = setTimeout(() => resolve(null), 5000);
         window.addEventListener("agent-external-proposal", (event) => {
           clearTimeout(timeout); resolve(event.detail);
         }, { once: true });
         bridge.initExternalAgentBridge();
       });
+      // The proposal is announced before the answer goes back to the caller.
+      for (let i = 0; i < 500 && !replied; i++) await new Promise(resolve => setTimeout(resolve, 10));
       bridge.stopExternalAgentBridge();
       window.fetch = nativeFetch;
       config.setAgentBridgeToken("");
@@ -196,7 +203,8 @@ test("incomplete choices and preserved wall holds are stated in the confirmation
         failures: [{ reason: "ITEM_SOURCE_NOT_FOUND" }], warnings: ["PRESERVED_WALL_HOLD"],
         preview: { kind: "choice-carousel", previews: [a.preview, b.preview] },
       } }));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (let i = 0; i < 500 && !document.querySelector(".agent-choice-proposal"); i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
       const text = document.querySelector(".agent-choice-proposal").textContent;
       return { incomplete: /Incomplete request/.test(text), hold: /preserves that hold/.test(text) };
     });

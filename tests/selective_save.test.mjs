@@ -9,12 +9,16 @@ import { leavesInputStanding } from '../js/core/rebuild.js';
 import { benchModels } from '../tools/bench_edit.mjs';
 import { modelerFunctionTexts } from './helpers/modeler_source.mjs';
 import { withSetters } from './helpers/source_function.mjs';
+import { regenerateFeatures, releaseRegeneration } from '../js/cad_feature_tree.js';
+import { shapeToMeshData, shapeMassProperties } from '../js/cad_kernel.js';
+import { createParameter } from '../js/core/schema.js';
 
-const [saveModelSource, resolverSource, publicationSource, overridesSource] = modelerFunctionTexts([
+const [saveModelSource, resolverSource, publicationSource, overridesSource, carriesSource] = modelerFunctionTexts([
   'saveModel',
   'cutTargetFeatureId',
   'publishExactBodies',
   'modelParameterOverrides',
+  'carriesFusedCopies',
 ]);
 
 const saveSource = saveModelSource
@@ -38,12 +42,17 @@ function workerRun(features, heads, topologyBindings = []) {
   return { ok: true, issues: [], results, topologyBindings };
 }
 
-function saveFixture({ parts = [basePart], features = [base, finish], repair, cachedHeads, deliverTopologyOnly } = {}) {
+function saveFixture({ parts = [basePart], features = [base, finish], repair, cachedHeads, deliverTopologyOnly, exact, live } = {}) {
   const def = structuredClone({ key: 'model', name: 'Model', parts, features });
   const E = { docType: 'part', def };
+  if (exact) {
+    def.parameters = { width: createParameter('width', 1) };
+    def.parameterOverrides = { width: 2 };
+    E.srcItem = { parameterOverrides: live };
+  }
   const H = { generation: 1, editRevision: () => 1 };
   const requests = [], writes = [], reads = [], puts = [], reports = [], releases = [];
-  const nativeMeshCalls = [];
+  const nativeMeshCalls = [], volumes = [];
   const cache = createExactSaveCache();
   if (cachedHeads) assert.equal(cache.put(def, compile(def), workerRun(features, cachedHeads), cachedHeads), true);
   const noop = () => {};
@@ -56,20 +65,26 @@ function saveFixture({ parts = [basePart], features = [base, finish], repair, ca
     rebindReplacedSketchProfiles: noop, pruneSketchTargetedBodyAppearances: noop, pruneSketchMaterialFields: noop,
     inferAuthoringMode: () => 'canonical', compileKernelFeatureTree: compile,
     exactSaveCache: {
-      get(document, compiled, heads) { reads.push(heads); return cache.get(document, compiled, heads); },
-      put(document, compiled, run, heads) { puts.push(heads); return cache.put(document, compiled, run, heads); },
+      get(document, compiled, heads, overrides) { reads.push(heads); return cache.get(document, compiled, heads, overrides); },
+      put(document, compiled, run, heads, overrides) { puts.push(heads); return cache.put(document, compiled, run, heads, overrides); },
     },
     saveProgress: noop, regenerateFeatures: async (document, options) => {
       requests.push(options);
+      if (exact) {
+        const run = await regenerateFeatures(document, options);
+        volumes.push((await shapeMassProperties(run.results.get('base'))).volume);
+        run.topologyBindings = requests.length === 1 ? [{ status: 'rebound' }] : [];
+        return run;
+      }
       return workerRun(document.features, options.meshHeads, repair && requests.length === 1 ? [{ status: 'rebound' }] : []);
     },
-    releaseRegeneration: run => releases.push(run), captureExactTopology: () => ({}),
+    releaseRegeneration: run => { releases.push(run); if (exact) releaseRegeneration(run); }, captureExactTopology: () => ({}),
     applyDocumentTopologyRebindings: (document, bindings) => {
       if (bindings.length) repair(document);
       return bindings;
     },
     activeParts: document => document.parts, historyEntryRolled, leavesInputStanding, meshDataBounds,
-    shapeToMeshData: body => { nativeMeshCalls.push(body); throw new Error('Unexpected native meshing'); },
+    shapeToMeshData: exact ? shapeToMeshData : body => { nativeMeshCalls.push(body); throw new Error('Unexpected native meshing'); },
     deliverTopologyOnly,
     rebuildParametricDocument: () => ({ ok: true }), externalizeAttachments: async doc => doc,
     saveLib: async doc => { writes.push(doc); return true; }, registerCustomModel: noop,
@@ -81,6 +96,7 @@ function saveFixture({ parts = [basePart], features = [base, finish], repair, ca
   };
   const save = new Function(...Object.keys(context), withSetters(`
     ${resolverSource}
+    ${carriesSource}
     ${publicationSource}
     ${overridesSource}
     ${saveSource}
@@ -89,8 +105,22 @@ function saveFixture({ parts = [basePart], features = [base, finish], repair, ca
     };
     return saveModel;
   `))(...Object.values(context));
-  return { save, requests, writes, reads, puts, reports, releases, nativeMeshCalls };
+  return { save, requests, writes, reads, puts, reports, releases, nativeMeshCalls, volumes };
 }
+
+test('Save publishes the overridden box after both the first build and topology repair', async () => {
+  for (const live of [{}, { width: 4 }]) {
+    const f = saveFixture({ exact: true, live, repair() {},
+      features: [{ ...base, params: { x: 0, y: 0, z: 0, w: '$width', h: 2, d: 3 } }] });
+    await f.save();
+    assert.deepEqual(f.reports, []);
+    const width = live.width ?? 2;
+    assert.deepEqual(f.volumes, [6 * width, 6 * width]);
+    const positions = f.writes[0].parts[0].meshData.positions;
+    const xs = positions.filter((_, i) => i % 3 === 0);
+    assert.equal(Math.max(...xs) - Math.min(...xs), width);
+  }
+});
 
 test('Save requests its one publication head for both the cache miss and the repair rebuild', async () => {
   const f = saveFixture({ repair: doc => { doc.features[1].params.radius = 0.25; } });

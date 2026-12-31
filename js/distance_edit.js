@@ -15,7 +15,7 @@
    the selection, the tool or the view changes. Its field is an ordinary
    decimal text input whose id (i_dist) puts it in the furniture unit domain,
    so phones and tablets give it the dimension dial (js/ui_dim_knob.js). */
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { fmtLen, parseLen, unitLabel } from "./display_units.js";
 import { hitPill, nextPill, onPillsBegin, pillsOf } from "./distance_pills.js";
 import { keepItem, keepScene } from "./item_keep_scene.js";
@@ -46,15 +46,18 @@ function itemById(id) {
   return (S.items || []).find(function (o) { return o && String(o.id) === String(id); }) || null;
 }
 function editable() {
-  return !(S.workspace && S.workspace.role === "viewer") && (!S.tool || S.tool === "select") && !S.placeType;
+  return canEditPlan() && (!S.tool || S.tool === "select") && !S.placeType;
 }
 function inKnob(el) { return !!(el && el.closest && el.closest("#dim-knob")); }
 
 /* ---- hover ---- */
 function showRing(view, pill) {
   if (!pill) {
-    if (ring) ring.hidden = true;
-    document.body.classList.remove("dist-pill-hover");
+    // Runs on every pointer move. classList.remove rewrites the attribute even
+    // when the class is absent, which wakes every <body> class observer (the
+    // tools dock re-measures and re-places all its panels).
+    if (ring && !ring.hidden) ring.hidden = true;
+    if (document.body.classList.contains("dist-pill-hover")) document.body.classList.remove("dist-pill-hover");
     return;
   }
   var r = originOf(view);
@@ -248,6 +251,8 @@ if (typeof window !== "undefined" && window.addEventListener && typeof document 
   window.addEventListener("click", onClick, true);
   window.addEventListener("keydown", function (e) { if (state && e.key === "Escape" && !(pop && pop.contains(e.target))) close(); }, true);
   window.addEventListener("planner-viewport", close);
+  // Escape deselects without a pointer move, and the pill goes with the selection
+  window.addEventListener("planner-selection", function () { if (!state) showRing(null, null); });
   // a phone's keyboard resizes the window: follow, do not close
   window.addEventListener("resize", function () { if (state) place(state.view, state.pill); });
   onPillsBegin(function () { if (state) setTimeout(checkStale, 0); });

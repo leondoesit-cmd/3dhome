@@ -1,3 +1,4 @@
+import { chainSpan } from './blueprint_dimensions.js';
 // OCR locations stay in image pixels. Printed lengths need measured endpoints;
 // recognizing a number alone is not a scale calibration.
 export function blueprintRoomKind(label){
@@ -173,9 +174,9 @@ export function blueprintTextFeatures(lines,image,walls=[]){
     if(line.confidence>=70&&text.length>=2)textBoxes.push(b);
     const pair=line.confidence>=85?roomSizePair(text,b,walls):[];
     if(pair.length){dimensions.push(...pair);continue;}
-    const length=printedLength(text);
+    const length=printedLength(text)||(/^\d{2}$/.test(text)&&+text>=60?{cm:+text,assumed:true}:null);
     if(length&&length.cm>=20&&length.cm<=10000){
-      const span=spanFor(line,image);
+      const span=spanFor(line,image)||chainSpan(image,b,b.y1-b.y0>(b.x1-b.x0)*1.4);
       if(span){dimensions.push({text,valueCm:length.cm,...span,unitAssumed:length.assumed,source:'ocr'});continue;}
       if(length.cm>=60&&line.confidence>=70)unspanned.push({text,valueCm:length.cm,bbox:b,assumed:length.assumed});
     }

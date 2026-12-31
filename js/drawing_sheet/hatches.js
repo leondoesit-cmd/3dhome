@@ -25,7 +25,7 @@ const hr2 = (n) => Math.round(n * 100) / 100;
 export function bandKind(band, wall) {
   const kind = layerMaterialKind(band && band.material, band && band.role);
   if (kind !== "masonry") return kind;
-  const partition = wall && !wall.exterior && !(band && band.structural);
+  const partition = wall && !wall.exterior && band?.structural === false;
   return partition ? "partition" : "masonry";
 }
 

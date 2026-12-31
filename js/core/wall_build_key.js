@@ -1,9 +1,12 @@
-import { effectivePhaseView, phaseWallDemolish } from "../phase_view.js";
+import { effectivePhaseView, phaseWallDemolish, phaseWallShown } from "../phase_view.js";
 import { wallPhase } from "../wall_types.js";
+import { jointContext } from "../geometry.js";
+import { withWallDocument } from "../wall_context.js";
+import { jointDependencies } from "../wall_dependencies.js";
+import { mayCurve, wallNodePoints } from "../wall_curves.js";
 
-// Straight-wall joins depend on all arms at either endpoint, including their
-// far endpoints and openings. Preserve full values and array order; no rounded
-// coordinates or lossy hashes are used. Unsupported builders bypass reuse.
+// Keep full coordinates and document order for each local fan and any
+// shared cuts. Unsupported builders bypass reuse.
 export function wallBuildKey(state, wall, options) {
   return createWallBuildKeys(state)(wall, options);
 }
@@ -24,42 +27,64 @@ function texToken(wall) {
   return entry.token;
 }
 
-export function createWallBuildKeys(state) {
+export function createWallBuildKeys(state,joints) {
   const phaseView = effectivePhaseView(state.phaseView, state.walls);
   // Only reuse candidates ask for a key. Serialize a wall's data at first use.
   let types = null;
   let openingIndexes = null;
-  const data = new Map();
-  const dataOf = wall => {
-    let json = data.get(wall);
-    if (json === undefined) {
-      const value = typeof wall.tex === 'string' ? { ...wall, tex: texToken(wall) } : wall;
-      data.set(wall, json = JSON.stringify([value, state.nodes[wall.a], state.nodes[wall.b]]));
+  const data=new Map(), topology=new Map();
+  const topologyOf = wall => {
+    if (!topology.has(wall)) {
+      const {id,a,b}=wall;
+      topology.set(wall,JSON.stringify([{id,a,b},"empty core"]));
     }
+    return topology.get(wall);
+  };
+  const dataOf = wall => {
+    if (data.has(wall)) return data.get(wall);
+    const value = typeof wall.tex === 'string' ? { ...wall, tex: texToken(wall) } : wall;
+    const fields=[value, state.nodes[wall.a], state.nodes[wall.b]];
+    if (mayCurve(wall)) fields.push(wallNodePoints(wall,state.nodes));
+    const json=JSON.stringify(fields);
+    data.set(wall,json);
     return json;
   };
-  const incident = new Map();
-  state.walls.forEach((wall, index) => {
-    for (const node of new Set([wall.a, wall.b])) {
-      if (!incident.has(node)) incident.set(node, []);
-      incident.get(node).push(index);
-    }
-  });
+  const order=new Map();
+  state.walls.forEach((wall,index)=>order.set(wall,index));
+  // Share the builder's cuts. Only the local visibility check needs
+  // the complete fans when a phase view leaves walls out.
+  const pool=joints || jointContext(null,phaseView==="all" ? state.walls :
+    state.walls.filter(w=>phaseWallShown(wallPhase(w),phaseView)));
+  const context={standing:pool, vertical:true, arms:pool.walls===state.walls ?
+    pool.arms : jointContext(null,state.walls).arms};
   return function key(wall, options) {
-    if (types === null) types = JSON.stringify(state.wallTypes);
+    if (types === null) types = JSON.stringify(JSON.stringify(state.wallTypes)) ?? "null";
     if (openingIndexes === null) {
       openingIndexes = new Map();
+      const indexOpenings=!pool.openings;
+      if (indexOpenings) pool.openings=new Map();
       state.openings.forEach((opening, index) => {
         const id = String(opening.wall);
         if (!openingIndexes.has(id)) openingIndexes.set(id, []);
         openingIndexes.get(id).push(index);
+        if (indexOpenings) {
+          if (!pool.openings.has(id)) pool.openings.set(id,[]);
+          pool.openings.get(id).push(opening);
+        }
       });
     }
-    const indexes = [...new Set([...(incident.get(wall.a) || []), ...(incident.get(wall.b) || [])])].sort((a,b)=>a-b);
-    const neighbors = indexes.map(index => state.walls[index]);
-    const ids = new Set(neighbors.map(other => String(other.id)));
-    const openings = [...ids].flatMap(id => openingIndexes.get(id) || []).sort((a, b) => a - b).map(index => state.openings[index]);
-    return JSON.stringify([neighbors.map(dataOf), openings, types, options,
-      phaseWallDemolish(wallPhase(wall), phaseView)]);
+    const emptyCore=new Set();
+    const near=withWallDocument(state,()=>jointDependencies(wall,context,false,emptyCore));
+    const neighbors=[...near].sort((a,b)=>order.get(a)-order.get(b));
+    let openings=[];
+    if (openingIndexes.size) {
+      const ids=new Set(neighbors.map(other=>String(other.id)));
+      openings=[...ids].flatMap(id=>openingIndexes.get(id)||[]).sort((a,b)=>a-b).map(i=>state.openings[i]);
+    }
+    const standing=neighbors.map(other=>phaseWallShown(wallPhase(other),phaseView));
+    // Encode the shared catalogue once, retaining the original JSON slots.
+    const args=JSON.stringify([options,phaseWallDemolish(wallPhase(wall),phaseView),standing]);
+    const records=neighbors.map(a=>emptyCore.has(a) ? topologyOf(a):dataOf(a));
+    return "["+JSON.stringify(records)+","+JSON.stringify(openings)+","+types+","+args.slice(1);
   };
 }

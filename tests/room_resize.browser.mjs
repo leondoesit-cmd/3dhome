@@ -15,7 +15,8 @@ for(const lang of ['en','he'])test('exact resize is one undo step and preserves 
    const {detectRooms}=await import('/js/geometry.js');
    const {roomMeasurements}=await import('/js/room_summary.js');
    const {undo,redo}=await import('/js/history.js');
-   document.querySelector('[data-start="recreate"]').click();
+   document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
+   const accept=()=>[...document.querySelectorAll('#roomResizePreview[open] button')].at(-1)?.click(); // the preview asks first
    armRoomStamp('bedroom');updateRoomGhost(0,0);commitRoomStamp();
    const key=detectRooms()[0].key;select({kind:'room',ref:key});
    editRedesign({action:'start',id:'original',name:'Original'});
@@ -24,12 +25,12 @@ for(const lang of ['en','he'])test('exact resize is one undo step and preserves 
    const width=document.querySelector('[data-guide-field="guide_resize_width"]');
    const depth=document.querySelector('[data-guide-field="guide_resize_depth"]');
    width.value='321.75';depth.value='245.125';
-   const button=document.querySelector('[data-guide-action="guide_resize_apply"]');button.focus();button.click();
+   const button=document.querySelector('[data-guide-action="guide_resize_apply"]');button.focus();button.click();accept();
    const after=roomMeasurements(S,detectRooms()[0]).interior;
    const focus=document.activeElement.dataset.guideAction;
    undo();const undone=roomMeasurements(S,detectRooms()[0]).interior;
    redo();const redone=roomMeasurements(S,detectRooms()[0]).interior;
-   const fine=resizeSelectedRoom({roomKey:key,width:321.751,depth:245.125});
+   const fine=resizeSelectedRoom({roomKey:key,width:321.751,depth:245.125});accept();
    const fineSize=roomMeasurements(S,detectRooms()[0]).interior;
    undo();const fineUndone=roomMeasurements(S,detectRooms()[0]).interior;
    const unchangedArchive=JSON.stringify(S.workspace.baselines)===archive;
@@ -54,18 +55,19 @@ for (const lang of ['en','he']) test('inspector uses exact interior sizes and tr
    const {detectRooms}=await import('/js/geometry.js');
    const {roomMeasurements}=await import('/js/room_summary.js');
    const {undo,redo}=await import('/js/history.js');
-   document.querySelector('[data-start="recreate"]').click();
+   document.querySelector('[data-start="recreate"]').click();for(let i=0;i<200&&!S.workspace?.guidance?.intention;i++)await new Promise(r=>setTimeout(r,30));await new Promise(r=>setTimeout(r,60));
+   const accept=()=>[...document.querySelectorAll('#roomResizePreview[open] button')].at(-1)?.click(); // the preview asks first
    armRoomStamp('bedroom');updateRoomGhost(0,0);commitRoomStamp();
    S.walls.forEach((wall,i)=>{wall.thickness=[10,20,30,40][i];});
    const key=detectRooms()[0].key;select({kind:'room',ref:key});fillProps();
    const measure=()=>roomMeasurements(S,detectRooms()[0]).interior;
    const displayed=()=>({width:Number(document.getElementById('r_w').value),depth:Number(document.getElementById('r_d').value)});
-   const edit=(id,value)=>{const input=document.getElementById(id);input.focus();input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));input.blur();};
+   const edit=(id,value)=>{const input=document.getElementById(id);input.focus();input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));input.blur();accept();};
    const before=measure(),shown=displayed();
    edit('r_w','321.751');const resized=measure(),shownResized=displayed();
    undo();const undone=measure();redo();const redone=measure();
    select({kind:'room',ref:key});
-   document.getElementById('r_w_up').click();const nudged=measure();
+   document.getElementById('r_w_up').click();accept();const nudged=measure();
    undo();const nudgeUndone=measure();
    select({kind:'room',ref:key});
    const beforeInvalid=JSON.stringify(S.nodes);edit('r_d','');

@@ -3,6 +3,7 @@ import { safeId, semanticCabinetParts, cabinetLayoutParts } from "./cabinet_part
 import { STD, checkCab, layoutCab, cutList, hardwareList, cabPrice, cabQuote, normalizeSpec, presetById, famLabel, presetLabel } from "../cabinet.js";
 import { createDefinition, createParameter, mainReferences, cloneDomain } from "./schema.js";
 import { cabinetPartFeatureHistory, captureCabinetAdvancedDelta, mergeCabinetAdvanced, cabinetAdvancedManufacturing } from "./cabinet_advanced.js";
+import { withoutClientPage } from "../cabinet/client_page_owner.js";
 
 export function captureCabinetAdvancedEdits(definition,item) {
   const baseline = cabinetDefinitionFromItem(cloneDomain(item));
@@ -157,7 +158,7 @@ export function cabinetDefinitionFromItem(item, previous) {
     },
     metadata: {
       ...cloneDomain(previous?.metadata),
-      authoringSystem: "parametric-v1", adapter: "cabinet", source: "cabinet-designer", cabSpec: cloneDomain(spec), advancedEdits,
+      authoringSystem: "parametric-v1", adapter: "cabinet", source: "cabinet-designer", cabSpec: withoutClientPage(cloneDomain(spec)), advancedEdits,
       interactions: interactions(layout), bom: cutList(item, manufacturingLayout), hardware: hardwareList(item, manufacturingLayout),
       quote: cabQuote(item, manufacturingLayout), price: cabPrice(item, manufacturingLayout), manufacturingReviewRequired:!!advancedEdits?.requiresManufacturingReview || !advancedManufacturing.complete || incompleteManufacturing,
       advancedManufacturing,

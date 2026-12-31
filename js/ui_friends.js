@@ -121,6 +121,22 @@ function renderKnocks() {
   const box = $("fr_knocks");
   if (!box) return;
   box.replaceChildren();
+  if (net.isHome?.()) {
+    for (const [code, right] of Object.entries(net.NET.admissions)) {
+      if (!Object.hasOwn(net.NET.peers, code)) continue;
+      const card = document.createElement("div");
+      card.className = "fr-card";
+      const name = document.createElement("span");
+      name.textContent = net.peerName(code);
+      const button = document.createElement("button");
+      const next = right === "edit" ? "view" : "edit";
+      button.textContent = next === "view" ? t("fr_view_only") : t("fr_allow_edit");
+      button.addEventListener("click", () => net.changeGuestRight(code, next));
+      card.appendChild(name);
+      card.appendChild(button);
+      box.appendChild(card);
+    }
+  }
   Object.values(net.NET.knocks).forEach(({ code, name }) => {
     const card = document.createElement("div");
     card.className = "fr-card";
@@ -362,6 +378,7 @@ export function initFriends() {
     renderList();
   });
   net.on("roster", renderList);
+  net.on("room", renderKnocks);
   net.on("knocks", () => {
     renderKnocks();
     if (Object.keys(net.NET.knocks).length) {

@@ -9,14 +9,15 @@ import { cancelPending, pushHistory, redo, undo } from "../history.js";
 import { t } from "../i18n.js";
 import { exteriorDoorSwing, hitWall } from "../interaction/hit_test.js";
 import { adoptMergedRoomMeta } from "../interaction/room_tools.js";
-import { agentCommandEnvironment, applyRemove, eraseKey, finishRemove, targetLocked } from "../interaction/wall_edit.js";
+import { afterWallEdit, protectedBoundary, protectedOpening } from "../wall_protection.js";
+import { agentCommandEnvironment, applyRemove, eraseKey, finishRemove, guardedWallTool, sayWallLocked, targetLocked } from "../interaction/wall_edit.js";
 import { snapPoint } from "../interaction/wall_snap.js";
 import { openingDrawDefaults } from "../opening_draw_defaults.js";
 import { plan, render2D, render2DViewport, touchLensDistanceMap } from "../plan2d.js";
-import { inputBounds, inputScale, rotatePx, sx, sz, wx, wz } from "../planner_input.js";
+import { inputBounds, inputScale, pointerOpeningStation, rotatePx, sx, sz, wx, wz } from "../planner_input.js";
 import { activeEditor } from "../pro_shell.js";
 import { wallSeparates } from "../room_graph.js";
-import { S, clamp } from "../state.js";
+import { canEditPlan, S, clamp } from "../state.js";
 import { dispatchPrecisionCommit, dispatchPrecisionMove, getTouchPrecisionMode, getTouchPrecisionPrefs, startTouchPrecisionTrial } from "../touch_precision_ui.js";
 import { beginTouchPrecision, planTouchPrecisionKind, touchPrecisionPoint, updateTouchPrecision } from "../touch_precision.js";
 import { flash } from "../ui.js";
@@ -56,8 +57,8 @@ function beginPlanPrecisionTrial(e, ox, oy) {
     describe: function (point) {
       var world = { x: wx(point.x, point.y), z: wz(point.x, point.y) };
       var secondary = mode === "rough" ? "1:" + getTouchPrecisionPrefs().refineRatio : "";
-      if (S.drawing && S.drawFrom != null && S.nodes[S.drawFrom]) {
-        var from = S.nodes[S.drawFrom], length = Math.hypot(world.x - from.x, world.z - from.z);
+      if (S.drawing && S.drawFrom != null && (S.drawLanding || S.nodes[S.drawFrom])) {
+        var from = (S.drawLanding || S.nodes[S.drawFrom]), length = Math.hypot(world.x - from.x, world.z - from.z);
         var angle = Math.atan2(world.z - from.z, world.x - from.x) * 180 / Math.PI;
         secondary = "L " + fmtLen(length) + " · ∠ " + Math.round(angle * 10) / 10 + "°";
       }
@@ -97,10 +98,26 @@ function beginEraseStroke() {
   interactionLocals.erasePushed = false;
 }
 function strokeErase(hit) {
+  if (["wall","node","opening"].includes(hit?.kind)) {
+    if (hit.kind === "opening" ? protectedOpening(S,hit.ref) :
+        hit.kind === "wall" ? protectedBoundary(S,hit.ref) :
+        S.walls.some(w=>(w.a===hit.ref || w.b===hit.ref) && protectedBoundary(S,w)))
+      return sayWallLocked();
+    const pushed = interactionLocals.erasePushed;
+    const result = guardedWallTool(()=>eraseHit(hit));
+    if (result === null) interactionLocals.erasePushed = pushed;
+    return;
+  }
+  eraseHit(hit);
+}
+
+function eraseHit(hit) {
+  if (!canEditPlan()) return;
   if (!hit || !interactionLocals.eraseSeen) return;
   var key = eraseKey(hit);
   if (interactionLocals.eraseSeen[key]) return;
   if (targetLocked(hit)) {
+    if (["wall","opening","node"].includes(hit.kind)) return sayWallLocked();
     flash(t("f_targetLockedDel"), "error");
     interactionLocals.eraseSeen[key] = 1;
     return;
@@ -120,8 +137,12 @@ function strokeErase(hit) {
   if (applyRemove(hit)) finishRemove();
   if (mergedRooms) {
     adoptMergedRoomMeta(mergedRooms);
-    flash(t("rp_merged"));
+    afterWallEdit(S,()=>flash(t("rp_merged")));
   }
+}
+// a wall was clicked: say what is wrong with the place or the size
+export function openingRefusal(reason) {
+  return t({ OPENING_OUT_OF_BOUNDS: "opening_too_big", OPENING_OVERLAP: "opening_overlaps" }[reason] || "opening_need_wall");
 }
 function placeOpeningAt(tool, px, pz) {
   /* Resolve exactly one host with the same resolver used by wallProbe. The
@@ -138,11 +159,12 @@ function placeOpeningAt(tool, px, pz) {
     return false;
   }
   var swing = tool === "door" ? exteriorDoorSwing(wall, projected.s) : null;
+  var defaults = openingDrawDefaults(tool);
   var result = executeCommand(openingPlaceCommand, {
     wallId: wall.id,
     type: tool,
-    s: projected.s,
-    ...openingDrawDefaults(tool),
+    s: pointerOpeningStation(wall, projected.s, defaults.width, defaults),
+    ...defaults,
     ...(swing ? { swingDir: swing } : {}),
   }, agentCommandEnvironment(), {
     label: t("f_openingPlaced", { name: t(tool) }),
@@ -153,7 +175,8 @@ function placeOpeningAt(tool, px, pz) {
     presentation: { selectCreated: true },
   });
   if (!result.ok || !result.created.length) {
-    flash(t("opening_need_wall"));
+    if (result.reason === "HOST_WALL_LOCKED") return sayWallLocked();
+    flash(openingRefusal(result.reason), "error");
     return false;
   }
   var madeId = result.created[0].id;
@@ -189,7 +212,7 @@ function tryTwoTap() {
   var hit = Date.now() - interactionLocals.twoTap.t <= interactionLocals.TWOTAP_MS;
   var fingers = interactionLocals.twoTap.n;
   interactionLocals.twoTap = null;
-  if (!hit) return false;
+  if (!hit || !canEditPlan()) return false;
   /* The first finger of the gesture already picked whatever it landed on.
      The gesture means "undo", not "select this", so put the selection back
      before undoing — which then replaces it with its own if it has one. */
@@ -215,12 +238,14 @@ function beginPinch() {
   };
   cancelPending();
   S.wallPress = null; // a second finger turns the gesture into navigation
+  S.rectPress = null;
   S.dragRoom = null;
   S.wallAngleGuide = null;
   S.alignX = S.alignZ = null;
   S.touchContact = null;
   interactionLocals.touchHostPlacement = null;
-  S.action = "pinch";
+  S.action = null;
+  S.navigation = "pinch";
 }
 function updatePinch() {
   var ids = Object.keys(interactionLocals.pointers);

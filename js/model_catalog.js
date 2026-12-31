@@ -13,6 +13,8 @@
  * of the file and cannot be meaningfully separated from it.
  */
 import { FURN, CATALOG } from "./furniture.js";
+import { inLibrary } from "./mesh_models.js";
+export { attachMeshModels, registerProjectMeshModels } from "./mesh_models.js";
 
 /* The custom definitions a scene actually uses, so an exported project is
    self-contained. With the editor unloaded FURN simply holds no customs and
@@ -32,7 +34,7 @@ export function refreshCatalogSelect() {
   if (cat && cat.sub && cat.sub[0]) {
     var items = cat.sub[0].items;
     items.length = 0;
-    for (var kk in FURN) if (FURN[kk].custom) items.push(kk);
+    for (var kk in FURN) if (FURN[kk].custom || inLibrary(kk)) items.push(kk);
   }
   var sel = document.getElementById("furnsel");
   if (sel) {

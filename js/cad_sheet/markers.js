@@ -73,17 +73,17 @@ function sectionMarker(view, placements, doc) {
     items.push(line(point.x, box.y - reach, point.x, box.y + box.h + reach, "cutline", { viewId: parent.id }));
     for (const y of [box.y - reach, box.y + box.h + reach]) {
       const towards = view.section.flip ? -1 : 1;
-      items.push(arrowHead(point.x + towards * 7, y, towards, 0));
-      items.push(line(point.x, y, point.x + towards * 7, y, "cutline"));
-      items.push(text(point.x - towards * 3, y - 1, tag, { size: TEXT_SIZES.view, anchor: "middle", weight: "bold" }));
+      items.push({ ...arrowHead(point.x + towards * 7, y, towards, 0), ofView: parent.id });
+      items.push(line(point.x, y, point.x + towards * 7, y, "cutline", { ofView: parent.id }));
+      items.push(text(point.x - towards * 3, y - 1, tag, { size: TEXT_SIZES.view, anchor: "middle", weight: "bold", ofView: parent.id }));
     }
   } else {
     items.push(line(box.x - reach, point.y, box.x + box.w + reach, point.y, "cutline", { viewId: parent.id }));
     for (const x of [box.x - reach, box.x + box.w + reach]) {
       const towards = view.section.flip ? 1 : -1;
-      items.push(arrowHead(x, point.y + towards * 7, 0, towards));
-      items.push(line(x, point.y, x, point.y + towards * 7, "cutline"));
-      items.push(text(x, point.y - towards * 3, tag, { size: TEXT_SIZES.view, anchor: "middle", weight: "bold" }));
+      items.push({ ...arrowHead(x, point.y + towards * 7, 0, towards), ofView: parent.id });
+      items.push(line(x, point.y, x, point.y + towards * 7, "cutline", { ofView: parent.id }));
+      items.push(text(x, point.y - towards * 3, tag, { size: TEXT_SIZES.view, anchor: "middle", weight: "bold", ofView: parent.id }));
     }
   }
   void doc;
@@ -97,7 +97,7 @@ function detailMarker(view, placements) {
   const radius = num(view.detail.radius, 5) * parent.k;
   return [
     circle(centre.x, centre.y, radius, "detail", { viewId: parent.id }),
-    text(centre.x, centre.y - radius - 2, view.detail.tag || "A", { size: TEXT_SIZES.view, anchor: "middle", weight: "bold" }),
+    text(centre.x, centre.y - radius - 2, view.detail.tag || "A", { size: TEXT_SIZES.view, anchor: "middle", weight: "bold", ofView: parent.id }),
   ];
 }
 
@@ -158,7 +158,8 @@ function noteItems(note, byId, doc, options = {}) {
     }
   }
   void doc;
-  return items;
+  // Export of one view takes the callouts that point into it along.
+  return note.leader ? items.map((item) => ({ ...item, ofView: note.leader.viewId })) : items;
 }
 
 export { axisCentrelines, centreMark, detailMarker, noteItems, sectionMarker };

@@ -1,3 +1,4 @@
+import { boundaryWallAt, boundaryWallIds, inRoom, roomBoundaries } from "./geometry/room_boundary.js";
 // Automatic MEP rough-in: turn a furnished plan into an installable first-fix
 // layout for electrics, water, drainage, comms and ducted air conditioning.
 //
@@ -25,7 +26,7 @@ import { S, clamp } from "./state.js";
 import { wallGeom, detectRooms, pointInPoly, roomName, wallById, wallPointAt as axisPointAt, wallTangentAt, wallProject } from "./geometry.js";
 import {
   ensureMEP, addNode, addRun, nodePos, autoConnectAll, runCrossesOpening,
-  connectMissingMEP, applyRoutingPolicies, generationLayer, roomIsBedroom,
+  connectMissingMEP, applyRoutingPolicies, generationLayer, roomIsBedroom, layerRunY,
 } from "./mep.js";
 import { makeRouter, pathLength, splitTail } from "./mep_route.js";
 import { mepProfile, mepProfileRef, registeredMEPProfile, GENERIC_RESIDENTIAL_PROFILE } from "./mep_profile.js";
@@ -97,19 +98,15 @@ function projectOnWall(w, p) {
 // The walls bounding a room, in cycle order, each with its inward normal.
 function roomWalls(r) {
   var out = [];
+  const loop = roomBoundaries(r)[0], byId = new Map(S.walls.map(w => [String(w.id), w]));
   for (var i = 0; i < r.nidx.length; i++) {
-    var a = r.nidx[i], b = r.nidx[(i + 1) % r.nidx.length];
-    var w = null;
-    for (var k = 0; k < S.walls.length; k++) {
-      var ww = S.walls[k];
-      if ((ww.a === a && ww.b === b) || (ww.a === b && ww.b === a)) { w = ww; break; }
-    }
+    const w = boundaryWallAt(loop, i, id => byId.get(id));
     if (!w) continue;
     var g = wallGeom(w);
     // probe both sides of the midpoint to find which way the room is
     var mid = axisPointAt(w, g.L / 2) || g.a, mx = mid.x, mz = mid.z;
     var nx = -g.uz, nz = g.ux;
-    if (!pointInPoly(mx + nx * 12, mz + nz * 12, r.pts)) { nx = -nx; nz = -nz; }
+    if (!inRoom(r, mx + nx * 12, mz + nz * 12)) { nx = -nx; nz = -nz; }
     out.push({ w: w, g: g, nx: nx, nz: nz });
   }
   return out;
@@ -258,10 +255,10 @@ function classify(r, items) {
 function analyze(rooms) {
   var use = {};
   rooms.forEach(function (r) {
-    r.key.split(",").forEach(function (id) { use[id] = (use[id] || 0) + 1; });
+    boundaryWallIds(r).forEach(function (id) { use[id] = (use[id] || 0) + 1; });
   });
   var info = rooms.map(function (r) {
-    var items = S.items.filter(function (it) { return pointInPoly(it.x, it.z, r.pts); });
+    var items = S.items.filter(function (it) { return inRoom(r, it.x, it.z); });
     return {
       r: r,
       area: r.area,
@@ -1002,6 +999,31 @@ function offsetPath(pts, d) {
 }
 
 /* ---- entry point ---------------------------------------------------------- */
+// Reserve a vertical band for each service in a shared floor or ceiling void.
+// Include the full rise of a gravity run, keeping its downstream end lowest.
+function separateServices(runs) {
+  for (const layer of ["floor", "ceiling"]) {
+    const groups = new Map();
+    for (const run of runs) {
+      if (run.layer !== layer || run.elev != null || (layer === "ceiling" && run.exposed)) continue;
+      if (!groups.has(run.sys)) groups.set(run.sys, []);
+      groups.get(run.sys).push(run);
+    }
+    if (groups.size < 2) continue;
+    let top = layerRunY(null, layer);
+    let previousRadius = 0;
+    for (const group of groups.values()) {
+      const radius = Math.max(...group.map(r => r.dia / 2));
+      const rise = Math.max(...group.map(r => r.fall || 0));
+      if (previousRadius) top -= Math.max(4, previousRadius + radius) + 1;
+      const base = top - rise;
+      for (const run of group) run.elev = base;
+      top = base;
+      previousRadius = radius;
+    }
+  }
+}
+
 export function autoInfrastructure(options) {
   options = options || {};
   var profileId = options.profileId != null ? options.profileId
@@ -1059,6 +1081,7 @@ export function autoInfrastructure(options) {
     if (r.k === "waste") { r.dia = profile.plumbing.wasteDiameterCm; r.fall = pathLength(r.pts) * WASTE_FALL; }
     if (r.k === "condensate") r.fall = pathLength(r.pts) * COND_FALL;
   });
+  separateServices(m.runs.slice(firstRun));
   if (m.runs.some(function (r) { return r.layer === "floor"; })) m.xray.floor = true;
   var validation = validateMEPModel(m, S.items, profile);
   m.nodes.slice(firstNode).forEach(function(entry) { entry.generated = true; });

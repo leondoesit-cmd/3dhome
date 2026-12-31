@@ -63,7 +63,7 @@ test('name tags are drawn once per target, stacked where they would overlap', ()
 test('every refusal in the editor explains itself; none falls back to the bare message', () => {
   const src = modelerSource();
   assert.doesNotMatch(src, /flash\(t\("overDefined"\)\)/);
-  const sites = ['function applySketchFilletFromSelection', 'function appendToSketch', 'function smartDimension', 'pushUndo("Point coordinates")', 'pushUndo("Place at sketch origin")', 'function addLineRule', 'var liveSketch = ensureSketch(E.def);'];
+  const sites = ['function applySketchFilletFromSelection', 'function appendToSketch', 'function smartDimension', 'pushUndo("Point coordinates")', 'pushUndo(t("mkPlaceOrigin"))', 'function addLineRule', 'var liveSketch = ensureSketch(E.def);'];
   for (const site of sites) {
     const at = src.indexOf(site);
     assert.ok(at >= 0, site);

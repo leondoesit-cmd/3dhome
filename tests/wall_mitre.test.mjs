@@ -338,6 +338,17 @@ test("a cut-corner wall projects to the nearest equal-end-angle translation", ()
   assert.ok(Math.abs(solved.rawA - solved.rawB) > 2, "the unsnapped drag was visibly asymmetric");
 });
 
+test("equal-angle snapping accounts for an arc on one side of a cut corner", () => {
+  plan([{x:0,z:100},{x:100,z:100},{x:200,z:0},{x:200,z:-100}],[[0,1],[1,2],[2,3]]);
+  S.walls[0].bulge = 0.1;
+  const w = S.walls[1];
+  const base = {a:{...S.nodes[w.a]},b:{...S.nodes[w.b]}};
+  const solved = equalWallAngleTranslation(w,base,0,0);
+  assert.ok(solved);
+  assert.ok(Math.abs(solved.rawA - 135) > 10);
+  assert.equal(solved.rawB,135);
+});
+
 test("equal-angle snapping is offered only with one neighbour at each end", () => {
   plan(
     [

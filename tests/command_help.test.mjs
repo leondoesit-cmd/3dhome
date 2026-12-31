@@ -53,6 +53,7 @@ test('ribbon refresh keeps command help alongside the shortcut or availability r
     E: { docType: 'part' },
     commandCatalog: () => [{ id: 'extrude', label: 'Extrude', shortcut: 'E', available: () => available, reason: () => 'Select a sketch' }],
     syncRelationCommands() {}, syncExplodeCommandState() {}, applyCommandHelp,
+    registerEditor() {}, commandUnavailableReason() {},
     COMMAND_TOOLTIP: {},
   };
   const sync = new Function(...Object.keys(deps), `${sourceFunctionText(modelerSource(), 'syncCommandManager')}\nreturn syncCommandManager;`)(...Object.values(deps));

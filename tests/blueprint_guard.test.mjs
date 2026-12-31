@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { S } from "../js/state.js";
+import { floorProtected, floorSeen, readingPlace } from "../js/blueprint_guard.js";
+
+test("the import says where the picture is really read", () => {
+  assert.deepEqual(readingPlace("browser", "", "home.example"), { key: "browser" });
+  assert.equal(readingPlace("auto", "", "127.0.0.1").key, "computer");
+  assert.deepEqual(readingPlace("auto", "", "192.168.1.20"), { key: "either", host: "192.168.1.20" });
+  assert.deepEqual(readingPlace("custom", "https://vision.example/v1", "localhost"), { key: "sent", host: "vision.example" });
+  assert.deepEqual(readingPlace("Qwen4-35B-A3B", "http://localhost:11434", "192.168.1.6"), { key: "sent", host: "192.168.1.6" });
+  assert.equal(readingPlace("custom", "", "192.168.1.6").key, "computer");
+  assert.equal(readingPlace("cv", "", "192.168.1.6").key, "computer");
+  assert.equal(readingPlace("custom", "http://localhost:11434", "localhost").key, "computer");
+});
+
+test("a floor with a locked opening or room is protected, and an edit is noticed", () => {
+  Object.assign(S, { walls: [], items: [], openings: [], nodes: [], roomMeta: {}, wallCons: [], roomCons: [], slabOpenings: [], markers: [] });
+  assert.equal(floorProtected(), false);
+  S.openings = [{ id: 1, locked: true }];
+  assert.equal(floorProtected(), true);
+  S.openings = []; S.roomMeta = { a: { locked: true } };
+  assert.equal(floorProtected(), true);
+  S.roomMeta = {};
+  const before = floorSeen();
+  S.items = [{ id: 5, x: 1, z: 2 }];
+  assert.notEqual(floorSeen(), before);
+  S.blueprintTrace = { dataUrl: "data:a", cmPerPx: 1, opacity: 0.4, visible: true };
+  const sheet = floorSeen();
+  S.blueprintTrace.opacity = 0.9;
+  assert.equal(floorSeen(), sheet);
+  S.blueprintTrace.cmPerPx = 1.2;
+  assert.notEqual(floorSeen(), sheet);
+  S.blueprintTrace.vector = { segments: [[0, 0, 100, 200]] };
+  const drawn = floorSeen();
+  S.blueprintTrace.vector.segments[0][2] = 200;
+  assert.notEqual(floorSeen(), drawn);
+  S.layers = { furniture: { locked: true, autoLock: true } };
+  assert.equal(floorProtected(), false);
+  S.layers.furniture.autoLock = false;
+  assert.equal(floorProtected(), true);
+  S.layers = { annotations: { locked: true }, underlay: { locked: false } };
+  S.annotations = [];
+  assert.equal(floorProtected(), false);
+  S.annotations = [{ id: 1, kind: "note" }];
+  assert.equal(floorProtected(), true);
+  S.annotations = [];
+  S.layers.underlay.locked = true;
+  assert.equal(floorProtected(), true);
+});

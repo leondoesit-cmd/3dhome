@@ -8,6 +8,7 @@ import { planRectification, warpImage, applyHomography, scaleRectification } fro
 import { compileVisionBlueprint, blueprintDimensionScale } from '../js/core/blueprint_vision.js';
 import { wallPairDimensions } from '../js/core/blueprint_text.js';
 import { convertCadToWalls } from '../js/cad_to_walls.js';
+import { ensureWallTypes, wallLayers, setWallType } from '../js/wall_types.js';
 import { sourceFunctionText } from './helpers/source_function.mjs';
 
 const RED = [155, 60, 28], BLUE = [51, 147, 215], LINE = [40, 40, 40];
@@ -116,6 +117,12 @@ test('blue fill reads as load-bearing concrete, red as block infill, only when t
   // The walls-only path turns those into wall types through the CAD adapter.
   const graph = convertCadToWalls(result.cad, { wallTypeByLayer: result.wallTypeByLayer });
   assert.ok(graph.walls.some(w => w.wallTypeId === 'concrete') && graph.walls.some(w => w.wallTypeId === 'block'));
+  ensureWallTypes(graph);
+  for (const wall of graph.walls) {
+    assert.equal(wallLayers(wall,graph)[0].structural,undefined,wall.wallTypeId);
+    setWallType(wall,wall.wallTypeId,graph);
+    assert.equal(wallLayers(wall,graph)[0].structural,true);
+  }
   // A sheet that is red throughout says nothing about structure.
   const allRed = colouredPlan();
   for (let i = 0; i < allRed.data.length; i += 4) if (pocheInk(allRed.data[i], allRed.data[i + 1], allRed.data[i + 2])) allRed.data.set(RED, i);
@@ -128,8 +135,8 @@ test('the automatic path keeps measured materials on the compiled walls', () => 
   const compiled = compileVisionBlueprint({ walls, wallMaterials: ['block', 'concrete', null, 'bogus'], doors: [], windows: [], rooms: [], furniture: [], dimensions: [], warnings: [] },
     { width: 800, height: 600, widthCm: 1000 });
   const bySource = n => compiled.reconstruction.walls.filter(w => w.sourceLayer === 'vision-' + n);
-  assert.ok(bySource(0).every(w => w.wallTypeId === 'block' && w.layers[0].material === 'concrete-block' && w.layers[0].structural === false));
-  assert.ok(bySource(1).every(w => w.wallTypeId === 'concrete' && w.layers[0].material === 'reinforced-concrete' && w.layers[0].structural === true));
+  assert.ok(bySource(0).every(w => w.wallTypeId === 'block' && w.layers[0].material === 'concrete-block' && w.layers[0].structural === undefined));
+  assert.ok(bySource(1).every(w => w.wallTypeId === 'concrete' && w.layers[0].material === 'reinforced-concrete' && w.layers[0].structural === undefined));
   assert.ok([...bySource(2), ...bySource(3)].every(w => w.wallTypeId !== 'concrete' && w.wallTypeId !== 'block' && w.layers[0].material === 'generic-masonry'));
   const server = readFileSync(new URL('../server/blueprint_vision.mjs', import.meta.url), 'utf8');
   assert.match(server, /analysis\.wallMaterials=payload\.wallMaterials\.map\(m=>m==='concrete'\|\|m==='block'\?m:null\)/);

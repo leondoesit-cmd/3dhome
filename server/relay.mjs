@@ -28,6 +28,9 @@
 // lookups; the browser cannot read retailer pages itself) and /api/smarthome
 // (LAN-only Home Assistant / Hue / Shelly proxy; private IPs, short port list).
 
+import { AGENT_TOOL_NAMES, projectToolAllowed } from "../js/agent/tool_defs.js";
+import { createAgentBridge } from "./agent_bridge.mjs";
+import { createAgentSessions } from "./agent_sessions.mjs";
 import { createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -51,6 +54,7 @@ import {
   safeLanRequest,
   safeStaticFile,
 } from "./security.mjs";
+import { createCatalogRoute } from "./catalog_fetch.mjs";
 import { listModelBackups, readModelBackupSnapshot, validBackupKey, writeModelBackup } from "./model_backup.mjs";
 import { createBlueprintVision } from './blueprint_vision.mjs';
 
@@ -255,7 +259,10 @@ function allowedOrigin(req) {
 // HOME3D_PUBLIC=1 (render.yaml) marks an internet-facing deployment: the
 // machine-local endpoints answer 404 there, whatever the request claims.
 // HOME3D_ALLOWED_HOSTS names extra hostnames this machine is reached by.
-const PUBLIC_MODE = process.env.HOME3D_PUBLIC === "1";
+const cloudFile = process.env.HOME3D_CLOUD_DB;
+if (cloudFile !== undefined && (!cloudFile || process.env.HOME3D_AGENT_ACCOUNTS))
+  throw new Error("Cloud mode requires HOME3D_CLOUD_DB and no legacy HOME3D_AGENT_ACCOUNTS");
+const PUBLIC_MODE = !!cloudFile || process.env.HOME3D_PUBLIC === "1";
 const TRUST = {
   publicMode: PUBLIC_MODE,
   allowedHosts: new Set(
@@ -423,6 +430,10 @@ async function prodsize(req, u, res) {
   }
 }
 
+const catalogLimiter = createRateLimiter({ rate: envLimit("HOME3D_CATALOG_RATE", 0.2), burst: envLimit("HOME3D_CATALOG_BURST", 12) });
+setInterval(() => catalogLimiter.sweep(), 60000).unref();
+const catalogRoute = createCatalogRoute({ json, safeHttpGet, limiter: catalogLimiter, remoteAddress });
+
 function json(res, code, obj) {
   const body = Buffer.from(JSON.stringify(obj), "utf8");
   res.writeHead(code, {
@@ -517,11 +528,6 @@ const AGENT_API_KEY = String(process.env.HOME3D_AGENT_API_KEY || "");
 const AGENT_ACCESS_TOKEN = String(process.env.HOME3D_AGENT_ACCESS_TOKEN || "");
 const AGENT_BRIDGE_TOKEN = String(process.env.HOME3D_AGENT_BRIDGE_TOKEN || "");
 const AGENT_MAX_TOKENS = Math.max(256, Math.min(16384, Number(process.env.HOME3D_AGENT_MAX_TOKENS) || 4096));
-const AGENT_TOOL_NAMES = new Set([
-  "get_app_context", "get_project_summary", "query_objects", "search_app_tools",
-  "get_history_summary", "get_object_history", "compare_history_nodes", "search_catalog",
-  "list_model_commands", "preview_model_command", "preview_item_snap", "get_performance_trace",
-]);
 const agentRate = new Map();
 
 function sameSecret(a, b) {
@@ -529,6 +535,7 @@ function sameSecret(a, b) {
   return aa.length === bb.length && aa.length > 0 && timingSafeEqual(aa, bb);
 }
 function agentAuthorized(req) {
+  if (agentSessions) return !!agentSessions.browser(req);
   if (!AGENT_ACCESS_TOKEN) return localOnlyRequest(req, TRUST);
   return sameSecret(req.headers["x-modelforge-agent-token"], AGENT_ACCESS_TOKEN);
 }
@@ -540,8 +547,8 @@ setInterval(() => {
   const now = Date.now();
   for (const [key, entry] of agentRate) if (now - entry.started >= 60000) agentRate.delete(key);
 }, 60000).unref();
-function agentWithinRate(req) {
-  const now = Date.now(), key = remoteAddress(req) || "unknown";
+function agentWithinRate(req, session) {
+  const now = Date.now(), key = session ? "account:" + session.account.id : remoteAddress(req) || "unknown";
   const prior = agentRate.get(key), entry = !prior || now - prior.started >= 60000
     ? { started: now, count: 0 } : prior;
   entry.count++;
@@ -567,69 +574,43 @@ async function responseTextLimited(response, limit) {
   return Buffer.concat(chunks.map((part) => Buffer.from(part))).toString("utf8");
 }
 
-const bridgeQueue = [];
-const bridgePending = new Map();
-function bridgeAuthorized(req) {
-  return !!AGENT_BRIDGE_TOKEN && sameSecret(req.headers["x-modelforge-bridge-token"], AGENT_BRIDGE_TOKEN);
+const agentDeps = {
+  sameSecret, json, readJsonBody,
+  originAllowed: (req) => !req.headers.origin || allowedOrigin(req),
+};
+async function startCloud(file) {
+  const limiter = createRateLimiter({ rate: 0.5, burst: 15 });
+  setInterval(() => limiter.sweep(), 60000).unref();
+  const { createCloud } = await import("./cloud.mjs");
+  return createCloud({ ...agentDeps, file, loginAllowed: req => limiter.take(remoteAddress(req)).ok });
 }
-async function agentBridgeCall(req, res) {
-  if (req.method !== "POST") return json(res, 405, { error: "POST only" });
-  if (!bridgeAuthorized(req)) return json(res, 401, { error: "bridge authorization" });
-  if (!agentWithinRate(req)) return json(res, 429, { error: "bridge rate limit" });
-  if (bridgePending.size >= 50) return json(res, 503, { error: "bridge busy" });
-  let payload;
-  try { payload = await readJsonBody(req, 256 * 1024); }
-  catch (error) { return json(res, 400, { error: String(error.message || error) }); }
-  const id = String(payload.id || "").slice(0, 100), name = String(payload.name || "");
-  if (!id || !AGENT_TOOL_NAMES.has(name)) return json(res, 400, { error: "invalid bridge call" });
-  if (bridgePending.has(id)) return json(res, 409, { error: "duplicate bridge call" });
-  const request = { id, name, args: payload.args && typeof payload.args === "object" ? payload.args : {} };
-  const timer = setTimeout(() => {
-    bridgePending.delete(id);
-    const index = bridgeQueue.findIndex((entry) => entry.id === id);
-    if (index >= 0) bridgeQueue.splice(index, 1);
-    json(res, 504, { error: "No active ModelForge browser answered the bridge call" });
-  }, 30000);
-  bridgePending.set(id, { res, timer });
-  bridgeQueue.push(request);
-}
-function agentBridgePoll(req, res) {
-  if (req.method !== "GET") return json(res, 405, { error: "GET only" });
-  if (req.headers.origin && !allowedOrigin(req)) return json(res, 403, { error: "origin" });
-  if (!bridgeAuthorized(req)) return json(res, 401, { error: "bridge authorization" });
-  const request = bridgeQueue.shift();
-  if (!request) { res.writeHead(204, { "Cache-Control": "no-store" }); return res.end(); }
-  return json(res, 200, request);
-}
-async function agentBridgeReply(req, res) {
-  if (req.method !== "POST") return json(res, 405, { error: "POST only" });
-  if (req.headers.origin && !allowedOrigin(req)) return json(res, 403, { error: "origin" });
-  if (!bridgeAuthorized(req)) return json(res, 401, { error: "bridge authorization" });
-  let payload;
-  try { payload = await readJsonBody(req, 4 * 1024 * 1024); }
-  catch (error) { return json(res, 400, { error: String(error.message || error) }); }
-  const id = String(payload.id || ""), pending = bridgePending.get(id);
-  if (!pending) return json(res, 404, { error: "bridge call not found" });
-  bridgePending.delete(id); clearTimeout(pending.timer);
-  json(pending.res, payload.error ? 502 : 200, payload.error ? { error: String(payload.error) } : { result: payload.result });
-  return json(res, 200, { ok: true });
+const cloud = cloudFile ? await startCloud(cloudFile) : null;
+const agentSessions = PUBLIC_MODE || process.env.HOME3D_AGENT_ACCOUNTS
+  ? createAgentSessions({ ...agentDeps, cloud, config: process.env.HOME3D_AGENT_ACCOUNTS }) : null;
+const agentBridge = agentSessions ? null : createAgentBridge({ ...agentDeps, token: AGENT_BRIDGE_TOKEN });
+function agentRoute(method, req, res) {
+  return agentSessions ? agentSessions.route(method, req, res) : agentBridge[method](req, res);
 }
 
 async function agentStatus(req, res) {
   if (req.headers.origin && !allowedOrigin(req)) return json(res, 403, { error: "origin" });
   if (!agentAuthorized(req)) return json(res, 401, { error: "agent authorization" });
-  return json(res, 200, { configured: !!AGENT_BASE_URL && !!AGENT_MODEL, model: AGENT_MODEL || "" });
+  const session = agentSessions?.browser(req);
+  return json(res, 200, { configured: !!AGENT_BASE_URL && !!AGENT_MODEL, model: AGENT_MODEL || "",
+    ...(session ? { quota: agentSessions.quota(session.account) } : {}) });
 }
 
 async function agentChat(req, res) {
   if (req.method !== "POST") return json(res, 405, { error: "POST only" });
   if (req.headers.origin && !allowedOrigin(req)) return json(res, 403, { error: "origin" });
   if (!agentAuthorized(req)) return json(res, 401, { error: "agent authorization" });
-  if (!agentWithinRate(req)) return json(res, 429, { error: "agent rate limit" });
+  const session = agentSessions?.browser(req);
+  if (!agentWithinRate(req, session)) return json(res, 429, { error: "agent rate limit" });
   if (!AGENT_BASE_URL || !AGENT_MODEL) return json(res, 503, { error: "Agent server is not configured" });
   let payload;
   try { payload = await readJsonBody(req, 2 * 1024 * 1024); }
   catch (err) { return json(res, 400, { error: String(err.message || err) }); }
+  if (agentSessions && (!session || !agentSessions.reserve(session))) return json(res, 429, { error: "Agent session ended or daily request limit reached" });
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 180000);
@@ -641,7 +622,7 @@ async function agentChat(req, res) {
       ? AGENT_BASE_URL + "/chat/completions" : AGENT_BASE_URL + "/v1/chat/completions";
     const upstream = await fetch(endpoint, {
       method: "POST",
-      signal: controller.signal,
+      signal: session ? AbortSignal.any([controller.signal, session.controller.signal]) : controller.signal,
       headers: {
         "Content-Type": "application/json",
         ...(AGENT_API_KEY ? { Authorization: "Bearer " + AGENT_API_KEY } : {}),
@@ -650,7 +631,8 @@ async function agentChat(req, res) {
         model: AGENT_MODEL,
         messages: Array.isArray(payload.messages) ? payload.messages : [],
         tools: Array.isArray(payload.tools) ? payload.tools.filter((tool) =>
-          tool && tool.function && AGENT_TOOL_NAMES.has(tool.function.name)) : [],
+          tool && tool.function && AGENT_TOOL_NAMES.includes(tool.function.name) &&
+          (!session || projectToolAllowed(tool.function.name, session.preview))) : [],
         tool_choice: "auto",
         max_tokens: AGENT_MAX_TOKENS,
       }),
@@ -658,6 +640,7 @@ async function agentChat(req, res) {
     const text = await responseTextLimited(upstream, 4 * 1024 * 1024);
     let data;
     try { data = JSON.parse(text); } catch (_) { data = { error: text || "Invalid upstream response" }; }
+    if (session?.controller.signal.aborted) return json(res, 401, { error: "Session ended" });
     json(res, upstream.status, data);
   } catch (err) {
     if (!res.destroyed) json(res, timedOut ? 504 : 502, {
@@ -710,24 +693,41 @@ if (!!tlsCert !== !!tlsKey) throw new Error("Set both HOME3D_TLS_CERT and HOME3D
 const tlsOptions = tlsCert ? { cert: await readFile(tlsCert), key: await readFile(tlsKey) } : null;
 const blueprintVision = createBlueprintVision({root:ROOT,json,readJsonBody,allowedOrigin});
 const handleRequest = async (req, res) => {
-  const u = new URL(req.url || "/", "http://localhost");
+  const target = req.url || "/";
+  // A second slash would turn the request path into a URL authority.
+  if (/^\/[\/\\]/.test(target) || !URL.canParse(target, "http://localhost"))
+    return json(res, 400, { error: "invalid request path" });
+  const u = new URL(target, "http://localhost");
+  if (cloud && u.pathname.startsWith("/api/cloud/")) return cloud.route(u.pathname.slice(11), req, res);
   if (PUBLIC_MODE && LOCAL_ROUTES.has(u.pathname)) return json(res, 404, { error: "not available on this server" });
   if (u.pathname === '/api/blueprint') return (process.env.HOME3D_BLUEPRINT_LAN === "1"
     ? lanOnlyRequest(req, TRUST) : localOnlyRequest(req, TRUST))
     ? blueprintVision(req,res) : json(res, 403, { error: "blueprint vision is machine-local unless LAN is enabled" });
   if (u.pathname === "/api/prodsize") return prodsize(req, u, res);
+  if (u.pathname === "/api/catalog") return catalogRoute(req, u, res);
   if (u.pathname === "/api/smarthome") return smarthomeProxy(req, res);
   if (u.pathname === "/api/agent/status") return agentStatus(req, res);
   if (u.pathname === "/api/agent/chat") return agentChat(req, res);
-  if (u.pathname === "/api/agent-bridge/call") return agentBridgeCall(req, res);
-  if (u.pathname === "/api/agent-bridge/poll") return agentBridgePoll(req, res);
-  if (u.pathname === "/api/agent-bridge/reply") return agentBridgeReply(req, res);
+  if (u.pathname === "/api/agent-session") return agentSessions ? agentSessions.sessionRoute(req, res) : json(res, 200, { hosted: false });
+  if (u.pathname === "/api/agent-bridge/call") return agentRoute("call", req, res);
+  if (u.pathname === "/api/agent-bridge/poll") return agentRoute("poll", req, res);
+  if (u.pathname === "/api/agent-mcp") return agentRoute("mcp", req, res);
+  if (u.pathname === "/api/agent-bridge/reply") return agentRoute("reply", req, res);
   if (u.pathname === "/api/model-backup") return modelBackup(req, u, res);
   if (u.pathname === "/api/ping")
     return json(res, 200, { ok: true, api: PUBLIC_MODE ? ["prodsize"] : ["prodsize", "smarthome"] });
   try {
     const file = await safeStaticFile(ROOT, u.pathname, { allow: STATIC_ALLOW });
     if (!file) throw 0;
+    if (cloud && file.endsWith("survey-sw.js")) throw 0;
+    if (cloud && file.endsWith("index.html")) {
+      const html = await readFile(file, "utf8");
+      const bootstrap = await readFile(join(ROOT, "js/cloud/bootstrap.js"), "utf8");
+      if (!html.includes("<head>")) throw 0;
+      res.writeHead(200, { ...ISOLATION_HEADERS, "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" });
+      return res.end(html.replace("<head>", () => "<head><script>" + bootstrap + "</script>"));
+    }
     const st = await stat(file);
     if (!st.isFile()) throw 0;
     const text = /\.(?:html|css|js|mjs|json|svg|txt)$/i.test(file);
@@ -749,7 +749,8 @@ const handleRequest = async (req, res) => {
         }
         res.writeHead(200, headers);
         if (req.method === "HEAD" || !actual.size) return res.end();
-        await pipeline(fh.createReadStream({ start: 0, end: actual.size - 1, autoClose: false }), res);
+        // Large files (the browser models, 170 MB) in 1 MB reads: 64 KB ones took seconds on this machine alone.
+        await pipeline(fh.createReadStream({ start: 0, end: actual.size - 1, autoClose: false, highWaterMark: 1 << 20 }), res);
       } finally { await fh.close(); }
       return;
     }
@@ -1039,6 +1040,7 @@ function toCode(sender, code, obj) {
 }
 
 http.on("upgrade", (req, sock, head) => {
+  if (cloud) return sock.destroy(); // local multiplayer rooms have no cloud owner
   try {
     acceptSocket(req, sock, head);
   } catch (err) {

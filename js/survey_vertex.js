@@ -1,3 +1,4 @@
+import { canEditPlan } from "./state.js";
 import { normalizeSurveyFeatures, validPoint } from './survey.js';
 
 // Detached edits keep raw observations intact and avoid history entries for
@@ -19,7 +20,7 @@ export function surveyVertexPlane(feature, index) {
 }
 export function editableSurveyFeature(state, feature){
   const layer=state.layers?.structure;
-  return !!feature && !feature.locked && state.workspace?.role!=='viewer' && !state.structLocked &&
+  return !!feature && !feature.locked && canEditPlan(state) && !state.structLocked &&
     !layer?.locked && layer?.pickOverride!==false && (!layer || layer.vis==='show');
 }
 export function previewSurveyVertex(state,id,index,point){

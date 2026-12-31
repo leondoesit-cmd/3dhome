@@ -11,3 +11,9 @@ Install these assets separately to enable enhanced recognition from a local Mode
 Scan import uses the bundled Tesseract OCR when the Hebrew models are unavailable and continues without Mirage when its assets are missing. Vector PDF import keeps the windows inferred from drawing geometry and displays a warning when the window models are unavailable.
 
 The relay serves this directory at `/models/`. Keep private files outside the served directory. Git tracks this directory layout only.
+
+To use the models in another checkout, run there:
+
+    node tools/link_models.mjs <main checkout>/models
+
+A folder link (junction) does not work: the server refuses files that really lie outside the checkout.

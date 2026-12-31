@@ -1,3 +1,4 @@
+import { turnOpening } from "./opening_turn.js";
 import {prepareScanWallSplits,applyScanWallSplits} from './survey_wall_split.js';
 import { alignScanPoints } from './survey_exchange.js';
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -10,9 +11,9 @@ export function alignRoomScan(scan,sourcePair,targetPair){
  for(const o of copy.cad.objects||[])if(o.rot==null)o.rot=angle*180/Math.PI;
  copy.alignment={source:clone(sourcePair),target:clone(targetPair),rotation:angle};return copy;
 }
-export function scanReconciliation(converted,state,tolerance=2){
+export function scanReconciliation(converted,state,tolerance=2,allocate){
  if(!Number.isFinite(tolerance)||tolerance<0)throw new Error('SURVEY_ALIGNMENT_SCALE');
- const preparation=prepareScanWallSplits(converted,state,tolerance);
+ const preparation=prepareScanWallSplits(converted,state,tolerance,allocate);
  state=preparation.state;
  const merged=clone(converted),shared=[],conflicts=[...preparation.conflicts],mapping=new Map(),walls=[];
  merged.nextId=preparation.nextId;
@@ -59,7 +60,7 @@ export function scanReconciliation(converted,state,tolerance=2){
   const segments=[];let cursor=0,start=w.a,usedOriginal=false;
   const gap=(end,node)=>{
    if(end-cursor>tolerance){
-    const id=usedOriginal?nextId++:w.id;usedOriginal=true;
+    const id=usedOriginal?(allocate ? allocate() : nextId++):w.id;usedOriginal=true;
     walls.push({...clone(w),id,a:start,b:node});
     segments.push({id,lo:cursor,hi:end,origin:-cursor,reversed:false});
    }
@@ -83,11 +84,7 @@ export function scanReconciliation(converted,state,tolerance=2){
   o.wall=host.id;o.s=host.origin+(host.reversed?-o.s:o.s);if(host.reversed){
    // The host's tangent and normal both reverse. Keep the physical hinge
    // jamb and swing face fixed when changing the opening's wall reference.
-   if(o.type==='door'){
-    const reversedSwing={R_IN:'L_OUT',L_IN:'R_OUT',R_OUT:'L_IN',L_OUT:'R_IN'};
-    o.swingDir=reversedSwing[o.swingDir||'R_IN']||o.swingDir;
-    if((o.isSliding||o.isPocket)&&['-1','1'].includes(String(o.slideDir)))o.slideDir=String(o.slideDir)==='-1'?'1':'-1';
-   }
+   turnOpening(o);
   }
   const existing=(state.openings||[]).filter(p=>String(p.wall)===String(o.wall));
   const same=existing.find(p=>Math.abs(p.s-o.s)<=tolerance&&Math.abs(p.width-o.width)<=tolerance&&Math.abs(p.height-o.height)<=tolerance&&Math.abs((p.sill||0)-(o.sill||0))<=tolerance&&p.type===o.type);

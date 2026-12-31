@@ -98,7 +98,7 @@ test("a sheet opens on the standard views, dimensioned, with its own chrome", op
     };
   });
   assert.deepEqual(state.views, ["FRONT", "TOP", "RIGHT", "ISOMETRIC"]);
-  assert.equal(state.dims, 2, "the two overall sizes are on the sheet before anyone drafts");
+  assert.equal(state.dims, 3, "the three overall sizes are on the sheet before anyone drafts");
   assert.equal(state.panel, true, "the sheet's properties replace the inspector");
   assert.equal(state.toolbar, "flex");
   assert.ok(state.toolbarLeft < 40, "tools sit in the left rail, not across the paper");
@@ -199,7 +199,7 @@ test("a dimension needs a snap, then measures the projected geometry", opts, asy
   assert.equal(result.snapped, "end");
   assert.equal(result.picked, 2);
   assert.equal(result.selection.kind, "dim", "the new dimension is what is selected afterwards");
-  assert.equal(result.values.length, 3, "the two overall sizes plus the one just placed");
+  assert.equal(result.values.length, 4, "the three overall sizes plus the one just placed");
   assert.ok(result.values.includes(String(result.measured / 10)),
     "it reads the length of the edge it was placed on, in the sheet's millimetres");
 });

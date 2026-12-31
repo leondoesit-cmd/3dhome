@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,29 +47,14 @@ test('long note lines wrap within the notes column and empty input adds no notes
   assert.ok(!empty.items.some(item=>item.type==='text'&&item.text==='NOTES'));
 });
 
-test('assembly drawing settings focus and persist multiline notes through the actual apply handler',()=>{
-  const E={assembly:{name:'VALVE',drawingSettings:{notes:'OLD\nNOTE'}}},root=element('root');root.querySelector=()=>null;
-  let undo=0,refresh=0;
-  const fn=new Function('E','root','document','el','sheetRow','sheetSelect','SHEET_SIZES','pushUndo','setDocumentProperty','refreshAll','exportDrawingSvg','syncHead','t',showAssemblyDrawingSettingsSource+';return showAssemblyDrawingSettings;')
-    (E,root,{createElement:element},el,(host,label,field)=>{field.label=label;host.appendChild(field);return field;},(_options,value)=>Object.assign(element('select'),{value}),{Letter:{}},()=>undo++,setDocumentProperty,()=>refresh++,()=>{},()=>{},key=>key);
-  fn(true);
-  const dialog=root.children[0],notes=dialog.children.find(child=>child.tag==='textarea');
-  assert.equal(notes.value,'OLD\nNOTE');assert.ok(notes.focused);
-  notes.value='  REMOVE BURRS\nVERIFY FREE ROTATION  ';
-  const scope=dialog.children.find(child=>child.label==='drawingBOMScope');assert.equal(scope.value,'partsOnly');scope.value='indented';
-  for(const [label,value] of [['Material','SEE BOM'],['Finish','REMOVE BURRS'],['Mass','1.92143331 kg']]) {
-    const input=dialog.children.find(child=>child.label===label);
-    assert.ok(input,`${label} is a visible drawing field`);input.value=value;
-  }
-  dialog.children.find(child=>child.textContent==='Apply drawing settings').onclick();
-  assert.equal(E.assembly.drawingSettings.notes,'REMOVE BURRS\nVERIFY FREE ROTATION');
-  assert.equal(JSON.parse(JSON.stringify(E.assembly)).drawingSettings.notes,E.assembly.drawingSettings.notes);
-  const restored=JSON.parse(JSON.stringify(E.assembly));
-  assert.equal(restored.drawingSettings.bomScope,'indented');
-  assert.equal(restored.drawingSettings.mass,'1.92143331 kg');
-  const scene=buildDrawingScene(body,{...restored.drawingSettings,views:['iso']});
-  for(const value of ['SEE BOM','REMOVE BURRS','1.92143331 kg'])assert.ok(scene.items.some(item=>item.type==='text'&&item.text===value),`${value} reaches the exported title block`);
-  assert.equal(undo,1);assert.equal(refresh,1);
+test('Note opens the sheet and focuses the multiline drawing notes field',()=>{
+  const E={assembly:{name:'VALVE'}},notes=element('textarea'),group={open:false};
+  notes.closest=()=>group;notes.scrollIntoView=()=>{};
+  const root={querySelector:id=>id==='#mdSheetNotes'?notes:null};
+  const show=Function('E','root','setMode','setPanelCollapsed',showAssemblyDrawingSettingsSource+';return showAssemblyDrawingSettings;')
+    (E,root,mode=>E.mode=mode,(side,collapsed)=>assert.deepEqual([side,collapsed],['right',false]));
+  show(true);
+  assert.equal(E.mode,'drawing');assert.ok(notes.focused);assert.ok(group.open);
 });
 
 test('component BOM fields update occurrence properties without touching the source geometry',()=>{

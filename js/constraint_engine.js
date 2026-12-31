@@ -16,9 +16,13 @@
    Nothing here touches the DOM or THREE — it is pure model surgery + a
    read-only validation pass, so the plan renderer, the inspector and the
    warning list can all read from one source of truth. */
-import { S, fin } from "./state.js";
+import { angleEntry, markChamfers, visibleJoints, recordAngles, dimensionAngles } from "./joint_angles.js";
+import { fin } from "./state.js";
+import { S } from "./wall_context.js";
 import {
   wallGeom,
+  jointBearing,
+  jointContext,
   wallCuts,
   wallClearLength,
   wallDimSide,
@@ -28,6 +32,9 @@ import {
   wallLocFace,
 } from "./geometry.js";
 import { layerRank } from "./layers.js";
+import { WALL_MIN_THICKNESS, WALL_MAX_THICKNESS } from "./wall_limits.js";
+import { setWallDatum } from "./wall_types.js";
+import { captureWallArcs, carryWallArcs } from "./wall_curves.js";
 
 /* Tolerances. LOCK_* decide when an edit counts as having DISTORTED a wall
    (below them it is float noise from rotating/rounding, not a real change);
@@ -36,7 +43,7 @@ import { layerRank } from "./layers.js";
 export const LOCK_TOL_L = 0.25; // cm
 export const LOCK_TOL_A = (0.05 * Math.PI) / 180; // rad
 export const ANGLE_TOL = 0.5; // degrees, for the 90° joint check
-const COINCIDENT = 0.4; // cm — corners this close are the same point
+export const WALL_NODE_COINCIDENT_CM = 0.4;
 
 // smallest signed difference between two angles, wrapped to [-π,π]
 function angDelta(a, b) {
@@ -78,7 +85,10 @@ export function setLocked(w, on) {
   if (on) {
     w.lock = true;
     captureLock(w);
-  } else w.lock = false;
+  } else {
+    w.lock = false;
+    delete w.dimUser;
+  }
 }
 /* Give every wall a captured measurement to hold. New walls (from any creation
    path) get theirs here; unlocked walls keep theirs refreshed so that turning
@@ -104,12 +114,13 @@ export function snapshotNodes() {
      thickening a neighbour moves this wall's corners without touching the
      number on the plan, and judging "deformed" by the centreline alone tore
      perfectly intact rooms apart (see interiorDeformed below). */
-  var clear = {};
+  var clear = {}, context = jointContext();
   S.walls.forEach(function (w) {
-    var c = wallClearLength(w);
+    var c = wallClearLength(w, context);
     if (fin(c)) clear[w.id] = c;
   });
   snap.clear = clear;
+  snap.arcs = captureWallArcs(S.walls,S.nodes);
   return snap;
 }
 
@@ -140,8 +151,8 @@ function lockVerdict(w, before, act) {
   var na = S.nodes[w.a],
     nb = S.nodes[w.b];
   if (!na || !nb) return null;
-  var movedA = Math.hypot(na.x - pa.x, na.z - pa.z) > COINCIDENT,
-    movedB = Math.hypot(nb.x - pb.x, nb.z - pb.z) > COINCIDENT;
+  var movedA = Math.hypot(na.x - pa.x, na.z - pa.z) > WALL_NODE_COINCIDENT_CM,
+    movedB = Math.hypot(nb.x - pb.x, nb.z - pb.z) > WALL_NODE_COINCIDENT_CM;
   if (!movedA && !movedB) return null;
   var L0 = Math.hypot(pb.x - pa.x, pb.z - pa.z),
     a0 = Math.atan2(pb.z - pa.z, pb.x - pa.x),
@@ -177,6 +188,11 @@ export function wouldReleaseJoint(before, activeIds) {
 
 export function enforceLocks(before, activeIds) {
   if (!before) return 0;
+  if (before.arcs && !carryWallArcs(S.walls,S.nodes,before.arcs)) {
+    before.forEach((p,i) => { if (p && S.nodes[i]) Object.assign(S.nodes[i],p); });
+    carryWallArcs(S.walls,S.nodes,before.arcs);
+    return 0;
+  }
   var act = {};
   (activeIds || []).forEach(function (id) {
     act[id] = 1;
@@ -209,7 +225,7 @@ export function enforceLocks(before, activeIds) {
        reading 10 cm longer than the number it is defending. Slide the end that
        just became private — nothing else is attached to it — until the stated
        interior length reads true again. */
-    if (freed && interiorDims() && fin(w.clearL))
+    if (freed && interiorDims() && fin(w.clearL) && !oldMismatch(w,"clearL"))
       fitWallClearLength(w, w.clearL, freed);
   });
   return released;
@@ -236,7 +252,7 @@ export function canWeld(keep, from, allowIds) {
   var k = S.nodes[keep],
     f = S.nodes[from];
   if (!k || !f) return true;
-  if (Math.hypot(k.x - f.x, k.z - f.z) <= COINCIDENT) return true;
+  if (Math.hypot(k.x - f.x, k.z - f.z) <= WALL_NODE_COINCIDENT_CM) return true;
   var allow = {};
   (allowIds || []).forEach(function (id) {
     allow[id] = 1;
@@ -286,6 +302,39 @@ export function captureClear(w) {
   if (fin(c) && c > 0) w.clearL = c;
 }
 
+// A stored measurement can already disagree with the drawing. Remember the
+// target itself so a newly typed value can drive even on the same wall.
+const unmetLocks = new WeakMap();
+export function rememberHeldMeasures() {
+  for (const wall of S.walls) {
+    const g = wallGeom(wall);
+    const unmet = {};
+    if (Math.abs(wallClearLength(wall)-wall.clearL) >= LOCK_TOL_L) unmet.clearL = wall.clearL;
+    if (Math.abs(angDelta(wall.lockAng*Math.PI/180,g.ang)) >= LOCK_TOL_A) unmet.lockAng = wall.lockAng;
+    unmetLocks.set(wall,unmet);
+  }
+}
+
+function oldMismatch(w,key) {
+  return fin(w[key]) && unmetLocks.get(w)?.[key] === w[key];
+}
+
+export function heldClearTarget(w) {
+  return fin(w.clearL) && !oldMismatch(w,"clearL") ? w.clearL : wallClearLength(w);
+}
+
+function arcMotion() {
+  const arcs = captureWallArcs(S.walls,S.nodes);
+  if (!arcs.size) return null;
+  const start = S.nodes.map(n => n && {x:n.x,z:n.z});
+  return function update() {
+    if (carryWallArcs(S.walls,S.nodes,arcs)) return true;
+    start.forEach((n,i) => { if (n) Object.assign(S.nodes[i],n); });
+    carryWallArcs(S.walls,S.nodes,arcs);
+    return false;
+  };
+}
+
 /* Finish an explicit inspector edit at the exact displayed clear length.
    enforceLocks() runs before this helper, so a moved end that conflicted with
    locked neighbours is already private. Adjusting that active endpoint is
@@ -294,6 +343,7 @@ export function captureClear(w) {
    cut slightly as the endpoint settles. */
 export function fitWallClearLength(w, target, end) {
   if (!w || !fin(target) || target <= 0) return;
+  const update = arcMotion();
   for (var i = 0; i < 12; i++) {
     var g = wallGeom(w),
       err = target - wallClearLength(w);
@@ -302,6 +352,7 @@ export function fitWallClearLength(w, target, end) {
        through setWallEnd() — writing it straight into S.nodes would bake a
        face-located wall's offset into the node and slide it another half
        thickness on every edit. */
+    if (g.curve) err *= g.chord / g.L;
     if (end === "mid") {
       setWallEnd(w, "a", { x: g.a.x - g.ux * err / 2, z: g.a.z - g.uz * err / 2 });
       setWallEnd(w, "b", { x: g.b.x + g.ux * err / 2, z: g.b.z + g.uz * err / 2 });
@@ -310,6 +361,7 @@ export function fitWallClearLength(w, target, end) {
     } else {
       setWallEnd(w, "b", { x: g.b.x + g.ux * err, z: g.b.z + g.uz * err });
     }
+    if (update && !update()) return false;
   }
 }
 /* Give every wall an intent to hold. Walls from the room buttons, the
@@ -430,7 +482,7 @@ function reachFrom(startNode, viaWall) {
    whatever their thicknesses. The interior dimensions around it are re-READ
    rather than defended — like a thickness edit, this changes what the
    neighbours measure, and defending the old numbers would shove the plan. */
-export function setWallReference(w, next) {
+export function setWallReference(w, next, explicit = true) {
   if (!w || !next) return;
   if (next.dimSide === null) delete w.dimSide;
   else if (next.dimSide !== undefined) w.dimSide = next.dimSide;
@@ -441,6 +493,8 @@ export function setWallReference(w, next) {
     w.loc = "face";
   } else if (next.loc === "center") w.loc = "center";
   else if (next.loc !== undefined) delete w.loc;
+  if (next.datum !== undefined) setWallDatum(w, next.datum);
+  else if (explicit && wallLocFace(w) && w.datum) setWallDatum(w, w.datum);
   var touched = [w];
   S.walls.forEach(function (ow) {
     if (ow !== w && (ow.a === w.a || ow.a === w.b || ow.b === w.a || ow.b === w.b))
@@ -459,7 +513,7 @@ export function setWallReference(w, next) {
    flush interior a house plan actually wants.
 
    `loc: "center"` is the explicit opt-out: the run keeps stepping both faces. */
-export function hangStraightRunOnFace(anchor, side) {
+export function hangStraightRunOnFace(anchor, side, explicit = true) {
   if (!anchor) return;
   side = side === 1 || side === -1 ? side : wallDimSide(anchor);
   if (side !== 1 && side !== -1) side = 1;
@@ -469,7 +523,7 @@ export function hangStraightRunOnFace(anchor, side) {
     if (!run[ow.a] || !run[ow.b]) return;
     var og = wallGeom(ow),
       same = og.ux * g.ux + og.uz * g.uz >= 0;
-    setWallReference(ow, { dimSide: same ? side : -side, loc: "face" });
+    setWallReference(ow, { dimSide: same ? side : -side, loc: "face" }, explicit);
   });
 }
 function straightRunMemberCount(w) {
@@ -501,11 +555,16 @@ function straightRunMemberCount(w) {
    plain axial change, i.e. exactly what preserveClear() already repairs. */
 function moveWallSideways(w, dx, dz) {
   if (!dx && !dz) return;
+  const update = arcMotion();
   var run = straightRunNodes(w);
   for (var k in run) {
     var n = S.nodes[k];
-    if (n) S.nodes[k] = { x: n.x + dx, z: n.z + dz };
+    if (n) {
+      n.x += dx;
+      n.z += dz;
+    }
   }
+  return update?.();
 }
 
 /* Change thickness about the face the user chose in "Measured along".
@@ -516,7 +575,7 @@ function moveWallSideways(w, dx, dz) {
    mitre leaves a small residual; `end` is the independent "Resize from" pick. */
 export function setWallThicknessPreservingClear(w, thickness, end) {
   if (!w || !fin(thickness)) return { ids: [], released: 0 };
-  thickness = Math.max(2, Math.min(60, thickness));
+  thickness = Math.max(WALL_MIN_THICKNESS, Math.min(WALL_MAX_THICKNESS, thickness));
   syncClears();
   syncLocks();
   var target = fin(w.clearL) ? w.clearL : wallClearLength(w),
@@ -540,14 +599,17 @@ export function setWallThicknessPreservingClear(w, thickness, end) {
      sides, and "Whole run" is the only way to undo it (which used to look
      like it had torn the 90° branch off). */
   if (w.loc !== "center" && !wallLocFace(w) && straightRunMemberCount(w) > 1)
-    hangStraightRunOnFace(w, side);
+    hangStraightRunOnFace(w, side, false);
   w.thickness = thickness;
   /* A wall stored on its measured face needs no shift at all: the face IS the
      node line, so wallGeom() already grows the wall away from it and the node
      graph is untouched. That is the whole point of a location line, and it is
      why a flush run is also the quiet one to edit. */
   var shift = wallLocFace(w) ? 0 : ((thickness - old) / 2) * side;
-  if (shift) moveWallSideways(w, -normal.x * shift, -normal.z * shift);
+  if (shift && moveWallSideways(w,-normal.x * shift,-normal.z * shift) === false) {
+    w.thickness = old;
+    return {ids:[],released:0,reason:"squareBlocked"};
+  }
 
   fitWallClearLength(w, target, end);
   // Reconcile only the connected structure. Unrelated/open walls elsewhere in
@@ -595,8 +657,9 @@ export function settleWallDim(w, target, end, activeIds, allowLockedYield, preve
   var worst = 0,
     yielded = [];
   for (var i = 0; i < 4; i++) {
-    fitWallClearLength(w, target, end);
+    if (fitWallClearLength(w,target,end) === false) return {reason:"squareBlocked",worst,yielded};
     var out = relaxLocks(activeIds, null, allowLockedYield, preventLengthYield);
+    if (out.reason) return out;
     worst = out.worst;
     /* Yields ACCUMULATE across the rounds. A wall that yielded on the first
        pass has had its length recomputed on purpose; reporting only the last
@@ -608,11 +671,12 @@ export function settleWallDim(w, target, end, activeIds, allowLockedYield, preve
     if (worst < CLEAR_TOL && Math.abs(wallClearLength(w) - target) < CLEAR_TOL)
       break;
   }
-  fitWallClearLength(w, target, end);
+  if (fitWallClearLength(w,target,end) === false) return {reason:"squareBlocked",worst,yielded};
   return { worst: worst, yielded: yielded };
 }
 export function preserveClear(pinned, wallIds) {
   if (!interiorDims()) return;
+  const update = arcMotion();
   syncClears();
   var pin = {};
   (pinned || []).forEach(function (i) {
@@ -633,7 +697,7 @@ export function preserveClear(pinned, wallIds) {
     for (var i = 0; i < S.walls.length; i++) {
       var w = S.walls[i];
       if (only && !only[w.id]) continue;
-      if (!fin(w.clearL) || !isLocked(w)) continue;
+      if (!fin(w.clearL) || !isLocked(w) || oldMismatch(w,"clearL")) continue;
       var a = S.nodes[w.a],
         b = S.nodes[w.b];
       if (!a || !b) continue;
@@ -657,6 +721,7 @@ export function preserveClear(pinned, wallIds) {
       } else if (canB) side = sideB;
       else if (canA) { side = sideA; sign = -1; }
       else continue; // boxed in on both sides — leave the geometry alone
+      if (g.curve) err *= g.chord / g.L;
       var dx = g.ux * err * sign,
         dz = g.uz * err * sign;
       for (var k in side) {
@@ -665,6 +730,7 @@ export function preserveClear(pinned, wallIds) {
         n.x += dx;
         n.z += dz;
       }
+      if (update && !update()) return false;
       if (Math.abs(err) > worst) worst = Math.abs(err);
     }
     if (worst < CLEAR_TOL) break;
@@ -673,7 +739,7 @@ export function preserveClear(pinned, wallIds) {
      grew 5 cm to keep its inside face where the user put it has not been
      "distorted", so its held measurement is re-read rather than defended. */
   S.walls.forEach(function (w) {
-    if ((!only || only[w.id]) && isLocked(w)) captureLock(w);
+    if ((!only || only[w.id]) && isLocked(w) && !oldMismatch(w,"lockAng")) captureLock(w);
   });
 }
 /* ---- relaxation: the repair pass for geometry a rigid slide cannot fix -----
@@ -747,6 +813,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
       !(fixed[w.a] && fixed[w.b]) && inConnected;
   });
   if (!parts.length) return NO_RELAX;
+  const update = arcMotion();
 
   function moveNode(i, dx, dz) {
     if (fixed[i]) return;
@@ -775,7 +842,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
         }
       for (var i = 0; i < set.length; i++) {
         var w = set[i],
-          derived = freeLen && freeLen.indexOf(w) !== -1,
+          derived = oldMismatch(w,"clearL") || freeLen && freeLen.indexOf(w) !== -1,
           g = wallGeom(w),
           // the node-to-node length at which the interior number comes out right
           target = targets[i];
@@ -788,12 +855,14 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
         if (sum && err) {
           // length: pull the two corners apart / together along the wall's axis
           var k = (RELAX_RATE * err) / sum;
+          if (g.curve) k *= g.chord / g.L;
           moveNode(w.a, -g.ux * k * fa, -g.uz * k * fa);
           moveNode(w.b, g.ux * k * fb, g.uz * k * fb);
+          if (update && !update()) return NaN;
         }
         // bearing: swing the wall back onto the angle it is holding, about
         // whichever end is anchored (or its midpoint when both ends are free)
-        if (!fin(w.lockAng) || !sum) continue;
+        if (!fin(w.lockAng) || !sum || oldMismatch(w,"lockAng")) continue;
         var g2 = wallGeom(w),
           off = angDelta(((w.lockAng % 360) * Math.PI) / 180, g2.ang),
           dA = off * RELAX_RATE;
@@ -811,6 +880,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
           sn = Math.sin(dA);
         swing(w.a, px, pz, cs, sn);
         swing(w.b, px, pz, cs, sn);
+        if (update && !update()) return NaN;
       }
       if (worst < CLEAR_TOL) break;
       /* Stop early when the sweeps stop buying anything. An over-constrained
@@ -847,6 +917,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
         S.nodes[i].z = start[i].z;
       }
     }
+    update?.();
   }
   /* Which wall pays when the loop is over-constrained. A length constraint can
      only fight another length along the SAME direction — in a rectangle the
@@ -870,7 +941,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
     var victim = null,
       best = -1;
     parts.forEach(function (w) {
-      if (w.dimUser || yielded.indexOf(w) !== -1) return;
+      if (w.dimUser || oldMismatch(w,"clearL") || yielded.indexOf(w) !== -1) return;
       if (residual(w) < CLEAR_TOL && parallelism(w) < 0.999) return;
       var score = parallelism(w) * 1000 + Math.min(residual(w), 999);
       if (score > best) { best = score; victim = w; }
@@ -886,7 +957,7 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
       var victim2 = null,
         best2 = -1;
       parts.forEach(function (w) {
-        if (yielded.indexOf(w) !== -1) return;
+        if (oldMismatch(w,"clearL") || yielded.indexOf(w) !== -1) return;
         if (residual(w) < CLEAR_TOL && parallelism(w) < 0.999) return;
         var score = parallelism(w) * 1000 + Math.min(residual(w), 999);
         if (score > best2) { best2 = score; victim2 = w; }
@@ -908,11 +979,12 @@ export function relaxLocks(activeIds, pinnedNodes, allowLockedYield, preventLeng
      got there — those walls were not distorted, they were put back on their
      stated interior dimension. A yielded wall's length was derived all along,
      so it simply re-reads what it now measures. */
+  if (Number.isNaN(worst)) return {reason:"squareBlocked",worst:Infinity,yielded:[]};
   yielded.forEach(captureClear);
   var okIds = yielded.map(function (w) { return w.id; });
   if (worst < LOCK_TOL_L) {
     parts.forEach(function (w) {
-      if (residual(w) < LOCK_TOL_L) {
+      if (!oldMismatch(w,"lockAng") && !oldMismatch(w,"clearL") && residual(w) < LOCK_TOL_L) {
         var g = wallGeom(w);
         var angMatch = !fin(w.lockAng) || Math.abs(angDelta(((w.lockAng % 360) * Math.PI) / 180, g.ang)) < LOCK_TOL_A;
         if (angMatch) {
@@ -964,12 +1036,10 @@ var warnCache = { sig: "", list: [] };
 function signature() {
   var out = S.walls.length + "/" + S.nodes.length;
   S.walls.forEach(function (w) {
-    var a = S.nodes[w.a],
-      b = S.nodes[w.b];
+    var a = S.nodes[w.a], b = S.nodes[w.b];
     if (!a || !b) return;
-    out +=
-      ";" + w.id + "," + a.x.toFixed(2) + "," + a.z.toFixed(2) + "," +
-      b.x.toFixed(2) + "," + b.z.toFixed(2);
+    out += ";" + JSON.stringify([w.id, w.a, w.b, a.x, a.z, b.x, b.z, a.vid, b.vid,
+      w.geometry, w.curve, w.bulge, w.radius]);
   });
   out += "|c:" + JSON.stringify(S.wallCons || []);
   return out;
@@ -990,7 +1060,7 @@ function sectorDeclaresPair(sec, ni, a, b) {
 }
 function explicitAnglePair(ni, a, b) {
   return (S.wallCons || []).some(function (c) {
-    if (!c || c.off) return false;
+    if (!c || c.off || c.report) return false;
     if (c.type === "angle")
       return anchorMatchesNode(c.joint, ni) &&
         ((c.w1 === a && c.w2 === b) || (c.w1 === b && c.w2 === a));
@@ -1023,12 +1093,13 @@ export function jointWarnings() {
     var a = S.nodes[w.a],
       b = S.nodes[w.b];
     if (!a || !b) return;
-    var ang = Math.atan2(b.z - a.z, b.x - a.x);
+    const curved = wallGeom(w).kind === "arc";
+    var ang = curved ? jointBearing(w, w.a) : Math.atan2(b.z - a.z, b.x - a.x);
     (at[w.a] = at[w.a] || []).push({ w: w, end: "a", ang: ang });
     (at[w.b] = at[w.b] || []).push({
       w: w,
       end: "b",
-      ang: ang + (ang > 0 ? -Math.PI : Math.PI),
+      ang: curved ? jointBearing(w, w.b) : ang + (ang > 0 ? -Math.PI : Math.PI),
     });
   });
 
@@ -1067,19 +1138,8 @@ export function jointWarnings() {
         pk = lo + "-" + hi;
       if (seen[pk]) continue;
       seen[pk] = 1;
-      var d = Math.abs((angDelta(q.ang, p.ang) * 180) / Math.PI);
-      if (Math.abs(d - 90) <= ANGLE_TOL) continue; // square
-      if (Math.abs(d - 180) <= ANGLE_TOL) continue; // straight run, not a corner
-      if (explicitAnglePair(ni, p.w.id, q.w.id)) continue; // deliberate angle
-      list.push({
-        key: "ang:" + pk,
-        kind: "angle",
-        angle: d,
-        x: n.x,
-        z: n.z,
-        node: ni,
-        walls: [p.w.id, q.w.id],
-      });
+      if (explicitAnglePair(ni, p.w.id, q.w.id)) continue;
+      list.push(angleEntry(p, q, angDelta(q.ang, p.ang) * 180 / Math.PI, ni, n, ANGLE_TOL));
     }
   });
 
@@ -1087,20 +1147,26 @@ export function jointWarnings() {
     if (a.kind !== b.kind) return a.kind === "openEnd" ? -1 : 1;
     return a.key < b.key ? -1 : 1;
   });
+  markChamfers(list, at, ANGLE_TOL);
   warnCache = { sig: sig, list: list };
   return stampIgnored(list);
 }
 function stampIgnored(list) {
-  list.forEach(function (wr) {
-    wr.ignored = isIgnored(wr.key);
-  });
-  return list;
+  return visibleJoints(list, ANGLE_TOL, isIgnored);
+}
+
+export function acceptAngles(keys, history) {
+  return recordAngles(keys, jointWarnings(), history);
+}
+
+export function addAngleDimensions(keys, history) {
+  return dimensionAngles(keys, jointWarnings(), history);
 }
 
 /* The ones that still glow. */
 export function activeWarnings() {
   return jointWarnings().filter(function (w) {
-    return !w.ignored;
+    return !w.ignored && !w.reviewed && w.class !== "oblique";
   });
 }
 export function warningByKey(key) {
@@ -1112,17 +1178,18 @@ export function warningByKey(key) {
    does not fill up with the ghosts of deleted walls. Runs where the rest of the
    post-edit repairs run. */
 export function pruneIgnored() {
-  if (!S.ignoredWarnings) return;
+  if (!S.ignoredWarnings && !S.acceptedAngles) return;
   var live = {};
   S.walls.forEach(function (w) {
     live[w.id] = 1;
   });
-  Object.keys(S.ignoredWarnings).forEach(function (k) {
+  Object.keys({ ...S.ignoredWarnings, ...S.acceptedAngles }).forEach(function (k) {
     var ids = k.replace(/^(end|ang):/, "").split(/[:\-]/);
     for (var i = 0; i < ids.length; i++) {
       var id = +ids[i];
       if (fin(id) && String(id) === ids[i] && !live[id]) {
-        delete S.ignoredWarnings[k];
+        if (S.ignoredWarnings) delete S.ignoredWarnings[k];
+        if (S.acceptedAngles) delete S.acceptedAngles[k];
         return;
       }
     }

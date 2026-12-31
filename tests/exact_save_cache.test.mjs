@@ -30,6 +30,13 @@ test('material-only repeated save reuses isolated exact mesh and topology byte-f
   assert.equal(cache.get({...document},compiled),null,'another document cannot borrow this proof');
 });
 
+test('a changed live override invalidates the cached mesh for the same part',()=>{
+  const {document,compiled,run}=fixture(),cache=createExactSaveCache();
+  cache.put(document,compiled,run,undefined,{depth:4});
+  assert.ok(cache.get(document,compiled,undefined,{depth:4}));
+  assert.equal(cache.get(document,compiled,undefined,{depth:8}),null);
+});
+
 test('selective save proof must cover every requested head',()=>{
   const {document,compiled,run}=fixture(),cache=createExactSaveCache();
   compiled.features.push({id:'other',type:'box',params:{w:2,h:2,d:2},inputs:[]});

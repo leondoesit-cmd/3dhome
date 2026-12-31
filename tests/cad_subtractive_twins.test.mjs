@@ -9,7 +9,7 @@ import { createFeatureDefinition, createSketchDefinition, ensureParametricDocume
 import { compileKernelFeatureTree } from "../js/core/kernel_feature_adapter.js";
 import { regenerateFeatures, releaseRegeneration, resolveSketchProfile } from "../js/cad_feature_tree.js";
 import { booleanBrep, disposeBrep, loadCadKernel, shapeMassProperties } from "../js/cad_kernel.js";
-import { axisMeridian, assertSketchAxisProfile, isSketchAxis, revolvePreviewAxis, sketchAxisReference } from "../js/core/revolve_geometry.js";
+import { axisMeridian, assertSketchAxisProfile, isSketchAxis, planeRevolveProjection, revolvePreviewAxis, sketchAxisReference } from "../js/core/revolve_geometry.js";
 import { sketchWorldPoint } from "../js/core/swept_sources.js";
 import { partSupportsExactMesh, toolSolidBrep } from "../js/modeler_part_geometry.js";
 import { FEATURE_COMMAND, buildCommandCatalog } from "../js/modeler_commands.js";
@@ -182,7 +182,7 @@ for (const axisReference of ["axis:y", sketchAxisReference("centerline")]) {
     const target = {id:"body",kind:"box",featureId:block.id}, E = {def:doc}, queued = [];
     const dependencies = {
       E, featureDefaults, createFeatureDefinition, recordSketchInHistory, resolveSketchProfile,
-      axisMeridian, assertSketchAxisProfile, isSketchAxis, revolvePreviewAxis, sketchWorldPoint,
+      axisMeridian, assertSketchAxisProfile, isSketchAxis, revolvePreviewAxis, sketchWorldPoint, planeRevolveProjection,
       partSupportsExactMesh, ensureSketch:() => profile, revolveContour:() => ({entityIds:profileEntityIds}),
       cutTargetBody:() => target, cutTargetFeatureId:() => block.id,
       pushUndo() {}, t:key => key, flash:message => assert.fail(message), H:{discard() {}},

@@ -1,4 +1,6 @@
 import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+import { documentLengthUnit, formatDocumentLength } from "../js/core/document_length_units.js";
+import { displayFeatureParams } from '../js/core/feature_browse.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -8,6 +10,8 @@ const modelerDeclarationNames = [
   "partsForFeature",
   "topologySelectionFeature",
   "inspectorHistoryFeature",
+  "modelLengthUnit",
+  "modelLengthText",
   "fillShape",
   "selectTreeNode",
   "pickAssemblyComponent",
@@ -22,12 +26,12 @@ function harness(part) {
   const E={def:{metadata:{},features:[base,hole],parts:part?[part]:[]},sel:part,
     authoring:{featureSelection:[]},topologySelection:[{ownerFeatureId:'boss'}]};
   const host={children:[],appendChild(node){this.children.push(node);}};
-  const context={E,root:{querySelector:()=>host},fillCabinetParameters(){},isCanonicalAuthoring:()=>true,
+  const context={E,displayFeatureParams,documentLengthUnit,formatDocumentLength,root:{querySelector:()=>host},fillCabinetParameters(){},isCanonicalAuthoring:()=>true,
     featureSpec:()=>({}),highlightFeatureIssueBanner(){},t:x=>x,emptyState(){},
     el:(tag,cls,text)=>({tag,cls,text,children:[],appendChild(node){this.children.push(node);}}),
     btn:(text,click)=>({text,click}),openFeatureEditor:feature=>{context.opened=feature;},
-    refreshAll(){},cutTargetFeatureId:p=>p.head};
-  for(const name of ['partBelongsToFeature','partsForFeature','topologySelectionFeature','inspectorHistoryFeature','fillShape','selectTreeNode']) {
+    refreshAll(){},cutTargetFeatureId:p=>p.head,treeBodyPart:id=>E.def.parts.find(p=>p.id===id||p.featureId===id||p.head===id)||null};
+  for(const name of ['partBelongsToFeature','partsForFeature','topologySelectionFeature','inspectorHistoryFeature','modelLengthUnit','modelLengthText','fillShape','selectTreeNode']) {
     context[name]=Function(...Object.keys(context),'return ('+modelerDeclarations.get(name)+')')(...Object.values(context));
   }
   return {E,host,context,hole,base};
@@ -56,9 +60,9 @@ test('canvas part pick replaces explicit history intent while additive picks ret
   for(const additive of [false,true]) {
     const h=harness({kind:'ext',featureId:'boss'});
     h.E.docType='part';h.E.authoring.featureSelection=['holes'];
-    const pick=Function('E','resolveTopologyPick','chooseSketchReference','refreshSelection','commandSelectionPrefer',
+    const pick=Function('E','resolveTopologyPick','chooseSketchReference','refreshSelection','commandSelectionPrefer','pickFeatureReferenceRepair','evaluatePick',
       'return ('+modelerDeclarations.get('pickAssemblyComponent')+')')(h.E,
-        ()=>({helixId:'reference'}),()=>{},()=>{},()=> 'all');
+        ()=>({helixId:'reference'}),()=>{},()=>{},()=> 'all',()=>false,()=>false);
     pick({ctrlKey:additive},{grp:{}});
     assert.deepEqual(h.E.authoring.featureSelection,additive?['holes']:[]);
   }
@@ -72,6 +76,7 @@ test('clear selection also clears a history feature without its own projection',
 
 test('Thread derived-preview inspector shows actual thread properties instead of undefined extrusion fields',()=>{
   const h=harness({kind:'ext',featureId:'boss'});
+  h.E.def.context={units:{length:'mm'}};
   h.base.type='thread';h.base.name='Thread1';h.base.params={designation:'1/4-20 UNC 2A',mode:'cosmetic',length:1.5,side:'external',pitchMm:1.27,handedness:'rh',endCondition:undefined};
   const before=JSON.stringify(h.E.def);h.context.fillShape();
   const facts=h.host.children.find(n=>n.cls==='md-feature-keyfacts');assert.ok(facts);

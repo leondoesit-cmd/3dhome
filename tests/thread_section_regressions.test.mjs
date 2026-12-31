@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {runInNewContext} from 'node:vm';
 import {sourceFunctionText, withSetters} from './helpers/source_function.mjs';
+import { plannerOwnsShortcut, plannerShortcutKey } from "../js/ui/keyboard_input.js";
+import { canEditPlan } from "../js/state.js";
 
 const modeler = modelerSource();
 const functionsText = (...names) => names.map(name => sourceFunctionText(modeler, name)).join("\n");
@@ -12,9 +14,29 @@ const interaction = moduleSource("js/interaction.js");
 const commands = await readFile(new URL("../js/modeler_commands.js", import.meta.url), "utf8");
 
 test("planner shortcuts do not mutate the plan behind the modeler", () => {
-  assert.match(interaction, /function modelerKeyboardOwnsInput\(\) \{[\s\S]{0,160}?getElementById\("modeler"\)[\s\S]{0,160}?style\.display !== "none"/);
-  const guarded = interaction.match(/if \((?:\(0, interactionLocals\.)?modelerKeyboardOwnsInput\)?\(\)\) return;/g) || [];
-  assert.equal(guarded.length, 2, "both planner keyboard handlers defer to the modal modeler");
+  const init = sourceFunctionText(interaction, "initInteraction");
+  assert.match(init, /addEventListener\("keydown",[\s\S]{0,200}modelerKeyboardOwnsInput\)\(\)\) return;/,
+    "space panning defers to the modal modeler");
+
+  const modelerOverlay = { style: { display: "block" } };
+  let keydown, undoCalls = 0;
+  const context = {
+    S: { workspace: { role: "owner" } }, interactionLocals: {}, activeEditor: () => "plan",
+    plan: { addEventListener() {} },
+    window: { addEventListener(type, listener) { if (type === "keydown") keydown = listener; } },
+    document: { addEventListener() {}, getElementById: id => id === "modeler" ? modelerOverlay : null },
+    plannerOwnsShortcut, plannerShortcutKey, canEditPlan: () => canEditPlan(context.S),
+    undo: () => { undoCalls++; },
+  };
+  const declarations = ["modelerKeyboardOwnsInput", "wirePlanListeners"]
+    .map(name => sourceFunctionText(interaction, name)).join("\n");
+  runInNewContext(declarations + "\ninteractionLocals.modelerKeyboardOwnsInput = modelerKeyboardOwnsInput;\nwirePlanListeners();", context);
+  const undo = { key: "ז", code: "KeyZ", ctrlKey: true, preventDefault() {} };
+  keydown(undo);
+  assert.equal(undoCalls, 0, "an open CAD editor owns Undo");
+  modelerOverlay.style.display = "none";
+  keydown(undo);
+  assert.equal(undoCalls, 1, "the same Hebrew-layout shortcut reaches the exposed planner");
 });
 
 test("undo recomputes sketch solver state before repainting DOF", () => {

@@ -2,6 +2,9 @@
 // live planner history out of this module makes command execution testable in
 // Node and lets other domains supply their own transaction adapter later.
 
+import { canEditPlan } from "../state.js";
+import { guardWallEdit, wallLocksIntact } from "../wall_protection.js";
+
 function failure(reason, extra = {}) {
   return Object.assign({ ok: false, reason: reason || "COMMAND_FAILED" }, extra);
 }
@@ -201,8 +204,12 @@ function validatePrepared(entry, env, currentVersion) {
       plan: plan, params: params, targets: [] };
   var normalized = prepareCommand(entry.command, params, env);
   if (!normalized.ok) return normalized;
-  if (!sameJSON(plan.params, normalized.plan.params))
+  if (!sameJSON(plan.params, normalized.plan.params)) {
+    // A changed room or kept target invalidates consent even in a client
+    // without history versions. Never replace the accepted preview in place.
+    if (entry.command.id === "room.resize" && params.holdUpdates) return failure("PREVIEW_INVALIDATED");
     return failure("INVALID_PLAN", { message: "Prepared params do not match command normalization" });
+  }
   return {
     ok: true,
     command: entry.command,
@@ -215,6 +222,7 @@ function validatePrepared(entry, env, currentVersion) {
 
 export function executePreparedBatch(preparedList, env, options = {}) {
   env = normalizeEnvironment(env);
+  if (!canEditPlan(env.state)) return failure("READ_ONLY");
   var list = Array.isArray(preparedList) ? preparedList.slice() : [];
   if (!list.length) return failure("EMPTY_COMMAND_BATCH");
   var useHistory = options.history !== false;
@@ -233,7 +241,16 @@ export function executePreparedBatch(preparedList, env, options = {}) {
     list[i] = refreshed;
   }
 
-  var token = null, created = [], changed = [], results = [], effects = {};
+  const structural = list.find(entry=>/^(wall|room|opening)\./.test(entry.command.id));
+  if (!structural) return runBatch(list,env,options,useHistory,history);
+  const reason = structural.command.id.startsWith("room.") && structural.command.id !== "room.create"
+    ? "ROOM_LOCKED" : "HOST_WALL_LOCKED";
+  return guardWallEdit(env.state,before=>runBatch(list,env,options,useHistory,history,before,reason),
+    reason,{checkpoint:useHistory ? history.checkpoint : undefined});
+}
+
+function runBatch(list, env, options, useHistory, history, before, reason) {
+  var i, token = null, created = [], changed = [], results = [], effects = {};
   try {
     if (useHistory) token = historyBegin(history, options.label || "");
     if (env.services && typeof env.services.beforeCommandBatchApply === "function") {
@@ -282,6 +299,11 @@ export function executePreparedBatch(preparedList, env, options = {}) {
         validationError.commandResult = validation || null;
         throw validationError;
       }
+    }
+    if (!wallLocksIntact(before,env.state)) {
+      const error = new Error(reason);
+      error.commandResult = failure(reason);
+      throw error;
     }
     if (useHistory) historyCommit(history, token, options.label || "");
     var output = {

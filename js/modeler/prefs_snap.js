@@ -6,6 +6,7 @@ import { disposeBrep, shapeToMeshData } from "../cad_kernel.js";
 import { cadWorkerAvailable, cutIntersectionInCadWorker, regenerateInCadWorker as regenerateFeatures } from "../core/cad_worker_client.js";
 import { validShortcutBindings } from "../core/command_shortcuts.js";
 import { bodyDepthRange, cutFootprintsMayOverlap, profileLoopIsSeparateHole } from "../core/cut_scope.js";
+import { noteFeatureTimes } from "./rebuild_times_ui.js";
 import { captureExactDiagnostics } from "../core/exact_diagnostics.js";
 import { captureExactTopology } from "../core/exact_topology_cache.js";
 import { KERNEL_BODY_KIND, isKernelBody, kernelBodyMeshData, kernelBodySpec, meshDataBounds } from "../core/kernel_body.js";
@@ -20,11 +21,13 @@ import { t, tf } from "../modeler_strings.js";
 import { refreshParts } from "../modeler/component_mates.js";
 import { currentHistoryNode, frameRangeForBounds, partUV, planeAxis } from "../modeler/document_history.js";
 import { flash } from "./drawing_sheet_touch.js";
-import { cutTargetFeatureId } from "../modeler/feature_create.js";
+import { carriesFusedCopies, cutTargetFeatureId } from "../modeler/feature_create.js";
 import { refreshModelHistoryPane } from "../modeler/feature_tree.js";
+import { modelParameterOverrides } from "./inspector.js";
 import { refreshChangedPart, renderPreview } from "../modeler/library_panel.js";
 import { addPart, featureTypeLabel } from "../modeler/library_store.js";
 import { syncStatus } from "../modeler/sketch_entities.js";
+import { chooseDraftSnap, draftSnapActive } from "./sketch_snap_cycle.js";
 import { isCanonicalAuthoring } from "../modeler/sketch_workflow.js";
 import { loopInteriorPoint } from "../sketch_regions.js";
 import { ensureSketch } from "../sketch_solver.js";
@@ -102,14 +105,14 @@ function snapTargets(excludePart) {
     var f = partUV(p);
     if (f.type === "rect") {
       var u0 = Math.min(f.u0, f.u1), u1 = Math.max(f.u0, f.u1), v0 = Math.min(f.v0, f.v1), v1 = Math.max(f.v0, f.v1);
-      ts.push({ u: u0, v: v0, k: "e" }, { u: u1, v: v0, k: "e" }, { u: u0, v: v1, k: "e" }, { u: u1, v: v1, k: "e" });
+      ts.push(...[[u0, v0], [u1, v0], [u0, v1], [u1, v1]].map(([u, v]) => ({u, v, k: "e", partId: p.id})));
     } else if (f.type === "poly") {
       /* Only a poly footprint has loop points. A mesh-projected one (an import,
          a kernel body) answers with segments, and reading .pts off it used to
          throw inside every snap on the plan. */
       var loops = [f.pts || []].concat((p.holes || []).map(function (hl) { return holeLoop(hl); }).filter(function (lp) { return lp.length; }));
       loops.forEach(function (lp) {
-        lp.forEach(function (q) { ts.push({ u: q.u, v: q.v, k: "e" }); });
+        lp.forEach(function (q) { ts.push({ u: q.u, v: q.v, k: "e", partId: p.id }); });
       });
     }
   });
@@ -123,7 +126,7 @@ function sketchLineSegments(sketch) {
     return a && b ? { id: e.id, a: { u: a.x, v: a.y }, b: { u: b.x, v: b.y } } : null;
   }).filter(Boolean);
 }
-function snapPt(uv, excludePart, origin, hardOrtho = false) {
+function snapPt(uv, excludePart, origin, hardOrtho = false, drafting = false) {
   E._osnap = null;
   var raw = { u: snapV(uv.u), v: snapV(uv.v) };
   var targets = [];
@@ -133,10 +136,11 @@ function snapPt(uv, excludePart, origin, hardOrtho = false) {
     var picked = pickSnap(uv, targets.concat(onCurveTargets(uv, ensureSketch(E.def), origin, E.scl)), {
       scale: E.scl, cycleIndex: E.inferenceIndex, suppress: E._suppressInference,
     });
+    if (drafting && draftSnapActive()) picked = chooseDraftSnap(picked, uv, origin, hardOrtho);
     E.inferenceCandidates = picked.candidates || [];
     if (picked.snap) {
       E._osnap = picked.snap;
-      raw = { u: picked.snap.u, v: picked.snap.v, pointId: picked.snap.pointId || null };
+      raw = { u: picked.snap.u, v: picked.snap.v, pointId: picked.snap.pointId ?? null };
     }
     wakeHoveredSnap(picked.snap, targets);
   }
@@ -185,19 +189,25 @@ function exactPreviewWasCancelled() {
 
 
 async function exactDisplayBody(p, document = E.def, requestedHead = null, options = {}) {
-  if (document.metadata?.authoringSystem!=="parametric-v1" || !(document.features || []).some(function(feature){return feature.id===p.featureId;})) {
+  if (document.metadata?.authoringSystem!=="parametric-v1" || !(document.features || []).some(function(feature){return feature.id===p.featureId;}) || (!requestedHead && carriesFusedCopies(p,document))) {
     var legacy=await exactBrepForPart(p);
     return {brep:legacy,release:function(){disposeBrep(legacy);}};
   }
   var head=requestedHead || cutTargetFeatureId(p,document), compiled=compileKernelFeatureTree(document);
   var displayNode=currentHistoryNode(),displayEditRevision=E.massEditRevision;
   if(!compiled.ok)throw new Error(compiled.issues[0]?.message || "Invalid feature history");
-  var run=await regenerateFeatures({...compiled.document,features:compiled.features},{requestedHead:head,massProperties:options.massProperties,signal:options.signal,scope:options.scope,restoreMode:options.restoreMode,coalesceKey:options.coalesceViewport?'viewport:'+head:undefined});
+  var overrides=options.parameterOverrides ?? (document===E.def && E.srcItem ? modelParameterOverrides() : {});
+  var run=await regenerateFeatures({...compiled.document,features:compiled.features},{
+    parameterOverrides:{...compiled.document.parameterOverrides,...overrides},
+    requestedHead:head,massProperties:options.massProperties,signal:options.signal,scope:options.scope,
+    restoreMode:options.restoreMode,coalesceKey:options.coalesceViewport?'viewport:'+head:undefined
+  });
   // A document-wide publication can retire this body without changing history.
   // Gate shared diagnostics and topology with the caller's ownership check too;
   // stale results still follow the normal return/error and release contract.
   if(document===E.def && displayNode===currentHistoryNode() && displayEditRevision===E.massEditRevision && (!options.isCurrent || options.isCurrent())){
     if(run.ok!==false)document.exactTopologyCache=captureExactTopology(document,compiled.features,run);
+    if(run.buildMs)noteFeatureTimes(document,run);
     E.exactDiagnosticRun=captureExactDiagnostics(document,displayNode,displayEditRevision,run,E.exactDiagnosticRun);
     if(E.coreRun){
       var core=withKernelFailures(E.coreRun,E.exactDiagnosticRun?.kernelRun);

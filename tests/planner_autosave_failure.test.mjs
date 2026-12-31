@@ -29,10 +29,20 @@ async function autosave(context) {
             queueMicrotask(() => { request.onsuccess(); tx.oncomplete(); });
             return request;
           },
+          get(id) {
+            const request = { result: dbSnapshot?.id === id ? dbSnapshot : undefined };
+            queueMicrotask(() => request.onsuccess());
+            return request;
+          },
+          delete(id) {
+            if (dbSnapshot?.id === id) dbSnapshot = null;
+            queueMicrotask(() => tx.oncomplete());
+          },
           put(snapshot) {
             assert.equal(mode, 'readwrite');
-            assert.equal(snapshot.id, session);
+            assert.equal(snapshot.session, session);
             writes.push({
+              id: snapshot.id,
               commit() { dbSnapshot = snapshot; tx.oncomplete(); },
               abort() { tx.onabort(); },
             });
@@ -76,14 +86,20 @@ async function autosave(context) {
     });
   }
   context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const { initPersistence, markDirty } = await import(`../js/persist.js?fixture=${++fixtureId}`);
+  const { initPersistence, markDirty, startRecoveryLineage, restoreRecoveryLineage,
+    writeLocalProject, readLocalProject, recoveryRevision } =
+    await import(`../js/persist.js?fixture=${++fixtureId}`);
   initPersistence({ serialize: () => json, flash: (...args) => warnings.push(args) });
   [session] = Object.keys(JSON.parse(storage.get('home3d_live')));
   localKey = AUTO_PREFIX + session;
   await flush();
   return {
     writes,
+    startRecoveryLineage,
+    restoreRecoveryLineage,
     warnings,
+    save(value) { writeLocalProject(value, recoveryRevision()); },
+    readLocalProject,
     session,
     set rejectLocal(value) { rejectLocal = value; },
     seedEarlierRecord() {
@@ -119,7 +135,7 @@ for (const size of [499_999, 500_000]) {
     const f = await autosave(context);
     const previousRecord = f.seedEarlierRecord();
     const json = payload(size, 'a');
-    f.rejectLocal = size < 500_000;
+    f.rejectLocal = true;
     await f.edit(json);
     await f.settle(0, 'abort');
 
@@ -135,9 +151,9 @@ for (const size of [499_999, 500_000]) {
     await f.retry();
     assert.equal(f.writes.length, 2);
     await f.settle(1, 'commit');
-    const { at, session } = f.dbSnapshot();
+    const { at, session, sequence } = f.dbSnapshot();
     assert.ok(f.dbSnapshot().json === json, 'retry saves exactly the failed revision');
-    assert.deepEqual(JSON.parse(f.localRecord()), { at, session, indexedDB: true });
+    assert.deepEqual(JSON.parse(f.localRecord()), { id: session, at, session, sequence, indexedDB: true });
   });
 }
 
@@ -193,6 +209,23 @@ test('a late abort cannot invalidate a newer in-flight write of identical JSON',
   assert.ok(f.dbSnapshot().json === json);
 });
 
+test('identical pending autosaves are deduplicated within each recovery lineage', async context => {
+  const f = await autosave(context);
+  const json = JSON.stringify({ workspace: { id: 'home', documentKey: 'plan' } });
+  await f.edit(json);
+  f.startRecoveryLineage();
+  await f.edit(json);
+  await f.retry();
+  f.restoreRecoveryLineage();
+  await f.retry();
+  assert.equal(f.writes.length, 2);
+  assert.notEqual(f.writes[0].id, f.writes[1].id);
+  await f.settle(0, 'abort');
+  await f.retry();
+  assert.equal(f.writes.length, 2, 'the local fallback saved the first lineage');
+  await f.settle(1, 'abort');
+});
+
 for (const newerResult of ['commit', 'abort']) {
   test(`an older write settling after a newer ${newerResult} preserves its local recovery record`, async context => {
     const f = await autosave(context);
@@ -206,3 +239,23 @@ for (const newerResult of ['commit', 'abort']) {
     assert.equal(f.warnings.length, 0);
   });
 }
+
+test("a large autosave uses the same local fallback as Save when IndexedDB aborts", async context => {
+  const f = await autosave(context);
+  const json = JSON.stringify({walls:[], nodes:[], image:"a".repeat(600000)});
+  await f.edit(json);
+  await f.settle(0, "abort");
+  assert.equal(JSON.parse(f.localRecord() || "{}").json === json, true);
+  assert.equal(f.warnings.length, 0);
+  const set = localStorage.setItem;
+  localStorage.setItem = (key, value) => {
+    if (value.length > 1000) throw new DOMException("quota", "QuotaExceededError");
+    set(key, value);
+  };
+  f.save(json);
+  assert.equal(f.readLocalProject() === json, true);
+  await f.edit(json.replace("aaaa", "bbbb"));
+  await f.settle(1, "abort");
+  assert.equal(f.readLocalProject() === json, true);
+  assert.equal(f.warnings.length, 1);
+});

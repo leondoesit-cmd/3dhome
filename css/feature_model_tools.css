@@ -1,0 +1,58 @@
+/* Mirror & rotate the plan, design options, bulk item edit and 3D model import
+   (js/ui_plan_transform.js, ui_design_options.js, ui_items_bulk.js,
+   ui_import_model.js). */
+
+/* ---- mirror & rotate ---- */
+.mt-ops { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.mt-ops button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; }
+.mt-ops button i { font-size: 20px; }
+
+.mt-check { white-space: normal; }
+.mt-check span { flex: 1 1 auto; min-width: 0; white-space: normal; }
+
+/* ---- design options ---- */
+.bp-modal.do-modal { width: min(980px, calc(100vw - 28px)); max-height: calc(100vh - 28px); overflow: auto; }
+.do-modal[aria-busy="true"] { opacity: 0.6; pointer-events: none; }
+.do-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+.do-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--border-color); border-radius: 12px; }
+.do-card.active { border-color: var(--accent); }
+.do-head { display: flex; align-items: center; gap: 6px; }
+.do-head input { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.do-badge { flex: none; padding: 2px 8px; border: 1px solid var(--border-color); border-radius: 999px; font-size: 12px; color: var(--text-muted); }
+.do-badge.on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.do-plan { width: 100%; height: 170px; border-radius: 8px; background: var(--bg-app); }
+.do-wall { fill: none; stroke: var(--text-main); stroke-linecap: square; }
+.do-item { fill: var(--btn-bg); stroke: var(--text-muted); stroke-width: 3; }
+.do-stats { display: grid; grid-template-columns: auto auto; gap: 4px 12px; margin: 0; font-size: 13px; }
+.do-stats dt { color: var(--text-muted); }
+.do-stats dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.do-stats small { color: var(--text-muted); }
+
+/* ---- 3D model import ---- */
+.mm-import { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-bottom: 8px; }
+.bp-modal.mi-modal { width: min(720px, calc(100vw - 28px)); max-height: calc(100vh - 28px); overflow: auto; }
+.mi-drop { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px; border: 1px dashed var(--border-color); border-radius: 12px; }
+.mi-drop span { flex: 1 1 220px; }
+.mi-drop.over { border-color: var(--accent); background: var(--btn-bg); }
+.mi-status { margin: 0; min-height: 1.3em; }
+.mi-status.error { color: var(--danger, var(--text-main)); }
+.mi-list { display: flex; flex-direction: column; gap: 8px; }
+.mi-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mi-row img { width: 48px; height: 48px; object-fit: contain; }
+.mi-row div { display: flex; flex-direction: column; flex: 1 1 160px; min-width: 0; }
+.mi-row small, .mi-note { color: var(--text-muted); }
+.mi-pictures { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.mi-pictures figure { margin: 0; }
+.mi-canvas { display: block; width: 100%; height: auto; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-app); color: var(--text-main); }
+.mi-pictures figcaption { padding-top: 4px; font-size: 12px; color: var(--text-muted); }
+.mi-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); align-items: end; gap: 10px; }
+.mi-sizes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.mi-modal > div > * { flex-shrink: 0; }
+.mi-field { display: flex; flex-direction: column; align-items: stretch; text-align: start; gap: 4px; min-width: 0; font-size: 13px; }
+.mi-field :is(input, select) { width: 100%; box-sizing: border-box; min-height: 36px; }
+
+/* ---- several pieces at once ---- */
+.bulk-edit { display: flex; flex-direction: column; gap: 8px; }
+.bulk-edit .bulk-lamps { display: flex; flex-direction: column; gap: 8px; }
+.bulk-edit input[type="color"] { width: 48px; height: 32px; padding: 2px; border: 1px solid var(--border-color); border-radius: 8px; }
+.bulk-edit input[type="color"].mixed { opacity: 0.45; }

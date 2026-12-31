@@ -34,9 +34,12 @@ test("All commands converts a selected sketch extrusion and applies rolled hinge
       document.querySelector("#mdAcceptCommand").click();
     });
     await page.waitUntil(async () => (await import("/js/modeler.js")).E.sel?.kind==="ext",{what:"newly extruded leaf selected"});
-    await page.waitUntil(() => !!document.querySelector("#modeler .ps-allcmds")?.getClientRects().length);
+    // the search field's list ends with All tools, which opens the catalog
+    await page.eval(() => document.querySelector("#modeler .st-find input").focus());
+    await page.waitUntil(() => !!document.querySelector(".st-find-list:not([hidden]) .ph-squares-four")?.getClientRects().length, { what: "All tools in the search list" });
+    await page.eval(() => document.querySelector(".st-find-list:not([hidden]) .ph-squares-four").closest("[role=option], button, li").click());
+    await page.waitUntil(() => !!document.querySelector(".pe-body button"), { what: "the catalog" });
     await page.eval(() => {
-      document.querySelector("#modeler .ps-allcmds").click();
       const option = [...document.querySelectorAll(".pe-body button")].find(el => el.querySelector("span")?.textContent==="Sheet metal");
       option.click();
     });

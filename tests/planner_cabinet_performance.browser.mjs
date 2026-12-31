@@ -110,9 +110,13 @@ test('cabinet slider coalesces a burst and updates only its planner item without
       const sofaSpan = itemVSpan(sofa);
       openCabinet(item);
       const sofaSurvivedOpen = knownVSpan(sofa) === sofaSpan;
-      const otherSpan = itemVSpan(other);
-      const editKey = vSpanKeyOf(item);
-      seedVSpan(editKey, { lo: 12, hi: 13 });
+      // The cabinet body span is available immediately. Probe mesh cache
+      // eviction independently by seeding the key for the final slider pose.
+      const otherKey = vSpanKeyOf(other);
+      const editKey = vSpanKeyOf({ ...item, runtimeState: { cabinetOpen: .6 } });
+      const probe = { lo: 12, hi: 13 };
+      seedVSpan(otherKey, probe);
+      seedVSpan(editKey, probe);
       let rebuilds = 0, frames = 0;
       E.pv = { grp: {}, frame() { frames++; }, rebuild() { rebuilds++; } };
       S.dirty3D = false; S.items3D.clear();
@@ -127,20 +131,21 @@ test('cabinet slider coalesces a burst and updates only its planner item without
       const input = document.querySelector('#cbOpen');
       for (let value = 40; value <= 60; value++) { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); }
       const beforeFrame = rebuilds;
-      const cabinetInvalidated = knownVSpan(item) === null;
-      const cabinetRecomputed = itemVSpan(item).hi > 200;
-      const unrelatedSpansRetained = knownVSpan(sofa) === sofaSpan && knownVSpan(other) === otherSpan;
+      const cabinetInvalidated = vSpanKeyOf(item) === editKey && seedVSpan(editKey, probe);
+      const cabinetSpan = knownVSpan(item);
+      const unrelatedSpansRetained = knownVSpan(sofa) === sofaSpan && !seedVSpan(otherKey, probe);
       await new Promise(resolve => requestAnimationFrame(resolve));
       const result = { beforeFrame, rebuilds, frames, fullSceneDirty: S.dirty3D, operations: [...operations],
         opening: item.runtimeState.cabinetOpen, unchangedDefinition: definition === JSON.stringify(S.parametric.definitions[item.definitionId]),
         unchangedUndo: undo === document.querySelector('#cbUndo').disabled,
-        sofaSurvivedOpen, cabinetInvalidated, cabinetRecomputed, unrelatedSpansRetained };
+        sofaSurvivedOpen, cabinetInvalidated, cabinetSpan, otherSpan: knownVSpan(other), unrelatedSpansRetained };
       const height = document.querySelector('#cbH');
       height.value = '230 cm';
       height.dispatchEvent(new Event('change', { bubbles: true }));
       document.querySelector('#cbSizeDlg:not([hidden]) #cbSizeDlgChoices button')?.click();
       result.heightAfterEdit = item.h;
-      result.otherCabinetInvalidated = knownVSpan(other) === null;
+      result.otherCabinetInvalidated = seedVSpan(otherKey, probe);
+      result.editedSpan = knownVSpan(item);
       result.sofaSurvivedEdit = knownVSpan(sofa) === sofaSpan;
       const rebuildsBeforeClose = rebuilds;
       input.value = 100; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -152,7 +157,10 @@ test('cabinet slider coalesces a burst and updates only its planner item without
     assert.equal(result.fullSceneDirty, false); assert.deepEqual(result.operations, [['slider-coalesce', 'build']]);
     assert.equal(result.opening, .6); assert.equal(result.unchangedDefinition, true); assert.equal(result.unchangedUndo, true);
     assert.equal(result.sofaSurvivedOpen, true); assert.equal(result.unrelatedSpansRetained, true);
-    assert.equal(result.cabinetInvalidated, true); assert.equal(result.cabinetRecomputed, true);
+    assert.equal(result.cabinetInvalidated, true);
+    assert.deepEqual(result.cabinetSpan, { lo: 0, hi: 240 });
+    assert.deepEqual(result.otherSpan, { lo: 0, hi: 240 });
+    assert.deepEqual(result.editedSpan, { lo: 0, hi: 230 });
     assert.equal(result.heightAfterEdit, 230); assert.equal(result.otherCabinetInvalidated, true); assert.equal(result.sofaSurvivedEdit, true);
     assert.equal(result.rebuildsAfterClose, 0);
   } finally { await page.close(); }

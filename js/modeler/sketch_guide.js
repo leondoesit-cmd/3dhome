@@ -22,7 +22,7 @@ import { invalidateInterference, saveAssemblies } from "../modeler/library_assem
 import { setMode } from "../modeler/library_io.js";
 import { setCommandTab, setTab, setTool, setView } from "../modeler/sketch_workflow.js";
 import { closeWelcome, syncCoach } from "../modeler/welcome_coach.js";
-import { PRO_CATALOG } from "../pro_catalog.js";
+import { studioControl, withControlNames } from "./tour_names.js";
 import { bindSpeakButton, stopSpeaking } from "../speech.js";
 import { E, H, flash, refreshAll, root } from "../modeler.js";
 import { ensurePracticeAssembly, freshDocument, waitForModel } from "./guide_ops.js";
@@ -32,8 +32,8 @@ import { assemblySteps, mobileTourSteps } from "./guide_tracks_more.js";
 /* ---- text ---------------------------------------------------------------- */
 function txt(value) {
   if (!value) return "";
-  if (typeof value === "string") return t(value);
-  return (getLang() === "en" ? value.en : value.he) || value.en || "";
+  var text = typeof value === "string" ? t(value) : (getLang() === "en" ? value.en : value.he) || value.en || "";
+  return withControlNames(text, { lang:getLang(), studio:document.body.matches(".studio, .st-phone"), say:t });
 }
 var UI = {
   showMe:{ en:"Show me", he:"הראה לי" },
@@ -55,16 +55,16 @@ var TRACKS = [
     desc:{ en:"Sketch, dimension, fully define and extrude a block.", he:"סקיצה, מידות, הגדרה מלאה ושליפה של בלוק." } },
   { track:"plate", art:"pattern", doc:"part", minutes:5, steps:plateSteps,
     title:{ en:"Plate with holes", he:"פלטה עם חורים" },
-    desc:{ en:"Sketch on a face, cut through all, circular pattern.", he:"סקיצה על פאה, חיתוך לכל העובי, תבנית מעגלית." } },
+    desc:{ en:"Sketch on a face, cut through all, circular pattern.", he:"סקיצה על פאה, חיתוך לכל העובי, מערך מעגלי." } },
   { track:"knob", art:"dreidel", doc:"part", minutes:4, steps:knobSteps,
     title:{ en:"Revolve a knob", he:"ידית בסיבוב" },
     desc:{ en:"Draw a half profile and revolve it 360°.", he:"ציירו חצי פרופיל וסובבו אותו 360°." } },
   { track:"assembly", art:"mates", doc:"assembly", minutes:4, steps:assemblySteps,
-    title:{ en:"Assembly and mates", he:"הרכבה ואילוצים" },
-    desc:{ en:"Select, move, mate two components and save.", he:"בחירה, הזזה ואילוץ של שני רכיבים, ושמירה." } },
+    title:{ en:"Assembly and mates", he:"הרכבה וקשרים" },
+    desc:{ en:"Select, move, mate two components and save.", he:"בחירה, הזזה וחיבור של שני רכיבים, ושמירה." } },
   { track:"screw", art:"screw", doc:"part", minutes:2, steps:screwSteps,
     title:{ en:"Standard screw", he:"בורג תקני" },
-    desc:{ en:"Insert ISO hardware from the Toolbox and check it.", he:"הוספת חומרה לפי ISO מה-Toolbox ובדיקתה." } },
+    desc:{ en:"Insert ISO hardware from the Toolbox and check it.", he:"הוספת בורג לפי תקן ISO ובדיקתו." } },
   { track:"mobile", art:"sketch", doc:"part", minutes:3, steps:mobileTourSteps, phonePrimary:true, phoneOnly:true,
     title:"guideMobileTrack", desc:"guideMobileTrackDesc" },
 ];
@@ -96,12 +96,14 @@ function shown(node) {
   var r = node.getBoundingClientRect();
   return r.width > 1 && r.height > 1 && getComputedStyle(node).visibility !== "hidden";
 }
-function ribbonTabFor(bind) {
-  var tabs = PRO_CATALOG.model.tabs;
-  for (var i = 0; i < tabs.length; i++) {
-    if (tabs[i][1].some(function (group) { return group[1].some(function (tool) { return tool.bind === bind; }); })) return i;
-  }
-  return -1;
+/* A press on the rail or in its panel changes what to press next. */
+var followsRail = false;
+function followRail() {
+  if (followsRail) return;
+  followsRail = true;
+  document.addEventListener("click", function (event) {
+    if (event.target.closest(".st-rail, .st-dock, .st-tabs, .st-sheet")) setTimeout(function () { if (E.tour.active && !E.tour.busy) renderTour(); }, 60);
+  }, true); // the bar keeps its clicks to itself
 }
 /* The editor's tools live on the pro ribbon, one tab at a time. A step that
    names a tool by its ribbon binding gets that tab opened and the tool ringed;
@@ -117,26 +119,11 @@ function resolveTarget(target) {
     var found = target.map(resolveTarget).filter(Boolean);
     return found.find(shown) || found[0] || null;
   }
-  var bind = target.bind, host = root.querySelector('.pr-editor-ribbon[data-pro-editor="model"]');
-  var menuItem = document.querySelector('.pr-fold-menu [data-pro-bind="' + bind + '"]');
-  if (shown(menuItem)) return menuItem;
-  if (host && shown(host)) {
-    var tool = host.querySelector('[data-pro-bind="' + bind + '"]');
-    if (!shown(tool)) {
-      var index = ribbonTabFor(bind), tab = host.querySelector('.pr-tab[data-pro-tab="' + index + '"]');
-      if (tab && !tab.classList.contains("on")) tab.click();
-      tool = host.querySelector('[data-pro-bind="' + bind + '"]');
-    }
-    if (shown(tool)) return tool;
-    var group = tool && tool.closest(".pr-group"), fold = group && group.querySelector(".pr-fold");
-    if (shown(fold)) {
-      // once the fold opens, ring the tool inside its menu instead
-      if (!fold._guideFollows) {
-        fold._guideFollows = true;
-        fold.addEventListener("click", function () { setTimeout(function () { if (E.tour.active && !E.tour.busy) renderTour(); }, 0); });
-      }
-      return fold;
-    }
+  var bind = target.bind;
+  if (document.body.matches(".studio, .st-phone")) {
+    followRail();
+    var control = studioControl(root, bind, document.body.classList.contains("st-phone") ? document : null);
+    if (shown(control)) return control;
   }
   var kind = bind.slice(0, bind.indexOf(":")), value = bind.slice(bind.indexOf(":") + 1);
   if (kind === "mcmd") return root.querySelector('[data-command="' + value + '"]');
@@ -146,6 +133,8 @@ function resolveTarget(target) {
 /* On a phone the tools live in bottom sheets: open the one holding the
    step's control, on the right command tab, once per step. */
 function revealOnPhone(target) {
+  // the new layout rings the task in the bar, then the tool in its sheet
+  if (target && target.bind && document.body.classList.contains("st-phone")) { closeModelerSheet(); return; }
   if (target && target.bind) {
     var kind = target.bind.slice(0, target.bind.indexOf(":")), value = target.bind.slice(target.bind.indexOf(":") + 1);
     if (kind === "mcon" || kind === "mrel") { setTab("sketch"); showModelerSheet("props"); return; }

@@ -50,6 +50,7 @@ var host = null,
   pointerX = 0,
   pointerY = 0,
   shadersWarming = false,
+  pieceFirst = false, // the piece alone is on the canvas while its surroundings compile
   sceneRevision = 0,
   mainVariants = new WeakMap(),
   overlayVariants = new WeakMap();
@@ -313,8 +314,16 @@ function paint() {
   if (itemTransformHeld()) heldPaint = true;
   if (heldPaint && pictureIdleStep(false, paintSince).waitMs) { scheduleRender(); return; }
   heldPaint = false;
-  // Warm-up completion always replays the latest paint request.
-  if (shadersWarming) return;
+  // Warm-up completion always replays the latest paint request. Until then the
+  // piece on its own can still be turned.
+  if (shadersWarming) {
+    if (pieceFirst && !overlayDirty) {
+      updateCamera(previewWidth, previewHeight);
+      syncOverlayMatrices();
+      drawPieceAlone(getMainScene());
+    }
+    return;
+  }
   var scene = getMainScene();
   if (!scene) { paintSince = null; return; }
   var rect = host.getBoundingClientRect(),
@@ -359,15 +368,23 @@ function paint() {
   try {
     const main = pendingVariants(scene, mainVariants);
     const overlay = !shadows && pendingVariants(overlayScene, overlayVariants);
+    /* The surroundings take many shaders and the piece takes a few, so a cold
+       preview shows the piece first and the room around it when it is ready. */
+    if (main.length && overlay && !overlay.length && !stateEl?.classList.contains("ready") && drawPieceAlone(scene)) {
+      pieceFirst = true;
+      stateEl?.classList.add("ready");
+    }
     if (main.length || overlay?.length) {
-      const { waitMs } = pictureIdleStep(false, paintSince);
+      // the piece's few shaders wait only for a drag to end, the room's for quiet
+      const pieceWaits = overlay && !!overlay.length;
+      const { waitMs } = pictureIdleStep(pieceWaits, paintSince);
       if (waitMs) {
         heldPaint = true;
         scheduleRender();
-      } else if (main.length) {
-        warmPreview(scene, main, mainVariants);
+      } else if (overlay?.length) {
+        warmPreview(overlayScene, overlay, overlayVariants, true);
       } else {
-        warmPreview(overlayScene, overlay, overlayVariants);
+        warmPreview(scene, main, mainVariants);
       }
       return;
     }
@@ -384,6 +401,7 @@ function paint() {
       return;
     }
     drawRetries = 0;
+    pieceFirst = false;
     if (!shadows) renderSelectionOverlay();
     stateEl?.classList.add("ready");
     paintSince = null;
@@ -422,7 +440,7 @@ function pendingVariants(scene, known) {
   return entries;
 }
 
-function warmPreview(scene, entries, known) {
+function warmPreview(scene, entries, known, urgent = false) {
   const revision = sceneRevision, since = paintSince;
   const keys = new Map(entries);
   const nodes = renderer._nodes, getForRender = nodes.getForRenderAsync;
@@ -432,7 +450,7 @@ function warmPreview(scene, entries, known) {
   let building;
   const readyToBuild = async () => {
     while (canvasDisplayed() && revision === sceneRevision) {
-      const { waitMs } = pictureIdleStep(false, since);
+      const { waitMs } = pictureIdleStep(urgent, since);
       if (!waitMs) return;
       await new Promise(resolve => setTimeout(resolve, waitMs));
     }
@@ -553,6 +571,13 @@ function renderSelectionOverlay() {
   } finally {
     renderer.autoClear = true;
   }
+}
+
+/* The selected piece on a plain ground, before its surroundings are drawn. */
+function drawPieceAlone(scene) {
+  if (!overlayRoot || !overlayRoot.children.length) return false;
+  renderer.setClearColor(scene?.background?.isColor ? scene.background : 0xd8d4ce, 1);
+  return renderGPU(renderer, overlayScene, camera);
 }
 
 function belongsToSelection(object) {
@@ -718,6 +743,7 @@ export function syncInspectorPreview() {
     overlayDirty = true;
     sceneRevision++;
   }
+  if (changed) pieceFirst = false;
   if (changed && stateEl) stateEl.classList.remove("ready");
   resetPending ||= changed;
   // Selection updates the inspector DOM during pointer-down. Read the

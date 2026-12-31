@@ -2,6 +2,7 @@
 // Talks directly when the browser is allowed to (CORS), otherwise through the
 // local relay's /api/smarthome proxy so a home hub on 192.168.x is reachable.
 import { S, touchItem3D } from "./state.js";
+import { fixtureUsesSharedColor } from "./item_adjustments.js";
 import {
   applyCommand,
   autoBind,
@@ -17,6 +18,7 @@ import {
   isSmartType,
   listDevices,
   setBinding,
+  smartKind,
   shellyRpcFrom,
   stateFromHaEntity,
 } from "./smarthome.js";
@@ -334,6 +336,11 @@ export async function pushDevice(it, patch) {
   var bind = bindingFor(it.id);
   var hub = ensureSmartHome();
   if (!bind || !hub.status.connected) return { ok: true, sim: true };
+  if (smartKind(it) === "light" && patch && ("color" in patch || "colorTemp" in patch) && !fixtureUsesSharedColor(it)) {
+    const { color, colorTemp, ...controls } = patch;
+    if (!Object.keys(controls).length) return { ok: true, sim: true };
+    patch = controls;
+  }
   var creds = loadCreds();
   if (creds.proto === "ha" || bind.proto === "ha") return pushHomeAssistant(it, patch, creds, bind);
   if (creds.proto === "hue" || bind.proto === "hue") return pushHue(it, patch, creds, bind);

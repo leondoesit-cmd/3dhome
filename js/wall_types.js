@@ -100,7 +100,7 @@ function normalizedLayer(source, index) {
     color: layer.color ?? "#d8d3c8",
     role,
     main: Boolean(layer.main),
-    structural: Boolean(layer.structural),
+    structural: layer.structural == null ? undefined : Boolean(layer.structural),
     airGap: Boolean(layer.airGap),
     framing: layer.framing ?? false,
     rValue: Math.max(0, Number(layer.rValue) || 0),
@@ -128,6 +128,12 @@ function normalizedType(source, fallback) {
   const base = fallback || {};
   const type = source && typeof source === "object" ? source : {};
   const layers = normalizedLayers(type.layers || base.layers, type.thickness || base.thickness || 10);
+  // The catalogue's authored finish, insulation and membrane layers are
+  // non-structural. Leave an unspecified custom layer unclassified.
+  const builtin = BUILTIN_WALL_TYPES.find(entry => entry.id === type.id);
+  for (const layer of layers) {
+    if (builtin?.layers.some(entry => entry.id === layer.id && !entry.main)) layer.structural ??= false;
+  }
   return {
     ...base,
     ...type,
@@ -175,11 +181,12 @@ function rememberCatalogue(state) {
     walls: state.walls, wallCount: state.walls.length,
   });
 }
-function ensureCatalogue(state) {
+function ensureCatalogue(state, preview = false) {
   const saved = repairedCatalogues.get(state);
   if (saved && state.wallTypes === saved.catalogue &&
       state.wallTypes.length === saved.types.length &&
-      state.walls === saved.walls && state.walls.length === saved.wallCount &&
+      (state.walls === saved.walls && state.walls.length === saved.wallCount ||
+        (preview && state.walls.every(w=>w.wallTypeId))) &&
       saved.types.every((entry, i) => {
         const type = state.wallTypes[i];
         return type === entry.fields.object && sameFields(entry.fields) &&
@@ -213,6 +220,13 @@ function normalizePhase(value) {
   if (["existing", "exist", "as-built", "as_built"].includes(key)) return "existing";
   if (["demolition", "demolished", "demolish", "demo", "removed"].includes(key)) return "demolition";
   return "new";
+}
+
+// A sheet colour identifies a material. Keep the catalogue dimensions used
+// by walls-only imports, with an override until the user selects a type.
+export function recognizedWallLayers(typeId) {
+  const type = BUILTIN_WALL_TYPES.find(type => type.id === typeId);
+  return type?.layers.map(layer => ({...layer, structural:undefined}));
 }
 
 function normalizeWallInternal(wall, state) {
@@ -267,8 +281,8 @@ export function ensureWallTypes(state) {
 }
 
 /** Exact lookup. Unknown ids return null rather than silently changing type. */
-export function wallTypeById(state, id) {
-  ensureCatalogue(state);
+export function wallTypeById(state, id, preview = false) {
+  ensureCatalogue(state, preview);
   return findType(state, String(id)) || null;
 }
 
@@ -339,6 +353,51 @@ export function wallDatumOffset(wall, state, datum) {
   }
 }
 
+function isCoreDatum(datum) {
+  return datum === "main-interior" || datum === "main-exterior";
+}
+
+// Only drawing or explicitly choosing a location opts into core placement.
+// Older projects used the full thickness even with a main-face datum.
+export function setWallDatum(wall, datum) {
+  wall.datum = datum;
+  if (isCoreDatum(datum)) wall.coreFace = true;
+  else delete wall.coreFace;
+  return wall;
+}
+
+export function usesCoreFace(wall) {
+  return wall?.coreFace === true && wall.loc === "face" && isCoreDatum(wall.datum);
+}
+
+// The node line is on the selected face. Read the existing layer stack without
+// normalizing or mutating the wall during geometry queries.
+export function wallLocationOffset(wall, state) {
+  if (wall?.loc !== "face" || Math.abs(wall.dimSide) !== 1) return 0;
+  const half = (wall.thickness || 0) / 2;
+  if (!usesCoreFace(wall)) return -wall.dimSide * half;
+  const id = wall.wallTypeId || wall.typeId || wall.type;
+  const layers = wall.layers?.length ? wall.layers :
+    (state?.wallTypes?.find(t => t.id === id) || BUILTIN_WALL_TYPES.find(t => t.id === id))?.layers;
+  const main = layers?.findIndex(layer => layer.main);
+  if (!(main >= 0)) return -wall.dimSide * half;
+  const start = layers.slice(0, main).reduce((sum, layer) => sum + layer.thickness, 0) - half;
+  const edge = wall.datum === "main-interior" ? start + layers[main].thickness : start;
+  return wall.layersReversed ? edge : -edge;
+}
+
+/**
+ * How far the assembly stands off the line the plan measures the wall on
+ * (wallGeom() in geometry.js). A straight wall located on a face (loc "face")
+ * is already moved there by its location line, so its datum must not move it a
+ * second time; any other wall is moved by its datum alone.
+ */
+export function wallReferenceOffset(wall, state) {
+  const offset = wallDatumOffset(wall, state);
+  const onFace = wall.loc === "face" && (wall.dimSide === 1 || wall.dimSide === -1);
+  return onFace && !(wall.geometry || wall.curve || wall.bulge) ? 0 : offset;
+}
+
 /** Mirror the assembly while keeping endpoints and the named datum stationary. */
 export function flipWall(wall) {
   if (!wall || typeof wall !== "object") return wall;
@@ -361,12 +420,12 @@ export function setWallType(wall, typeId, state, { preserveDatum = true } = {}) 
 }
 
 /**
- * Layer extents relative to the wall's authored reference line.  Several clear
+ * Layer extents relative to the wall's plan axis (wallGeom()).  Several clear
  * aliases are exposed because plan, renderer and take-off code speak in
  * different terms (`start/end`, `sideA/sideB`, or `offsetA/offsetB`).
  */
 export function wallLayerBands(wall, state) {
-  const datumOffset = wallDatumOffset(wall, state);
+  const datumOffset = wallReferenceOffset(wall, state);
   return intrinsicBands(wall, state).map(band => {
     const start = band.start - datumOffset;
     const end = band.end - datumOffset;
@@ -385,6 +444,22 @@ export function wallLayerBands(wall, state) {
       center: (start + end) / 2,
     };
   });
+}
+
+// Compare authored construction, independently of ids, finishes and the
+// direction in which the two endpoints were picked.
+export function sameConstruction(a,b) {
+  if (wallPhase(a) !== wallPhase(b) || (a.kind ?? "normal") !== (b.kind ?? "normal") ||
+      (a.wallTypeId ?? a.type ?? "generic") !== (b.wallTypeId ?? b.type ?? "generic") ||
+      (a.thickness ?? 10) !== (b.thickness ?? 10) || (a.height ?? 270) !== (b.height ?? 270) ||
+      (a.baseHeight ?? 0) !== (b.baseHeight ?? 0) || (a.halfHeight ?? a.capHeight ?? a.height ?? 270) !==
+        (b.halfHeight ?? b.capHeight ?? b.height ?? 270) || (a.curbHeight ?? 0) !== (b.curbHeight ?? 0) ||
+      a.upperWallTypeId !== b.upperWallTypeId || a.splitHeight !== b.splitHeight ||
+      !!a.layersReversed !== !!b.layersReversed) return false;
+  if (a.profile !== b.profile && JSON.stringify(a.profile) !== JSON.stringify(b.profile)) return false;
+  if (a.baseProfile !== b.baseProfile && JSON.stringify(a.baseProfile) !== JSON.stringify(b.baseProfile)) return false;
+  if (a.layers === b.layers && a.layerOverrides === b.layerOverrides) return true;
+  return JSON.stringify([a.layers,a.layerOverrides]) === JSON.stringify([b.layers,b.layerOverrides]);
 }
 
 export function wallPhase(wall) {

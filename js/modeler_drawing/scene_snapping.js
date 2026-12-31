@@ -1,6 +1,7 @@
 /* The drawing controller's screen mapping, painting and snapping, lifted out of
    createDrawingController, split out of js/modeler_drawing.js. It shares the
    editor's state through live imports from ../modeler_drawing.js. */
+import { isRtlText } from "../cad_sheet/text_direction.js";
 import { LINE_STYLES, buildSheetScene, sheetPaper, topologyAnchors, topologyCrossings } from "../cad_sheet.js";
 import { modelItemTolerance } from "../core/dimension_tolerance.js";
 import { drawingPrimitiveItems } from "../core/drawing_primitives.js";
@@ -36,7 +37,7 @@ function drawingScreenAndPainting(host, state, useDocument, projectionFor, paint
         const source=(host.model?.()?.features || []).find(f=>f.id===dim.coneAngle.featureId);
         hash=fold(hash,[source?.id,source?.suppressed,source?.params?.draftAngle]);
       }
-      for (const value of [dim.id, dim.type, dim.viewId, dim.offset, dim.angle, dim.radius,
+      for (const value of [dim.id, dim.type, dim.axis, dim.set, dim.viewId, dim.offset, dim.angle, dim.radius,
         dim.text, dim.precision, dim.tolerance, dim.toleranceOverride, dim.coneAngle, modelItemTolerance(host.model?.(),dim.modelItem), dim.reference, dim.auto, dim.sourceBinding]) hash = fold(hash, value);
       for (const ref of dim.refs || []) {
         for (const value of [ref.u, ref.v, ref.pid, ref.pid2, ref.kind, ref.at]) hash = fold(hash, value);
@@ -47,6 +48,7 @@ function drawingScreenAndPainting(host, state, useDocument, projectionFor, paint
     }
     for (const primitive of doc.primitives || []) hash=fold(hash,primitive);
     for (const image of doc.images || []) hash=fold(hash,image);
+    if (doc.annotations) hash = fold(hash, doc.annotations);
     return String(hash);
   }
 
@@ -69,7 +71,7 @@ function drawingScreenAndPainting(host, state, useDocument, projectionFor, paint
       explodeLines:host.explodeLines?.(),
       explodeLinesForView:host.explodeLinesForView,
       componentBalloonsForView:host.componentBalloonsForView,
-    }, { selectedDim: state.selection?.kind === "dim" ? state.selection.id : null });
+    }, { selectedDim: state.selection?.kind === "dim" ? state.selection.id : null, selectedAnnotation: state.selection?.kind === "annotation" ? state.selection.id : null });
     state.sceneKey = key;
     return state.scene;
   }
@@ -176,6 +178,7 @@ function drawingScreenAndPainting(host, state, useDocument, projectionFor, paint
       if (item.rotate) c.rotate(item.rotate * Math.PI / 180);
       c.font = (item.weight ? item.weight + " " : "") + size.toFixed(1) + "px " + FONT;
       c.textAlign = item.anchor === "middle" ? "center" : item.anchor === "end" ? "right" : "left";
+      c.direction = isRtlText(item.text) ? "rtl" : "ltr";
       c.textBaseline = item.baseline === "top" ? "top" : item.baseline === "bottom" ? "bottom" : "alphabetic";
       if (item.box) {
         /* A dimension value has to stay readable where it crosses the model,
@@ -224,6 +227,7 @@ function drawingScreenAndPainting(host, state, useDocument, projectionFor, paint
      selection, the view a tool is about to act on, snap markers, previews. */
   function paintOverlays(c, built, doc) {
     c.setLineDash([]);
+    if(state.issueLocation)paintItem(c,{type:'circle',cx:state.issueLocation.x,cy:state.issueLocation.y,r:3.5,style:'highlight'});
     const selectedPrimitive = doc.primitives.find(p => state.selection?.kind === "primitive" && p.id === state.selection.id);
     if (selectedPrimitive) {
       try { for (const item of drawingPrimitiveItems(selectedPrimitive)) paintItem(c, {...item,style:'highlight'}); } catch { /* Renderer reports malformed annotations. */ }

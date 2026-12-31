@@ -14,16 +14,16 @@
    Every move goes through moveItemBy: the stack riding on the piece moves
    with it, a held piece's hold.gap follows (js/item_align.js reseatHeldItems
    would pull it back otherwise), the 3D view is told per piece. */
-import { S, touchItem3D } from "./state.js";
+import { canEditPlan, S, touchItem3D } from "./state.js";
+import { constrainItemPosition, constrainItemElevation } from "./item_surface_limits.js";
 import { flabel, itemVSpan } from "./furniture.js";
 import { carryChildren, descendantsOf, detach as stackDetach, hostOf, inLockedStack, refreshSupport, releaseLockedRiders, reseat as stackReseat, selectedStackRoots } from "./stack.js";
 import { canDrag } from "./layers.js";
 import { refLocked } from "./user_layers.js";
 import { pushHistory } from "./history.js";
-import { broadcastPlanOp, itemMovePlanOps } from "./plan_sync.js";
 import { render2D } from "./plan2d.js";
 import { fillProps, flash } from "./ui.js";
-import { fmtLen } from "./display_units.js";
+import { canvasUnits, fmtLen } from "./display_units.js";
 import { reachName } from "./wall_plane_strings.js";
 import { distanceText, num } from "./distance_strings.js";
 import { normalizeKeeps } from "./item_keep.js";
@@ -45,14 +45,16 @@ function moveItemBy(it, d) {
   var out = [], dx = n(d.dx, 0), dz = n(d.dz, 0), dy = n(d.dy, 0);
   if (dx || dz || dy) releaseLockedRiders(it);
   if (dx || dz) {
-    it.x = n(it.x, 0) + dx; it.z = n(it.z, 0) + dz;
+    const pos = constrainItemPosition(it, n(it.x, 0) + dx, n(it.z, 0) + dz);
+    dx = pos.x - it.x; dz = pos.z - it.z;
+    Object.assign(it, pos);
     carryChildren(it, dx, dz, new Set([it]), out);
     if (!dy && it.on != null) refreshSupport(it);
   }
   if (dy) {
     var sp = itemVSpan(it), lo = sp && Number.isFinite(sp.lo) ? sp.lo : n(it.elev, 0);
     if (it.on != null) stackDetach(it);
-    it.elev = Math.max(0, Math.round((lo + dy) * 1000) / 1000);
+    it.elev = constrainItemElevation(it, Math.round((lo + dy) * 1000) / 1000);
     stackReseat(it);
     descendantsOf(it, new Set([it].concat(out)), out);
   }
@@ -67,10 +69,6 @@ function syncHoldGap(it) {
   if (g != null) it.hold.gap = Math.round(g * 1000) / 1000;
 }
 
-function sync(list) {
-  if (!list.length) return;
-  try { itemMovePlanOps(list, S.items).forEach(broadcastPlanOp); } catch (_) { /* offline */ }
-}
 function repaint() {
   S.dirty3D = true;
   render2D();
@@ -85,7 +83,6 @@ export function reseatKeptItems(opts) {
   opts = opts || {};
   var skip = function (it) { return refLocked(it) || (opts.skip && opts.skip(it)); };
   var r = reseatKept(S.items, { scene: keepScene, me: keepItem, move: moveItemBy, skip: skip }, opts.only ? { only: opts.only } : null);
-  sync(r.moved);
   return r.moved;
 }
 /** After a piece was dropped / turned / resized: its keeps apply again
@@ -102,7 +99,7 @@ function reportKeptCorrection(it, x, z) {
   if (Math.hypot(n(it.x, 0) - n(x, 0), n(it.z, 0) - n(z, 0)) <= 0.5) return false;
   const k = normalizeKeeps(it.keep)[0];
   if (!k) return false;
-  flash(distanceText("keptBack", { what: keepName(k), value: num(fmtLen(k.value, { domain: "furniture" })) }));
+  flash(distanceText("keptBack", { what: keepName(k), value: num(canvasUnits(fmtLen(k.value, { domain: "furniture" }))) }));
   return true;
 }
 export function settleGroupKeeps(roots) {
@@ -124,7 +121,6 @@ export function keptAfterDrop(roots) {
 /** After a delete: keeps that name what is gone are dropped (nothing moves). */
 export function pruneKeptRefs() {
   var changed = pruneAll(S.items, keepScene());
-  sync(changed);
   return changed;
 }
 
@@ -225,7 +221,6 @@ export function setDistance(it, src, cm, opts) {
   if (plan.index >= 0) { keeps[plan.index].value = plan.keep.value; it.keep = keeps; }
   else if (opts.keep) { keeps.push(plan.keep); it.keep = keeps; }
   var moved = reseatKeptItems({ only: Array.from(members, o => String(o.id)), skip: o => members.has(o) });
-  sync(roots.concat(moved));
   repaint();
   return { ok: true, keep: plan.keep };
 }
@@ -241,7 +236,6 @@ export function addKeep(it, src) {
   pushHistory();
   keeps.push(keep);
   it.keep = keeps;
-  sync([it]);
   repaint();
   return { ok: true, keep: keep };
 }
@@ -253,13 +247,12 @@ export function removeKeep(it, index) {
   keeps.splice(index, 1);
   if (keeps.length) it.keep = keeps;
   else delete it.keep;
-  sync([it]);
   repaint();
   return { ok: true };
 }
 
 export function canEditDistance(it) {
-  return !!it && S.workspace?.role !== "viewer" && canDrag({ kind: "item", ref: it }) && !inLockedStack(it);
+  return !!it && canEditPlan() && canDrag({ kind: "item", ref: it }) && !inLockedStack(it);
 }
 /** Change a kept distance's value: the piece moves to it (one undo step). */
 export function setKeepValue(it, index, cm) {

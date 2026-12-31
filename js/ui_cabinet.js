@@ -1,26 +1,35 @@
+import { keepSizes } from "./text_dir.js";
+import { desLen } from "./cabinet_design_strings.js";
 import { captureCabinetSession, restoreCabinetSession } from "./cabinet_session.js";
 import { dockOnOpen, dockOnClose } from "./ui_cabinet_dock.js";
 // Cabinet designer overlay chrome: open/close, size, history, keyboard and wiring.
 // Elevation drawing lives in ui_cabinet_view.js; inspector panes in ui_cabinet_inspect.js.
 
-import { S, clamp, fin, touchItem3D } from "./state.js";
+import { canEditPlan, S, clamp, fin, touchItem3D, uid } from "./state.js";
+import { select, fillProps } from "./ui_props.js";
+import { executeCommand, itemPlaceCommand } from "./commands/index.js";
 import { dropPoint } from "./plan_view.js";
 import { clearCabinetVSpanCache, invalidateItemVSpan } from "./furniture.js";
 import { getLang } from "./i18n.js";
 import { render2D } from "./plan2d.js";
-import { pushHistory } from "./history.js";
+import { pushHistory, hasActiveHistoryOwner, captureHistorySession, restoreHistorySession } from "./history.js";
+import { markDirty } from "./persist.js";
+import { planCabinetFix, applyCabinetFix as commitCabinetFix } from "./cabinet/fixes.js";
 import { createHistory } from "./edit_history.js";
 import { createHistoryPanel } from "./ui_history.js";
 import { updateCost } from "./ui_tree.js";
 import {
   FAM, makeSpec, specOf, famOf, defaultPreset, makeBlankSpec, layoutCab,
-  secLabel, doorLabel, famLabel, presetLabel, cabSummary, cabPrice,
+  secLabel, doorLabel, famLabel, presetLabel, cabSummary, cabPrice, checkCab,
 } from "./cabinet.js";
 import { partCode } from "./part_codes.js";
 import { ceilingHeight } from "./elevation.js";
 import { openNest, isNestOpen } from "./ui_nest.js";
+import { openCabinetShop, closeCabinetShop } from "./ui_cabinet_shop.js";
 import { nest, panelsOf } from "./nest.js";
 import { cabinetProductionPreset } from "./cabinet_production_presets.js";
+import { mountCabinetWidthBinding } from "./ui_cabinet_width_binding.js";
+import { fitPanelSelectionButtons, highlightCabinetMesh, onCabinetPanelSelection, showCabinetPanelSelection } from "./ui_cabinet_panel_selection.js";
 import {
   CAB_LIMITS, syncCabinetDefinition, requestCabinetDimension, applyCabinetDimension,
 } from "./parametric_cabinet.js";
@@ -28,7 +37,7 @@ import { displayUnit, toDisp } from "./display_units.js";
 import { parseCabinetDimension, formatCabinetDimension } from "./cabinet_units.js";
 import { api, E, T, el, btn, sp, ico, grp, formatCm, formatCmInput, AXES, isEn } from "./ui_cabinet_ctx.js";
 import {
-  sizeCanvas, setMode, setAxis, syncHint, syncViewPreferences, draw, wireCanvas,
+  sizeCanvas, setMode, setAxis, syncHint, syncViewPreferences, draw, queueDraw, wireCanvas,
   setTool, exportPNG, initPreview, updatePreview, renderPreview, queueRuntimePreview, cancelRuntimePreview,
   closeSizeEdit,
 } from "./ui_cabinet_view.js";
@@ -44,6 +53,9 @@ import {
   fillChecks, saveUserPreset, fillMine, fillHardware, fillBOM, exportBOM,
   moveColumnBy, moveSectionBy, openProductionSetup,
 } from "./ui_cabinet_inspect.js";
+import { clearPicks, deletePicked, pickedNow, picking } from "./ui_cabinet_multi.js";
+import { mountSections } from "./ui_cabinet_sections.js";
+import { fillSite, followRun } from "./ui_cabinet_site.js";
 import { neighbourSelection } from "./cabinet_layout_ops.js";
 import { pluralKey, statusSegments } from "./cabinet_chrome_logic.js";
 import { initCabinetUI } from "./cabinet_launch.js";
@@ -85,8 +97,8 @@ function buildDOM() {
     '<div class="cb-history-actions" aria-label="' + T("historyAria") + '">' +
     '<button id="cbUndo" title="Ctrl+Z" aria-label="' + T("undo") + '"><i class="ph ph-arrow-u-up-left"></i></button>' +
     '<button id="cbRedo" title="Ctrl+Y" aria-label="' + T("redo") + '"><i class="ph ph-arrow-u-up-right"></i></button></div>' +
-    '<button id="cbRevert" title="' + T("cancelTip") + '"><i class="ph ph-arrow-counter-clockwise"></i> ' + T("revert") + "</button>" +
-    '<button id="cbClose" class="btn-accent"><i class="ph ph-check"></i> ' + T("close") + "</button>" +
+    '<button id="cbRevert" aria-label="' + T("revert") + '" title="' + T("cancelTip") + '"><i class="ph ph-arrow-counter-clockwise"></i> ' + T("revert") + "</button>" +
+    '<button id="cbClose" class="btn-accent" title="' + T("close") + '"><i class="ph ph-check"></i> ' + T("close") + "</button>" +
     "</div></div>" +
     '<div class="cb-context-bar">' +
     '<div class="cb-control-group cb-size-group"><span class="cb-group-title">' + T("cabinetSize") + '</span>' +
@@ -102,17 +114,17 @@ function buildDOM() {
     '<input id="cbOpen" type="range" min="0" max="100" value="0" list="cbOpenStages" aria-label="' + T("openDoors") + '">' +
     '<datalist id="cbOpenStages"><option value="0"><option value="40"><option value="80"><option value="100"></datalist>' +
     '<div class="cb-stage-chips">' +
-    '<button type="button" class="cb-chip-stage" data-v="0" title="' + T("closed") + '" aria-label="' + T("closed") + '">🔒 0%</button>' +
-    '<button type="button" class="cb-chip-stage" data-v="40" title="' + T("openDoors") + '" aria-label="' + T("openDoors") + '">🚪 ' + T("doorsStage") + '</button>' +
-    '<button type="button" class="cb-chip-stage" data-v="80" title="' + T("drawersStage") + '" aria-label="' + T("drawersStage") + '">🗄️ ' + T("drawersStage") + '</button>' +
-    '<button type="button" class="cb-chip-stage" data-v="100" title="' + T("fullStage") + '" aria-label="' + T("fullStage") + '">🔓 ' + T("fullStage") + '</button>' +
+    '<button type="button" class="cb-chip-stage" data-v="0" title="' + T("closed") + '" aria-label="' + T("closed") + '"><i class="ph ph-door"></i><span> 0%</span></button>' +
+    '<button type="button" class="cb-chip-stage" data-v="40" title="' + T("openDoors") + '" aria-label="' + T("openDoors") + '"><i class="ph ph-door-open"></i><span> ' + T("doorsStage") + '</span></button>' +
+    '<button type="button" class="cb-chip-stage" data-v="80" title="' + T("drawersStage") + '" aria-label="' + T("drawersStage") + '"><i class="ph ph-archive"></i><span> ' + T("drawersStage") + '</span></button>' +
+    '<button type="button" class="cb-chip-stage" data-v="100" title="' + T("fullStage") + '" aria-label="' + T("fullStage") + '"><i class="ph ph-arrows-out-line-horizontal"></i><span> ' + T("fullStage") + '</span></button>' +
     '</div></div>' +
     '<label class="cb-cb"><input id="cbShowDoors" type="checkbox" checked><span><i class="ph ph-door-open"></i> ' + T("showDoors") + "</span></label>" +
     "</div></div></div></div>" +
     '<div class="cb-body">' +
     '<div class="cb-panel cb-left">' +
     '<div class="cb-search"><i class="ph ph-magnifying-glass"></i>' +
-    '<input id="cbSearch" type="text" autocomplete="off" placeholder="' + T("searchPh") + '">' +
+    '<input id="cbSearch" type="text" autocomplete="off" aria-label="' + T("searchPh") + '" placeholder="' + T("searchPh") + '">' +
     '<button id="cbSearchX" title="' + T("clear") + '"><i class="ph ph-x"></i></button></div>' +
     /* Everything the panel can show is an icon in a group, four to a row, and
        the group below shows whichever one is pressed. Hovering any of them
@@ -140,6 +152,7 @@ function buildDOM() {
     '<button data-tool="vwall" aria-keyshortcuts="V" title="' + T("toolV") + '"><i class="ph ph-columns-plus-right"></i> ' + T("toolV") + "</button>" +
     '<button data-tool="hwall" aria-keyshortcuts="H" title="' + T("toolH") + '"><i class="ph ph-rows-plus-bottom"></i> ' + T("toolH") + "</button>" +
     '<button data-tool="erase" aria-keyshortcuts="X" title="' + T("toolErase") + '"><i class="ph ph-eraser"></i> ' + T("toolErase") + "</button>" +
+    '<button data-tool="panelpick" title="' + T("toolPanel") + '"><i class="ph ph-selection"></i> ' + T("toolPanel") + "</button>" +
     "</div>" +
     '<div class="cb-views" id="cbViews">' +
     '<div class="cb-vgroup cb-vmodes">' +
@@ -173,23 +186,24 @@ function buildDOM() {
     // middle shows 3D), then what is being edited — see fillIdCard()
     '<button type="button" class="cb-sec cb-elev-thumb" id="cbElevThumb" hidden title="' + T("thumbElevTip") + '"><canvas></canvas><span class="cb-view-chip">' + T("thumbElev") + "</span></button>" +
     '<div class="cb-idcard" id="cbIdCard"></div>' +
+    '<p class="cb-note" id="cbSelectedPanel" role="status" hidden></p>' +
     grp("edit", [
       ico("tab", "insp", "ph-cursor-click", "inspTab"),
       ico("tab", "look", "ph-paint-brush", "front"),
       ico("tab", "hw", "ph-nut", "hardware"),
-      ico("tab", "hist", "ph-clock-counter-clockwise", "history"),
+      ico("tab", "site", "ph-ruler", "site"), ico("tab", "hist", "ph-clock-counter-clockwise", "history"),
     ], "cb-seg") +
     grp("review", [
       ico("tab", "checks", "ph-seal-check", "checks", '<span id="cbChkBadge" class="cb-badge"></span>'),
       ico("tab", "bom", "ph-list-numbers", "summary"),
-      ico("act", "nest", "ph-scissors", "cutPlan"),
-      ico("act", "png", "ph-image", "pngExport"),
+      ico("act", "nest", "ph-scissors", "cutPlan"), ico("act", "shop", "ph-toolbox", "workshopTools"),
+      ico("act", "png", "ph-image", "pngExport"), ico("act", "client", "ph-presentation-chart", "clientPage"), ico("act", "install", "ph-blueprint", "installation"),
     ], "", '<span id="cbBomBadge" class="cb-hprice"></span>') +
     '<div class="cb-tabs cb-fill" data-side="R">' +
     '<div class="cb-pane" data-pane="insp"><h4 id="cbInspTitle">' + T("section") + '</h4><div id="cbInsp"></div></div>' +
     '<div class="cb-pane" data-pane="technical"><h4>' + T("technicalTitle") + '</h4><div id="cbTechnical"></div></div>' +
     '<div class="cb-pane" data-pane="look"><div id="cbLook"></div></div>' +
-    '<div class="cb-pane" data-pane="hw"><div id="cbHw"></div></div>' +
+    '<div class="cb-pane" data-pane="hw"><div id="cbHw"></div></div><div class="cb-pane" data-pane="site"><div id="cbSite"></div></div>' +
     '<div class="cb-pane" data-pane="hist"><div id="cbHist"></div></div>' +
     '<div class="cb-pane" data-pane="checks"><div id="cbChecks"></div></div>' +
     '<div class="cb-pane" data-pane="bom"><div id="cbBom"></div>' +
@@ -226,6 +240,24 @@ function buildDOM() {
   E.host.querySelector("#cbCsv").addEventListener("click", exportBOM);
   E.host.querySelector("#cbUndo").addEventListener("click", undo);
   E.host.querySelector("#cbRedo").addEventListener("click", redo);
+  onCabinetPanelSelection(() => {
+    if (!E.open) return;
+    fitPanelSelectionButtons(E.host);
+    showCabinetPanelSelection(E.host.querySelector("#cbSelectedPanel"), E.boardInstances || []);
+    highlightCabinetMesh(E.pv?.grp);
+    draw(); renderPreview();
+  }, {signal:cabinetListeners.signal});
+  E.refreshWidthBinding = mountCabinetWidthBinding(E.host.querySelector('[data-pane="checks"]'), () => E.it,
+    (binding, resize, alternativeId) => {
+      if (resize && !applyCabinetDimension(E.draft || S, E.it, resize, alternativeId, {scope:"instance"})) return false;
+      E.it.cabinetWidthBinding = binding;
+      act(getLang() === "he" ? "עדכון רוחב מקושר" : "Update linked width");
+      syncDimInputs(); changed(true, false); return true;
+    }, () => {
+      delete E.it.cabinetWidthBinding;
+      act(getLang() === "he" ? "הסרת קישור רוחב" : "Remove width binding");
+      changed(false, false);
+    });
   E.host.querySelectorAll(".cb-levels [data-level]").forEach(function (button) {
     button.addEventListener("click", function () {
       setLevel(button.getAttribute("data-level"));
@@ -365,7 +397,7 @@ function buildDOM() {
   }, { signal: cabinetListeners.signal });
   document.addEventListener("keydown", function (e) {
     // the cut plan sits on top of us and has its own Escape
-    if (!E.open || isNestOpen()) return;
+    if (!E.open || isNestOpen() || document.getElementById?.("cabShop")) return;
     if (isSizeDlgOpen()) {
       if (e.key === "Escape") { e.preventDefault(); dismissSizeDlg(); }
       if (e.key === "Tab") {
@@ -389,7 +421,7 @@ function buildDOM() {
     var typing = /input|textarea|select/i.test((document.activeElement || {}).tagName || "");
     // a drawing tool owns Escape first — it exits the tool, not the designer
     if (e.key === "Escape" && E.tool) return setTool(null);
-    if (e.key === "Escape") return cancelCabinet();
+    if (e.key === "Escape") return picking() ? clearPicks() : cancelCabinet();
     if (typing) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
@@ -433,7 +465,7 @@ function buildDOM() {
     if (!E.sel) E.sel = { col: 0, sec: 0 };
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      if (E.sel.sec != null) delSection();
+      if (pickedNow().length) deletePicked(); else if (E.sel.sec != null) delSection();
       else delColumn();
     } else if (/^Arrow(Left|Right|Up|Down)$/.test(e.key) && e.altKey) {
       // Alt+arrow moves the selected thing itself; the arrows follow the
@@ -465,10 +497,13 @@ function syncDimInputs() {
 function setLevel(level) {
   if (!E.host) return;
   if (level === "advanced") {
-    var item = E.it;
-    syncCabinetDefinition(S, item, { propagate: editScope() === "linked", scope: editScope() });
+    var item = E.it, draft = E.draft;
+    var definition = syncCabinetDefinition(draft || S, item, { propagate: editScope() === "linked", scope: editScope() });
     closeCabinet();
-    import("./modeler.js").then(function (modeler) { modeler.openModelerForItem(item); });
+    import("./modeler.js").then(function (modeler) {
+      if (draft) modeler.openModeler(null, definition);
+      else modeler.openModelerForItem(item);
+    });
     return;
   }
   E.level = level;
@@ -591,8 +626,9 @@ function showSizeProposal(dimension, result, input) {
 }
 
 function commitSizeChoice(result, alternativeId) {
+  if (!canEditPlan()) return;
   if (!E.it) return;
-  var applied = applyCabinetDimension(S, E.it, result, alternativeId, { scope: editScope() });
+  var applied = applyCabinetDimension(E.draft || S, E.it, result, alternativeId, { scope: editScope() });
   dismissSizeDlg();
   if (!applied) {
     flashHint(T("sizeRejected"));
@@ -601,6 +637,8 @@ function commitSizeChoice(result, alternativeId) {
   act(T("opSize") + " · " + formatCm(E.it.w) + "×" + formatCm(E.it.d) + "×" + formatCm(E.it.h));
   syncDimInputs();
   changed(true);
+  // the size you chose to keep left a warning the app can fix: show it, fix and all
+  if (checkCab(E.it, ceilingHeight()).some(c => c.fixes?.length)) api.setTab("checks", false);
 }
 
 function applyOverallSize(dimension, input) {
@@ -668,6 +706,7 @@ function syncOpenUI(rawVal) {
    belongs to (the Fit cabinet tool creates the unit and opens it in one
    gesture); a second identical push would be an undo that does nothing. */
 export function openCabinet(it, opts) {
+  if (!canEditPlan()) return;
   cancelRuntimePreview();
   if (E.host && E.lang !== getLang()) destroyDOM();
   if (!E.host) buildDOM();
@@ -678,22 +717,25 @@ export function openCabinet(it, opts) {
     it.cab = makeSpec(defaultPreset(famOf(it)), it.w, it.h, it.d);
     if (it.type !== "cabsys") it.type = "cabsys";
   } else if (!(opts && opts.historyPushed)) pushHistory();
+  E.draft = opts?.draft || null;
+  E.placementDraft = E.draft;
   E.it = it;
+  E.multi = []; E.pickMode = false; E.boardDraft = null;
   E.host.querySelector("#cbEditScope").value = "instance";
   /* A Done/open round trip is only a change of workspace visibility. Preserve
      the CAD timeline when it is the same item and the model still matches the
      timeline marker. If the inspector, an import, or another editor changed
      the item while we were closed, stale undo states are deliberately dropped. */
   specOf(E.it);
-  var sameItem = E.histIt === it ||
-    (E.histId != null && it.id != null && String(E.histId) === String(it.id));
+  var sameItem = !E.draft && (E.histIt === it ||
+    (E.histId != null && it.id != null && String(E.histId) === String(it.id)));
   var resumeHistory = sameItem && H.matchesCurrent();
   E.open = true;
   if (!resumeHistory || !E.sel) E.sel = { col: 0, sec: 0 };
   // Use the exact same serializer as history/isEdited; JSON key order is part
   // of the compare key, so hand-building this with d/h swapped reports a false
   // modification even when every value is identical.
-  E.base = stateOf();
+  E.base = E.draft ? null : stateOf();
   E.host.style.display = "flex";
   syncDimInputs();
   syncOpenUI(it.runtimeState && fin(it.runtimeState.cabinetOpen) ? it.runtimeState.cabinetOpen : it.cab.open || 0);
@@ -736,15 +778,21 @@ export function openCabinet(it, opts) {
 
 export function closeCabinet() {
   if (!E.open) return;
+  closeCabinetShop();
   cancelRuntimePreview();
   dismissSizeDlg();
   closeSizeEdit(); // a figure half-typed on the drawing is abandoned, not applied
   if (isKeysOpen()) showKeys(false);
   disposeCabinetMobile();
+  const edited = !E.draft && isEdited() && S.items.includes(E.it);
   E.open = false;
   dockOnClose();
   E.host.style.display = "none";
+  if (E.draft) E.histIt = E.histId = null;
   E.it = null;
+  E.draft = E.placementDraft = E.restoring = null;
+  if (edited) window.dispatchEvent(new CustomEvent("planner-items-placed"));
+  fillProps();
   S.dirty3D = true;
   updateCost();
   render2D();
@@ -758,21 +806,50 @@ export function closeCabinet() {
 export function cancelCabinet() {
   if (!E.open) return;
   if (isEdited() && !confirm(T("dropQ"))) return;
-  revert();
+  if (revert(closeCabinet) === false) return;
   closeCabinet();
 }
 function isEdited() {
   return !!(E.base && E.it) && stateKey(stateOf()) !== stateKey(E.base);
 }
 
-function revert() {
+function revert(onConfirmed) {
   if (!E.base || !E.it) return;
-  var s = JSON.parse(E.base);
-  restoreCabinetSession(S, E.it, s);
-  syncDimInputs();
-  syncOpenUI(s.cab.open || 0);
-  E.sel = { col: 0, sec: 0 };
-  changed(true, false);
+  return restoreDesign(JSON.parse(E.base), true, onConfirmed);
+}
+
+function restoreDesign(s, resetSelection, onConfirmed) {
+  const item = E.it;
+  if (E.restoring) return false;
+  function finish() {
+    if (s.draft || s.shared?.draft) E.draft = E.placementDraft;
+    else if (s.shared && E.draft) {
+      E.it = S.items.find(it=>it.id === s.id);
+      E.draft = null;
+      select({ kind:"item", ref:E.it });
+    }
+    syncDimInputs();
+    syncOpenUI(s.cab.open || 0);
+    if (resetSelection || E.sel && E.sel.col >= s.cab.cols.length) E.sel = { col: 0, sec: 0 };
+    changed(true, false, s.shared);
+  }
+  const placement = E.placementDraft;
+  if (s.draft && !E.draft && placement?.before && placement.env.version.current() === placement.step) {
+    if (!restoreHistorySession(placement.before)) return false;
+    E.draft = placement;
+    placement.before = null;
+  }
+  const result = restoreCabinetSession(E.draft || S, item, s, ok=>{
+    if (E.restoring !== item) return;
+    if (!ok || E.it !== item || resetSelection) E.restoring = null;
+    if (!ok || E.it !== item) return;
+    finish();
+    E.restoring = null;
+    if (typeof onConfirmed === "function") onConfirmed();
+  });
+  if (result === "pending") E.restoring = item;
+  if (result === false || result === "pending") return false;
+  finish();
 }
 
 /* The model updates live, but Revert is scoped to this editor session. Keeping
@@ -806,11 +883,13 @@ function touch() {
    previous state when it really differs. Door-opening is excluded so dragging
    the preview slider does not bury the stack. */
 function stateOf() {
-  return E.it ? JSON.stringify(captureCabinetSession(S, E.it)) : "";
+  return E.it ? JSON.stringify(captureCabinetSession(E.draft || S, E.it)) : "";
 }
 function stateKey(json) {
   if (!json) return "";
   var o = JSON.parse(json);
+  delete o.shared;
+  delete o.draft;
   if (o.cab) delete o.cab.open;
   (o.linked || []).forEach(function (other) { if (other.cab) delete other.cab.open; });
   return JSON.stringify(o);
@@ -900,13 +979,8 @@ const H = createHistory({
   key: stateKey,
   scan: scanSpec,
   onChange: syncUndoButtons,
-  set: function (json) {
-    var s = JSON.parse(json);
-    restoreCabinetSession(S, E.it, s);
-    syncDimInputs();
-    syncOpenUI(s.cab.open || 0);
-    if (E.sel && E.sel.col >= s.cab.cols.length) E.sel = { col: 0, sec: 0 };
-    changed(true, false);
+  set: function (json, target, kind, confirmed) {
+    if (restoreDesign(JSON.parse(json), false, confirmed) === false) return "blocked";
   },
 });
 /* What the next recorded step is called. Handlers set it just before they
@@ -916,8 +990,9 @@ function act(label) {
   E.act = label;
 }
 function commit() {
-  if (!E.it) return;
+  if (!E.it || E.restoring) return;
   H.observe(E.act || T("opEdit"));
+  if (!E.draft) markDirty();
   E.act = null;
 }
 function undo() {
@@ -1008,10 +1083,16 @@ function editScope() {
   return E.host?.querySelector("#cbEditScope")?.value || "instance";
 }
 
-function changed(refit, propagate) {
+function changed(refit, propagate, restoredShared) {
   if (!E.it) return;
   specOf(E.it);
-  syncCabinetDefinition(S, E.it, { propagate:propagate !== false && editScope() === "linked", scope: propagate === false ? undefined : editScope() });
+  if (propagate !== false) followRun(E.it); // the run's alignment rules
+  if (!restoredShared) syncCabinetDefinition(E.draft || S, E.it, { propagate:propagate !== false && editScope() === "linked", scope: propagate === false ? undefined : editScope() });
+  if (E.draft && !restoredShared && isEdited()) placeDraft();
+  refreshCabinet(refit);
+}
+
+function refreshCabinet(refit) {
   clearCabinetVSpanCache();
   S.dirty3D = true;
   draw();
@@ -1021,8 +1102,11 @@ function changed(refit, propagate) {
   fillLook();
   fillTechnical();
   fillHardware();
+  fillSite();
   fillChecks();
+  E.refreshWidthBinding?.();
   fillBOM();
+  showCabinetPanelSelection(E.host.querySelector("#cbSelectedPanel"), E.boardInstances || []);
   var sub = E.host.querySelector("#cbSub");
   if (sub) sub.textContent = sub.title = cabSummary(E.it); // ellipsised: the tooltip has it whole
   fillIdCard();
@@ -1049,7 +1133,7 @@ function fillStatusBar() {
   parts.push({ key: "conv", text: preset ? (isEn() ? preset.label : preset.labelHe) : T("statusNoConvention") });
   // a bare unit says nothing on its own: statusSegments drops it (the size fields carry the unit)
   parts.push({ key: "units", text: T("statusUnits").replace("{u}", displayUnit("cabinet")) });
-  if (s.panel > 0) parts.push({ key: "stock", text: T("statusStock").replace("{t}", formatStockMm(s.panel)) });
+  if (s.panel > 0) parts.push({ key: "stock", text: keepSizes(T("statusStock").replace("{t}", formatStockMm(s.panel))) });
   var stats = null;
   try {
     var panels = panelsOf([E.it]), q = nest(panels);
@@ -1110,7 +1194,7 @@ function fillIdCard() {
   box.innerHTML = "";
   var icon = el("span", "cb-idcard-icon", '<i class="ph ph-cube" aria-hidden="true"></i>');
   var text = el("div", "cb-idcard-text");
-  text.appendChild(el("b", null, famLabel(s.fam) + " " + formatCabinetDimension(E.it.w, displayUnit("cabinet")) + " " + displayUnit("cabinet")));
+  text.appendChild(el("b", null, famLabel(s.fam) + " " + desLen(E.it.w)));
   var summary = text.appendChild(el("span", null, cabSummary(E.it)));
   summary.title = summary.textContent; // ellipsised in the narrow inspector
   box.appendChild(icon);
@@ -1148,7 +1232,7 @@ function formatStockMm(cm) {
 function runtimeChanged() {
   if (!E.it) return;
   invalidateItemVSpan(E.it);
-  touchItem3D(E.it, "build");
+  if (!E.draft) touchItem3D(E.it, "build");
   queueRuntimePreview();
   render2D();
 }
@@ -1199,7 +1283,11 @@ function setTab(k, remember) {
     } catch (e) {}
   }
 }
+function openShop(tab) {
+  openCabinetShop({ items: () => S.items.filter((it) => it.cab), current: E.it, fromDesigner: true, tab });
+}
 function wireTabs() {
+  mountSections();
   E.host.querySelectorAll(".cb-icons button[data-tab]").forEach(function (b) {
     b.addEventListener("click", function () {
       setTab(b.getAttribute("data-tab"));
@@ -1212,6 +1300,9 @@ function wireTabs() {
       openNest(E.it);
     },
     png: exportPNG,
+    shop: function () { openShop("sag"); },
+    client: function () { openShop("client"); },
+    install: function () { openShop("install"); },
   };
   E.host.querySelectorAll(".cb-icons button[data-act]").forEach(function (b) {
     b.addEventListener("click", function () {
@@ -1250,25 +1341,53 @@ function newCabinet() {
   });
   function begin(it) { beginBlank(it); }
 }
-function beginBlank(it) {
+function beginBlank(it, draft) {
   var f = FAM.free;
   it.w = f.w;
   it.h = f.h;
   it.d = f.d;
   it.cab = makeBlankSpec("free", it.w, it.h, it.d);
-  openCabinet(it);
+  openCabinet(it, draft && { draft, historyPushed: true });
   setTool("vwall");
 }
-/* The editor switch with nothing selected: rather than refuse, it starts a
-   blank cabinet — placed at the middle of the plan view at once (one undo
-   step), open in the designer with the partition tool ready. */
+/* Keep the switch's blank in its own project until the first design edit.
+   Even the opening draw builds a definition, so the item and its derived
+   data both need to stay out of the plan, history and shared snapshots. */
 function openBlankCabinet() {
   return import("./ui.js").then(function (m) {
-    var p = dropPoint(), before = S.items.length;
-    m.placeFurnAt("cabsys", p.x, p.z);
-    if (S.items.length <= before) return; // placing failed; ui.js said why
-    beginBlank(S.items[S.items.length - 1]);
+    var p = dropPoint(), env = m.furniturePlacementEnv();
+    var prepared = itemPlaceCommand.prepare({ type: "cabsys", x: p.x, z: p.z }, env);
+    var placement = { ...S, items: S.items.slice(), spatial: null, parametric: null };
+    if (!prepared.ok || !itemPlaceCommand.apply(prepared.plan, { state: placement }).ok) return;
+    beginBlank(placement.items.pop(), { items: [], env });
   });
+}
+
+function placeDraft() {
+  var it = E.it, env = E.draft.env;
+  const before = JSON.parse(E.base).draft ? captureHistorySession() : null;
+  var result = executeCommand(itemPlaceCommand, {
+    type: it.type, x: it.x, z: it.z, rot: it.rot, size: { w: it.w, d: it.d, h: it.h },
+  }, {
+    ...env,
+    services: {
+      createItem: function () {
+        it.id = uid();
+        delete it.definitionId;
+        return it;
+      },
+      afterCommandBatchApply: function () { syncCabinetDefinition(S, it); },
+    },
+  });
+  if (!result.ok) { flashHint(T("sizeRejected")); return; }
+  if (before) {
+    E.draft.before = before;
+    E.draft.step = env.version.current();
+  }
+  E.draft = null;
+  E.histId = it.id;
+  select({ kind: "item", ref: it });
+  window.dispatchEvent(new CustomEvent("planner-item-created", { detail: { item: it } }));
 }
 
 // Used by the action dispatcher (data-act="cabDesign") and the library panel.
@@ -1284,9 +1403,14 @@ export function openCabinetEditor() {
   return openBlankCabinet();
 }
 
-if (typeof window !== "undefined") window.addEventListener("themechange", function () {
-  if (E.open) draw();
-});
+if (typeof window !== "undefined") {
+  window.addEventListener("themechange", function () {
+    if (E.open) draw();
+  });
+  window.addEventListener("studio-look", function () {
+    if (E.open) queueDraw();
+  });
+}
 
 /* The shared editor switcher (js/pro_shell.js). Leaving through it is Done,
    not Revert: switching editors keeps the cabinet as it stands, and Ctrl+Z in
@@ -1300,6 +1424,28 @@ registerEditor("cab", {
 });
 
 api.changed = changed;
+export { planCabinetFix };
+export function applyCabinetFix(item, plan) {
+  const editing = E.open && E.it === item && !E.draft;
+  const available = editing || (!E.open && !hasActiveHistoryOwner());
+  return commitCabinetFix(item, plan, available && ((label, write) => {
+    if (editing) {
+      act(label);
+      write();
+      // The preview already rebuilt the definition and selected copies.
+      refreshCabinet(true);
+    } else {
+      pushHistory(label);
+      write();
+      clearCabinetVSpanCache();
+      fillProps();
+      updateCost();
+      render2D();
+    }
+  }));
+}
+api.planCabinetFix = fix => planCabinetFix(E.it, fix, { scope: editScope() });
+api.applyCabinetFix = plan => applyCabinetFix(E.it, plan);
 api.act = act;
 api.touch = touch;
 api.flashHint = flashHint;

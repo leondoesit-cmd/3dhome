@@ -1,9 +1,12 @@
-import { S } from "./state.js";
+import { dateText } from "./date_text.js";
+import { startMsg } from "./studio_shell/start_strings.js";
+import { canEditPlan, S } from "./state.js";
+import { importProject } from "./ui/project_import.js";
 import { openModal, flash, serialize, sceneObject, applyData, select, refreshTree, fillProps, setPlanStyle } from "./ui.js";
 import { render2D, render2DNow, fitView } from "./plan2d.js";
 import { waitForPlanPictures } from "./plan2d/items.js";
 import { pushHistory, beginHistory, commitPending, cancelPending } from "./history.js";
-import { markSaved } from "./persist.js";
+import { getDirtyRevision, markSaved, retireSavedHome, recoveryRevision } from "./persist.js";
 import { listProjects, saveProject, deleteProject, restoreVersion } from "./project_store.js";
 import {
   configureFloorIO,
@@ -20,21 +23,22 @@ import { validateDesign, validationSummary } from "./validator.js";
 import { generateLayouts, applyLayout } from "./layouts.js";
 import { downloadText, toSVG, toDXF, toIFC, toScheduleCSV } from "./exports_pro.js";
 import { setQualityPreset } from "./view3d.js";
-import { wallCons, conSatisfied, removeCon, setConSuppressed, solveWallCons } from "./wall_constraints.js";
-import { initCollaboration, addComment, toggleResolved, presentScene, setRole } from "./collaboration.js";
+import { wallCons, conSatisfied, removeCon, setConSuppressed } from "./wall_constraints.js";
+import { initCollaboration, addComment, toggleResolved, presentScene, setRole, canChooseRole } from "./collaboration.js";
+import { applyWallPlan } from "./ui/wall_edit_actions.js";
 import { NET } from "./net.js";
 import { currentPlanRev } from "./plan_sync.js";
 import { draftText } from "./drafting_strings.js";
+import { asLengthInput, fmtLimit, fmtLen, parseLen, unitLabel } from "./display_units.js";
 import { t } from "./i18n.js";
 
 configureFloorIO({ sceneObject, applyData });
 
 function openProjectData(raw) {
-  pushHistory();
   /* An opened project is the likeliest source of custom models this browser has
      never seen, so applyData may fetch the model builder before it can apply —
      the project is not "saved as loaded" until it has. */
-  return Promise.resolve(applyData(raw)).then(function (applied) {
+  return importProject(raw).then(function (applied) {
     // A superseded apply resolves false: the project on screen is not this one,
     // so calling it "saved as loaded" would be a lie the user acts on.
     if (!applied) throw new Error("project apply was superseded");
@@ -43,9 +47,30 @@ function openProjectData(raw) {
   });
 }
 
+// validateDesign() returns English sentences (tests pin them); show them in the UI language.
+const VALIDATION_KEYS = ["An item has invalid dimensions or position.",
+  "Furniture overlaps by more than 2 cm.",
+  "Wall is shorter than 20 cm.",
+  "Opening falls outside its wall or is too narrow.",
+  "Openings overlap or have less than 5 cm structure between them.",
+  "Room/corridor clear width is below 90 cm.",
+  "MEP device is assigned to an unsuitable routing plane.",
+  "MEP run has fewer than two points.",
+  "MEP run references a missing endpoint.",
+  "MEP run has an unconnected endpoint.",
+  "MEP run is assigned to an unsuitable routing plane.",
+  "A wall-plane MEP run crosses a door or passage.",
+  "MEP run does not satisfy its required routing plane.",
+  "Gravity drainage run has no fall."];
+function validationText(message) {
+  const i = VALIDATION_KEYS.indexOf(message);
+  const threshold = {1:[2,"furniture"], 2:[20,"rooms"], 4:[5,"openings"], 5:[90,"rooms"]}[i];
+  return i < 0 ? message : t("ws_v" + i, threshold && {limit:fmtLimit(...threshold)});
+}
+
 let activeTab = "project";
-const editable = () => S.workspace.role !== "viewer";
-// a pro-ribbon command (js/pro_actions.js), loaded on use so this dialog never
+const editable = () => canEditPlan();
+// a catalog command (js/pro_actions.js), loaded on use so this dialog never
 // pulls the ribbon's whole command set into its own import graph
 const proAction = (name) => import("./pro_actions.js").then((m) => m.PRO_ACTIONS[name]());
 
@@ -55,6 +80,31 @@ function button(label, fn, cls) {
 }
 function input(value, placeholder, type) {
   const el = document.createElement("input"); el.type = type || "text"; el.value = value ?? ""; el.placeholder = placeholder || ""; return el;
+}
+function createStorey(name, elevation, duplicate, draw) {
+  if (!editable()) return;
+  const cm = elevation.value === "" ? 0 : parseLen(elevation.value);
+  if (!Number.isFinite(cm)) { elevation.focus(); elevation.select(); return; }
+  pushHistory();
+  addFloor(name.value || (duplicate ? t("ws_copy") : ""), cm, duplicate);
+  draw();
+}
+
+function elevationField(floor) {
+  const label = t("ws_elev") + " (" + unitLabel() + ")";
+  const el = asLengthInput(input("", label), floor?.elevation ?? "", "plan");
+  el.title = label;
+  el.setAttribute("aria-label", label);
+  el.disabled = !editable();
+  if (floor) el.onchange = () => {
+    const cm = parseLen(el.value);
+    if (editable() && Number.isFinite(cm) && cm !== floor.elevation) {
+      pushHistory();
+      floor.elevation = cm;
+    }
+    asLengthInput(el, floor.elevation, "plan");
+  };
+  return el;
 }
 function section(title) {
   const box = document.createElement("section"); box.className = "ws-section";
@@ -72,20 +122,45 @@ async function printPlan() {
   if (!printed) flash(t("f_exportFail"), "error");
 }
 
+async function drawCloudProjects(content, dlg) {
+  const { cloudPanel } = await import("./cloud/panel.js");
+  if (activeTab === "project") await cloudPanel({ content, section, row, input, button,
+    workspace: () => S.workspace, serialize, open: openProjectData, close: dlg.close, editable });
+}
+
+async function saveWorkspaceProject(name, note, draw) {
+  if (!editable()) return;
+  S.workspace.name = name.trim().slice(0, 80) || "Home project";
+  const revision = getDirtyRevision();
+  try {
+    captureFloor();
+    const json = serialize();
+    const cutoff = recoveryRevision();
+    await saveProject(S.workspace.id, S.workspace.name, json, note);
+    await retireSavedHome(json, cutoff);
+  } catch {
+    flash(startMsg("saveProjectFailed"), "error");
+    return;
+  }
+  markSaved(revision);
+  flash(t("ws_saved"), "success");
+  await draw();
+}
+
 export async function openWorkspace(tab) {
   ensureFloors();
   setRole(S.workspace.role || "owner");
-  const dlg = openModal("Project workspace");
+  const dlg = openModal(t("ws_title"));
   dlg.overlay.classList.add("workspace-overlay");
   dlg.overlay.querySelector(".bp-modal").classList.add("workspace-modal");
   const tabs = row(); tabs.classList.add("ws-tabs");
-  const names = { project: "Project", floors: "Floors", validate: "Validate", constraints: "Constraints", layouts: "Alternatives", export: "Export", collaborate: "Collaborate" };
+  const names = { project: t("ws_tab_project"), floors: t("ws_tab_floors"), validate: t("ws_tab_validate"), constraints: t("ws_tab_constraints"), layouts: t("ws_tab_layouts"), export: t("ws_tab_export"), collaborate: t("ws_tab_collab") };
   // The header's Share opens straight on Collaborate.
   if (tab && names[tab]) activeTab = tab;
   Object.entries(names).forEach(([id, label]) => tabs.appendChild(button(label, () => { activeTab = id; draw(); })));
   const content = document.createElement("div"); content.className = "ws-content";
   dlg.body.append(tabs, content);
-  dlg.actions.appendChild(button("Close", dlg.close));
+  dlg.actions.appendChild(button(t("ws_close"), dlg.close));
 
   async function draw() {
     [...tabs.children].forEach((b, i) => b.classList.toggle("active", Object.keys(names)[i] === activeTab));
@@ -100,107 +175,106 @@ export async function openWorkspace(tab) {
   }
 
   async function drawProject() {
-    const editor = section("Current project");
-    const name = input(S.workspace.name, "Project name");
-    const note = input("", "Version note (optional)");
-    const save = button("Save version", async () => {
-      S.workspace.name = name.value.trim().slice(0, 80) || "Home project";
-      captureFloor();
-      await saveProject(S.workspace.id, S.workspace.name, serialize(), note.value);
-      flash("Project version saved", "success"); await draw();
-    }, "btn-accent"); save.disabled = !editable();
+    if (window.__modelForgeCloud) return drawCloudProjects(content, dlg);
+    const editor = section(t("ws_cur"));
+    const name = input(S.workspace.name, t("ws_pname")), note = input("", t("ws_vnote"));
+    const save = button(t("ws_save"), () => saveWorkspaceProject(name.value, note.value, draw), "btn-accent");
+    save.disabled = !editable();
     editor.append(row(name, note, save)); content.append(editor);
-    const performance = section("Rendering performance");
+    const performance = section(t("ws_perf"));
     const quality = document.createElement("select");
-    [["auto", "Automatic"], ["performance", "Performance"], ["balanced", "Balanced"], ["quality", "High quality"]].forEach(([v, l]) => { const o = document.createElement("option"); o.value = v; o.textContent = l; o.selected = v === (S.workspace.quality || "auto"); quality.append(o); });
+    [["auto", t("ws_q_auto")], ["performance", t("ws_q_perf")], ["balanced", t("ws_q_bal")], ["quality", t("ws_q_high")]].forEach(([v, l]) => { const o = document.createElement("option"); o.value = v; o.textContent = l; o.selected = v === (S.workspace.quality || "auto"); quality.append(o); });
     const effective = document.createElement("span");
-    quality.onchange = () => { S.workspace.quality = quality.value; effective.textContent = "Effective: " + setQualityPreset(quality.value); };
-    effective.textContent = "Adaptive pixel density, shadows and ambient occlusion";
+    quality.onchange = () => { S.workspace.quality = quality.value; effective.textContent = t("ws_effective") + " " + setQualityPreset(quality.value); };
+    effective.textContent = t("ws_adaptive");
     performance.append(row(quality, effective)); content.append(performance);
-    const saved = section("Saved projects"); content.append(saved);
+    const saved = section(t("ws_saved_h")); content.append(saved);
     try {
       const projects = await listProjects();
-      if (!projects.length) saved.append("No saved project versions yet.");
+      if (!projects.length) saved.append(t("ws_none"));
       projects.forEach((project) => {
         const card = document.createElement("div"); card.className = "ws-card";
         const title = document.createElement("strong"); title.textContent = project.name;
-        const meta = document.createElement("small"); meta.textContent = new Date(project.updatedAt).toLocaleString() + " · " + (project.versions?.length || 0) + " versions";
-        const load = button("Open", () => {
+        const meta = document.createElement("small"); meta.textContent = dateText(project.updatedAt) + " · " + t("ws_nver", { n: project.versions?.length || 0 });
+        const load = button(t("ws_open"), () => {
+          if (!canChooseRole()) return;
           try {
             // openProjectData resolves once the project has really been applied
             openProjectData(project.json).then(function () {
               dlg.close();
-              flash("Project opened", "success");
-            }, function () { flash("Could not open project", "error"); });
+              flash(t("ws_opened"), "success");
+            }, function () { flash(t("ws_open_err"), "error"); });
           } catch (error) {
-            flash("Could not open project", "error");
+            flash(startMsg("badProject"), "error");
           }
         });
-        const del = button("Delete", async () => { if (window.confirm("Delete this saved project and all its versions?")) { await deleteProject(project.id); await draw(); } }, "danger"); del.disabled = !editable();
+        const del = button(t("ws_delete"), async () => { if (window.confirm(t("ws_del_proj"))) { await deleteProject(project.id); await draw(); } }, "danger"); del.disabled = !editable();
         card.append(title, meta, row(load, del));
         (project.versions || []).slice().reverse().slice(0, 8).forEach((version) => {
-          const v = button("Restore " + new Date(version.at).toLocaleString() + (version.note ? " · " + version.note : ""), async () => {
+          const v = button(t("ws_restore") + " " + dateText(version.at) + (version.note ? " · " + version.note : ""), async () => {
+            if (!canChooseRole()) return;
             try {
               const json = await restoreVersion(project.id, version.id);
               if (!json) {
-                flash("Version not found", "error");
+                flash(t("ws_vnf"), "error");
                 return;
               }
+              if (!canChooseRole()) return;
               await openProjectData(json);
               dlg.close();
-              flash("Version restored", "success");
+              flash(t("ws_vrest"), "success");
             } catch (error) {
-              flash("Could not restore version", "error");
+              flash(startMsg("badProject"), "error");
             }
           }); v.className = "ws-version"; card.append(v);
         });
         saved.append(card);
       });
-    } catch (error) { saved.append("Project storage is unavailable: " + error.message); }
+    } catch (error) { saved.append(t("ws_storage_err") + " " + error.message); }
   }
 
   function drawFloors() {
-    const box = section("Building levels");
+    const box = section(t("ws_levels"));
     ensureFloors().forEach((floor) => {
-      const label = document.createElement("strong"); label.textContent = floor.name + (floor.id === S.workspace.activeFloor ? " · active" : "");
-      const elev = input(floor.elevation, "Elevation", "number"); elev.title = "Elevation in cm";
-      elev.onchange = () => { pushHistory(); floor.elevation = Number(elev.value) || 0; };
-      const open = button("Open", () => { switchFloor(floor.id); draw(); });
+      const label = document.createElement("strong"); label.textContent = floor.name + (floor.id === S.workspace.activeFloor ? " · " + t("ws_active") : "");
+      const elev = elevationField(floor);
+      const open = button(t("ws_open"), () => { switchFloor(floor.id); draw(); });
       /* Deleting a storey is the destructive direction, so it is the one that
          most needs the snapshot — and the workspace has been part of one since
          adding a floor became undoable, so the warning was only true because
          this line was missing. */
-      const del = button("Delete", () => {
-        if (!window.confirm("Delete this floor and everything on it?")) return;
+      const del = button(t("ws_delete"), () => {
+        if (!editable() || !window.confirm(t("ws_del_floor_q"))) return;
         // begin/commit rather than push: removeFloor refuses to take the last
         // storey, and a snapshot that reverts nothing is its own small bug
         beginHistory();
-        if (removeFloor(floor.id)) { commitPending("Delete floor"); draw(); }
+        if (removeFloor(floor.id)) { commitPending(t("ws_del_floor")); draw(); }
         else cancelPending();
       }, "danger");
       open.disabled = floor.id === S.workspace.activeFloor; del.disabled = !editable() || S.workspace.floors.length < 2;
       box.append(row(label, elev, open, del));
     });
-    const name = input("", "Floor name"), elevation = input("", "Elevation cm", "number");
-    const add = button("Add empty", () => { pushHistory(); addFloor(name.value, elevation.value, false); draw(); });
-    const duplicate = button("Duplicate active", () => { pushHistory(); addFloor(name.value || "Copy", elevation.value, true); draw(); });
+    const name = input("", t("ws_fname")), elevation = elevationField();
+    const create = duplicate => createStorey(name, elevation, duplicate, draw);
+    const add = button(t("ws_add_empty"), () => create(false));
+    const duplicate = button(t("ws_dup"), () => create(true));
     add.disabled = duplicate.disabled = !editable(); box.append(row(name, elevation, add, duplicate)); content.append(box);
 
-    const reference = section("Reference floor and wall alignment");
+    const reference = section(t("ws_ref_h"));
     const referenceSelect = document.createElement("select");
     const none = document.createElement("option");
-    none.value = ""; none.textContent = "No reference floor"; referenceSelect.append(none);
+    none.value = ""; none.textContent = t("ws_no_ref"); referenceSelect.append(none);
     S.workspace.floors.filter((floor) => floor.id !== S.workspace.activeFloor).forEach((floor) => {
       const option = document.createElement("option");
       option.value = floor.id;
-      option.textContent = `${floor.name} · ${Number(floor.elevation) || 0} cm`;
+      option.textContent = `${floor.name} · ${fmtLen(Number(floor.elevation) || 0, { domain: "plan", suffix: true })}`;
       option.selected = floor.id === S.workspace.referenceFloor;
       referenceSelect.append(option);
     });
     const showWrap = document.createElement("label");
     const show = document.createElement("input");
     show.type = "checkbox"; show.checked = !!S.workspace.showReferenceFloor;
-    showWrap.append(show, document.createTextNode(" Show reference in plan"));
+    showWrap.append(show, document.createTextNode(" " + t("ws_show_ref")));
     referenceSelect.onchange = () => {
       setReferenceFloor(referenceSelect.value, show.checked);
       refreshScene();
@@ -215,11 +289,11 @@ export async function openWorkspace(tab) {
 
     const datum = document.createElement("select");
     [
-      ["outer", "Outside face"],
-      ["mainOutside", "Main layer outside"],
-      ["center", "Wall center"],
-      ["mainInside", "Main layer inside"],
-      ["inner", "Inside face"],
+      ["outer", t("ws_d_outer")],
+      ["mainOutside", t("ws_d_mo")],
+      ["center", t("ws_d_center")],
+      ["mainInside", t("ws_d_mi")],
+      ["inner", t("ws_d_inner")],
     ].forEach(([value, label]) => {
       const option = document.createElement("option");
       option.value = value; option.textContent = label;
@@ -231,46 +305,46 @@ export async function openWorkspace(tab) {
       pushHistory();
       const result = alignSelectedWallToReference(S, direction, { datum: datum.value, wallTypes: S.wallTypes });
       if (!result) {
-        flash(`No overlapping wall found on the floor ${direction}`, "error");
+        flash(t("ws_no_wall_" + direction), "error");
         return;
       }
       S.workspace.referenceDatum = datum.value;
       captureFloor();
       refreshScene();
-      flash(`Wall aligned to ${result.referenceFloor.name}`, "success");
+      flash(t("ws_aligned", { name: result.referenceFloor.name }), "success");
       draw();
     };
-    const above = button("Align selected wall ↑ above", () => align("above"), "btn-accent");
-    const below = button("Align selected wall ↓ below", () => align("below"), "btn-accent");
+    const above = button(t("ws_al_above"), () => align("above"), "btn-accent");
+    const below = button(t("ws_al_below"), () => align("below"), "btn-accent");
     const hasSelectedWall = !!(S.sel && S.sel.kind === "wall" && S.sel.ref);
     const active = S.workspace.floors.find((floor) => floor.id === S.workspace.activeFloor);
     const activeElevation = active ? Number(active.elevation) || 0 : 0;
     above.disabled = !editable() || !hasSelectedWall || !S.workspace.floors.some((floor) => floor.id !== S.workspace.activeFloor && (Number(floor.elevation) || 0) > activeElevation);
     below.disabled = !editable() || !hasSelectedWall || !S.workspace.floors.some((floor) => floor.id !== S.workspace.activeFloor && (Number(floor.elevation) || 0) < activeElevation);
-    const alignReference = button("Align selected wall to reference", () => {});
+    const alignReference = button(t("ws_al_ref"), () => {});
     alignReference.onclick = () => {
       if (!referenceSelect.value) return;
       pushHistory();
       const result = alignSelectedWallToReference(S, { referenceFloor: referenceSelect.value, datum: datum.value, wallTypes: S.wallTypes });
-      if (!result) { flash("No overlapping parallel wall found on the reference floor", "error"); return; }
+      if (!result) { flash(t("ws_no_par"), "error"); return; }
       S.workspace.referenceDatum = datum.value;
-      captureFloor(); refreshScene(); flash(`Wall aligned to ${result.referenceFloor.name}`, "success"); draw();
+      captureFloor(); refreshScene(); flash(t("ws_aligned", { name: result.referenceFloor.name }), "success"); draw();
     };
     alignReference.disabled = !editable() || !hasSelectedWall || !referenceSelect.value;
     reference.append(row(datum, above, below, alignReference));
     const help = document.createElement("small");
-    help.textContent = "Alignment preserves wall length and uses the closest overlapping parallel wall on the chosen level.";
+    help.textContent = t("ws_al_help");
     reference.append(help);
     content.append(reference);
   }
 
   function drawValidation() {
-    const issues = validateDesign(), sum = validationSummary(issues), box = section("Design checks");
-    const summary = document.createElement("p"); summary.textContent = `${sum.error} errors · ${sum.warning} warnings · ${sum.info} notes`;
+    const issues = validateDesign(), sum = validationSummary(issues), box = section(t("ws_checks"));
+    const summary = document.createElement("p"); summary.textContent = t("ws_sum", { e: sum.error, w: sum.warning, i: sum.info });
     box.append(summary);
-    if (!issues.length) box.append("No issues found.");
+    if (!issues.length) box.append(t("ws_noissues"));
     issues.forEach((issue) => {
-      const line = document.createElement("button"); line.className = "ws-issue " + issue.severity; line.textContent = issue.severity.toUpperCase() + " · " + issue.message;
+      const line = document.createElement("button"); line.className = "ws-issue " + issue.severity; line.textContent = t("ws_sev_" + issue.severity) + " · " + validationText(issue.message);
       line.onclick = () => {
         const ref = issue.kind === "wall" ? S.walls.find((w) => w.id === issue.ref) : issue.kind === "item" ? S.items.find((it) => it.id === issue.ref) : null;
         if (ref) { select({ kind: issue.kind, ref }); render2D(); }
@@ -280,36 +354,36 @@ export async function openWorkspace(tab) {
   }
 
   function drawConstraints() {
-    const box = section("Unified planner constraints");
+    const box = section(t("ws_cons_h"));
     const note = document.createElement("p");
-    note.textContent = "Wall dimensions and relations are authored from the main 2D inspector. This page is the project-wide list; item alignment remains available here.";
+    note.textContent = t("ws_cons_note");
     box.append(note);
     const kind = document.createElement("select");
-    [["alignX", "Align item X"], ["alignZ", "Align item Z"], ["itemDistance", "Item distance"]].forEach(([v, l]) => { const o = document.createElement("option"); o.value = v; o.textContent = l; kind.append(o); });
-    const add = button("Constrain selected items", () => { const c = addConstraint(kind.value, S.sel); if (!c) flash("Select at least two items", "error"); draw(); }); add.disabled = !editable();
+    [["alignX", t("ws_c_x")], ["alignZ", t("ws_c_z")], ["itemDistance", t("ws_c_dist")]].forEach(([v, l]) => { const o = document.createElement("option"); o.value = v; o.textContent = l; kind.append(o); });
+    const add = button(t("ws_c_add"), () => { const c = addConstraint(kind.value, S.sel); if (!c) flash(t("ws_sel2"), "error"); draw(); }); add.disabled = !editable();
     box.append(row(kind, add));
     S.workspace.constraints.forEach((c) => {
       const label = document.createElement("span"); label.textContent = c.type;
-      const value = input(c.value, "Value", "number"); value.disabled = c.value == null; value.onchange = () => { c.value = Number(value.value); };
-      const del = button("Remove", () => { removeConstraint(c.id); draw(); }, "danger"); del.disabled = !editable(); box.append(row(label, value, del));
+      const value = input(c.value, t("ws_value"), "number"); value.disabled = c.value == null; value.onchange = () => { c.value = Number(value.value); };
+      const del = button(t("ws_remove"), () => { removeConstraint(c.id); draw(); }, "danger"); del.disabled = !editable(); box.append(row(label, value, del));
     });
     wallCons().forEach((c) => {
       const label = document.createElement("span");
       label.textContent = (conSatisfied(c) ? "✓ " : "⚠ ") + c.type;
-      const value = input(c.value, "Value", "number"); value.disabled = true;
-      const toggle = button(c.off ? "Enable" : "Suppress", () => { pushHistory(); setConSuppressed(c.id, !c.off); solveWallCons(); refreshScene(); draw(); });
-      const del = button("Remove", () => { pushHistory(); removeCon(c.id); refreshScene(); draw(); }, "danger");
+      const value = input(c.value, t("ws_value"), "number"); value.disabled = true;
+      const toggle = button(c.off ? t("ws_enable") : t("ws_suppress"), () => { pushHistory(); setConSuppressed(c.id, !c.off); refreshScene(); draw(); });
+      const del = button(t("ws_remove"), () => { pushHistory(); removeCon(c.id); refreshScene(); draw(); }, "danger");
       box.append(row(label, value, toggle, del));
     });
-    const apply = button("Solve all constraints", () => { pushHistory(); const n = applyConstraints(); const r = solveWallCons(); refreshScene(); flash((n + wallCons().length) + " constraints solved · " + r.unresolved + " unresolved", r.unresolved ? "error" : "success"); }, "btn-accent"); apply.disabled = !editable(); box.append(apply); content.append(box);
+    const apply = button(t("ws_solve"), () => { pushHistory(); const n = applyConstraints(); const r = applyWallPlan({}, { mode: "whole", recorded: true }); refreshScene(); flash(t("ws_solved", { n: n + wallCons().length, u: r.unresolved.after.length }), r.unresolved.after.length ? "error" : "success"); }, "btn-accent"); apply.disabled = !editable(); box.append(apply); content.append(box);
   }
 
   function drawLayouts() {
-    const box = section("Layout alternatives");
+    const box = section(t("ws_layouts_h"));
     generateLayouts().forEach((candidate) => {
-      const label = document.createElement("strong"); label.textContent = candidate.name;
-      const score = document.createElement("span"); score.textContent = "Score " + candidate.score + "/100";
-      const apply = button("Apply", () => { pushHistory(); applyLayout(candidate); refreshScene(); fitView(); flash("Alternative applied", "success"); }); apply.disabled = !editable();
+      const label = document.createElement("strong"); label.textContent = candidate.id === "original" ? t("ws_lay_cur") : t("ws_lay_n", { n: String(candidate.id).replace(/\D+/g, "") || candidate.name });
+      const score = document.createElement("span"); score.textContent = t("ws_score") + " " + candidate.score + "/100";
+      const apply = button(t("ws_apply"), () => { pushHistory(); applyLayout(candidate); refreshScene(); fitView(); flash(t("ws_applied"), "success"); }); apply.disabled = !editable();
       box.append(row(label, score, apply));
     }); content.append(box);
   }
@@ -342,27 +416,26 @@ export async function openWorkspace(tab) {
 
   function drawCollaboration() {
     const live = section(t("collab_live"));
-    const status = document.createElement("p");
-    status.className = "ws-note";
+    const status = document.createElement("p"); status.className = "ws-note";
     status.textContent = NET.connected ? t("collab_on", { n: currentPlanRev() }) : t("collab_off");
-    const blurb = document.createElement("p");
-    blurb.className = "ws-note";
+    const blurb = document.createElement("p"); blurb.className = "ws-note";
     const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
     blurb.textContent = isMac ? t("collab_live_t").replace(/Ctrl\+Z/g, "⌘Z") : t("collab_live_t");
     live.append(status, blurb);
     content.append(live);
 
-    const box = section("Review and presentation");
-    const role = document.createElement("select"); ["owner", "editor", "viewer"].forEach((r) => { const o = document.createElement("option"); o.value = r; o.textContent = r; o.selected = r === S.workspace.role; role.append(o); });
-    role.onchange = () => { setRole(role.value); draw(); };
-    const comment = input("", "Comment on current selection");
-    const send = button("Add comment", async () => { await addComment(comment.value, draw); comment.value = ""; draw(); }, "btn-accent"); send.disabled = !editable();
-    const present = button(t("collab_present"), async () => { const ok = await presentScene(); flash(ok ? "Presentation shared" : "Connect to the relay to present", ok ? "success" : "error"); });
+    const box = section(t("ws_review"));
+    const role = document.createElement("select"); ["owner", "editor", "viewer"].forEach((r) => { const o = document.createElement("option"); o.value = r; o.textContent = t("ws_role_" + r); o.selected = r === S.workspace.role; role.append(o); });
+    role.disabled = !canChooseRole();
+    role.onchange = () => { if (canChooseRole()) setRole(role.value); draw(); };
+    const comment = input("", t("ws_cmt_ph"));
+    const send = button(t("ws_cmt_add"), async () => { await addComment(comment.value, draw); comment.value = ""; draw(); }, "btn-accent"); send.disabled = !editable();
+    const present = button(t("collab_present"), async () => { const ok = await presentScene(); flash(ok ? t("ws_pres_ok") : t("ws_pres_err"), ok ? "success" : "error"); });
     box.append(row(role, comment, send, present));
     S.workspace.comments.slice().reverse().forEach((c) => {
       const text = document.createElement("span"); text.textContent = (c.resolved ? "✓ " : "") + c.text;
-      const meta = document.createElement("small"); meta.textContent = (c.author || "") + " · " + ((c.target && c.target.kind) || "project") + " · " + new Date(c.at).toLocaleString();
-      const resolve = button(c.resolved ? "Reopen" : "Resolve", () => { toggleResolved(c.id); draw(); }); resolve.disabled = !editable();
+      const meta = document.createElement("small"); meta.textContent = (c.author || "") + " · " + ((c.target && c.target.kind) || t("ws_tab_project").toLowerCase()) + " · " + dateText(c.at);
+      const resolve = button(c.resolved ? t("ws_reopen") : t("ws_resolve"), () => { toggleResolved(c.id); draw(); }); resolve.disabled = !editable();
       box.append(row(text, meta, resolve));
     }); content.append(box);
     initCollaboration(draw).catch(() => {});

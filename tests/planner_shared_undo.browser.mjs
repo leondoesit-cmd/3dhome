@@ -32,7 +32,7 @@ async function connectPlanner(page, origin, initialTableX) {
       const item = S.items.find(it => it.id === id);
       history.pushHistory();
       item.x = x;
-      sync.broadcastPlanOp(sync.itemMovePlanOp(item));
+      sync.syncStructureIfChanged();
     } };
     net.connect();
   }, initialTableX);
@@ -40,6 +40,8 @@ async function connectPlanner(page, origin, initialTableX) {
 }
 
 async function compareClients(clients, expected) {
+  // An Undo shows at once where it was made. Compare after the owner confirmed it.
+  await clients[1].waitUntil(() => peerTest.sync.planSyncState.pending === 0, { what: 'confirmed Undo' });
   const states = await Promise.all(clients.map(page => page.eval(() => ({
     poses: peerTest.S.items.map(it => it.x),
     revision: peerTest.sync.currentPlanRev(),
@@ -72,7 +74,7 @@ test('two peers preserve an acknowledged chair move when undoing the next table 
     const ws = peerTest.net.NET.ws, send = ws.send.bind(ws);
     ws.send = text => {
       const data = JSON.parse(text).data;
-      if (data?.k === 'plan_op_req' && data.op.id === 102 && !peerTest.delayed) {
+      if (data?.k === 'plan_op_req' && data.changes.some(c => c.kind === 'item' && c.id === 102) && !peerTest.delayed) {
         peerTest.delayed = () => send(text);
       } else send(text);
     };
@@ -80,8 +82,11 @@ test('two peers preserve an acknowledged chair move when undoing the next table 
     peerTest.move(101, 250);
   });
   await host.waitUntil(() => peerTest.S.items[0].x === 250, { what: 'independent table move' });
+  await guest.eval(() => { peerTest.seen = peerTest.sync.currentPlanRev(); });
   await host.eval(() => peerTest.move(102, 550));
-  await guest.waitUntil(() => peerTest.S.items[1].x === 550, { what: 'competing host edit' });
+  // The host's edit arrives, but the guest's own unanswered move stays in view.
+  await guest.waitUntil(() => peerTest.sync.currentPlanRev() > peerTest.seen, { what: 'competing host edit' });
+  assert.equal(await guest.eval(() => peerTest.S.items[1].x), 600);
   await guest.eval(() => peerTest.delayed());
   for (const page of clients)
     await page.waitUntil(() => peerTest.S.items[1].x === 600, { what: 'authoritative acknowledgment' });

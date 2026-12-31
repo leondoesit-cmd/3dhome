@@ -8,6 +8,14 @@ function declarations(selector) {
  return Object.assign({},...matches.map(match=>Object.fromEntries(match[2].split(';').map(x=>x.trim()).filter(Boolean).map(x=>{const i=x.indexOf(':');return [x.slice(0,i).trim(),x.slice(i+1).trim()];}))));
 }
 
+test('feature captions can wrap while the unit stays on one line at its intrinsic width',()=>{
+ const label=declarations('#modeler .md-feature-field-label');
+ const unit=declarations('#modeler .md-feature-unit');
+ assert.equal(label['white-space'],'normal');
+ assert.equal(unit['white-space'],'nowrap');
+ assert.equal(unit.flex,'none');
+});
+
 test('component collector spans the form and bounds long lists with a vertical scroller',()=>{
  const field=declarations('#modeler .md-quick-field.type-feature-seeds');
  assert.equal(field['grid-column'],'1 / -1');

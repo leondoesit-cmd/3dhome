@@ -1,0 +1,200 @@
+/* Photo mode (js/photomode/panel.js), saved camera views
+   (js/camera_views_ui.js) and the real-sun block (js/ui/sun_controls.js). */
+
+/* ---- Photo mode: the picture beside its settings ---- */
+#photoOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: none;
+  flex-direction: row;
+  background: var(--bg-app);
+  color: var(--text-main);
+  outline: none;
+}
+#photoOverlay.on { display: flex; animation: fadeIn 0.2s ease; }
+#photoCanvasWrap {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  justify-items: center;
+  align-items: center;
+  gap: 10px;
+  padding: 20px;
+  container-type: size;
+}
+#photoFrame {
+  --photo-aspect: 1.7778;
+  position: relative;
+  width: min(100cqw, (100cqh - 40px) * var(--photo-aspect));
+  aspect-ratio: var(--photo-aspect);
+  border-radius: var(--ui-r, 8px);
+  overflow: hidden;
+  background: var(--bg-canvas-3d, var(--btn-bg));
+  box-shadow: var(--shadow-md);
+}
+#photoFrame.focusing { cursor: crosshair; }
+#photoPreview, #photoCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#photoPreview:not([src]), #photoCanvas, #photoOverlay.developed #photoPreview { display: none; }
+#photoOverlay.developed #photoCanvas { display: block; }
+/* a cut-out photo shows the usual checkerboard where it is empty */
+#photoOverlay.developed.cutout #photoFrame {
+  background: repeating-conic-gradient(var(--btn-bg-hover) 0 25%, var(--bg-app) 0 50%) 0 0 / 20px 20px;
+}
+#photoFocusMark {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px;
+  border: 2px solid var(--on-accent);
+  border-radius: 4px;
+  outline: 2px solid var(--accent);
+  pointer-events: none;
+}
+#photoFocusMark[hidden] { display: none; }
+#photoHint { margin: 0; min-height: 1.4em; font-size: var(--ui-fs-sm, 12px); text-align: center; color: var(--text-muted); }
+#photoOverlay.developed #photoHint { visibility: hidden; }
+#photoOverlay:has(.batching) #photoHint { visibility: visible; }
+
+#photoPanel {
+  flex: 0 0 316px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-topbar);
+  border-inline-start: 1px solid var(--border-color);
+  font-size: var(--ui-fs, 13px);
+}
+.photo-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--separator); }
+.photo-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.photo-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 14px 14px; }
+.photo-foot { display: grid; gap: 8px; padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--separator); }
+#photoProg { min-height: 1.4em; font-size: var(--ui-fs-sm, 12px); color: var(--text-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#photoBarProgress { width: 100%; height: 4px; accent-color: var(--accent); }
+.photo-buttons { display: flex; gap: 8px; }
+.photo-buttons > button { flex: 1 1 0; }
+#photoPanel button {
+  min-height: var(--ui-h, 30px);
+  padding: 0 12px;
+  border: 1px solid var(--btn-border);
+  border-radius: var(--ui-r, 8px);
+  background: var(--btn-bg);
+  color: var(--text-main);
+  font: inherit;
+  cursor: pointer;
+}
+#photoPanel button:hover:not(:disabled) { background: var(--btn-bg-hover); }
+#photoPanel button:disabled { opacity: 0.5; cursor: default; }
+#photoPanel .photo-close { width: var(--ui-h, 30px); padding: 0; border-color: transparent; background: transparent; }
+#photoPanel #photoRender { flex-grow: 2; border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+#photoPanel #photoRender:hover:not(:disabled) { background: var(--accent-hover); }
+#photoPanel :is(button, input, select, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.photo-group { margin: 0; padding: 10px 0 6px; border: 0; min-width: 0; display: grid; gap: 8px; }
+.photo-group > legend { float: inline-start; width: 100%; padding: 0; font-size: max(11px, var(--fs-floor, 0px)); font-weight: 600; color: var(--text-muted); }
+.photo-group > legend + * { clear: both; }
+.photo-group:disabled { opacity: 0.55; }
+.photo-field, .sun-grid > label { display: grid; grid-template-columns: minmax(84px, 38%) minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.photo-field > span { white-space: normal; overflow-wrap: anywhere; }
+.photo-field > output { min-width: 3.4em; text-align: end; font-variant-numeric: tabular-nums; }
+.photo-field > :is(select, input[type="text"]) { grid-column: 2 / -1; }
+.photo-field[hidden], #photoPanel [hidden] { display: none; }
+#photoPanel :is(select, input[type="text"], input[type="number"], input[type="date"]) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--ui-h, 30px);
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--ui-r-sm, 6px);
+  background: var(--input-bg);
+  color: var(--text-main);
+  font: inherit;
+}
+#photoPanel input[type="range"] { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
+#photoPanel input[type="checkbox"] { accent-color: var(--accent); }
+.photo-tick, .sun-toggle { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.photo-note { margin: 0; font-size: var(--ui-fs-sm, 12px); line-height: 1.45; color: var(--text-muted); }
+#photoPanel details { border-top: 1px solid var(--separator); margin-top: 8px; }
+#photoPanel summary { padding: 10px 0; font-weight: 600; cursor: pointer; }
+#photoViews > :is(.photo-note, #photoBatch) { margin-top: 8px; }
+#photoPanel #photoBatch { width: 100%; margin-block: 8px; }
+
+/* a phone holds the picture above and the settings below it */
+@media (max-width: 760px), (max-aspect-ratio: 1/1) {
+  #photoOverlay { flex-direction: column; }
+  #photoCanvasWrap { padding: 10px; gap: 6px; flex: 0 0 38%; }
+  #photoPanel { flex: 1 1 0; border-inline-start: 0; border-top: 1px solid var(--border-color); }
+  .photo-head { padding-block: 4px; }
+  #photoPanel button, #photoPanel :is(select, input[type="text"], input[type="number"], input[type="date"]) { min-height: 40px; }
+  #photoPanel .photo-close { width: 40px; }
+  .photo-tick, .sun-toggle { min-height: 40px; }
+  #photoPanel input[type="range"] { min-height: 32px; }
+}
+@media (max-height: 480px) and (min-width: 561px) {
+  #photoOverlay { flex-direction: row; }
+  #photoCanvasWrap { flex: 1 1 0; }
+  #photoPanel { flex: 0 0 300px; border-top: 0; }
+}
+
+/* ---- the real sun of a place and date ---- */
+.sun-controls { display: grid; gap: 8px; width: 100%; }
+.sun-controls > p { margin: 0; font-size: var(--ui-fs-sm, 12px); line-height: 1.45; color: var(--text-muted); }
+.sun-grid { display: grid; gap: 6px; }
+.sun-grid > label > :last-child { grid-column: 2 / -1; width: 100%; min-width: 0; box-sizing: border-box; }
+
+/* ---- saved camera views ---- */
+.cv-list { display: grid; gap: 8px; min-width: 0; }
+.cv-rows { display: grid; gap: 2px; max-height: 260px; overflow-y: auto; }
+.cv-rows > p { margin: 0; font-size: var(--ui-fs-sm, 12px); line-height: 1.45; color: var(--text-muted); }
+.cv-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.cv-row > input[type="text"] { flex: 1 1 auto; }
+.cv-row > input[type="checkbox"] { flex: none; margin: 0 4px 0 2px; }
+:is(#photoPanel, #view-3d > .cv-pop) .cv-row > .cv-go {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  text-align: start;
+  justify-items: start;
+  box-shadow: none;
+}
+.cv-go > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-go > small { color: var(--text-muted); font-size: max(11px, var(--fs-floor, 0px)); }
+:is(#photoPanel, #view-3d > .cv-pop) .cv-row > .cv-icon { flex: none; width: 28px; padding: 0; border-color: transparent; background: transparent; color: var(--text-muted); }
+:is(#photoPanel, #view-3d > .cv-pop) .cv-row > button:hover:not(:disabled) { background: var(--btn-bg-hover); color: var(--text-main); }
+#view-3d > .cv-pop {
+  position: absolute;
+  z-index: 18;
+  left: 50%;
+  bottom: var(--b3d-bottom, 64px);
+  transform: translateX(-50%);
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - var(--b3d-bottom, 64px) - 24px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border-radius: var(--ui-r-lg, 12px);
+  background: var(--bg-panel);
+  box-shadow: var(--ui-float-ring, var(--shadow-md));
+  color: var(--text-main);
+  font-size: var(--ui-fs, 13px);
+}
+#view-3d > .cv-pop[hidden], #view-3d:has(> .cv-pop:not([hidden])) > .hint { display: none !important; }
+#view-3d > .cv-pop button { min-height: var(--ui-h, 30px); border: 1px solid var(--btn-border); border-radius: var(--ui-r, 8px); background: var(--btn-bg); color: var(--text-main); font: inherit; cursor: pointer; }
+#view-3d > .cv-pop input[type="text"] { min-width: 0; min-height: var(--ui-h, 30px); padding: 0 8px; border: 1px solid var(--input-border); border-radius: var(--ui-r-sm, 6px); background: var(--input-bg); color: var(--text-main); font: inherit; }
+.cv-lens { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.cv-lens input { min-width: 0; accent-color: var(--accent); }
+html body.pro-skin #view-3d > .planner-navigation > .pn-views { order: 6; }
+:is(body.pro-compact, body.touch-desk, body.compact-nav) :is(#photoPanel, #view-3d > .cv-pop) .cv-row > button { min-width: 40px; min-height: 44px; }
+
+/* ---- lamp ratings (js/ui_props/item_adjustments.js): room for four and five digits ---- */
+.item-adjustments .item-angle-control input[type="number"][max="6500"],
+.item-adjustments input[type="number"][max="20000"] { width: 76px; }

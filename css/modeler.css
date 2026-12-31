@@ -14,3 +14,10 @@
 .md-edge-browser-choices button { width: 100%; box-sizing: border-box; min-width: 0; }
 .md-edge-browser-choices button[hidden] { display: none !important; }
 .md-edge-browser-label { white-space: normal; overflow-wrap: anywhere; }
+.md-field-hint { margin: 4px 0; color: var(--text-muted); font-size: max(11px, var(--fs-floor, 0px)); line-height: 1.4; }
+/* The end rail (the accept bar, the Evaluate cards) stands beside the view
+   cube, or below it where the window has no room beside. */
+body:not(.compact-nav) #modeler:has(.md-view-cube:not([hidden])) .md-rail-end { inset-inline-end: 100px; max-width: min(320px, calc(50% - 132px)); }
+@media (max-width: 1240px) {
+  body:not(.compact-nav) #modeler:has(.md-view-cube:not([hidden])) .md-rail-end { top: 136px; inset-inline-end: 12px; max-width: min(320px, calc(50% - 44px)); }
+}

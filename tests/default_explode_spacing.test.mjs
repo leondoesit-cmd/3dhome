@@ -18,21 +18,21 @@ test('automatic explosion scales to widest placed body with clearance, including
 test('configuration-cleared active pointer reuses the saved seven grouped steps without creating a sixteen-step default',()=>{
  const assembly={components:Array.from({length:17},(_,i)=>({id:i+1,transform:{x:i,y:0,z:0}})),activeExplodedView:null,explodedViews:[{id:'book-groups',name:'Exploded View 1',steps:Array.from({length:7},(_,i)=>({id:'step'+i,components:[String(i*2+2),String(i*2+3)],direction:{x:0,y:i+1,z:0}}))}]};
  const groups=JSON.stringify(assembly.explodedViews),poses=JSON.stringify(assembly.components.map(c=>c.transform));let opens=0;
- const context={E:{docType:'assembly',assembly},assemblyHasExplodedOffsets,explodeTargets,applyExplodedView,pushUndo:()=>{},t:x=>x,refreshAll:()=>{},fitPreview:()=>{},flash:()=>{},openExplodedPlayback:()=>opens++,createExplodedView:()=>{throw Error('must reuse saved groups');}};
+ const context={E:{docType:'assembly',assembly},assemblyHasExplodedOffsets,explodeTargets,applyExplodedView,pushUndo:()=>{},t:x=>x,refreshAll:()=>{},fitPreview:()=>{},flash:()=>{},openExplodedPlayback:()=>opens++,cadflowText:()=>"Exploded View",createExplodedView:()=>{throw Error('must reuse saved groups');}};
  vm.runInNewContext(createDefaultExplodedViewSource+';createDefaultExplodedView();',context);
  assert.equal(assembly.activeExplodedView,'book-groups');assert.equal(assembly.explodedViews.length,1);assert.equal(assembly.explodedViews[0].steps.length,7);assert.equal(JSON.stringify(assembly.explodedViews),groups);assert.equal(JSON.stringify(assembly.components.map(c=>c.transform)),poses);assert.equal(opens,1);assert.deepEqual(assembly.components[1].explodedOffset,{x:0,y:1,z:0});assert.deepEqual(assembly.components[2].explodedOffset,{x:0,y:1,z:0});
 });
 
 test('new empty assembly still creates its first default exploded view safely',()=>{
  const assembly={components:[]};let opened=0;
- const context={E:{docType:'assembly',assembly},assemblyHasExplodedOffsets,explodeTargets,applyExplodedView,defaultExplodeLayout,createExplodedView,addExplodeStep,flattenAssembly,occurrenceWorldBounds:()=>null,pushUndo:()=>{},t:x=>x,refreshAll:()=>{},fitPreview:()=>{},flash:()=>{},openExplodedPlayback:()=>opened++};
+ const context={E:{docType:'assembly',assembly},assemblyHasExplodedOffsets,explodeTargets,applyExplodedView,defaultExplodeLayout,cadflowText:()=>"Exploded View",createExplodedView,addExplodeStep,flattenAssembly,occurrenceWorldBounds:()=>null,pushUndo:()=>{},t:x=>x,refreshAll:()=>{},fitPreview:()=>{},flash:()=>{},openExplodedPlayback:()=>opened++};
  vm.runInNewContext(createDefaultExplodedViewSource+';createDefaultExplodedView();',context);
  assert.equal(assembly.explodedViews.length,1);assert.equal(assembly.explodedViews[0].steps.length,0);assert.equal(assembly.activeExplodedView,assembly.explodedViews[0].id);assert.equal(opened,1);
 });
 test('default explode UI uses placed bounds and reopens saved custom steps without changing them',()=>{
   const assembly={components:Array.from({length:8},(_,i)=>({id:i}))};
   let boundsCalls=0,applied;
-  const context={E:{docType:'assembly',assembly},assemblyHasExplodedOffsets,defaultExplodeLayout,createExplodedView,addExplodeStep,
+  const context={E:{docType:'assembly',assembly},assemblyHasExplodedOffsets,defaultExplodeLayout,cadflowText:()=>"Exploded View",createExplodedView,addExplodeStep,
     explodeTargets:a=>a.components.map(component=>({component})),flattenAssembly,occurrenceWorldBounds:(c,placement)=>{assert.ok(placement.origin);boundsCalls++;return {x0:-2.5,x1:2.5,z0:-1,z1:1};},
     applyExplodedView:(a,id)=>{applied=id;},pushUndo:()=>{},t:s=>s,refreshAll:()=>{},fitPreview:()=>{},flash:()=>{},openExplodedPlayback:()=>{}};
   vm.runInNewContext(createDefaultExplodedViewSource+'\ncreateDefaultExplodedView();',context);

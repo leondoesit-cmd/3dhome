@@ -6,30 +6,25 @@ import { draftText } from "./drafting_strings.js";
 import { t, getLang } from "./i18n.js";
 import { resolveDraftingStandard, draftingStandard, formatArea } from "./drafting_standards.js";
 import { detectDraftingConvention } from "./unit_settings.js";
-import { openingScheduleSVG } from "./drawing_sheet/schedule.js";
+import { openingScheduleSVG, stackTables } from "./drawing_sheet/schedule.js";
+import { sheetRoomSchedule } from "./quant/sheet_rooms.js";
 import { proPlanParts } from "./drawing_sheet/pro_plan.js";
 import {drawingSVG,drawingDXF,drawingBounds} from "./drawing_export.js";
 import { S } from "./state.js";
+import { settleBeforeRead } from "./wall_protection.js";
 import { contentBounds } from "./geometry.js";
 import { effectivePhaseView } from "./phase_view.js";
 import { wrapPlanSVG } from "./sheet_print.js";
+import { writeIFC } from "./quant/ifc.js";
+import { ifcModel } from "./quant/ifc_model.js";
+import { ifcLabels } from "./quant/labels.js";
+import { itemVSpan } from "./furniture_api.js";
 
 function esc(value) { return String(value == null ? "" : value).replace(/[&<>\"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
 function csv(value) {
   let s = String(value == null ? "" : value);
   if (typeof value !== "number" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
   return /[\",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-}
-function step(value) { return String(value == null ? "" : value).replace(/'/g, "''").replace(/[\r\n]/g, " "); }
-function ifcGuid(value) {
-  const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
-  let seed = 2166136261;
-  for (const char of String(value)) seed = Math.imul(seed ^ char.charCodeAt(0), 16777619) >>> 0;
-  let out = "";
-  // 22 base-64 digits carry 128 bits, so the leading digit holds only the top
-  // two: IfcGloballyUniqueId must start with 0-3 or readers reject the file.
-  for (let i = 0; i < 22; i++) { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; out += alphabet[seed & (i ? 63 : 3)]; }
-  return out;
 }
 export function downloadText(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type: type || "text/plain;charset=utf-8" }));
@@ -40,6 +35,7 @@ export function downloadText(name, text, type) {
 /* Content is emitted with its own origin at (0,0) in model centimetres;
    js/sheet_print.js owns the paper, the margins and the print scale. */
 export function toSVG(opts) {
+  settleBeforeRead(S);
   const snapshot=drawingSnapshot(),bounds=drawingBounds(snapshot,opts)||contentBounds();
   return wrapPlanSVG(drawingSVG(snapshot,bounds,opts),bounds,Object.assign({name:S.workspace?.name||"Untitled"},opts||{}));
 }
@@ -64,6 +60,7 @@ export function currentDraftingStandard(state) {
    the universal sheet in the editor's display units. `opts.paper` and
    `opts.scale` (the denominator) pin the sheet and the scale. */
 export function toConstructionSVG(opts) {
+  settleBeforeRead(S);
   const o = Object.assign({}, opts || {});
   const std = o.standard === undefined ? currentDraftingStandard()
     : typeof o.standard === "string" ? draftingStandard(o.standard) : o.standard;
@@ -73,10 +70,13 @@ export function toConstructionSVG(opts) {
   const lang = getLang();
   if (snap.area && snap.area.m2 != null)
     snap.area.text = t("sheet_living_area", { floor: snap.floorName || t("floor_ground_name"), area: std ? formatArea(std, snap.area.m2, lang) : fmtAreaM2(snap.area.m2, { digits: 0 }) });
-  const aside = std && std.openings === "tags" ? openingScheduleSVG(snap.openings, std, {
+  const openingTable = std && std.openings === "tags" ? openingScheduleSVG(snap.openings, std, {
     door: draftText("sheet_door_schedule"), window: draftText("sheet_window_schedule"), mark: draftText("sheet_col_mark"),
     width: draftText("sheet_col_width"), height: draftText("sheet_col_height"), sill: draftText("sheet_col_sill"),
   }, 30) : null;
+  const roomTable = std && phase === "all" && (o.roomSchedule ?? S.workspace?.sheetInfo?.roomSchedule) === true
+    ? sheetRoomSchedule(S, std, lang) : null;
+  const aside = stackTables([openingTable, roomTable]);
   if (aside) o.aside = aside;
   let k = 5, bounds = null;
   for (let pass = 0; pass < 3; pass++) {
@@ -130,17 +130,18 @@ export function sheetInfo(snap) {
 }
 
 export function toDXF(opts) {
+  settleBeforeRead(S);
   return drawingDXF(drawingSnapshot(),Object.assign({ fmt: (cm) => fmtLen(cm, { domain: "plan", suffix: false }) }, opts || {}));
 }
 
-export function toIFC() {
-  const rows = ["ISO-10303-21;", "HEADER;", "FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');", "FILE_NAME('home3d.ifc','','',('Home Planner'),('Home Planner'),'','','');", "FILE_SCHEMA(('IFC4'));", "ENDSEC;", "DATA;"];
-  S.walls.forEach((w, i) => rows.push(`#${i + 1}=IFCBUILDINGELEMENTPROXY('${ifcGuid("wall-" + w.id)}',$,'Wall ${i + 1}',$,$,$,$,$,$);`));
-  S.items.forEach((it, i) => rows.push(`#${S.walls.length + i + 1}=IFCFURNISHINGELEMENT('${ifcGuid("item-" + it.id)}',$,'${step(it.type)}',$,$,$,$,$,$);`));
-  return rows.concat(["ENDSEC;", "END-ISO-10303-21;"]).join("\n");
+/* IFC4 of every storey (js/quant/ifc.js). */
+export function toIFC(now = Date.now()) {
+  settleBeforeRead(S);
+  return writeIFC(ifcModel(S, { label: ifcLabels(), itemSpan: itemVSpan, timestamp: now }));
 }
 
 export function toScheduleCSV() {
+  settleBeforeRead(S);
   const rows = [["category", "type", "id", "width_cm", "depth_cm", "height_cm", "x_cm", "z_cm"]];
   S.openings.forEach((o) => rows.push(["opening", o.type || o.kind || "opening", o.id, o.width, "", o.height || "", "", ""]));
   S.items.forEach((it) => rows.push(["furniture", it.type, it.id, it.w, it.d, it.h, it.x, it.z]));

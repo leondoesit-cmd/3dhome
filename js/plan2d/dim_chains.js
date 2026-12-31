@@ -10,7 +10,7 @@
    when it is hovered or selected. Hovering or selecting a wall lights its
    own numbers here, with dashed leaders back to it. */
 import { fmtLen } from "../display_units.js";
-import { chainSegsOf, dimChain } from "../dim_chain.js";
+import { arcWallDimensionPoints, chainSegsOf, dimChain, dimensionWallBounds } from "../dim_chain.js";
 import { jointContext, roomHidden, wallGeom, wallOutline } from "../geometry.js";
 import { roomMeasurements } from "../room_summary.js";
 import { planRotRad, rotatePx, sx, sz } from "../plan_view.js";
@@ -24,7 +24,6 @@ import { pc } from "../plan2d.js";
 var CHAIN_DIM_PX = 18;
 var OVERALL_DIM_PX = 46;
 var CHAIN_HOT = "#2c5560";
-var CHAIN_DIM_ALPHA = 0.6; // numbers that are not in focus (see drawChain)
 var CHAIN_FONT = "'Inter', system-ui, 'Segoe UI', sans-serif";
 
 var planChains = null, planChainsKey;
@@ -38,21 +37,24 @@ function refreshDimChains(hid, rooms, paintKey) {
   const key = JSON.stringify((rooms || []).map(r => r && [r.key, roomHidden(r.key)]));
   if (paintKey != null && planChainsKey?.paintKey === paintKey && planChainsKey.key === key) return planChains;
   var walls = [], context = jointContext(undefined, S.walls || []);
+  const catalogue = { wallTypes: S.wallTypes, walls: [] };
   (S.walls || []).forEach(function (w) {
     if (!w || (hid && hid.walls && hid.walls[w.id])) return;
     if (!S.nodes[w.a] || !S.nodes[w.b] || normalizeWallKind(w) === "roomDivider") return;
     var g = wallGeom(w);
-    if (!g || g.kind === "arc" || !(g.L > 0.5)) return;
-    walls.push({ id: w.id, ang: Math.atan2(g.b.z - g.a.z, g.b.x - g.a.x), pts: wallOutline(w, undefined, context) });
+    if (!g || !(g.L > 0.5)) return;
+    const arc = g.kind === "arc";
+    const pts = arc ? arcWallDimensionPoints(g.curve, w, catalogue) : wallOutline(w, undefined, context);
+    if (pts?.length) walls.push({ id: w.id, ang: g.ang, arc, pts });
   });
   var pts = {};
   walls.forEach(function (w) { pts[w.id] = w.pts; });
   var side = chainSides(walls), chains = {
-    top: dimChain(side.top, "x"), bottom: dimChain(side.bottom, "x"),
-    left: dimChain(side.left, "z"), right: dimChain(side.right, "z"),
+    top: dimChain(side.top, "x"), bottom: dimChain(side.bottom, "x", true),
+    left: dimChain(side.left, "z"), right: dimChain(side.right, "z", true),
   }, covered = {};
-  Object.keys(chains).forEach(function (k) {
-    Object.keys(chains[k].walls).forEach(function (id) { covered[id] = true; });
+  walls.forEach(function (w) {
+    if (!w.arc && Object.values(chains).some(chain => chain.walls[w.id])) covered[w.id] = true;
   });
   var sizes = {};
   (rooms || []).forEach(function (r) {
@@ -82,33 +84,30 @@ function roomInteriorSize(key) {
    number on the plan (chainCovers). A wall is exterior when its footprint
    lies on the building's outer bounds. */
 function chainSides(walls) {
-  var bb = { minx: Infinity, minz: Infinity, maxx: -Infinity, maxz: -Infinity }, band = 0;
-  // the FIRST wall with each id (as a find over S.walls would give), one pass per call
-  var byId = new Map();
-  (S.walls || []).forEach(function (sw) { if (sw && !byId.has(sw.id)) byId.set(sw.id, sw); });
-  walls.forEach(function (w) {
-    w.pts.forEach(function (p) {
-      bb.minx = Math.min(bb.minx, p.x); bb.maxx = Math.max(bb.maxx, p.x);
-      bb.minz = Math.min(bb.minz, p.z); bb.maxz = Math.max(bb.maxz, p.z);
-    });
-    var t = (byId.get(w.id) || {}).thickness;
-    if (t > band) band = t;
-  });
-  band += 2; // a partition reaching a face stops at its inner side
+  const shell = dimensionWallBounds(walls);
+  const straight = walls.filter(w => !w.arc);
+  const bb = dimensionWallBounds(straight) || shell;
+  const firstThickness = new Map();
+  for (const wall of S.walls || []) {
+    if (wall && !firstThickness.has(wall.id)) firstThickness.set(wall.id, wall.thickness);
+  }
+  const band = walls.reduce((max, w) => Math.max(max, firstThickness.get(w.id) || 0), 0) + 2;
   var top = [], bottom = [], left = [], right = [], exterior = {};
   walls.forEach(function (w) {
-    var lo = { x: Infinity, z: Infinity }, hi = { x: -Infinity, z: -Infinity };
-    w.pts.forEach(function (p) {
-      lo.x = Math.min(lo.x, p.x); lo.z = Math.min(lo.z, p.z);
-      hi.x = Math.max(hi.x, p.x); hi.z = Math.max(hi.z, p.z);
-    });
-    if (lo.z <= bb.minz + band) top.push(w);
-    if (hi.z >= bb.maxz - band) bottom.push(w);
-    if (lo.x <= bb.minx + band) left.push(w);
-    if (hi.x >= bb.maxx - band) right.push(w);
+    const bound = dimensionWallBounds([w]);
+    if (!bound) return;
+    const { minx, minz, maxx, maxz } = bound;
+    // A curve can set a new extremum along a chain on an adjacent face.
+    const projectsX = w.arc && (minx < bb.minx - 0.5 || maxx > bb.maxx + 0.5);
+    const projectsZ = w.arc && (minz < bb.minz - 0.5 || maxz > bb.maxz + 0.5);
+    const sides = w.arc ? shell : bb;
+    if (projectsX || minz <= sides.minz + band) top.push(w);
+    if (projectsX || maxz >= sides.maxz - band) bottom.push(w);
+    if (projectsZ || minx <= sides.minx + band) left.push(w);
+    if (projectsZ || maxx >= sides.maxx - band) right.push(w);
     var horiz = Math.abs(Math.cos(w.ang)) > Math.abs(Math.sin(w.ang));
-    if (horiz ? (lo.z <= bb.minz + 0.5 || hi.z >= bb.maxz - 0.5)
-      : (lo.x <= bb.minx + 0.5 || hi.x >= bb.maxx - 0.5)) exterior[w.id] = true;
+    if (horiz ? (minz <= bb.minz + 0.5 || maxz >= bb.maxz - 0.5)
+      : (minx <= bb.minx + 0.5 || maxx >= bb.maxx - 0.5)) exterior[w.id] = true;
   });
   return { top: top, bottom: bottom, left: left, right: right, exterior: exterior };
 }
@@ -127,30 +126,43 @@ function hotWallIds() {
   return ids;
 }
 
+/* The numbers outside the building on the plan now, in true-screen boxes: the
+   selection's action bar keeps off them. */
+let outsideDims = [];
+const outsideDimBoxes = () => S.showDims ? outsideDims : [];
+const noteOutsideDim = box => { if (box) outsideDims.push(box); };
+
 /* A chain number, upright whatever the plan rotation, centred at (X, Y) on a
    small backing so it reads on a dark grid too. Returns its extent along the
    chain, in px, so the caller can keep neighbours apart. */
-function chainText(X, Y, txt, alongX, hot) {
+function chainText(X, Y, txt, alongX, hot, quiet) {
   var a = planRotRad(), t = (alongX ? 0 : Math.PI / 2) + a;
   while (t >= Math.PI / 2 - 1e-6) t -= Math.PI;
   while (t < -Math.PI / 2 - 1e-6) t += Math.PI;
   pc.save();
-  pc.font = (hot ? "700 11px " : "600 10.5px ") + CHAIN_FONT;
+  pc.font = chainFont(hot, quiet);
   var tw = pc.measureText(txt).width;
   pc.translate(X, Y);
   pc.rotate(t - a);
   pc.textAlign = "center";
   pc.textBaseline = "middle";
-  pc.fillStyle = hot ? "rgba(255,255,255,.96)" : "rgba(255,255,255,.82)";
-  pc.fillRect(-tw / 2 - 2.5, -6.5, tw + 5, 13);
-  pc.fillStyle = hot ? CHAIN_HOT : "#4f483d";
+  // solid paper under every number: at part opacity it went grey on grey over
+  // the dark canvas. A number out of focus has quieter ink instead.
+  pc.fillStyle = quiet ? "#f1eee8" : "#fff";
+  pc.fillRect(-tw / 2 - 2.5, quiet ? -6 : -6.5, tw + 5, quiet ? 12 : 13);
+  pc.fillStyle = hot ? CHAIN_HOT : quiet ? "#6b6356" : "#3d372e";
   pc.fillText(txt, 0, 0.5);
   pc.restore();
+  const p = rotatePx(X, Y), c = Math.abs(Math.cos(t)), s = Math.abs(Math.sin(t));
+  noteOutsideDim({ x: p.x, y: p.y, w: (tw + 5) * c + 13 * s, h: (tw + 5) * s + 13 * c });
   return tw + 5;
 }
-function chainTextWidth(txt, hot) {
+function chainFont(hot, quiet) {
+  return (hot ? "700 11px " : quiet ? "500 9.5px " : "600 11px ") + CHAIN_FONT;
+}
+function chainTextWidth(txt, hot, quiet) {
   pc.save();
-  pc.font = (hot ? "700 11px " : "600 10.5px ") + CHAIN_FONT;
+  pc.font = chainFont(hot, quiet);
   var w = pc.measureText(txt).width + 5;
   pc.restore();
   return w;
@@ -188,7 +200,7 @@ function drawChain(chain, bb, alongX, far, hot, badges) {
   });
   pc.save();
   pc.lineCap = "butt";
-  pc.strokeStyle = "rgba(107,99,86,.75)";
+  pc.strokeStyle = "#9a8f78"; // the overall size's line: it reads on light and dark paper
   pc.lineWidth = 1;
   pc.beginPath();
   var p0 = P(pts[0], line), p1 = P(pts[pts.length - 1], line);
@@ -198,6 +210,8 @@ function drawChain(chain, bb, alongX, far, hot, badges) {
   // tick architectural chains are read by
   pts.forEach(function (v) {
     var e0 = P(v, face + o * 3), e1 = P(v, line + o * 4), c = P(v, line);
+    const witness = chain.witnesses?.get(v);
+    if (witness) e0 = [sx(witness.x), sz(witness.z)];
     pc.moveTo(e0[0], e0[1]);
     pc.lineTo(e1[0], e1[1]);
     pc.moveTo(c[0] - 3, c[1] + 3);
@@ -246,29 +260,27 @@ function drawChain(chain, bb, alongX, far, hot, badges) {
      wall thickness too narrow for its number drops to the inner side, between
      the line and the building, where the clear spans never write; a clear
      span too narrow is left off. A lit segment always shows its number. */
-  /* Emphasis: with nothing hovered or selected, the shell's own numbers are
-     full strength and the rest stand back at 60%; a hovered or selected wall
-     takes the full strength for its numbers and everything else drops to 60%. */
+  /* Emphasis: with nothing hovered or selected the clear spans lead and the
+     wall thicknesses stand back; a hovered or selected wall takes the lead for
+     its numbers and everything else stands back. */
   var baseAlpha = pc.globalAlpha;
-  var ext = planChains.exterior || {};
   var innerEnd = -Infinity, outerEnd = -Infinity;
   chain.segs.forEach(function (s) {
     var c0 = toPx(s.a), c1 = toPx(s.b), lo = Math.min(c0, c1), hi = Math.max(c0, c1),
       mid = (lo + hi) / 2, isLit = lit.indexOf(s) !== -1,
       txt = fmtLen(s.b - s.a, { domain: "plan", suffix: false }),
-      w = chainTextWidth(txt, isLit),
-      full = hot.length ? isLit
-        : s.kind === "wall" && s.ids.some(function (id) { return ext[id]; });
-    var alpha = full ? 1 : CHAIN_DIM_ALPHA, room = (hi - lo - w - 2) / 2, put;
+      quiet = hot.length ? !isLit : s.kind === "wall",
+      w = chainTextWidth(txt, isLit, quiet);
+    var room = (hi - lo - w - 2) / 2, put;
     if (w + 2 <= hi - lo || (isLit && mid - w / 2 > outerEnd)) {
       put = chainLabelPlace(alongX ? [mid, line + o * 7] : [line + o * 7, mid], w, alongX, room, badges);
-      pc.globalAlpha = baseAlpha * (put.faint ? Math.min(alpha, STAMP_FAINT) : alpha);
-      chainText(put.at[0], put.at[1], txt, alongX, isLit);
+      pc.globalAlpha = baseAlpha * (put.faint ? STAMP_FAINT : 1);
+      chainText(put.at[0], put.at[1], txt, alongX, isLit, quiet);
       outerEnd = mid + put.shift + w / 2;
     } else if (s.kind === "wall" && mid - w / 2 > innerEnd + 2) {
       put = chainLabelPlace(alongX ? [mid, line - o * 8] : [line - o * 8, mid], w, alongX, 0, badges);
-      pc.globalAlpha = baseAlpha * (put.faint ? Math.min(alpha, STAMP_FAINT) : alpha);
-      chainText(put.at[0], put.at[1], txt, alongX, isLit);
+      pc.globalAlpha = baseAlpha * (put.faint ? STAMP_FAINT : 1);
+      chainText(put.at[0], put.at[1], txt, alongX, isLit, quiet);
       innerEnd = mid + w / 2;
     }
   });
@@ -276,6 +288,7 @@ function drawChain(chain, bb, alongX, far, hot, badges) {
 }
 
 function drawDimChains(bb) {
+  outsideDims = [];
   if (!bb || !planChains) return;
   var hot = hotWallIds();
   var c = planChains.chains;
@@ -286,4 +299,4 @@ function drawDimChains(bb) {
   drawChain(c.right, bb, false, true, hot, badges);
 }
 
-export { OVERALL_DIM_PX, chainCoveredWall, drawDimChains, refreshDimChains, roomInteriorSize };
+export { OVERALL_DIM_PX, chainCoveredWall, drawDimChains, noteOutsideDim, outsideDimBoxes, refreshDimChains, roomInteriorSize };

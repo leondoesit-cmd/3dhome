@@ -3,6 +3,7 @@
    ../cabinet.js. */
 import { layoutCab } from "../cabinet/layout.js";
 import { cabinetDoorSwings } from "../cabinet/pricing.js";
+import { customFinish } from "./custom_boards.js";
 import { countWord } from "../cabinet_chrome_logic.js";
 import {
   CARCASS, COLKIND, DOORS, FAM, FINISH, FRONTS, HW, SEC, cabRun, cornerPoly,
@@ -14,7 +15,8 @@ export function planCab(it) {
   if (planMemo) {
     // the run is part of what the symbol depends on: dragging a unit against its
     // neighbour changes where the plinth returns and the worktop go
-    key = it.w + "|" + it.h + "|" + it.d + "|" + cabRun(it).key + "|" + JSON.stringify(it.cab);
+    const run = cabRun(it);
+    key = it.w + "|" + it.h + "|" + it.d + "|" + run.key + "|" + JSON.stringify(it.cab) + "|" + JSON.stringify(run.worktopCutouts);
     var hit = planMemo.get(it);
     if (hit && hit.key === key) return hit.val;
   }
@@ -30,6 +32,10 @@ function planCabFresh(it) {
     poly: isCorner(L.sp) ? cornerPoly(L.sp, L.w, L.d) : null,
     cornerFront: L.cornerFront || 0,
     swings: cabinetDoorSwings(it,L),
+    cutouts: (L.run.worktopCutouts ?? L.sp.worktopCutouts ?? []).filter(h => {
+      const mid = (h.x0 + h.x1) / 2;
+      return mid >= L.run.before && mid < L.run.before + L.w;
+    }).map(h => ({ ...h, x0: h.x0 - L.run.before - L.w / 2, x1: h.x1 - L.run.before - L.w / 2 })),
     cols: L.cols.map(function (c) {
       var dr = c.ref.door || { t: "none" };
       return {
@@ -73,7 +79,7 @@ export function frontLabel(id) {
   return he(x.he, x.en);
 }
 export function finishLabel(id) {
-  var x = FINISH[id] || FINISH.auto;
+  var x = FINISH[id] || customFinish(id) || FINISH.auto;
   return he(x.he, x.en);
 }
 export function kindLabel(id) {
@@ -84,7 +90,7 @@ export function carcassLabel(id) {
   var x = CARCASS[id] || CARCASS.full;
   return he(x.he, x.en);
 }
-export function roleLabelHe(role) {
+export function roleLabelHe(role, en) {
   var R = {
     plinth: ["סוקל", "Plinth"], side: ["דופן", "Side"], bottom: ["תחתית", "Bottom"],
     top: ["גג", "Top"], back: ["גב", "Back"], worktop: ["משטח עבודה", "Worktop"],
@@ -94,9 +100,10 @@ export function roleLabelHe(role) {
     drawerFront: ["חזית מגירה", "Drawer front"], drawerBox: ["דופן מגירה", "Drawer box"],
     drawerBottom: ["תחתית מגירה", "Drawer bottom"],
     tvPanel: ["לוח תלייה לטלוויזיה", "TV mounting board"],
+    cornice: ["קרניז", "Cornice"], pelmet: ["סינר תאורה", "Light rail"], endPanel: ["דופן גמר", "End panel"],
   };
   var x = R[role];
-  return x ? he(x[0], x[1]) : role;
+  return x ? (en == null ? he(x[0], x[1]) : x[en ? 1 : 0]) : role;
 }
 
 /* A short human summary — used in the tree and the designer header

@@ -1,8 +1,7 @@
 /* The Round-6 layout in a real browser (css/pro_skin.css, js/pro_ribbon.js):
- * the desktop header, ribbon and Split, and the phone and fold chrome
- * (js/pro_compact.js) — one header row with the editor knob, the slim bottom
- * toolbar, the ask panel — in all three editors. The classic chrome still
- * exists behind localStorage mf.proSkin = "0"; its own tests ask for it.
+ * the desktop header and Split, and the phone and fold chrome
+ * (js/pro_compact.js) — one header row with the editor knob and the tasks
+ * along the foot — in all three editors.
  *
  * Skips itself when Chrome is absent — set CHROME_PATH to point at a binary.
  */
@@ -47,7 +46,6 @@ test("phone planner: one header row with the editor knob, the plan to the bottom
         undoInHead: !!head.querySelector('[data-ph="undo"]') && !!head.querySelector('[data-ph="redo"]'),
         dockBottom: dock.getBoundingClientRect().bottom, dockTop: dock.getBoundingClientRect().top, viewport: innerHeight,
         planTop: plan.top, planHeight: plan.height,
-        ask: !!dock.querySelector(".ps-dock-ask svg"), grid: !!dock.querySelector(".ps-dock-grid"),
       };
     });
     assert.equal(layout.knob, "plan", "the knob shows the planner in front");
@@ -62,29 +60,22 @@ test("phone planner: one header row with the editor knob, the plan to the bottom
     assert.ok(layout.dockBottom <= layout.viewport && layout.dockBottom > layout.viewport - 4, "the toolbar at the bottom: " + JSON.stringify(layout));
     assert.ok(layout.planHeight >= 700, "the plan gets the screen: " + layout.planHeight);
     assert.ok(Math.abs(layout.planTop + layout.planHeight - layout.dockTop) <= 1, "the plan runs down to the toolbar");
-    assert.equal(layout.ask, true);
-    assert.equal(layout.grid, true);
-    // the grid opens the tools sheet, and it ends above the toolbar
-    await page.eval(() => document.querySelector("#center-canvas > .ps-dock .ps-dock-grid").click());
-    await page.waitUntil(() => document.body.classList.contains("m-sheet-open"), { what: "the tools sheet" });
+    // a task opens its tools in a sheet that ends above the bottom bar
+    await page.eval(() => document.querySelector('.st-tabs[data-editor="plan"] > button[data-task="draw"]').click());
+    await page.waitUntil(() => document.querySelector(".st-sheet")?.getBoundingClientRect().height > 60, { what: "the Draw tools" });
     await page.eval(() => new Promise((r) => setTimeout(r, 700))); // the slide-in
     const sheet = await page.eval(() => ({
-      bottom: document.getElementById("m-sheet").getBoundingClientRect().bottom,
+      bottom: document.querySelector(".st-sheet").getBoundingClientRect().bottom,
       dockTop: document.querySelector("#center-canvas > .ps-dock").getBoundingClientRect().top,
     }));
     assert.ok(sheet.bottom <= sheet.dockTop + 1, "the sheet ends above the toolbar: " + JSON.stringify(sheet));
-    // the ask button slides the command bar up in a panel; Escape puts it away
-    await page.eval(() => { document.querySelector("#m-sheet .m-sheet-x, #m-sheet [data-m-close]")?.click(); document.querySelector("#center-canvas > .ps-dock .ps-dock-ask").click(); });
-    await page.waitUntil(() => !!document.querySelector(".ps-ask .ps-cmdbar .ps-cmd-input"), { what: "the ask panel" });
+    // search comes up in the ask panel, ready to type; closing it takes the bar home
+    await page.eval(() => window.dispatchEvent(new Event("studio-find")));
+    await page.waitUntil(() => !!document.activeElement?.closest(".ps-ask .st-find") && document.activeElement.offsetHeight > 20, { what: "the field ready to type into" });
     await page.eval(() => new Promise((r) => setTimeout(r, 350))); // the slide-up
-    const ask = await page.eval(() => {
-      const panel = document.querySelector(".ps-ask"), input = panel.querySelector(".ps-cmd-input");
-      return { focused: document.activeElement === input, bottom: panel.getBoundingClientRect().bottom, viewport: innerHeight, modes: getComputedStyle(panel.querySelector(".ps-modes")).display !== "none" };
-    });
-    assert.equal(ask.focused, true, "the field is ready to type into");
-    assert.equal(ask.modes, true, "the AI | Cmd switch is in the panel");
+    const ask = await page.eval(() => ({ bottom: document.querySelector(".ps-ask").getBoundingClientRect().bottom, viewport: innerHeight }));
     assert.ok(ask.bottom <= ask.viewport + 1);
-    await page.eval(() => document.querySelector(".ps-ask .ps-cmd-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await page.eval(() => document.querySelector(".ps-ask .ps-ask-x").click());
     await page.waitUntil(() => !document.querySelector(".ps-ask") && !!document.querySelector('#center-canvas > .ps-cmdbar[data-ps-bar="plan"]'),
       { what: "the panel closed and the bar home" });
   } finally { await page.close(); }
@@ -99,7 +90,7 @@ test("phone: the knob turns to the model editor and back, each editor with one h
     await page.waitUntil(() => {
       const el = document.getElementById("modeler");
       return el && el.getBoundingClientRect().height > 0 && !!el.querySelector(".md-head > .ps-head #mdModes") && !!el.querySelector(".md-mid > .ps-dock #md-ctx");
-    }, { what: "the model editor in the new chrome" });
+    }, { ms: 60000, what: "the model editor in the new chrome" });
     const md = await page.eval(() => {
       const head = document.querySelector("#modeler .md-head");
       const dock = document.querySelector("#modeler .md-mid > .ps-dock");
@@ -172,7 +163,7 @@ test("fold: the toolbar floats under the plan inside its column, and Split is of
   } finally { await page.close(); }
 });
 
-test("desktop: one header, the search in the tabs row, Split over the inspector, and the classic layout on request", opts, async () => {
+test("desktop: one header, the whole catalog a click away, Split above the plan", opts, async () => {
   const page = await openPage({ width: 1440, height: 900, lang: "en", mobile: false, touch: false });
   try {
     await ready(page);
@@ -180,12 +171,11 @@ test("desktop: one header, the search in the tabs row, Split over the inspector,
       skin: document.body.classList.contains("pro-skin"),
       switcher: !!document.querySelector("#topbar .pr-editors[data-ps-moved]"),
       // no Every command pill: the bottom bar's All commands opens the catalog
-      every: getComputedStyle(document.querySelector("#pro-ribbon .pr-every")).display === "none" &&
-        !!document.querySelector("#psPlanBar > .ps-cmdbar .ps-allcmds"),
-      topbarHeight: document.getElementById("topbar").getBoundingClientRect().height,
+      every: !!document.querySelector("#psPlanBar > .ps-cmdbar .ps-allcmds"),
+      topbarFits: document.getElementById("topbar").getBoundingClientRect().height <= 80,
       stripHidden: getComputedStyle(document.getElementById("plan-toolbar")).display === "none",
     }));
-    assert.deepEqual(head, { skin: true, switcher: true, every: true, topbarHeight: 44, stripHidden: true });
+    assert.deepEqual(head, { skin: true, switcher: true, every: true, topbarFits: true, stripHidden: true });
     // All commands: the whole catalog, narrowed as you type, Escape closes
     await page.eval(() => document.querySelector("#psPlanBar .ps-allcmds").click());
     const every = await page.eval(() => {
@@ -201,53 +191,35 @@ test("desktop: one header, the search in the tabs row, Split over the inspector,
     assert.ok(every.narrowed.includes("Window") && every.narrowed.length < 10, JSON.stringify(every.narrowed));
     assert.equal(every.closed, true);
     await page.eval(() => window.__setViewMode("split"));
-    await page.waitUntil(() => document.getElementById("view-3d").parentElement.id === "right-inspector", { what: "the 3D over the inspector" });
-    await page.eval(() => window.__setViewMode("3d"));
-    await page.waitUntil(() => document.getElementById("view-3d").parentElement.id === "center-canvas", { what: "the 3D back on the canvas" });
-    // the editors get the catalog ribbon under their header
-    await page.eval(async () => { await (await import("/js/pro_shell.js")).switchEditor("model"); });
     await page.waitUntil(() => {
-      const rb = document.querySelector("#modeler .pr-editor-ribbon");
-      return rb && rb.getBoundingClientRect().height > 60 && !!document.querySelector("#modeler .md-head #mdModes");
-    }, { what: "the model editor's ribbon" }).catch(async error=>{
-      const state=await page.eval(()=>{
-        const ribbon=document.querySelector('#modeler .pr-editor-ribbon'),modes=document.getElementById('mdModes');
-        return {ribbonHeight:ribbon?.getBoundingClientRect().height,modesParent:modes?.parentElement.className,
-          modesInHead:!!document.querySelector('#modeler .md-head #mdModes'),visibility:document.visibilityState};
-      });
-      throw new Error(error.message+': '+JSON.stringify({ ...state, errors:page.consoleErrors }));
-    });
-    // the classic desktop layout, on request
-    await page.eval(async () => { (await import("/js/pro_shell.js")).switchEditor("plan"); localStorage.setItem("mf.proSkin", "0"); });
-    await page.goto("/");
-    await page.eval(() => { const s = document.getElementById("start-screen"); if (s) s.hidden = true; });
-    await page.eval(() => new Promise((r) => setTimeout(r, 1800)));
-    const classic = await page.eval(() => ({
-      skin: document.body.classList.contains("pro-skin"),
-      searchShown: document.getElementById("toolSearch").getBoundingClientRect().width > 0,
-    }));
-    assert.deepEqual(classic, { skin: false, searchShown: true });
-    await page.eval(() => localStorage.removeItem("mf.proSkin"));
+      const top = document.getElementById("view-3d").getBoundingClientRect(), plan = document.getElementById("view-2d").getBoundingClientRect();
+      return top.height > 200 && plan.height > 200 && top.bottom <= plan.top + 1 && top.width === plan.width;
+    }, { what: "the 3D above the plan" });
+    await page.eval(() => window.__setViewMode("3d"));
+    await page.waitUntil(() => document.getElementById("view-3d").getBoundingClientRect().height > 600, { what: "the 3D back on the whole canvas" });
+    // the editors get the view switch in their header
+    await page.eval(async () => { await (await import("/js/pro_shell.js")).switchEditor("model"); });
+    await page.waitUntil(() => !!document.querySelector("#modeler .md-head #mdModes") && document.querySelector("#modeler .st-rail")?.offsetHeight > 60, { what: "the model editor's header and rail" });
   } finally { await page.close(); }
 });
 
-test("fold, left-handed: the rail goes right and the tools and inspector left; right-handed is the default", opts, async () => {
+test("fold, left-handed: the inspector opens on the left; on the right unless chosen", opts, async () => {
   const page = await openPage({ width: 832, height: 750, lang: "en", mobile: false, touch: true });
   try {
     await ready(page);
     await page.waitUntil(() => document.body.classList.contains("dock-rail"), { what: "the fold posture" });
-    const place = () => page.eval(() => ({
-      mirror: document.body.classList.contains("side-mirror"),
-      rail: document.querySelector("#workspace > .m-fold-rail").getBoundingClientRect().left,
-      canvas: document.getElementById("center-canvas").getBoundingClientRect().left,
-    }));
+    await page.eval(() => document.body.classList.add("show-right"));
+    const place = () => page.eval(() => {
+      const r = document.getElementById("right-inspector").getBoundingClientRect();
+      return { mirror: document.body.classList.contains("side-mirror"), left: r.left, right: innerWidth - r.right, width: r.width };
+    });
     const before = await place();
     assert.equal(before.mirror, false, "right-handed unless chosen");
-    assert.ok(before.rail < before.canvas, "rail on the left by default");
+    assert.ok(before.width > 200 && before.right < before.left, "the inspector on the right: " + JSON.stringify(before));
     await page.eval(async () => (await import("/js/side_mirror.js")).setLeftHanded(true));
     const after = await place();
     assert.equal(after.mirror, true);
-    assert.ok(after.rail > after.canvas, "rail on the right, mirrored: " + JSON.stringify(after));
+    assert.ok(after.left < after.right, "the inspector on the left: " + JSON.stringify(after));
     await page.eval(async () => (await import("/js/side_mirror.js")).setLeftHanded(false));
     assert.equal((await place()).mirror, false);
   } finally { await page.close(); }

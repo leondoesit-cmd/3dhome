@@ -1,3 +1,4 @@
+import { controlTakesKey } from "../js/core/native_keys.js";
 import { modelerSource } from "./helpers/modeler_source.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import test from 'node:test';
@@ -14,7 +15,7 @@ function extract(file, name, bindings = {}) {
 function keyboard(E, extra = {}) {
   return extract('modeler', 'onKey', {
     E, root:null, document:{activeElement:null}, modelerDecisionOpen:()=>false, reportOpen:()=>false,
-    handleSelectionFilterChord:()=>false, dynKey:()=>false, dynHasEntry:()=>false,
+    controlTakesKey,handleSelectionFilterChord:()=>false, dynKey:()=>false, dynHasEntry:()=>false,
     KEY_TOOL, KEY_VIEW, isSketchObject:()=>false, isCanonicalAuthoring:()=>false, ...extra,
   });
 }
@@ -88,8 +89,9 @@ test('drafted and cut part size uses exact kernel bounds before any merge', () =
   assert.deepEqual(bounds(part),{x0:-6.551,x1:6.551,y0:-6.551,y1:6.551,z0:-4.3815,z1:0});
   assert.notEqual(bounds({...part,meshData:null}).x1,bounds(part).x1);
 });
+const exactMeshSupport=extract('modeler_part_geometry','partSupportsExactMesh',{isKernelBody:q=>q.kind==='kernel'});
 test('unsupported mirror representations are refused without mutation', () => {
-  const mirror=extract('modeler_part_geometry','mirrorProjectionPart',{isKernelBody:q=>q.kind==='kernel'});
+  const mirror=extract('modeler_part_geometry','mirrorProjectionPart',{isKernelBody:q=>q.kind==='kernel',partSupportsExactMesh:exactMeshSupport});
   for(const q of [{kind:'mesh'},{kind:'direct',meshData:{}},{kind:'kernel'},{kind:'ext',cuts3d:[{}]}]) {
     const before=structuredClone(q); assert.equal(mirror(q,'plane:right'),null); assert.deepEqual(q,before);
   }
@@ -130,6 +132,7 @@ test('the exact mesh renders the same indexed triangles used by host drawings', 
 
 const partBoundsForTest=extract('modeler_part_geometry','basePartBounds',{isKernelBody:()=>false,framePoint});
 const mirrorForTest=extract('modeler_part_geometry','mirrorProjectionPart',{
+  partSupportsExactMesh:exactMeshSupport,
   isKernelBody:q=>q.kind==='kernel',basePartBounds:partBoundsForTest,cloneData:structuredClone,
   mirrorExtrusionSpan:extract('modeler_part_geometry','mirrorExtrusionSpan',{}),
   reflectProjectionMesh:extract('modeler_part_geometry','reflectProjectionMesh',{clearMeshProjectionCache:()=>{},clearTopologyCache:()=>{}}),

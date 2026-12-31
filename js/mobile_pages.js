@@ -5,6 +5,8 @@
    pages. Only one page exists in the layout at a time; arrows, dots, keyboard
    navigation and a short horizontal swipe move between pages. */
 
+import { readsRtl } from "./text_dir.js";
+
 var mounted = new WeakMap();
 
 function visibleHeight(node) {
@@ -43,7 +45,8 @@ function pageLabel(group, index) {
       var found = node.matches && node.matches(selectors[s]) ? node : node.querySelector && node.querySelector(selectors[s]);
       if (!found || !visibleHeight(node) || !visibleHeight(found)) continue;
       var explicit = found.getAttribute && found.getAttribute("data-mobile-page-title");
-      var label = cleanLabel(explicit || found.textContent);
+      var words = found.matches("label") && found.querySelector("select,input") && found.querySelector("span") || found;
+      var label = cleanLabel(explicit || words.textContent);
       if (label) return label.slice(0, 28);
     }
   }
@@ -100,8 +103,9 @@ export function mountPagedMenu(host, options) {
   prev.type = next.type = "button";
   prev.className = "mobile-page-arrow";
   next.className = "mobile-page-arrow";
-  prev.innerHTML = '<i class="ph ph-caret-left"></i>';
-  next.innerHTML = '<i class="ph ph-caret-right"></i>';
+  var rtl = readsRtl();
+  prev.innerHTML = '<i class="ph ph-caret-' + (rtl ? "right" : "left") + '"></i>';
+  next.innerHTML = '<i class="ph ph-caret-' + (rtl ? "left" : "right") + '"></i>';
   prev.setAttribute("aria-label", language() === "he" ? "העמוד הקודם" : "Previous page");
   next.setAttribute("aria-label", language() === "he" ? "העמוד הבא" : "Next page");
   var namedTabs = !!options.namedTabs;
@@ -194,7 +198,7 @@ export function mountPagedMenu(host, options) {
     var dx = e.changedTouches[0].clientX - x0;
     x0 = null;
     if (Math.abs(dx) < 42) return;
-    show(active + (dx < 0 ? 1 : -1));
+    show(active + ((dx < 0) !== rtl ? 1 : -1));
   }, { passive: true });
 
   var state = { host: host, shell: shell, anchor: anchor, nodes: nodes, show: show };

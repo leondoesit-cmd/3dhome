@@ -18,8 +18,8 @@ test("infrastructure panel is operable and stays inside a narrow column", opts, 
     const report = await page.eval(async () => {
       const start = document.getElementById("start-screen");
       if (start) start.hidden = true;
-      const side = document.getElementById("left-sidebar");
-      if (side) side.dataset.left = "structure";
+      // as from the Services task: the column opens on the panel
+      (await import("/js/pro_ribbon.js")).runProBinding("reveal:#mepPanel");
       const section = document.querySelector(".mep-section");
       if (section) section.classList.remove("collapsed");
       const panel = document.getElementById("mepPanel");

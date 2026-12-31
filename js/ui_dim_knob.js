@@ -125,7 +125,7 @@ function labelFor(input) {
 
 /* Angles and lengths are the only two units a planner field carries, and the
    distinction is visible in the id of every one of them. */
-function unitFor(input) {
+export function unitFor(input) {
   var explicit = input.getAttribute("data-knob-unit");
   if (explicit) return explicit;
   if (/rot|ang|azim|pitch|north|cone|deg/i.test(input.id || "")) return "°";

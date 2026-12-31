@@ -18,6 +18,7 @@ export function askModelerDecision(host, options) {
     const actions = document.createElement('div'); actions.className = 'md-decision-actions';
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.dataset.decision = 'cancel'; cancel.textContent = options.cancel;
     const accept = document.createElement('button'); accept.type = 'button'; accept.dataset.decision = 'accept'; accept.textContent = options.accept;
+    if (options.recovery) dialog.classList.add("md-recovery");
     actions.append(cancel, accept); dialog.append(title, message, actions); host.appendChild(dialog);
     let settled = false;
     const finish = (accepted) => {
@@ -36,6 +37,7 @@ export function askModelerDecision(host, options) {
       const alternate = document.createElement('button'); alternate.type = 'button';
       alternate.dataset.decision = 'alternate'; alternate.textContent = options.alternate;
       alternate.addEventListener('click', () => finish('alternate')); actions.appendChild(alternate);
+      if (options.recovery) actions.append(accept, alternate, cancel);
     }
     pendingDecision = finish;
     cancel.addEventListener('click', () => finish(false));

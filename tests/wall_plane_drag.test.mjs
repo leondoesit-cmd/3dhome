@@ -39,6 +39,19 @@ function rayThrough(o, p) {
 // a 120 x 8 TV, 70 tall, hung with its bottom at 120 on wall 1, centre x 300
 const TV = { id: "tv", type: "tvWall", w: 120, d: 8, x: 300, z: 9, y: 120, h: 70 };
 const CAM = { x: 360, y: 170, z: 380 };
+
+test("a hung cabinet reports the side walls even with magnetic snap off", () => {
+  const walls = [
+    { id: 3, a: { x: -5, z: 0 }, b: { x: 83, z: 0 }, t: 10 },
+    ...[-5, 83].map((x, i) => ({ id: i + 1, a: { x, z: 0 }, b: { x, z: 150 }, t: 10 })),
+  ];
+  const item = { type: "cabsys", w: 85, d: 45, h: 50, x: 39, z: 27.5, y: 210, rot: 0 };
+  const drag = () => solveWallDrag({ walls, item, held: { wallId: 3, side: 1 }, point: item, free: true });
+  const r = drag();
+  assert.deepEqual([r.reason, r.gap, r.need, r.wallIds], ["gap", 78, 85, [1, 2]]);
+  item.w = 78;
+  assert.equal(drag().blocked, false);
+});
 function frame3D(item, grab, memo, extra) {
   return solveWallDrag(Object.assign({
     item, walls: WALLS, others: [], openings: [], points: [], top: 260,

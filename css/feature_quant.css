@@ -1,0 +1,30 @@
+/* Project report dialog (js/quant/ui_report.js) and the daylight map legend. */
+dialog.pro-dialog#quantDialog { width: min(62rem, 96vw); max-height: 88vh; }
+#quantDialog .qt-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+#quantDialog .qt-tabs button { margin: 0; }
+#quantDialog .qt-tabs button[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
+#quantDialog h3 { margin: 14px 0 6px; font-size: 14px; }
+#quantDialog .qt-table { overflow-x: auto; }
+#quantDialog table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#quantDialog :is(th, td) { text-align: start; padding: 4px 8px; border-bottom: 1px solid var(--border-color); }
+#quantDialog th { color: var(--text-muted); font-weight: 600; }
+#quantDialog td.qt-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#quantDialog tfoot td { font-weight: 700; }
+#quantDialog .qt-totals { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; padding: 0; list-style: none; }
+#quantDialog .qt-totals li { display: flex; flex-direction: column; padding: 6px 12px; border-radius: 10px; background: var(--btn-bg); }
+#quantDialog .qt-totals span { font-size: 12px; color: var(--text-muted); }
+#quantDialog .qt-note { margin: 6px 0; font-size: 12px; color: var(--text-muted); }
+#quantDialog .qt-settings { margin-top: 12px; }
+#quantDialog .qt-settings summary { cursor: pointer; font-weight: 600; }
+#quantDialog .qt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: 6px 14px; margin-top: 8px; }
+#quantDialog .qt-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#quantDialog .qt-field input[type="number"] { flex: none; width: 6rem; }
+#quantDialog .qt-field span { min-width: 0; }
+.qt-legend { position: absolute; inset-inline-start: 12px; bottom: 56px; z-index: 6; display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; width: 15rem; padding: 8px 12px 6px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-panel); color: var(--text-main); font-size: 12px; }
+.qt-legend button { border: 0; background: none; color: var(--text-muted); cursor: pointer; }
+.qt-legend-bar { grid-column: 1 / -1; height: 10px; border-radius: 4px; }
+.qt-legend-marks { grid-column: 1 / -1; position: relative; height: 14px; }
+.qt-legend-marks i { position: absolute; transform: translateX(-50%); font-style: normal; font-size: max(10px, var(--fs-floor, 0px)); color: var(--text-muted); }
+.qt-legend-marks i:first-child { transform: none; }
+.qt-legend-marks i:last-child { transform: translateX(-100%); }
+#costList .qt-open { width: 100%; margin-top: 8px; }

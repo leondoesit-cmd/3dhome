@@ -18,8 +18,10 @@ import { componentLabel, mateHolderById, refreshParts } from "../modeler/compone
 import { pushUndo, scheduleModelerDraft } from "../modeler/document_history.js";
 import { measureFromPick } from "../modeler/document_outputs.js";
 import { flash } from "./drawing_sheet_touch.js";
+import { pickFeatureReferenceRepair } from "./history_recovery.js";
 import { btn, el } from "../modeler/editor_dom.js";
 import { syncLiveFeatureEdit } from "../modeler/feature_tree.js";
+import { placeHolePoint } from "./feature_create.js";
 import { activeFilletParams, currentFinishEdges, edgeRefsForFaces, filletReferenceEndpoints, finishCommandActive, fullRoundActive, queueNewFeaturePreview, syncNewFeaturePreview, toggleFinishEdges, toggleFullRoundFace } from "../modeler/finish_preview.js";
 import { beginSmartMateDrag, setMode } from "../modeler/library_io.js";
 import { retainingExactPreview, updatePreview } from "../modeler/library_panel.js";
@@ -30,6 +32,7 @@ import { activeTab, chooseSketchReference, facePickFromViewport, modelLengthUnit
 import { assemblyComponentById, pickOwnerChain, rawTopologyPickCandidate, resolveTopologyPick } from "../modeler/topology_pick.js";
 import { beginAssemblyComponentDrag, beginBoxSelectDrag, instantScratch } from "../modeler/viewport_drags.js";
 import { THREE } from "../three_lazy.js";
+import { evaluatePick } from "./evaluate_session.js";
 import { E, refreshAll, refreshSelection, root } from "../modeler.js";
 
 function openNoteEditor(note) {
@@ -376,14 +379,26 @@ function renderTreeAnnotations(host) {
 
 function pickAssemblyComponent(event, view) {
   if (!view || !view.grp) return;
+  if(E.docType==='part' && pickFeatureReferenceRepair(event,view))return;
   /* Measure takes the click whole: it is asking a question about the model,
      not changing what is selected in it. */
   if (E.measure) { measureFromPick(event, view); return; }
+  if (evaluatePick(event, view)) return;
   if (E.tool === "paint") { pickPaintAction(event, view); return; }
   if (E.tool === "note" && (!E.noteMode || E.noteMode === "callout")) { pickNoteAction(event, view); return; }
   if (E.docType === "part") {
     if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !E.mobileAddSelection && E.authoring) E.authoring.featureSelection = [];
+    const state = E.authoring?.featurePreviewState;
+    const placingHole = E.authoring?.featureType === "hole" && !E.authoring.featureEdit &&
+      state?.params.layout === "sketch" && !state.params.cylindricalSource;
+    if (placingHole && E._holeBuildPending) return;
     var found = resolveTopologyPick(event, view, { prefer: commandSelectionPrefer() }) || {};
+    if (placingHole && placeHolePoint(state, found)) {
+      queueNewFeaturePreview("hole", state, E.authoring.featurePreviewBadge);
+      refreshSelection();
+      return;
+    }
+    if (placingHole && state.holePlacement) return;
     if (found.helixId && !E.facePick) {
       if(found.helixId.indexOf("plane:")===0){
         var originPlane=(E.def.references || []).find(function(ref){return ref.id===found.helixId;});
@@ -640,6 +655,17 @@ function showSelectThrough(event, view) {
       });
       assemblyHost.appendChild(button);
     });
+    const copies = el("button", "md-context-op", cadIcon("componentcopies") + "<span>" + chromeCommandLabel("componentcopies") + "</span>");
+    copies.type = "button";
+    copies.addEventListener("click", function () {
+      const component = components.find(item => item === E.sel) || components[0];
+      E.componentSel = [component];
+      E.sel = component;
+      E.topologySelection = [];
+      closeChromeOverlays();
+      runChromeCommand("componentcopies");
+    });
+    assemblyHost.appendChild(copies);
     if(references.length)assemblyHost.appendChild(el("strong","md-context-title","Select other face or edge"));
     references.forEach(function(reference,index){
       var button=btn((index+1)+". "+componentLabel(reference.componentId)+" · "+reference.kind+" · "+reference.persistentId,function(){

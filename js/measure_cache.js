@@ -1,3 +1,4 @@
+import { inRoom } from "./geometry/room_boundary.js";
 /* The selected / hovered piece's live distances, computed once per pose and
    scene and shared by both painters: the plan's drawItemSides
    (js/plan2d/overlays.js, run on EVERY 2D paint: pointer moves, the 22 Hz
@@ -15,7 +16,7 @@
    no document revision counter to key on: edits write S directly. */
 import { S } from "./state.js";
 import { ceilingHeight } from "./elevation.js";
-import { detectRooms, pointInPoly } from "./geometry.js";
+import { detectRooms } from "./geometry.js";
 import { measureSides, measureVertical } from "./measure.js";
 import { flabel } from "./furniture_meta.js";
 import { groupLead, groupOutline } from "./group_frame.js";
@@ -126,7 +127,7 @@ function poseKey(it, opt) {
 var cache = [], CACHE_MAX = 4;
 
 export function ceilingForItem(it) {
-  const room = detectRooms().find(r => pointInPoly(it.x, it.z, r.pts));
+  const room = detectRooms().find(r => inRoom(r, it.x, it.z));
   return room?.ceilH || ceilingHeight();
 }
 

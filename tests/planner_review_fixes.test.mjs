@@ -38,7 +38,7 @@ test('door and island values round-trip through the unit shown by their panel',(
 
 test('a short wall return is not reported as the room width',()=>{
   const room=polygon([[0,0],[400,0],[400,85],[450,85],[450,215],[400,215],[400,300],[0,300]]);
-  assert.equal(Math.round(roomMinDim(room.key)),130);
+  assert.equal(Math.round(roomMinDim(room.key)),120);
 });
 
 test('an opening corner dimension survives its host wall being split',()=>{

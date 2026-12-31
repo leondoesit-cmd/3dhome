@@ -18,8 +18,13 @@ export async function deliverExport(name, blob) {
   const close = document.createElement('button');
   close.textContent = t('close');
   close.onclick = () => dialog.close();
+  let used = false;
+  link.addEventListener('click', () => { used = true; });
   dialog.append(heading, info, hint, link, close);
-  dialog.addEventListener('close', () => { URL.revokeObjectURL(url); dialog.remove(); }, {once:true});
+  // Resolves when the window is gone: was the download link used?
+  const closed = new Promise(resolve => dialog.addEventListener('close', () => {
+    URL.revokeObjectURL(url); dialog.remove(); resolve(used);
+  }, {once:true}));
   document.body.append(dialog); dialog.showModal(); link.focus();
-  return {ready:true};
+  return {ready:true, closed};
 }

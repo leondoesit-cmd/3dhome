@@ -37,7 +37,17 @@
  * this file.
  */
 
-import { wallCurveGeom } from "./wall_curves.js";
+import { captureClear, captureLock } from "./constraint_engine.js";
+import { roomsAtWall } from "./geometry/room_boundary.js";
+import { withWallDocument } from "./wall_context.js";
+import { deliberateHold } from "./wall_validation.js";
+import { applyDefaultLayers } from "./wall_limits.js";
+import { allocatePlanId } from "./state.js";
+import { wallCurveGeom, WALL_HEIGHT_FIELDS } from "./wall_curves.js";
+import { manuallyLocked } from "./layers.js";
+import { guardWallEdit, splitDependencies } from "./wall_protection.js";
+import { wallPhase, setWallDatum } from "./wall_types.js";
+import { WALL_LOOK_FIELDS } from "./zone_spans.js";
 
 const TOL = 2; // cm — the same welding tolerance the layout generator uses
 const PARAM_EPS = 1e-4;
@@ -94,7 +104,8 @@ export function liveNodes(state) {
 }
 
 export function wallBetween(state, a, b) {
-  return state.walls.find((w) => (w.a === a && w.b === b) || (w.a === b && w.b === a)) || null;
+  return state.walls.find(w=>((w.a === a && w.b === b) || (w.a === b && w.b === a)) &&
+    straight(state,w) && wallPhase(w) !== "demolition") || null;
 }
 
 function straight(state, w) {
@@ -106,47 +117,45 @@ function straight(state, w) {
   return a && b ? { a, b } : null;
 }
 
-function fitOpeningOnLength(opening, length) {
-  const host = Math.max(0, length);
-  let width = Math.max(0, Number(opening.width) || 0);
-  if (width > host) { width = host; opening.width = width; }
-  const half = width / 2;
-  opening.s = Math.max(half, Math.min(Math.max(half, host - half), Number(opening.s) || 0));
-}
-
 function nextId(state) {
-  const id = Number(state.idc) || 1;
-  state.idc = id + 1;
-  return id;
+  return allocatePlanId(state);
 }
 
 /* The plain split: cut `wall` at node `ni`, carry the wall's style onto the
    new half, and move any opening past the cut onto it. The planner injects its
    own richer version (locks, MEP devices, anchors) through options.splitWall. */
 export function splitWallAtNode(state, wall, ni) {
+  const result = guardWallEdit(state,()=>splitAtNode(state,wall,ni),"ROOM_LOCKED",{keepsLocks:true});
+  return result?.ok === false && !result.relation ? null : result;
+}
+
+function splitAtNode(state, wall, ni) {
   const g = straight(state, wall);
   if (!g) return null;
   const p = nodePoint(state, ni);
   const s = dist(g.a.x, g.a.z, p.x, p.z);
   const total = dist(g.a.x, g.a.z, g.b.x, g.b.z);
   if (s <= TOL || s >= total - TOL) return null;
+  const rehome = splitDependencies(state,wall,s,total);
+  if (!rehome) return null;
   const oldB = wall.b;
   wall.b = ni;
   const half = { id: nextId(state), a: ni, b: oldB };
-  ["thickness", "height", "tex", "wallTypeId", "layers", "layersReversed", "datum",
-    "kind", "phase", "upperWallTypeId", "splitHeight", "profile", "railing", "join",
-    "layerOverrides", "dimSide", "loc"].forEach((key) => {
+  ["thickness", ...WALL_HEIGHT_FIELDS, ...WALL_LOOK_FIELDS, "wallTypeId", "layers", "layersReversed", "datum", "coreFace",
+    "kind", "phase", "railing", "join",
+    "layerOverrides", "dimSide", "loc", "locked", "lock", "dimUser", "ulayer"].forEach((key) => {
     if (wall[key] !== undefined) half[key] = JSON.parse(JSON.stringify(wall[key]));
   });
   state.walls.push(half);
-  (state.openings || []).forEach((o) => {
-    if (o.wall !== wall.id) return;
-    if (o.s > s) { o.wall = half.id; o.s -= s; }
-  });
-  (state.openings || []).forEach((o) => {
-    if (o.wall === wall.id) fitOpeningOnLength(o, s);
-    else if (o.wall === half.id) fitOpeningOnLength(o, total - s);
-  });
+  rehome(half);
+  if (deliberateHold(wall)) {
+    withWallDocument({...state, openings:state.openings || []},()=>{
+      for (const piece of [wall,half]) {
+        captureLock(piece);
+        captureClear(piece);
+      }
+    });
+  }
   return half;
 }
 
@@ -161,7 +170,8 @@ function splitter(options) {
   if (typeof injected === "function") return injected;
   return (state, wall, point) => {
     const ni = state.nodes.push({ x: point.x, z: point.z }) - 1;
-    if (splitWallAtNode(state, wall, ni)) return ni;
+    const result = splitWallAtNode(state, wall, ni);
+    if (result && result.ok !== false) return ni;
     state.nodes.pop();
     return null;
   };
@@ -182,7 +192,7 @@ export function resolveNode(state, p, options) {
   // it without joining it and the face trace would run straight past
   for (let k = 0; k < state.walls.length; k++) {
     const w = state.walls[k], g = straight(state, w);
-    if (!g) continue;
+    if (!g || wallPhase(w) === "demolition") continue;
     const hit = pointOnSegment(p, g.a, g.b, tol);
     if (!hit || !hit.interior) continue;
     const ni = splitter(opts)(state, w, { x: hit.x, z: hit.z });
@@ -213,7 +223,7 @@ function buildEdge(state, na, nb, spec, options) {
   // ...and so does every wall it crosses, which is cut at the same point
   for (let k = 0; k < state.walls.length; k++) {
     const w = state.walls[k], g = straight(state, w);
-    if (!g) continue;
+    if (!g || wallPhase(w) === "demolition") continue;
     const x = segmentCross(a, b, g.a, g.b, tol);
     if (!x) continue;
     const ni = splitter(opts)(state, w, { x: x.x, z: x.z });
@@ -226,9 +236,12 @@ function buildEdge(state, na, nb, spec, options) {
   for (let i = 0; i < stops.length - 1; i++) {
     const from = stops[i].n, to = stops[i + 1].n;
     if (from === to || stops[i + 1].t - stops[i].t < PARAM_EPS) continue;
-    const existing = wallBetween(state, from, to);
+    const wall = Object.assign({id:null,a:from,b:to},spec);
+    if (wall.datum) setWallDatum(wall, wall.datum);
+    applyDefaultLayers(wall, state);
+    const existing = wallBetween(state,from,to);
     if (existing) { shared.push(existing.id); continue; }
-    const wall = Object.assign({ id: nextId(state), a: from, b: to }, spec);
+    wall.id = nextId(state);
     state.walls.push(wall);
     created.push(wall.id);
   }
@@ -246,6 +259,10 @@ export const DEFAULT_WALL_SPEC = Object.freeze({
    walls with whatever it docked against), and the room key the pair adds up
    to, so the caller can hang metadata on it without re-running the face trace. */
 export function stampRect(state, rect, spec, options) {
+  return guardWallEdit(state,()=>stampRectEdit(state, rect, spec, options),"ROOM_LOCKED");
+}
+
+function stampRectEdit(state, rect, spec, options) {
   const opts = options || {};
   const wallSpec = Object.assign({}, DEFAULT_WALL_SPEC, spec || {});
   const x0 = Math.min(rect.x0, rect.x1), x1 = Math.max(rect.x0, rect.x1);
@@ -253,6 +270,8 @@ export function stampRect(state, rect, spec, options) {
   if (x1 - x0 < 20 || z1 - z0 < 20) return { ok: false, reason: "ROOM_TOO_SMALL" };
 
   const corners = [{ x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 }];
+  if (manuallyLocked(state,"wall",wallSpec))
+    return {ok:false,reason:"ROOM_LOCKED"};
   const idx = corners.map((p) => resolveNode(state, p, opts).index);
   const created = [], shared = [];
   for (let i = 0; i < 4; i++) {
@@ -331,8 +350,8 @@ export function detachRoomSeam(state, roomKey, rooms) {
     const b = clone.has(w.b) ? clone.get(w.b) : w.b;
     if (a === b) return;
     const copy = { id: nextId(state), a, b };
-    ["thickness", "height", "tex", "wallTypeId", "layers", "layersReversed", "datum",
-      "kind", "phase", "upperWallTypeId", "splitHeight", "profile", "railing", "join",
+    ["thickness", ...WALL_HEIGHT_FIELDS, ...WALL_LOOK_FIELDS, "finishZones", "wallTypeId", "layers", "layersReversed", "datum", "coreFace",
+      "kind", "phase", "profile", "railing", "join",
       "layerOverrides", "dimSide", "loc", "bulge", "curve", "geometry"].forEach((key) => {
       if (w[key] !== undefined) copy[key] = JSON.parse(JSON.stringify(w[key]));
     });
@@ -493,8 +512,7 @@ export function removeWall(state, wallId) {
    know before it commits: erasing a shared wall MERGES two spaces (and should
    say so), while erasing an outside wall opens the plan to the world. */
 export function wallSeparates(rooms, wallId) {
-  const id = String(wallId);
-  const touching = rooms.filter((r) => String(r.key).split(",").indexOf(id) !== -1);
+  const touching = roomsAtWall(rooms, wallId);
   return touching.length === 2 ? touching : null;
 }
 
@@ -514,7 +532,13 @@ export function rectOfPoints(pts) {
 
 // All authored straight closed shapes share the same graph insertion path.
 // Caller validates the entire loop and overlap scope before entering a transaction.
-export function stampClosedLoop(state,points,spec,options={}){
+export function stampClosedLoop(state,points,spec,options={}) {
+  return guardWallEdit(state,()=>buildLoop(state,points,spec,options));
+}
+
+function buildLoop(state,points,spec,options) {
+ if (manuallyLocked(state,"wall",spec))
+   return {ok:false,reason:"ROOM_LOCKED"};
  const wallSpec=Object.assign({},DEFAULT_WALL_SPEC,spec||{});
  const idx=points.map(point=>resolveNode(state,point,options).index),created=[],shared=[];
  for(let i=0;i<idx.length;i++){
@@ -525,7 +549,11 @@ export function stampClosedLoop(state,points,spec,options={}){
  return {ok:true,created,shared,nodes:idx,key};
 }
 
-export function insertWallSegment(state,from,to,spec,options={}){
- const a=resolveNode(state,from,options).index,b=resolveNode(state,to,options).index;
- return buildEdge(state,a,b,Object.assign({},DEFAULT_WALL_SPEC,spec),options);
+export function insertWallSegment(state,from,to,spec,options={}) {
+  if (manuallyLocked(state,"wall",spec)) return {ok:false,reason:"ROOM_LOCKED"};
+  return guardWallEdit(state,()=>{
+    const a = resolveNode(state,from,options).index;
+    const b = resolveNode(state,to,options).index;
+    return buildEdge(state,a,b,Object.assign({},DEFAULT_WALL_SPEC,spec,{wallTypeId:spec.wallTypeId ?? spec.type ?? "generic"}),options);
+  });
 }

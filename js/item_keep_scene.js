@@ -8,7 +8,7 @@
    js/item_keep_edit.js. */
 import { S } from "./state.js";
 import { wallGeom } from "./geometry.js";
-import { wallDatumOffset } from "./wall_types.js";
+import { wallReferenceOffset } from "./wall_types.js";
 import { itemOutline } from "./item_outline.js";
 import { itemVSpan, knownVSpan } from "./furniture.js";
 import { ceilingHeight } from "./elevation.js";
@@ -25,7 +25,7 @@ export function keepScene() {
   if (sceneMemo.key === key && sceneMemo.scene) return sceneMemo.scene;
   var scene = buildKeepScene({ walls: S.walls, openings: S.openings, items: S.items, ceiling: ceil }, {
     geom: wallGeom,
-    datum: w => w.datum && w.datum !== "center" ? wallDatumOffset(w, S) : 0,
+    datum: w => w.datum && w.datum !== "center" ? wallReferenceOffset(w, S) : 0,
     outline: function (it) { return itemOutline(it); },
     span: function (it) { return knownVSpan(it); },
   });

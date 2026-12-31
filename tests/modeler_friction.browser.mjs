@@ -23,6 +23,7 @@ for(const width of [344,717,1280]) test(`nonblocking recovery and expression col
   await page.goto('/');await page.waitForBoot();
   await page.eval(async()=>{window.__blocking=0;window.confirm=window.prompt=()=>{window.__blocking++;return false;};const {openModeler}=await import('/js/modeler.js');openModeler();});
   await page.waitUntil(()=>document.getElementById('mdDecision')?.open);
+  const owner=await page.eval(()=>sessionStorage.getItem('home3d_modeler_tab_id'));
   const recovery=await page.eval(async()=>{
    let frames=0;await new Promise(resolve=>requestAnimationFrame(()=>{frames++;requestAnimationFrame(()=>{frames++;resolve();});}));
    const d=document.getElementById('mdDecision'),r=d.getBoundingClientRect();
@@ -31,8 +32,12 @@ for(const width of [344,717,1280]) test(`nonblocking recovery and expression col
   assert.equal(recovery.frames,2);assert.match(recovery.text,/Recovery <test>/);assert.ok(recovery.left>=0&&recovery.right<=recovery.screen);assert.ok(recovery.focus);
   // Escape dismisses the question without deleting recovery material.
   await page.eval(()=>document.getElementById('mdDecision').dispatchEvent(new Event('cancel',{cancelable:true})));
-  assert.ok(await page.eval(async()=>{const {loadModelerDraftRecord}=await import('/js/core/model_library_store.js');return await loadModelerDraftRecord(sessionStorage.getItem('home3d_modeler_tab_id'));}));
-  await page.eval(async()=>{const {closeModeler,openModeler}=await import('/js/modeler.js');closeModeler();openModeler();});
+  // The tab starts on a draft slot of its own; the old one stays recoverable.
+  assert.notEqual(await page.eval(()=>sessionStorage.getItem('home3d_modeler_tab_id')),owner);
+  assert.ok(await page.eval(async id=>{const {loadModelerDraftRecord}=await import('/js/core/model_library_store.js');return await loadModelerDraftRecord(id);},owner));
+  await page.eval(id=>sessionStorage.setItem('home3d_modeler_tab_id',id),owner);
+  await page.goto('/');await page.waitForBoot();
+  await page.eval(async()=>{window.__blocking=0;window.confirm=window.prompt=()=>{window.__blocking++;return false;};const {closeModeler,openModeler}=await import('/js/modeler.js');closeModeler();openModeler();});
   await page.waitUntil(()=>document.getElementById('mdDecision')?.open);
   await page.eval(()=>document.querySelector('#mdDecision [data-decision="accept"]').click());
   await page.waitUntil(()=>!document.getElementById('mdDecision'));

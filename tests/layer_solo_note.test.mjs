@@ -1,9 +1,9 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
-import { S } from "../js/state.js";
+import { S, canEditPlan } from "../js/state.js";
 import { categoryState } from "../js/item_categories.js";
-import { hiddenSummary, soloApplies, initLayers, LAYER_IDS, layerState, resetLayers, saveLayers, setWorkLayer, soloVis } from "../js/layers.js";
+import { hiddenSummary, soloApplies, initLayers, LAYER_IDS, layerState, resetLayers, revealServiceLayers, saveLayers, setWorkLayer, soloVis } from "../js/layers.js";
 import { userLayers } from "../js/user_layers.js";
 import en from "../js/i18n/en.js";
 import he from "../js/i18n/he.js";
@@ -18,6 +18,50 @@ beforeEach(() => {
   resetLayers();
   S.workspace.userLayers = [];
   S.walls = [];
+});
+
+test("Services restores its own fades after repeated selection and a preference reload", () => {
+  let raw;
+  globalThis.localStorage = { getItem: () => raw, setItem: (_, value) => { raw = value; } };
+  try {
+    S.layers.mep.vis = "hide";
+    S.layers.annotations.vis = "ghost";
+    S.layers.underlay.vis = "hide";
+    const original = readVis();
+    revealServiceLayers();
+    revealServiceLayers();
+    assert.equal(S.workSet, "mep");
+    assert.equal(S.workSetPinned, false);
+    assert.equal(S.layers.structure.vis, "ghost");
+    assert.equal(S.layers.furniture.vis, "ghost");
+    assert.equal(S.layers.mep.vis, "show");
+    saveLayers();
+    initLayers();
+    setWorkLayer("structure");
+    assert.deepEqual(readVis(), original);
+    saveLayers();
+    initLayers();
+    assert.deepEqual(readVis(), original);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test("manual ghost, hide and solo take precedence over Services", () => {
+  const { calls } = layerUI();
+  revealServiceLayers();
+  calls.visibilityRow(S.layers.structure).children.at(-1).children[1].click();
+  calls.visibilityRow(S.layers.furniture).children.at(-1).children[2].click();
+  setWorkLayer("furniture");
+  assert.equal(S.layers.structure.vis, "ghost");
+  assert.equal(S.layers.furniture.vis, "hide");
+  const original = readVis();
+  revealServiceLayers();
+  calls.solo("annotations");
+  setWorkLayer("structure");
+  assert.equal(soloApplies(), true);
+  calls.restoreSolo();
+  assert.deepEqual(readVis(), original);
 });
 
 test("first solo saves a copy and shows only the chosen built-in layer at full opacity", () => {
@@ -115,8 +159,8 @@ function layerUI() {
   let language = en, syncLanguage, afterRender;
   const t = (key, vars = {}) => language[key]?.replace(/\{(\w+)\}/g, (_, name) => vars[name]) ?? key;
   const calls = {
-    S, LAYER_IDS, VIS_IDS: ["show", "ghost", "hide"], soloVis, soloApplies, setWorkLayer, layerState, hiddenSummary, userLayers, categoryState,
-    labelOf: id => t("lay_" + id), t, window, flash() {},
+    S, canEditPlan, LAYER_IDS, VIS_IDS: ["show", "ghost", "hide"], soloVis, soloApplies, setWorkLayer, layerState, hiddenSummary, userLayers, categoryState,
+    labelOf: id => t("lay_" + id), t, window, flash() {}, showLayerNote() {},
     onLangChange: callback => { syncLanguage = callback; },
     onAfterRender: callback => { afterRender = callback; },
     document: { getElementById: id => panes[id], createElement: () => new NoteElement() },

@@ -23,7 +23,7 @@
               Nothing else is solid accent, so solid always means "do".
 
    Scope: the modern planner only — body.pro-skin (desktop) and
-   body.pro-compact (touch). The classic layout (html[data-ui="legacy"])
+   body.pro-compact (touch). The layout before those
    keeps its own look on purpose. Colours come from the theme tokens in
    css/styles.css / css/pro_skin.css, so every theme follows.
    ========================================================================== */
@@ -186,20 +186,6 @@ html body.pro-skin #topbar .ps-share {
   font-weight: 600;
 }
 
-/* ---- 4. the ribbon -----------------------------------------------------------
-   Tabs stay a tab row (underline), only their type is aligned. The armed tool
-   was solid accent — the same paint as Share — so "Select" read as a button
-   to press rather than the tool in hand. It is ON now, like every other
-   selected thing. */
-html body.pro-skin #pro-ribbon .pr-tab { font-size: var(--ui-fs); }
-html body.pro-skin #pro-ribbon .pr-tool { border-radius: var(--ui-r); }
-html body.pro-skin #pro-ribbon .pr-tool.on {
-  background: var(--ui-on-bg);
-  color: var(--ui-on-fg);
-  box-shadow: var(--ui-on-ring);
-}
-html body.pro-skin #pro-ribbon .pr-tool.on :is(i, svg, span) { color: inherit; }
-
 /* ---- 5. drafting aids (OSNAP / ORTHO / GRID) ----------------------------------
    11px monospace, solid when on — they were the only toggles in another
    typeface. Same chip as everything else; the F-key hint stays, quieter. */
@@ -251,8 +237,8 @@ html body:is(.pro-skin, .pro-compact) :is(#view-2d .plan-style-btn, #psLayersChi
   font-size: var(--ui-fs);
   font-weight: 600;
 }
-html body:is(.pro-skin, .pro-compact) :is(#view-2d .plan-style-btn, #view-2d .view-max-btn) { width: 32px; padding: 0; }
-html body:is(.pro-skin, .pro-compact) #right-inspector .inspector-preview-reset { height: 28px; min-height: 28px; font-size: var(--ui-fs-sm); }
+html body:is(.pro-skin, .pro-compact) :is(#view-2d .plan-style-btn, #view-2d .view-max-btn) { justify-content: center; width: 32px; padding: 0; }
+html body:is(.pro-skin, .pro-compact) #right-inspector .inspector-preview-reset { height: 28px; min-height: 28px; font-size: var(--ui-fs-sm); color: var(--text-main); }
 html body:is(.pro-skin, .pro-compact) #floor-tabs {
   background: var(--ui-float-bg);
   box-shadow: var(--ui-float-ring);
@@ -284,6 +270,11 @@ html body.pro-compact #view-2d .plan-style-btn { width: 36px; }
 html body.pro-compact.dock-rail #view-2d > .plan-style-btn {
   top: auto;
   bottom: calc(var(--ps-dock-h, 56px) + 20px + env(safe-area-inset-bottom, 0px));
+}
+/* ...and the floating coach bulb stacks above it (36px chip + 8px gap) instead
+   of keeping its phone position, which overlapped the chip by 14px. */
+html body.pro-compact.dock-rail .ps-coach-float {
+  bottom: calc(var(--ps-dock-h, 56px) + 64px + env(safe-area-inset-bottom, 0px));
 }
 /* "All tools" opens a sheet; it is not a mode that is on. Solid accent made
    it look like the active one of the two left dock buttons. */
@@ -506,7 +497,7 @@ body.compact-nav #view-3d { --b3d-bottom: calc(var(--mobile-nav-block, 48px) + v
 #view-3d:has(> .b3d-chain:not([hidden])):has(> .b3d-hint:not([hidden])) > .b3d-preview-pop { bottom: calc(var(--b3d-bottom) + 2 * var(--b3d-step)); }
 #view-3d:has(> .b3d-hint:not([hidden])) #plan-hint { display: none !important; }
 /* the first-use navigation bubble stands in the same strip; building has begun */
-#view-3d:has(> :is(.b3d-chain, .b3d-hint):not([hidden])) > .hint { display: none !important; }
+#view-3d:has(> :is(.b3d-chain, .b3d-hint, .b3d-preview-pop):not([hidden])) > .hint { display: none !important; }
 #view-3d > .b3d-hint .b3d-hint-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #view-3d > .b3d-hint > button { pointer-events: auto; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-main); cursor: pointer; }
 #view-3d > .b3d-hint > button[hidden] { display: none !important; }
@@ -526,6 +517,7 @@ body.compact-nav #view-3d { --b3d-bottom: calc(var(--mobile-nav-block, 48px) + v
   background: var(--ui-float-bg, var(--bg-panel));
   box-shadow: var(--ui-float-ring, var(--shadow-md)), 0 8px 24px rgba(16, 21, 34, 0.16);
 }
+#view-3d > .b3d-preview-pop .b3d-seg > .b3d-mode { flex: 1 1 auto; }
 #view-3d > .b3d-preview-pop .b3d-seg { display: flex; gap: 2px; padding: 2px; border-radius: var(--ui-r, 8px); background: var(--btn-bg); }
 #view-3d > .b3d-preview-pop .b3d-mode[aria-pressed="true"] { background: var(--ui-on-bg, var(--accent-soft)); color: var(--ui-on-fg, var(--accent)); box-shadow: var(--ui-on-ring, none); font-weight: 600; }
 #view-3d > .b3d-preview-pop .b3d-opacity { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); }
@@ -621,7 +613,7 @@ html body.pro-skin #view-2d :is(.plan-style-btn, .view-max-btn):hover {
   background: linear-gradient(var(--btn-bg-hover), var(--btn-bg-hover)), var(--ui-float-bg);
   color: var(--text-main);
 }
-html body.pro-skin #view-2d .plan-style-btn[aria-pressed="true"] {
+html body:is(.pro-skin, .pro-compact) #view-2d .plan-style-btn[aria-pressed="true"] {
   background: linear-gradient(var(--ui-on-bg), var(--ui-on-bg)), var(--ui-float-bg);
   color: var(--ui-on-fg);
   box-shadow: var(--ui-on-ring), var(--ui-float-ring);
@@ -689,14 +681,6 @@ html body.touch-desk:is(.pro-skin, .pro-compact) {
   --ui-h-sm: 32px;
   --ui-h: 40px;
 }
-html body.touch-desk .pr-bar { height: 44px; }
-html body.touch-desk .pr-tab { min-height: 44px; }
-html body.touch-desk.pro-skin .pr-editor-ribbon .pr-items,
-html body.touch-desk.pro-skin .pr-editor-ribbon.pr-dense .pr-items { grid-template-rows: repeat(2, 40px); gap: 3px; }
-html body.touch-desk.pro-skin .pr-editor-ribbon .pr-tool,
-html body.touch-desk.pro-skin .pr-editor-ribbon.pr-dense .pr-tool,
-html body.touch-desk.pro-skin .pr-editor-ribbon .pr-items > .pr-fold-more { height: 40px; }
-html body.touch-desk .pr-menu-item,
 html body.touch-desk .dropdown-menu :is(button, [role="menuitem"]),
 html body.touch-desk .pr-every-panel .pe-tools button { min-height: 44px; }
 html body.touch-desk .pr-every-panel .pe-editors button,
@@ -717,16 +701,16 @@ body.dist-pill-hover #v3d { cursor: pointer !important; }
 .dist-pop {
   position: fixed; z-index: 61; direction: ltr; min-width: 190px; max-width: min(280px, calc(100vw - 16px));
   display: flex; flex-direction: column; gap: 6px; padding: 8px;
-  background: var(--panel, #fff); color: var(--text, #1d2433);
-  border: 1px solid color-mix(in srgb, var(--text, #1d2433) 18%, transparent); border-radius: 10px;
+  background: var(--bg-panel); color: var(--text-main);
+  border: 1px solid color-mix(in srgb, var(--text-main) 18%, transparent); border-radius: 10px;
   box-shadow: 0 8px 24px rgba(15, 23, 32, .22); font-size: 13px;
 }
 .dist-pop-row { display: flex; align-items: center; gap: 6px; }
 .dist-pop-input {
   flex: 1 1 auto; min-width: 0; width: 90px; height: 30px; padding: 0 8px; box-sizing: border-box;
   font: 600 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; direction: ltr; text-align: right;
-  border: 1px solid color-mix(in srgb, var(--text, #1d2433) 25%, transparent); border-radius: 6px;
-  background: var(--bg-input, var(--panel, #fff)); color: inherit;
+  border: 1px solid color-mix(in srgb, var(--text-main) 25%, transparent); border-radius: 6px;
+  background: var(--input-bg); color: inherit;
 }
 .dist-pop-unit { opacity: .75; font-size: 12px; }
 .dist-pop-ok, .dist-pop-unlock {
@@ -748,3 +732,78 @@ body.compact-nav .dist-pop-lock { min-height: 44px; }
 .item-keeps-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; direction: ltr; unicode-bidi: isolate; }
 .item-keeps-unlock { height: 26px; min-width: 26px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
 .item-keeps-unlock:hover { background: color-mix(in srgb, #f17c6b 16%, transparent); }
+
+/* An alert has to stay readable and clickable: while one is up, the tool layer
+   rises above the layer chip (z 16) and the panel above the floor strip. */
+#plan-tools:has(.plan-tool-status.has-msg) { z-index: 20; }
+#plan-tools.pt-dock .pt-panel:has(.plan-tool-status.has-msg) { position: relative; z-index: 6; }
+
+/* Accessibility floor: applies to every theme, loads after the skins. */
+:where(button, [role="button"], [role="menuitem"], a, summary, select, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.ps-dock-menu > button:focus-visible, #modeler .md-view-flyout > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+@media (forced-colors: active) {
+  :where(button, [role="button"], [role="menuitem"], select, input, textarea) { border: 1px solid ButtonText; }
+  :where(button, [role="button"], [role="menuitem"], a, select, input, textarea):focus-visible { outline: 2px solid Highlight; }
+}
+
+/* ---- 12. narrow or coarse screens: every top-bar / ribbon / status target >= 32px
+   The pro-skin chrome is built for a mouse (28-30px buttons, 24-26px tabs). Below
+   1024px, or on any coarse pointer, nothing a finger has to hit stays under 32px
+   in either direction. Sizes only grow by 2-4px; the icons and labels keep theirs.
+   (touch-desk and compact-nav already go further and win by specificity/order.) */
+@media (max-width: 1024px), (pointer: coarse) {
+  html body.pro-skin #topbar :is(button, .dd-btn, .dropdown-trigger, #toggle-left, #toggle-right, #workspaceBtn, #clearCacheBtn),
+  html body.pro-skin .ps-modes button,
+  html body.pro-skin .ps-plan-bar :is(button, .ps-allcmds, .ps-coach, .ps-mic, .cad-chip, .pn-walk, .pn-look, .pn-roof, .pn-walls, .pn-preview, #cadTuneBtn),
+  html body.pro-skin .ps-plan-bar > .ps-cmdbar > .ps-modes button,
+  html body.pro-skin .ps-plan-bar .ps-cmd-input,
+  html body.pro-skin .hist-tab,
+  html body.pro-skin .ps-left-more,
+  html body.pro-skin .ps-coach { min-width: 32px; min-height: 32px; }
+  html body.pro-skin #psPlanBar .ps-modes > button { height: 32px; min-height: 32px; min-width: 32px; }
+  html body.pro-skin :is(button.cad-chip, #cadTuneBtn),
+  html body.pro-skin #view-3d > .planner-navigation > button { min-width: 32px; min-height: 32px; height: auto; }
+  html body.pro-skin #view-3d > .planner-navigation > button { height: 32px; }
+  html body.pro-skin .ps-ai-status { min-height: 32px; min-width: 32px; justify-content: center; box-sizing: border-box; }
+  html body.pro-skin select#cadTarget { min-height: 32px; min-width: 44px; }
+  /* the 32px targets need the room the 10px gaps took, or Share runs off a 768px bar */
+  html body.pro-skin #topbar { gap: 6px; }
+  /* the 32px chips and the AI badge no longer fit the status strip beside the
+     16px gaps and the "Measure to" label: tighten the gaps below 1280px of pane
+     and drop the label (the select keeps its title) below 760px, so the tuning
+     chip is never clipped or stacked on the AI badge */
+  html body.pro-skin #view-2d.plan-tools-compact [id="cad-status"] { gap: 8px; }
+  html body.pro-skin #view-2d.plan-tools-tight [id="cad-status"] #cadTargetLabel { display: none; }
+  html body.pro-skin [id="cad-status"] :is(#cadTuneBtn, .ps-ai-status, #cadToggles) { flex-shrink: 0; }
+}
+
+/* ---- 13. visual-review fixes (2026-12-12) ---------------------------------------
+   The "Structure is not the layer you're editing" pill is the only panel in the
+   plan's left zone and used to sit exactly on the Floor switcher, hiding it:
+   it now starts below the floor pill and the layer chip. The selection text in
+   the status strip may give way (ellipsis) instead of pushing OSNAP / ORTHO /
+   GRID off the strip. Search fields keep Hebrew + Latin placeholders in the
+   order a reader expects instead of inheriting the chrome's fixed LTR. */
+html body.pro-skin #plan-tools .pt-zone[data-zone="left"]:has(.plan-tool-status.has-msg) { margin-top: 88px; margin-left: 11px; }
+html body.pro-skin .ps-plan-bar > [id="cad-status"] > [id="cadMain"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html body.pro-skin .ps-plan-bar > [id="cad-status"] > [id="cadMain"] > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html input::placeholder, html textarea::placeholder { unicode-bidi: plaintext; }
+/* The wall inspector's five tabs shared the 10px segment padding, so "Assembly",
+   "Openings" and "Constraints" were cut to "Asse...", "O" (under its count) and
+   "Con...". Words size the tabs; the count sits after its label, not on it. */
+html body:is(.pro-skin, .pro-compact) #right-inspector .wi-tabs > button { flex: 1 1 auto; padding: 0 3px; gap: 3px; letter-spacing: 0; }
+html body:is(.pro-skin, .pro-compact) #right-inspector .wi-tabs > button > .wi-tab-badge { position: static; flex: none; margin: 0; border-width: 0; min-width: 15px; padding: 0 3px; box-shadow: none; }

@@ -1,3 +1,4 @@
+import {hebrewForm} from '../js/modeler/hebrew_texts.js';
 import {registerQuickForm} from '../js/modeler_quick_form.js';
 import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
@@ -19,7 +20,7 @@ function fixture(){
  const element=()=>({children:[],hidden:false,value:'',classList:{add(){},remove(){},contains:()=>false},appendChild(x){this.children.push(x);},setAttribute(){},focus(){},select(){},addEventListener(){}});
  const host=element(),buttons=[],fields=[],closed=[],E={authoring:{},docType:'assembly',mode:'3d'},calls={refresh:0,valid:true};
  Object.defineProperty(host,'innerHTML',{set(){this.children=[];},get(){return '';}});
- const ctx={registerQuickForm,E,root:{querySelector:()=>host,classList:{add(){},remove(){}}},motionPlaybackCancel:null,el:element,t:x=>x,namedButton:x=>x,
+ const ctx={hebrewForm,registerQuickForm,E,root:{querySelector:()=>host,classList:{add(){},remove(){}}},motionPlaybackCancel:null,el:element,t:x=>x,namedButton:x=>x,
   featureField:(body,field,value)=>{const input=element();input.value=value;fields.push({field,input});return input;},
   btn:(label,callback,cls)=>{const b=element();b.callback=callback;b.cls=cls;buttons.push(b);return b;},
   requestAnimationFrame:fn=>fn(),syncCommandManager(){},document:{body:element()},validateFeatureInputs:()=>calls.valid,

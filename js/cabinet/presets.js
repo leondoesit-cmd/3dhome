@@ -1,9 +1,11 @@
 /* Cabinet presets, default hardware and blank specs, split out of
    js/cabinet.js. It shares the editor's state through live imports from
    ../cabinet.js. */
+import { randomUUID } from "../core/uuid_fallback.js";
+import { isCustomBoard } from "./custom_boards.js";
 import { bandById, defaultBand, defaultProfile, defaultStock } from "../stock.js";
 import {
-  CARCASS, FAM, FINISH, FRONTS, PRESETS, SEC, STD, door, inc_partSeq,
+  CARCASS, FAM, FINISH, FRONTS, PRESETS, SEC, STD, door,
   isCorner, isFloat, sec,
 } from "../cabinet.js";
 
@@ -28,6 +30,7 @@ function defHW(fam) {
 }
 
 // A fresh spec for a family at a given size — this is what "ברירת מחדל" means.
+const KEPT_ON_REPLAN = ["gap", "drawerBox", "sag", "wallHang", "trim", "wallFit", "slope", "grainMatch", "runRules", "clientPage", "productionConvention"];
 export function makeSpec(presetId, w, h, d, prev) {
   var p = presetById(presetId) || PRESETS[0],
     f = FAM[p.fam] || FAM.wardrobe,
@@ -64,6 +67,13 @@ export function makeSpec(presetId, w, h, d, prev) {
     profile: (prev && prev.profile) || defaultProfile(p.fam),
     hw: Object.assign(defHW(p.fam), (prev && prev.hw) || {}),
   };
+  /* What the user set on the cabinet as a whole is not the preset's to answer:
+     a resize must not silently drop the drawer runners or the cornice. */
+  if (prev) {
+    KEPT_ON_REPLAN.forEach(function (k) { if (prev[k] != null) sp[k] = prev[k]; });
+    if (same && prev.shelf) sp.shelf = prev.shelf === prev.panel ? sp.panel : prev.shelf;
+    if (sp.top && prev.worktopCutouts) sp.worktopCutouts = prev.worktopCutouts;
+  }
   sp.cols = p.gen(w, h, d, sp);
   // `auto` = this layout is still the preset's own answer to this size, so a
   // resize may re-plan it. The designer clears the flag the moment the user
@@ -195,10 +205,16 @@ function tagParts(sp) {
   dup.forEach(function (o) {
     var id;
     do {
-      id = "p" + inc_partSeq();
+      id = "p" + randomUUID();
     } while (taken[id]);
     o.hid = id;
     taken[id] = 1;
+  });
+  // The existing hardware keys survive re-planning and distinguish copied
+  // parts. Use them for nested plan patches without changing board names.
+  sp.cols.forEach(function (c) {
+    c.id = c.hid;
+    for (const s of c.secs || []) s.id = s.hid;
   });
 }
 
@@ -206,7 +222,10 @@ export function normalizeSpec(sp, w, h, d) {
   sp.panel = sp.panel || STD.panel;
   sp.shelf = sp.shelf || sp.panel;
   sp.gap = sp.gap == null ? STD.gap : sp.gap;
-  sp.hw = Object.assign(defHW(sp.fam), sp.hw || {});
+  // filled in where it is: controls of the open designer hold on to this object
+  var hwNow = Object.assign(defHW(sp.fam), sp.hw || {});
+  if (sp.hw) { Object.keys(sp.hw).forEach(function (k) { delete sp.hw[k]; }); Object.assign(sp.hw, hwNow); }
+  else sp.hw = hwNow;
   if (!CARCASS[sp.carcass]) sp.carcass = "full";
   if (sp.corner !== "diag") sp.corner = null;
   if (!(sp.cornerFront > 20)) sp.cornerFront = STD.cornerFront;
@@ -218,8 +237,9 @@ export function normalizeSpec(sp, w, h, d) {
   }
   if (!(sp.elev >= 0)) sp.elev = (FAM[sp.fam] || FAM.wardrobe).elev || 0;
   if (!FRONTS[sp.front]) sp.front = "flat";
-  if (!FINISH[sp.finFront]) sp.finFront = "auto";
-  if (!FINISH[sp.finCarcass]) sp.finCarcass = "auto";
+  // a user's own board keeps its id even while its record is not loaded
+  if (!FINISH[sp.finFront] && !isCustomBoard(sp.finFront)) sp.finFront = "auto";
+  if (!FINISH[sp.finCarcass] && !isCustomBoard(sp.finCarcass)) sp.finCarcass = "auto";
   sp.stock = Object.assign(defaultStock(sp.fam), sp.stock || {});
   if (!bandById(sp.band)) sp.band = defaultBand(sp.fam);
   if (!sp.profile) sp.profile = defaultProfile(sp.fam);
@@ -266,6 +286,7 @@ export function normalizeSpec(sp, w, h, d) {
     // a closed box spends a board between compartments; a floating run spends
     // one under every shelf, including the bottom one
     distribute(sl, innerH - (sl.length - 1 + inner.boardPerSec) * st, function (s) {
+      if (s.t === "appl" && s.appl) return STD.minSec; // its class says the size
       return Math.max(STD.minSec, (SEC[s.t] || SEC.shelves).min);
     });
     c.secs.forEach(function (s) {

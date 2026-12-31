@@ -1,0 +1,141 @@
+/* Room finishes and wall finish zones in the inspector
+   (js/ui_room_finishes.js, js/ui_wall_zones.js). */
+/* a .sub-panel waits for a script to show it; these are always there */
+.sub-panel.rf-section { display: block; }
+.rf-section > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; min-height: 28px; }
+.rf-section > summary .sub-panel-title { margin: 0; }
+.rf-section > summary::marker { content: none; }
+.rf-section > summary::-webkit-details-marker { display: none; }
+.rf-state { font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-muted); text-align: end; }
+.rf-state::after { content: "▾"; margin-inline-start: 6px; }
+.rf-section[open] > summary .rf-state::after { content: "▴"; }
+.rf-section[open] > summary { margin-bottom: 6px; }
+.rf-section > :not(summary) + * { margin-top: 6px; }
+.rf-chip { width: 22px; height: 22px; border-radius: 4px; background-size: cover; border: 1px solid var(--border-color); flex: none; }
+.rf-zone { width: 100%; text-align: start; cursor: pointer; }
+.rf-zone.active { border-color: var(--accent); }
+#w_zones { display: grid; gap: 8px; min-width: 0; }
+#w_zones .rf-zone.active { background: color-mix(in srgb, var(--accent) 18%, var(--input-bg)); color: var(--text-main); }
+#w_zones .rf-zone.active .wi-sw-txt span { color: var(--text-main); }
+
+/* Wall types (js/ui_wall_types.js): a cut through the wall over its layers */
+.bp-modal.wt-modal { width: min(620px, calc(100vw - 28px)); max-height: calc(100vh - 28px); overflow: auto; }
+.wt-field { display: grid; gap: 4px; min-width: 0; font-size: 12px; color: var(--text-muted); }
+.wt-field :is(select, input:not([type="radio"], [type="color"])) { width: 100%; min-width: 0; min-height: 36px; box-sizing: border-box; }
+.wt-top { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
+.wt-names { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.wt-modal button i { margin-inline-end: 6px; }
+.wt-cut { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: 12px; color: var(--text-muted); }
+.wt-bar { display: flex; height: 44px; border: 1px solid var(--text-muted); overflow: hidden; }
+.wt-bar i { flex: 0 1 0; min-width: 4px; border-inline-end: 1px solid var(--text-muted); }
+.wt-bar i:last-child { border: 0; }
+.wt-about { margin: 0; font-size: 13px; color: var(--text-muted); }
+.wt-heading { margin: 6px 0 0; font-size: 13px; }
+.wt-layers { display: grid; gap: 10px; }
+.wt-layer { display: grid; grid-template-columns: minmax(120px, 1fr) 96px 48px 52px 36px; gap: 8px; align-items: end; }
+.wt-layer input[type="color"] { width: 48px; height: 36px; padding: 2px; box-sizing: border-box; }
+.wt-layer input[type="radio"] { width: 20px; height: 20px; margin: 8px auto; }
+.wt-remove { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; }
+.wt-modal .wt-remove i { margin: 0; }
+@media (max-width: 520px) {
+  .wt-layer { grid-template-columns: 1fr 48px 52px 40px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); }
+  .wt-layer > :first-child { grid-column: 1 / -1; }
+  .wt-modal :is(button, select, .wt-field input:not([type="radio"])) { min-height: 40px; }
+  .wt-remove { width: 40px; height: 40px; }
+}
+
+/* ---- change many walls (js/ui_wall_batch.js) ---- */
+.bp-modal.wb-modal { width: min(720px, calc(100vw - 28px)); }
+.wb { display: grid; gap: 12px; }
+.wb-modal { --wb-safe: var(--warn); }
+.wb p { margin: 0; }
+:is(.wb, .wb-square) [hidden] { display: none; }
+.wb-count, .wb-limit { color: var(--text-muted); font-size: 13px; }
+.wb-limit.short { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 8px; color: var(--text-main); }
+.wb-limit.short strong { flex: 1 1 220px; }
+.wb-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--border-color); border-radius: 8px; }
+.wb-ask p { flex: 1 1 260px; }
+.wb-pieces { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; direction: ltr; } /* left is left in every language */
+.wb-end { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.wb-end select { min-height: 36px; }
+.wb-pieces label { display: grid; gap: 6px; direction: inherit; }
+.wb-distance .wb-pieces { direction: inherit; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin-bottom: 12px; }
+.wb-pieces :is(input, select) { width: 100%; box-sizing: border-box; min-height: 40px; }
+.wb-map { display: block; width: 100%; height: min(260px, 28vh); direction: ltr; background: var(--bg-canvas-2d); border: 1px solid var(--border-color); border-radius: 8px; }
+/* Colour says what a wall is; the band around it says it is chosen. */
+.wb-map :is(line, polyline) { stroke: var(--text-muted); stroke-linecap: square; }
+.wb-map g { cursor: pointer; }
+.wb-map .wb-hit { stroke: transparent; }
+.wb-map .wb-band { stroke: none; }
+.wb-map g:hover .wb-band { stroke: var(--border-color); }
+.wb-map .on .wb-band { stroke: var(--accent); }
+.wb-map .stop .wb-band { stroke: var(--danger); stroke-dasharray: 16 12; stroke-linecap: butt; }
+.wb-map .wb-exterior .wb-line, .wb-map :is(line, polyline).wb-exterior { stroke: var(--text-main); }
+.wb-map .wb-interior .wb-line { stroke: var(--success); }
+.wb-map .wb-mamad .wb-line { stroke: var(--wb-safe); }
+.wb-map .on .wb-line { stroke-linecap: butt; }
+.wb-map .wb-next { stroke: var(--accent); stroke-dasharray: 14 9; stroke-linecap: butt; }
+.wb-map .wb-room { fill: var(--accent); fill-opacity: 0.22; }
+.wb-square .wb-map :is(line, polyline).wb-exterior { opacity: 0.55; }
+.wb-map .wb-arrow line { stroke: var(--accent); }
+.wb-map .wb-arrow polygon { fill: var(--accent); }
+.wb-square p { margin-block: 8px; }
+.wb-square .bp-btnrow { margin-top: 0; }
+.wb-square .wb-map text { fill: var(--text-main); stroke: var(--bg-canvas-2d); stroke-width: 5; paint-order: stroke; text-anchor: middle; font-weight: 600; }
+.wb-changes { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.wb-changes :is(th, td) { padding: 6px 8px; border-bottom: 1px solid var(--border-color); text-align: start; font-weight: 400; }
+.wb-changes th { color: var(--text-muted); }
+.wb-changes td:last-child { font-weight: 600; }
+.wb-key { display: flex; gap: 18px; font-size: 13px; }
+.wb-key span { display: inline-flex; align-items: center; gap: 6px; }
+.wb-key i { width: 22px; height: 0; border-top: 8px solid var(--text-main); opacity: 0.55; }
+.wb-key i.next { border-top: 4px dashed var(--accent); opacity: 1; }
+.wb-square .wb-map line.wb-lead { stroke: var(--text-muted); }
+.wb-kinds { display: flex; flex-wrap: wrap; gap: 8px; }
+.wb-kind { flex: 1 1 140px; min-width: 0; text-align: start; }
+.wb-kind small { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.wb-kind small span { white-space: nowrap; }
+.wb-modal .bp-btnrow button:disabled { opacity: 0.45; cursor: default; }
+.wb-kind { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; justify-items: start; padding: 8px 12px; border: 1px solid var(--border-color); border-inline-start: 5px solid var(--text-muted); border-radius: 8px; background: var(--bg-panel); color: var(--text-main); font: inherit; text-align: start; cursor: pointer; }
+.wb-modal .wb-kind.wb-unknown { flex: 1 1 100%; display: flex; justify-content: flex-start; flex-wrap: wrap; gap: 4px 10px; padding-block: 6px; }
+@media (max-width: 767px) {
+  .wb-modal .wb { gap: 8px; }
+  .wb-modal .wb-map { height: 19vh; }
+  .wb-modal .wb-kind { padding-block: 6px; }
+  .wb-modal .wb-fields { grid-template-columns: 1fr 1fr; }
+  .wb-modal .wb-fields > :first-child { grid-column: 1 / -1; }
+}
+.wb-kind small { color: var(--text-muted); }
+.wb-kind.wb-exterior { border-inline-start-color: var(--text-main); }
+.wb-kind.wb-interior { border-inline-start-color: var(--success); }
+.wb-kind.wb-mamad { border-inline-start-color: var(--wb-safe); }
+.wb-kind[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -1px; }
+.wb-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.wb-stop { color: var(--danger); }
+/* what holds the wall: its name shows it in the plan, the box lets go of it */
+.wb-holds { display: grid; gap: 6px; margin-bottom: 4px; }
+.wb-holds:empty { display: none; }
+.wb-holds > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; padding: 6px 12px 6px 6px; border: 1px solid var(--border-color); border-radius: 8px; }
+.wb-holds-all { justify-self: end; min-height: 36px; }
+:is(.wb-square, .wb-break) p:empty { display: none; }
+.wb-holds > p { margin: 0; }
+/* a row brought into view stops above the buttons that stay at the bottom */
+.wb-square :is(.wb-holds, .wb-holds *) { scroll-margin-bottom: 84px; }
+.wb-square .bp-btnrow { position: sticky; bottom: -22px; z-index: 1; padding: 8px 0 22px; background: var(--pro-surface, var(--bg-app)); }
+body.st-phone .wb-square .bp-btnrow button { min-height: 44px; }
+body.st-phone .wb-holds label, body.st-phone .wb-holds-all { min-height: 44px; }
+.wb-holds label { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+.wb-holds input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
+.wb-modal button:disabled, .wb-square button:disabled { opacity: 0.45; cursor: default; }
+.wb-check { display: flex; align-items: center; gap: 8px; }
+.wb-modal .warn-link { color: var(--accent); }
+.wb-modal .bp-btnrow { position: sticky; bottom: -1px; z-index: 1; padding: 8px 0; background: var(--pro-surface, var(--bg-app)); }
+body.st-phone .wb-modal .bp-btnrow button { min-height: 44px; }
+body.st-phone .wb-distance .wb-pieces > label:last-child { grid-column: 1 / -1; }
+body.st-phone .wb-map { height: 24vh; }
+.wb-zoom { display: none; }
+.wb-holder { position: relative; }
+body.st-phone .wb-zoom { display: block; position: absolute; inset-block-end: 6px; inset-inline-end: 6px; min-height: 40px; padding: 0 12px; background: var(--bg-panel); }
+body.st-phone .wb-big .wb-zoom { position: static; margin: 6px 0 0; }
+body.st-phone .wb-modal .wb-big .wb-map { height: 52vh; }
+body.st-phone .wb-modal .bp-btnrow { bottom: -20px; padding-bottom: 20px; }

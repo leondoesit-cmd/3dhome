@@ -11,6 +11,9 @@ import {createCadWorkerExecutor,cadWorkerGeometryKeys} from '../js/core/cad_work
 import {cadWorkerTransferList,cadWorkerWireResult} from '../js/cad_worker.js';
 import {captureExactTopology,verifiedExactTopology} from '../js/core/exact_topology_cache.js';
 import {importStep} from '../js/cad_kernel.js';
+import {insertHistoryEntry} from '../js/core/parametric_document.js';
+import {draftHasContent} from '../js/modeler_draft.js';
+import { createHistory } from '../js/edit_history.js';
 
 const [importStepDocumentSource] = modelerFunctionTexts(['importStepDocument']);
 
@@ -55,26 +58,91 @@ test('invalid STEP data is rejected by the reader', async () => {
   await assert.rejects(importStep(new TextEncoder().encode('not a STEP file')), /STEP reader/);
 });
 
-test('rejected STEP regeneration preserves the open definition and native run',async () => {
-  const def={key:'old',parts:[{id:'original'}]}, oldRun={id:'old-run'}, failedRun={ok:false,issues:[]};
-  const E={docType:'part',def,brepRun:oldRun}, released=[], messages=[];
+for (const [name, content, dirty=false, assembly=false, success=true, invalidHistory=false] of [
+  ['STEP opens as a component in an empty assembly', {parts:[{id:'original'}]}, false, true],
+  ['rejected STEP regeneration preserves the open definition and native run', {parts:[{id:'original'}]}, false, false, false],
+  ['rejected STEP history compilation preserves the definition, run and Undo stack', {parts:[{id:'original'}]}, false, false, false, true],
+  ['STEP merges an unfinished sketch', {parts:[], sketches:[{entities:[{id:'line'}]}]}],
+  ['STEP retains suppressed history', {parts:[{id:'original',suppressed:true}], features:[{id:'f0',suppressed:true}]}],
+  ['STEP retains dirty document settings', {parts:[],context:{units:{length:'in'}}}, true],
+  ['STEP replaces an empty document', {parts:[]}],
+]) test(name,async () => {
+  const def={key:'old',metadata:{authoringSystem:'parametric-v1'},features:[],history:[],...content};
+  const oldRun={id:'old-run'}, failedRun={ok:false,issues:[]};
+  const E={docType:assembly ? 'assembly' : 'part',assembly:assembly ? {components:[]} : null,def,brepRun:oldRun}, released=[], messages=[];
+  const run = success ? {ok:true,finalShape:{},results:new Map([['f-suffix',{}]])} : failedRun;
+  const merge = draftHasContent({def,dirty:{part:dirty}});
+  const H = createHistory({
+    get:()=>JSON.stringify(E.def), set:s=>{ E.def=JSON.parse(s); }
+  }).seed();
+  H.push('earlier edit');
+  def.name='Before import';
+  const before=structuredClone(def), depth=H.length();
   let change;
   const input={files:[{name:'example.step',arrayBuffer:async()=>new ArrayBuffer(2)}],
     addEventListener:(_,fn)=>{change=fn;},click(){}};
-  const deps={E, document:{createElement:()=>input},documentOwnership:()=>({}),flash:text=>messages.push(text),
-    t:key=>key,root:{querySelector:()=>null},detectStepLengthUnit:()=>'cm',stepUnitCorrection:()=>1,
+  const deps={E, insertHistoryEntry, document:{createElement:()=>input},documentOwnership:()=>({}),flash:text=>messages.push(text),
+    t:key=>key,root:{querySelector:()=>null},detectStepLengthUnit:()=>'mm',stepUnitCorrection:()=>1,
     importStep:async()=>({topology:[]}),extractBrepTopology(){},shapeToMeshData:async()=>({}),
-    cloneData:structuredClone, createImportedDefinition:()=>({metadata:{import:{}},parts:[{id:'p',featureId:'f'}],features:[{id:'f'}]}),
+    draftHasContent, documentDirty:()=>dirty,
+    cloneData:structuredClone, normalizeImportedGeometry:()=>({recognition:'box'}),
+    createImportedDefinition:source=>({key:'imported',name:'example',metadata:{import:{}},parts:[{id:'p',featureId:'f',meshData:{topology:[]}}],features:[{id:'f',type:source.recognition || 'import',params:{}}]}),
     transformBrep:async()=>({}),disposeBrep(){},activeParts:d=>d.parts,uid:()=>'suffix',inferAuthoringMode:()=>'hybrid',
+    modelParameterOverrides:()=>({}),compileKernelFeatureTree:document=>invalidHistory
+      ? {ok:false,issues:[{severity:'error',message:'invalid history'}]}
+      : {ok:true,document,features:document.features},
+    synchronizeExtrusionProjections(){},captureExactTopology(){},publishExactBodies(){},
     normalizeDef(){},rebuildFeatureTreeFromDocument(){},regenerateFeatures: async candidate=>{
-      assert.equal(candidate.parts.length,2);return failedRun;
-    },releaseExactRun(){throw Error('prior run released');},releaseRegeneration:run=>released.push(run),
-    rebuildFailureMessage:()=> 'staged regeneration failed'};
+      if (!assembly && merge) {
+        assert.deepEqual(candidate.parts.slice(0,-1),def.parts);
+        assert.deepEqual(candidate.features.slice(0,-1),def.features);
+        assert.deepEqual(candidate.sketches,def.sketches || []);
+        assert.deepEqual(candidate.context,def.context);
+        assert.equal(candidate.parts.at(-1).id,'p-suffix');
+      }
+      return run;
+    },releaseExactRun(){released.push(oldRun);},releaseRegeneration:run=>released.push(run),
+    H,pushUndo:label=>H.push(label),partHistoryMarker:{},scheduleModelerDraft(){},
+    syncHead(){},refreshAll(){},setMode(){},fitPreview(){},exactRunStamp(){},tf:key=>key,sizeInMillimetres(){},
+    documentStillOwned:()=>true,
+    insertAssemblyComponent:(key,part)=>E.assembly.components.push({key,part}),
+    rebuildFailureMessage:issues=>issues[0]?.message || 'staged regeneration failed'};
   const fn=Function(...Object.keys(deps),importStepDocumentSource+'; return importStepDocument')(...Object.values(deps));
   fn(); await change();
-  assert.equal(E.def,def);assert.deepEqual(E.def.parts,[{id:'original'}]);
-  assert.equal(E.brepRun,oldRun);assert.deepEqual(released,[failedRun]);
-  assert.match(messages.at(-1),/staged regeneration failed/);
+  if (success && !assembly) {
+    assert.equal(E.brepRun,run);
+    assert.deepEqual(released,[oldRun]);
+    if (!merge) {
+      assert.equal(H.length(),depth+1);
+      assert.equal(E.def.key,def.key);
+      H.undo();
+      assert.deepEqual(E.def,before);
+      assert.equal(H.canUndo(),true);
+      H.undo();
+      assert.equal(E.def.name,undefined);
+      return;
+    }
+    assert.deepEqual(E.def.features.slice(0,-1),def.features);
+    assert.equal(E.def.features.at(-1).type,'import');
+    assert.equal(E.def.history.at(-1).targetId,E.def.parts.at(-1).featureId);
+    assert.equal(messages.at(-1),'stepOpened');
+    assert.equal(H.length(),depth+1);
+    H.undo();
+    assert.deepEqual(E.def,before);
+    assert.equal(H.canUndo(),true);
+    H.undo();
+    assert.equal(E.def.name,undefined);
+    return;
+  }
+  assert.equal(E.def,def);assert.deepEqual(E.def,before);
+  assert.equal(H.length(),depth);
+  assert.equal(E.brepRun,oldRun);assert.deepEqual(released,invalidHistory ? [] : [run]);
+  if (assembly) {
+    assert.equal(E.assembly.components.length,1);
+    assert.equal(E.assembly.components[0].key,'imported');
+    assert.equal(E.assembly.components[0].part.parts[0].id,'p');
+    assert.match(messages.at(-1),/example/);
+  } else assert.match(messages.at(-1),invalidHistory ? /invalid history/ : /staged regeneration failed/);
 });
 
 test('a corrupt shell preview is evicted and a canonical cache hit survives wire transfer',async () => {

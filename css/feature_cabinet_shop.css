@@ -1,0 +1,39 @@
+/* Workshop tools dialog (js/ui_cabinet_shop.js). */
+#cabShop { position: fixed; inset: 0; z-index: 330; display: flex; align-items: center; justify-content: center;
+  background: var(--overlay); color: var(--text-main); font-family: "Inter", "Rubik", sans-serif; font-size: 13px; }
+#cabShop .cs-card-main { display: flex; flex-direction: column; width: min(980px, 96vw); height: min(760px, 92vh);
+  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 10px; overflow: hidden; }
+#cabShop .cs-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 14px; }
+#cabShop .cs-head h3 { margin: 0; }
+#cabShop .cs-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 14px 8px; border-bottom: 1px solid var(--border-color); }
+#cabShop .cs-tab, #cabShop .cs-btn { font: inherit; color: inherit; background: var(--bg-panel); border: 1px solid var(--border-color);
+  border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+#cabShop .cs-tab.on, #cabShop .cs-btn.btn-accent { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#cabShop .cs-body { flex: 1; overflow: auto; padding: 10px 14px 20px; }
+#cabShop .cs-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#cabShop .cs-field { display: flex; justify-content: space-between; align-items: center; gap: 10px; max-width: 520px; margin: 4px 0; }
+#cabShop .cs-field input[type="number"], #cabShop .cs-field select { width: 220px; max-width: 55%; }
+#cabShop .cs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 0 24px; margin: 8px 0; }
+#cabShop .cs-grid .cs-field input[type="number"] { width: 96px; flex: none; }
+#cabShop .cs-scroll { overflow-x: auto; margin: 6px 0; }
+#cabShop .cs-table { border-collapse: collapse; width: 100%; }
+#cabShop .cs-table th, #cabShop .cs-table td { border: 1px solid var(--border-color); padding: 3px 7px; text-align: start; unicode-bidi: plaintext; }
+/* a cell of digits resolves "start" to the left: keep it under its Hebrew heading */
+#cabShop[dir="rtl"] .cs-table th, #cabShop[dir="rtl"] .cs-table td { text-align: right; }
+#cabShop .cs-warn { border-inline-start: 3px solid var(--accent); padding: 4px 10px; }
+#cabShop .cs-note { opacity: .8; }
+#cabShop .cs-strong { font-weight: 600; }
+#cabShop .cs-card { margin: 14px 0; }
+/* drawings and sheet previews are printed pages: show them on white paper */
+#cabShop .cs-drawing, #cabShop .cs-sheet-preview { background: white; color: black; border-radius: 6px; padding: 8px; }
+#cabShop .cs-drawing svg { display: block; max-width: 100%; max-height: 360px; margin: auto; }
+#cabShop .cs-sheet-preview table { border-collapse: collapse; width: 100%; margin: 4px 0 10px; }
+#cabShop .cs-sheet-preview th, #cabShop .cs-sheet-preview td { border: 1px solid silver; padding: 2px 6px; text-align: start; }
+#cabShop .cs-labels { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+#cabShop .cs-label { display: flex; gap: 8px; align-items: center; border: 1px dashed var(--border-color); border-radius: 6px; padding: 6px; }
+#cabShop .cs-label svg { display: block; }
+.cs-print-frame { position: fixed; width: 0; height: 0; border: 0; visibility: hidden; }
+/* the client page and the installation drawing are whole pages of their own */
+#cabShop .cs-doc-frame { display: block; box-sizing: border-box; width: 100%; height: 62vh; min-height: 320px; margin-top: 10px; border: 1px solid var(--border-color); border-radius: 6px; background: white; }
+#cabShop .cs-doc-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 2px 24px; }
+#cabShop .cs-doc-fields input[type="text"], #cabShop .cs-doc-fields textarea { width: 220px; max-width: 60%; font: inherit; }

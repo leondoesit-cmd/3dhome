@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
+import { draftHasContent } from "../js/modeler_draft.js";
 import {
   MODELER_DRAFT_KEY,
   MODELER_TAB_KEY,
@@ -32,9 +34,49 @@ test('starting fresh keeps the old recovery record and writes into a reload-stab
   assert.notEqual(fresh, original);
   assert.equal(modelerDraftOwner(session), fresh);
   assert.equal(readModelerDraft(shared, fresh), null);
-  writeModelerDraft(shared, {docType:'part', def:{name:'Blank test', parts:[]}}, 2, fresh);
+  assert.equal(writeModelerDraft(shared, {docType:'part', def:{name:'Blank test', parts:[]}}, 2, fresh), false);
   assert.equal(shared.getItem(modelerDraftKey(original)), snapshot);
-  assert.equal(readModelerDraft(shared, fresh).def.parts.length, 0);
+  assert.equal(readModelerDraft(shared, fresh), null);
+});
+
+test("Escape during recovery keeps the original draft through the next autosave", async () => {
+  const shared = memoryStorage(), session = memoryStorage();
+  const original = modelerDraftOwner(session, () => "original");
+  writeModelerDraft(shared, {def:{parts:[{id:"old"}]}}, 1, original);
+  const [source] = modelerFunctionTexts(["tryRestoreModelerDraft"]);
+  let owner = original;
+  const deps = {
+    E:{open:true, def:{}}, root:{}, t:key=>key, dateText:String, modelerDraftCache:null,
+    readModelerDraft, modelerDraftStorage:()=>shared, modelerDraftOwnerId:original,
+    draftHasContent, askModelerDecision:async()=>null, draftRevision:0, draftSaveTimer:0,
+    set_draftRevision(){}, set_modelerDraftCache(){}, syncDraftStatus(){},
+    modelerSessionStorage:()=>session, freshModelerDraftOwner,
+    set_modelerDraftOwnerId:id=>{owner=id;},
+  };
+  const recover = Function(...Object.keys(deps), source+"; return tryRestoreModelerDraft")(...Object.values(deps));
+  assert.equal(recover(), true);
+  await Promise.resolve();
+  assert.equal(modelerDraftOwner(session), owner);
+  writeModelerDraft(shared, {def:{parts:[{id:"new"}]}}, 2, owner);
+  assert.equal(readModelerDraft(shared, original).def.parts[0].id, "old");
+  assert.equal(readModelerDraft(shared, owner).def.parts[0].id, "new");
+});
+
+test("standalone authored content and the last deletion survive draft reload", () => {
+  const storage = memoryStorage();
+  for (const def of [
+    {referenceMeshes:[{id:"mesh"}]}, {variables:[{name:"Width",expr:"430",exprUnit:"mm"}]},
+    {drawing:{notes:[{text:"Cut here"}]}}, {history:[{kind:"sketch",targetId:"s"}],sketches:[{id:"s"}]},
+  ]) {
+    assert.ok(writeModelerDraft(storage, {def}));
+    assert.ok(draftHasContent(readModelerDraft(storage)));
+    assert.deepEqual(readModelerDraft(storage).def, def);
+  }
+  const def = {parts:[], variables:[], sketches:[{entities:[]}]};
+  assert.equal(writeModelerDraft(storage, {def, dirty:{part:false}}), false);
+  assert.ok(writeModelerDraft(storage, {def, dirty:{part:true}}));
+  assert.ok(draftHasContent(readModelerDraft(storage)));
+  assert.deepEqual(readModelerDraft(storage).def, def);
 });
 
 test("modeler drafts round-trip a part definition", () => {
@@ -89,8 +131,8 @@ test('two browser tabs keep independent local fallback drafts through reload, sa
   assert.equal(firstSession.getItem(MODELER_TAB_KEY),first);
   assert.equal(modelerDraftOwner(firstSession,()=>"wrong-id"),first);
   assert.notEqual(first,second);
-  writeModelerDraft(shared,{docType:"part",def:{name:"BATTERY"}},1,first);
-  writeModelerDraft(shared,{docType:"part",def:{name:"LENS"}},2,second);
+  writeModelerDraft(shared,{docType:"part",def:{name:"BATTERY",parts:[{id:"body"}]}},1,first);
+  writeModelerDraft(shared,{docType:"part",def:{name:"LENS",parts:[{id:"body"}]}},2,second);
   assert.equal(readModelerDraft(shared,first).def.name,"BATTERY");
   assert.equal(readModelerDraft(shared,second).def.name,"LENS");
   // A reload retains the tab identity and recovers its own draft only.
@@ -103,7 +145,7 @@ test('two browser tabs keep independent local fallback drafts through reload, sa
 
 test('a legacy shared draft stays untouched until explicit migration',()=>{
   const shared=memoryStorage();
-  writeModelerDraft(shared,{docType:"part",def:{name:"Earlier BULB"}},10);
+  writeModelerDraft(shared,{docType:"part",def:{name:"Earlier BULB",parts:[{id:"body"}]}},10);
   const fresh=modelerDraftOwner(memoryStorage(),()=>"new-tab");
   assert.equal(readModelerDraft(shared,fresh),null);
   assert.equal(readModelerDraft(shared).def.name,"Earlier BULB");

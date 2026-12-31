@@ -59,7 +59,7 @@ test("cycling overlapping hits is offered by a chip instead of hiding on Shift",
   assert.match(body("closeChromeOverlays"), /hidePickCycle\(\)/);
   // Escape dismisses it before any branch below can take the key.
   assert.match(source, /if \(e\.key === "Escape"\) \{[\s\S]{0,300}?hidePickCycle\(\);/);
-  assert.match(source, /function setMode\(m\)[\s\S]{0,600}?hidePickCycle\(\)/);
+  assert.match(source, /function setMode\(m\b[^{]*\{[\s\S]{0,600}?hidePickCycle\(\)/);
   assert.match(styles, /#modeler \.md-pick-cycle/);
 
   // The helper itself still wraps around, which is what the chip relies on.
@@ -75,7 +75,7 @@ test("the Sketch filter is disabled where it cannot acquire anything", () => {
   assert.match(body("syncSelectionFilters"), /button\.disabled = !available/);
   // An already-selected Sketch filter is demoted rather than left dangling.
   assert.match(body("syncSelectionFilters"), /if \(!selectionFilterAvailable\(E\.selectionFilter\)\) E\.selectionFilter = "all"/);
-  assert.match(source, /function setMode\(m\)[\s\S]{0,600}?syncSelectionFilters\(\)/);
+  assert.match(source, /function setMode\(m\b[^{]*\{[\s\S]{0,600}?syncSelectionFilters\(\)/);
   /* A sketch over the model makes sketch geometry pickable without changing
      E.mode, so syncModelPlane() has to repaint too — the state flipped there
      and the button did not, which a live test caught and this one pins. */

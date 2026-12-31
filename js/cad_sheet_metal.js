@@ -1,4 +1,5 @@
 import { hingeIntervals, sheetForExport } from "./cad_sheet_hinge.js";
+import { blankCutouts } from "./core/sheet_cutouts.js";
 
 export function bendAllowance(angleDeg, insideRadius, thickness, kFactor = 0.33) {
   return Math.abs(angleDeg) * Math.PI / 180 * (Math.max(0, insideRadius) + Math.max(0, thickness) * kFactor);
@@ -111,7 +112,8 @@ export function flatPattern(source) {
       rectangles.push([Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(a.x,b.x),Math.max(a.y,b.y)]);
       bends.push({kind:"rolled-hem",edge,radius,angle:270,allowance,line:[at(start,straight),at(end,straight)]});
     }
-    return {outline:rectangleOutline(rectangles),bends,reliefs:[],thickness:sheet.thickness,units:"cm",unfoldRule:{type:"k-factor",kFactor:sheet.kFactor}};
+    const outline=rectangleOutline(rectangles);
+    return {outline,cutouts:blankCutouts(sheet.cutouts || [],outline,{w0:0,w1:w,h0:0,h1:h,x0:0,x1:w,y0:0,y1:h}),bends,reliefs:[],thickness:sheet.thickness,units:"cm",unfoldRule:{type:"k-factor",kFactor:sheet.kFactor}};
   }
   const edges=new Set(), extent={left:0,right:0,top:0,bottom:0}, bends=[];
   for(const f of sheet.flanges || []){
@@ -152,7 +154,9 @@ export function flatPattern(source) {
       ? [{x:bend.edge==="left"?location:w-location,y:adjacent?inset("bottom"):0},{x:bend.edge==="left"?location:w-location,y:adjacent?h-inset("top"):h}]
       : [{x:adjacent?inset("left"):0,y:bend.edge==="bottom"?location:h-location},{x:adjacent?w-inset("right"):w,y:bend.edge==="bottom"?location:h-location}];
   }
-  return {outline,bends,reliefs,thickness:sheet.thickness,units:"cm",dimensionConvention:"outside-virtual-sharp",unfoldRule:structuredClone(sheet.bendRule?.type==="table"?sheet.bendRule:{type:"k-factor",kFactor:sheet.kFactor,insideRadius:sheet.insideRadius})};
+  const tangent=edge=>bends.find(b=>b.edge===edge)?.setback || 0;
+  const cutouts=blankCutouts(sheet.cutouts || [],outline,{w0:0,w1:w,h0:0,h1:h,x0:tangent("left"),x1:w-tangent("right"),y0:tangent("bottom"),y1:h-tangent("top")});
+  return {outline,cutouts,bends,reliefs,thickness:sheet.thickness,units:"cm",dimensionConvention:"outside-virtual-sharp",unfoldRule:structuredClone(sheet.bendRule?.type==="table"?sheet.bendRule:{type:"k-factor",kFactor:sheet.kFactor,insideRadius:sheet.insideRadius})};
 }
 
 export function flatPatternSvg(sheet) {
@@ -160,7 +164,9 @@ export function flatPatternSvg(sheet) {
   const pattern=flatPattern(sheet), points=pattern.outline.map(toPaper);
   const minX=Math.min(...points.map(p=>p.x)),minY=Math.min(...points.map(p=>p.y));
   const width=Math.max(...points.map(p=>p.x))-minX,height=Math.max(...points.map(p=>p.y))-minY;
-  const path=points.map((p,i)=>(i?"L":"M")+p.x+","+p.y).join(" ")+" Z";
+  const closed=loop=>loop.map((p,i)=>(i?"L":"M")+p.x+","+p.y).join(" ")+" Z";
+  const round=({x,y,r})=>`M${x-r},${y} a${r},${r} 0 1 0 ${2*r},0 a${r},${r} 0 1 0 ${-2*r},0 Z`;
+  const path=[closed(points),...pattern.cutouts.map(c=>c.circle?round({...toPaper(c.circle),r:c.circle.r*10}):closed(c.points.map(toPaper)))].join(" ");
   const bends=pattern.bends.map(b=>{const a=toPaper(b.line[0]),c=toPaper(b.line[1]);return `<line x1="${a.x}" y1="${a.y}" x2="${c.x}" y2="${c.y}"/>`;}).join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}mm" height="${height}mm" viewBox="${minX} ${minY} ${width} ${height}"><g fill="none" stroke-width="0.1"><path id="cut" stroke="black" d="${path}"/><g id="bends" stroke="blue" stroke-dasharray="2 1">${bends}</g></g></svg>`;
 }

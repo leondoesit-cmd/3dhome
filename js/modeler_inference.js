@@ -38,6 +38,13 @@ export function sketchSnapTargets(sketch, extras) {
   (extras.poly || []).forEach(function (q) { ts.push({ u: q.u, v: q.v, k: "e" }); });
   (sketch && sketch.entities || []).forEach(function (entity) {
     if (extras.excludeEntity && entity === extras.excludeEntity) return;
+    if (entity.type === "arc" || entity.type === "spline" || entity.type === "point") {
+      const ids = entity.type === "point" ? [entity.p] : [entity.a, entity.b];
+      for (const id of ids) {
+        const point = sketchPoint(sketch, id);
+        if (point) ts.push({u: point.x, v: point.y, k: "e", pointId: id, entityId: entity.id});
+      }
+    }
     if (entity.type === "line") {
       var a = sketchPoint(sketch, entity.a), b = sketchPoint(sketch, entity.b);
       if (!a || !b) return;
@@ -50,12 +57,19 @@ export function sketchSnapTargets(sketch, extras) {
       var c = sketchPoint(sketch, entity.c || entity.center);
       if (!c) return;
       ts.push({ u: c.x, v: c.y, k: "c", pointId: c.id, entityId: entity.id });
-      var r = entity.type === "circle" ? Math.abs(Number(entity.r) || 0) : hypot((sketchPoint(sketch, entity.a) || c).x - c.x, (sketchPoint(sketch, entity.a) || c).y - c.y);
+      const start = entity.type === "arc" ? sketchPoint(sketch, entity.a) : null;
+      const end = entity.type === "arc" ? sketchPoint(sketch, entity.b) : null;
+      var r = entity.type === "circle" ? Math.abs(Number(entity.r) || 0) : start ? hypot(start.x - c.x, start.y - c.y) : 0;
       if (r > 0.25) {
-        ts.push({ u: c.x + r, v: c.y, k: "q", entityId: entity.id });
-        ts.push({ u: c.x - r, v: c.y, k: "q", entityId: entity.id });
-        ts.push({ u: c.x, v: c.y + r, k: "q", entityId: entity.id });
-        ts.push({ u: c.x, v: c.y - r, k: "q", entityId: entity.id });
+        const turn = 2 * Math.PI;
+        const wrap = (angle) => (angle + turn) % turn;
+        const from = start ? Math.atan2(start.y - c.y, start.x - c.x) : 0;
+        const sweep = end ? wrap(Math.atan2(end.y - c.y, end.x - c.x) - from) : turn;
+        [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([x, y], slot) => {
+          if (wrap(Math.atan2(y, x) - from) <= sweep + 1e-8) {
+            ts.push({u: c.x + r * x, v: c.y + r * y, k: "q", slot, entityId: entity.id});
+          }
+        });
       }
     }
   });
@@ -113,16 +127,28 @@ export function pickSnap(uv, targets, options) {
        of a 48-gon, not design intent: when it sat beside the circle's quadrant
        it won by a pixel and the line end got no relation (HOUSING step 300). */
     // point-like sketch snaps, then a spot on a sketch curve, then footprint points
-    var rank = function (t) { return t.k === "on" ? 1 : t.pointId || t.entityId || t.k === "o" ? 0 : 2; };
+    var rank = function (t) { return t.k === "on" ? 1 : t.pointId != null || t.entityId != null || t.k === "o" ? 0 : 2; };
     if (rank(a) !== rank(b)) return rank(a) - rank(b);
     // At the same location, prefer a real sketch point to a coordinate-only
     // target (notably the origin), so newly drawn geometry stays connected.
-    if (Math.abs(a.d - b.d) < 1e-9) return Number(!!b.pointId) - Number(!!a.pointId);
+    if (Math.abs(a.d - b.d) < 1e-9) return Number(b.pointId != null) - Number(a.pointId != null);
     return a.d - b.d;
   });
   if (!hits.length) return { snap: null, candidates: [] };
   var index = ((options.cycleIndex || 0) % hits.length + hits.length) % hits.length;
   return { snap: hits[index], candidates: hits };
+}
+
+export function sketchSnapCandidateKey(snap) {
+  return JSON.stringify([snap.k, snap.pointId, snap.pointId != null ? null : snap.entityId, snap.partId, snap.slot,
+    snap.pointId != null || snap.slot != null || snap.k === "on" || snap.k === "m" ? null : [snap.u, snap.v]]);
+}
+
+export function resolveSnapCycle(picked, selected) {
+  const candidates = [...new Map(picked.candidates.map((item) => [sketchSnapCandidateKey(item), item])).values()];
+  const match = selected && candidates.find((item) => sketchSnapCandidateKey(item) === selected);
+  const primary = picked.snap && candidates.find((item) => sketchSnapCandidateKey(item) === sketchSnapCandidateKey(picked.snap));
+  return {snap: match || primary || null, candidates, selected: match ? selected : null};
 }
 
 export function inferOrthoSnap(point, origin, pxPerCm, suppress, hard = false) {

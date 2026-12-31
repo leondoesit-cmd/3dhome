@@ -1,9 +1,11 @@
 // CAD editor commands in the app's capability registry (plan item A1). Each
 // catalog command (js/modeler_commands.js) becomes a ui-action capability with
 // its label, two-sentence help (js/command_help.js), keywords, shortcut, the
-// ribbon place it lives in, and, for a feature command, the parameter schema
+// task it lives in, and, for a feature command, the parameter schema
 // from core/feature_catalog.js. The agent's search_app_tools reads the same
 // registry, so the CAD editor's commands become discoverable to it.
+import { commandLocationIndex, proRibbonLocationEntries } from "../modeler_command_search.js";
+import { taskPlaces } from "../studio_tasks.js";
 import { defineCapability, listCapabilities, unregisterCapability } from "../core/tool_registry.js";
 import { FEATURE_CATALOG } from "../core/feature_catalog.js";
 import { commandHelpPair } from "../command_help.js";
@@ -29,8 +31,8 @@ export function featureParameterSchema(type) {
 }
 
 /* One capability definition per catalog command. `locate(id)` names where the
-   command sits in the ribbon ("Features › Start"), or "" when it has no
-   button (command search only). */
+   command sits on the task rail ("Features › Start"), or "" when no task
+   holds it (command search only). */
 export function cadCommandCapabilities(catalog, locate) {
   const seen = new Set();
   return (catalog || []).filter(function (command) {
@@ -39,7 +41,7 @@ export function cadCommandCapabilities(catalog, locate) {
     return true;
   }).map(function (command) {
     const help = commandHelpPair(command.id), type = FEATURE_TYPE_OF[command.id];
-    const ribbon = locate ? locate(command.id) : "";
+    const place = locate ? locate(command.id) : "";
     return {
       id: CAD_CAPABILITY_PREFIX + command.id,
       capability: "ui-action",
@@ -51,7 +53,7 @@ export function cadCommandCapabilities(catalog, locate) {
       icon: command.icon || "",
       shortcut: command.shortcut || "",
       group: command.group || "",
-      location: "Model editor" + (ribbon ? " › " + ribbon : command.group ? " › " + command.group : ""),
+      location: "Model editor" + (place ? " › " + place : command.group ? " › " + command.group : ""),
       featureType: type || null,
       parameters: type ? featureParameterSchema(type) : null,
       availableWhen: command.available ? "in the model editor when its inputs are picked (see help)" : "in the model editor",
@@ -67,15 +69,9 @@ export function registerCadCommands(catalog, locate) {
   return cadCommandCapabilities(catalog, locate).map(defineCapability);
 }
 
-/* Where a command's button sits in the editor ribbon: "<tab> › <group>". */
-export function ribbonLocator(root) {
-  return function (id) {
-    const button = root && root.querySelector('[data-command="' + id + '"], [data-tool="' + id + '"]');
-    if (!button) return "";
-    const pane = button.closest("[data-command-pane]");
-    const tab = pane && root.querySelector('[data-cmdtab="' + pane.getAttribute("data-command-pane") + '"]');
-    const group = button.closest(".md-command-group");
-    const label = group && group.querySelector(".md-command-group-label");
-    return [tab && tab.textContent.trim(), label && label.textContent.trim()].filter(Boolean).join(" › ");
-  };
+/* Where a command sits on the editor's task rail, in English for the AI:
+   "<task> › <group>". The first place wins. */
+export function taskLocator() {
+  const index = commandLocationIndex(proRibbonLocationEntries(taskPlaces("model")));
+  return id => index[id] || "";
 }

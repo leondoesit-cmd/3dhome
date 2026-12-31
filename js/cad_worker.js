@@ -32,6 +32,8 @@ export function cadWorkerTransferList(result) {
     if(buffer instanceof ArrayBuffer && buffer.byteLength)buffers.add(buffer);
   };
   add(result);add(result?.bytes);
+  // Evaluate maps and reference meshes (core/worker_analysis.js).
+  for(const field of ['positions','values','classes','flags','vertices','indices','lines','groups'])add(result?.[field]);
   for(const [,payload] of result?.results || []){
     add(payload.bytes);
     for(const field of ['positions','normals','colors','subshapeMap'])add(payload.meshData?.[field]);

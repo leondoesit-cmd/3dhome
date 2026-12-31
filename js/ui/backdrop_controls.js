@@ -11,11 +11,13 @@ function ws() {
   return S.workspace;
 }
 
-// put the two controls back on the document's values (file load, new plan)
+// Restore the document's display choices on file load or a new plan.
 export function syncBackdropUI() {
   var sel = document.getElementById("backdropsel"), soft = document.getElementById("cb_softlight");
   if (sel) sel.value = backdropMode(S.workspace);
   if (soft) soft.checked = softLightOn(S.workspace);
+  const daylight = document.getElementById("cb_daylight_overview");
+  if (daylight) daylight.checked = S.workspace?.daylightOverview === true;
 }
 
 export function wireBackdropControls() {
@@ -33,5 +35,10 @@ export function wireBackdropControls() {
       applyEnv();
       markDirty();
     });
+  document.getElementById("cb_daylight_overview")?.addEventListener("change", function () {
+    ws().daylightOverview = this.checked;
+    S.dirty3D = true;
+    markDirty();
+  });
   syncBackdropUI();
 }

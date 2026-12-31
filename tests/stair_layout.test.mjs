@@ -252,3 +252,21 @@ test("rotate grip: handle beyond the back edge, angle from the pointer, 15° sna
   assert.equal(gripAngle(it, p.x, p.z, true), 22, "Shift: whole degrees");
   assert.ok(gripHitPx("touch") > gripHitPx("mouse") && gripHitPx("pen") > gripHitPx("mouse"));
 });
+
+test("rotate grip holds the previous snap at a boundary, including the turn through zero", () => {
+  const item = { x: 0, z: 0 };
+  const at = (angle, last, free = false) => {
+    const radians = angle * Math.PI / 180;
+    return gripAngle(item, Math.sin(radians), -Math.cos(radians), free, last);
+  };
+  for (const angle of [37.4, 37.7, 38, 37.3]) assert.equal(at(angle, 30), 30);
+  assert.equal(at(40, 30), 45);
+  assert.equal(at(37, 45), 45);
+  assert.equal(at(35, 45), 30);
+  assert.equal(at(353, 345), 345);
+  assert.equal(at(355, 345), 0);
+  assert.equal(at(352, 0), 0);
+  assert.equal(at(350, 0), 345);
+  assert.equal(at(38, 30, true), 38);
+  assert.equal(at(38, null), 45);
+});

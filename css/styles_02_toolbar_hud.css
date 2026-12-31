@@ -291,7 +291,7 @@
 .rp-conn-seg {
   display: flex;
   gap: 2px;
-  background: var(--bg-canvas, rgba(0, 0, 0, 0.06));
+  background: var(--btn-bg);
   padding: 2px;
   border-radius: 7px;
 }
@@ -321,6 +321,7 @@
   color: var(--warn);
   line-height: 1.25;
 }
+.rp-open-note.rp-size-note { color: var(--text-muted); }
 .wd-head {
   display: flex;
   align-items: center;
@@ -1405,6 +1406,24 @@ body.used-2d #view-2d > .hint,
   color: var(--text-muted);
   white-space: nowrap;
 }
+
+.cad-e-read {
+  padding-bottom: 6px; font-size: max(12px, var(--fs-floor, 0px)); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-main);
+}
+.cad-e-end { display: contents; }
+html[data-text-dir="rtl"] .typed-entry { direction: rtl; }
+html[data-text-dir="rtl"] .typed-entry input { direction: ltr; }
+.cad-e-end[hidden] { display: none; }
+.cad-e-end button { min-height: 28px; padding: 0 9px; border: 1px solid var(--input-border); border-radius: 6px; background: var(--input-bg); color: var(--text-main); font-size: 12px; white-space: nowrap; }
+.cad-e-end p { width: 0; min-width: 100%; margin: 0; font-size: max(12px, var(--fs-floor, 0px)); font-weight: 600; color: var(--text-main); }
+.cad-e-end p.bad { color: var(--danger); }
+#plan-wall-palette .wd-thick { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+.wd-thick[hidden] { display: none; }
+#plan-wall-palette .wd-thick input {
+  width: 62px; height: 38px; padding: 0 8px; border: 1px solid var(--input-border); border-radius: 7px;
+  background: var(--input-bg); color: var(--text-main); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.wd-thick input[aria-invalid] { border-color: var(--danger); }
 
 /* ---- explicit wall dimensions (wall_constraints.js) ---- */
 .con-block {

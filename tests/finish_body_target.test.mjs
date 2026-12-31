@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {historyEntryRolled,createPartDocument,createFeatureDefinition} from '../js/core/parametric_document.js';
 import {leavesInputStanding} from '../js/core/rebuild.js';
+import {finishTarget} from '../js/modeler_finish_preview.js';
 import {featureField} from '../js/modeler_feature_form.js';
 import {compileKernelFeatureTree} from '../js/core/kernel_feature_adapter.js';
 import {regenerateFeatures,releaseRegeneration} from '../js/cad_feature_tree.js';
@@ -32,7 +33,7 @@ function el(tag,cls='',text=''){
 function harness(document,tree=[]){
  const E={def:document,sel:null,ssel:[],topologySelection:[{kind:'edge',persistentId:'old-edge'}],authoring:{featureSelection:tree,finishEdgePool:['old-edge']}};let previews=0;
  const names=['cutTargetFeatureId','finishBodyTargetChoices','finishBodyForTreeSelection','addFinishBodyTargetControl'];
- const args={E,historyEntryRolled,leavesInputStanding,dependencyReferenceId,
+ const args={E,historyEntryRolled,leavesInputStanding,dependencyReferenceId,finishTarget,REPEATABLE_AMOUNT:{fillet:"radius",shell:"thickness",chamfer:"distance"},
   activeParts:doc=>doc.parts.filter(part=>!part.suppressed && (doc.rollbackIndex==null||!historyEntryRolled(doc,doc.history.findIndex(entry=>entry.targetId===part.featureId)))),
   partSupportsExactMesh:part=>part.kind==='ext',selectedSolid:()=>E.sel,selectedFeatureIds:()=>E.authoring.featureSelection,
   FINISH_FEATURES:['fillet','chamfer','shell','dome','draft','thicken'],featureField:(host,definition,value)=>featureField(host,definition,value,{el}),
@@ -71,7 +72,9 @@ test('ambiguous and absent tree selections require explicit choice, and rollback
 });
 test('existing viewport face/edge selection survives opening the form until the target changes',()=>{
  const doc=fixture(),f=harness(doc,['base']),state={};f.E.sel=doc.parts[0];const old=f.E.topologySelection;
- const picker=f.api.addFinishBodyTargetControl(el('div'),'chamfer',state);assert.equal(f.E.topologySelection,old);
+ const host=el('div'),picker=f.api.addFinishBodyTargetControl(host,'chamfer',state);
+ assert.equal(f.E.topologySelection,old);
+ assert.equal(host.children[0].hidden,true);
  picker.value='body-B';picker.listeners.change();assert.deepEqual(f.E.topologySelection,[]);
 });
 

@@ -5,7 +5,7 @@ import { pushHistory } from "../history.js";
 import { t } from "../i18n.js";
 import { layerState } from "../layers.js";
 import { render2D } from "../plan2d.js";
-import { S } from "../state.js";
+import { canEditPlan, S } from "../state.js";
 import { setCategoryLocked } from "./category_rows.js";
 import { userChanged } from "../ui_layers/user_rows.js";
 import { fillProps, flash } from "../ui.js";
@@ -56,7 +56,8 @@ export function syncToolStatus() {
         icon = info.icon;
         name = t(info.key);
       } else {
-        name = tool.charAt(0).toUpperCase() + tool.slice(1);
+        var key = "tool_" + tool, label = t(key);
+        name = label !== key ? label : tool.charAt(0).toUpperCase() + tool.slice(1);
       }
     }
   }
@@ -150,7 +151,7 @@ function onToolOrPlaceChanged() {
    reason as in js/layers.js: a room selection's `ref` is a key into
    S.roomMeta, not an object with a flag on it. */
 function unlockSel(sel) {
-  if (!sel) return false;
+  if (!sel || !canEditPlan()) return false;
   pushHistory();
   if (sel.kind === "room") {
     var m = (S.roomMeta[sel.ref] = S.roomMeta[sel.ref] || {});
@@ -167,7 +168,7 @@ function unlockSel(sel) {
 
 function applyFix() {
   var d = pillDetail;
-  if (!d) return;
+  if (!d || !canEditPlan()) return;
   hidePill();
   if (d.reason === "rank") {
     /* Reaching for a layer by hand is the clearest statement of intent there

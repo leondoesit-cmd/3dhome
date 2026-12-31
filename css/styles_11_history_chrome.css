@@ -28,12 +28,12 @@
    showing has to be readable at a glance from across the sidebar */
 .hist-tab.on { border-color: var(--accent); color: var(--on-accent); background: var(--accent); font-weight: 600; }
 .hist-tab:disabled { opacity: 0.45; cursor: default; }
-.hist-list { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding-inline-start: 2px; }
+.hist-list { overflow-y: auto; overflow-x: hidden; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding-inline-start: 2px; }
 .hist-empty { font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-muted); padding: 4px 2px; }
 .hist-step {
   /* justify-content is explicit: the app's base button style centres its
      content, which pushed the dot of a short label off the timeline rail */
-  display: flex; align-items: flex-start; justify-content: flex-start; gap: 9px; width: 100%;
+  display: flex; align-items: flex-start; justify-content: flex-start; gap: 9px; width: 100%; box-sizing: border-box; min-width: 0;
   padding: 5px 8px; border: 1px solid transparent; border-radius: 6px;
   background: none; cursor: pointer; font-size: max(11px, var(--fs-floor, 0px)); color: var(--text-main);
   text-align: start; position: relative;
@@ -67,6 +67,8 @@
 .hist-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .hist-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hist-fork { flex-shrink: 0; font-size: max(11px, var(--fs-floor, 0px)); color: var(--accent); opacity: 0.8; }
+.hist-go { flex-shrink: 0; display: none; color: var(--accent); font-weight: 650; }
+.hist-step:hover > .hist-go, .hist-step:focus-visible > .hist-go { display: inline; }
 /* what the step touched */
 .hist-chips { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .hist-target-details { display: flex; flex-wrap: wrap; gap: 3px; }
@@ -194,6 +196,24 @@
 #modeler .md-badge-conflicting { background: var(--danger); color: var(--on-danger); display: block; }
 
 #modeler .md-st-dof { font-weight: 600; }
+#modeler [data-sketch-mobility] { cursor: pointer; }
+#modeler [data-sketch-mobility][aria-pressed="true"] { outline: 1px solid currentColor; outline-offset: 1px; }
+#modeler [data-sketch-snap-label]:not(:empty) { color: var(--text-main); font-weight: 600; }
+#modeler .md-sketch-conflict, #modeler .md-equation-details {
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 8px;
+  margin-block: 5px;
+}
+#modeler .md-conflict-dimension, #modeler .md-equation-input {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-block: 3px;
+}
+#modeler .md-equation-details code { white-space: pre-wrap; overflow-wrap: anywhere; }
+#modeler [data-equation-active-source] { outline: 1px solid var(--accent); }
 #modeler .md-st-rebuild {
   margin: 0; padding: 0; border: 0; background: none; font: inherit; font-weight: 600;
   color: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
@@ -428,6 +448,15 @@
   border: 1px solid var(--accent); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 #modeler .md-instant3d-step[hidden] { display: none; }
+#modeler .md-mate-jog-handle {
+  position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3;
+  pointer-events: none; overflow: hidden; fill: none;
+  stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
+}
+#modeler [data-mate-jog-handle] {
+  stroke: transparent; stroke-width: 22; pointer-events: stroke; cursor: grab; touch-action: none;
+}
+#modeler [data-mate-jog-handle]:active { cursor: grabbing; }
 /* View cube (js/modeler/view_cube.js): top right of the 3D view, turned with
    the camera; a face click looks straight at that side. */
 /* below the right panel's toggle, which owns the very corner */
@@ -489,6 +518,8 @@
 #modeler #mdSketch .md-cons-row .md-dim-name,
 #modeler #mdSketch .md-cons-row .md-dim-value { min-width: 0; width: 100%; box-sizing: border-box; }
 #modeler #mdSketch .md-cons-row:has(.md-dim-value) .md-mini { grid-row: 2; min-width: 0; width: 24px; box-sizing: border-box; }
+#modeler #mdSketch .md-cons-row:has(.md-dim-value) [data-equation-inspect] { grid-row: 1; grid-column: 3; }
+#modeler #mdSketch .md-cons-row:has([data-equation-inspect]) .n { grid-column: 1 / 3; }
 #modeler #mdSketch .md-cons-pal button { white-space: normal; overflow-wrap: anywhere; }
 #modeler .md-var-val {
   flex: none; min-width: 34px; text-align: end; font-size: max(10.5px, var(--fs-floor, 0px));
@@ -833,40 +864,10 @@ path.w-sec-datum {
   opacity: .68;
   text-decoration: line-through;
 }
-.wall-type-layer-editor { display: grid; gap: 7px; max-height: 310px; overflow: auto; }
-.wall-type-layer-row { display: grid; grid-template-columns: minmax(120px,1fr) 72px 42px 28px 32px; gap: 6px; align-items: center; }
-.wall-type-layer-row input { min-width: 0; }
-.wall-type-layer-row input[type="color"] { width: 38px; padding: 2px; }
-.wall-type-layer-row input[type="radio"] { width: 18px; }
 
-/* ---- Planner chrome (modern default, classic via More → Classic layout) ---- */
-html:not([data-ui="legacy"]) .legacy-chrome {
+/* ---- Planner chrome  ---- */
+.legacy-chrome {
   display: none !important;
-}
-html[data-ui="legacy"] .modern-chrome,
-html[data-ui="legacy"] #viewModePill,
-html[data-ui="legacy"] #leftTabs,
-html[data-ui="legacy"] .empty-next,
-html[data-ui="legacy"] #costChip,
-html[data-ui="legacy"] #floor-tabs,
-html[data-ui="legacy"] #plan-hint {
-  display: none !important;
-}
-html[data-ui="legacy"] #topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-html[data-ui="legacy"] #topbar .tb-start { flex: 0 1 auto; min-width: 0; }
-html[data-ui="legacy"] #topbar .tb-center { flex: 0 1 auto; min-width: 0; gap: 8px; }
-html[data-ui="legacy"] #topbar .tb-end { flex: 0 0 auto; min-width: 0; gap: 6px; }
-@media (max-width: 1400px) {
-  html[data-ui="legacy"] #topbar .tb-end #texGalleryBtn span,
-  html[data-ui="legacy"] #topbar .tb-end #autoGenerateBtn span {
-    display: none;
-  }
 }
 
 .tb-center { gap: 8px; }
@@ -955,12 +956,12 @@ html[data-ui="legacy"] #topbar .tb-end { flex: 0 0 auto; min-width: 0; gap: 6px;
   color: var(--accent);
   transform: none;
 }
-html:not([data-ui="legacy"]) #left-sidebar > .panel-section { display: none; }
-html:not([data-ui="legacy"]) #left-sidebar[data-left="project"] > [data-left-pane="project"],
-html:not([data-ui="legacy"]) #left-sidebar[data-left="library"] > [data-left-pane="library"],
-html:not([data-ui="legacy"]) #left-sidebar[data-left="home"] > [data-left-pane="home"],
-html:not([data-ui="legacy"]) #left-sidebar[data-left="structure"] > [data-left-pane="structure"],
-html:not([data-ui="legacy"]) #left-sidebar[data-left="tree"] > [data-left-pane="tree"] {
+html #left-sidebar > .panel-section { display: none; }
+html #left-sidebar[data-left="project"] > [data-left-pane="project"],
+html #left-sidebar[data-left="library"] > [data-left-pane="library"],
+html #left-sidebar[data-left="home"] > [data-left-pane="home"],
+html #left-sidebar[data-left="structure"] > [data-left-pane="structure"],
+html #left-sidebar[data-left="tree"] > [data-left-pane="tree"] {
   display: flex;
 }
 
@@ -1125,6 +1126,13 @@ body.compact-nav #floor-tabs {
   text-overflow: ellipsis;
 }
 .plan-hint[hidden] { display: none !important; }
+.room-pick {
+  position: fixed; z-index: 1000; bottom: 12%; left: 50%; transform: translateX(-50%); display: grid; gap: 4px;
+  max-width: 90vw; max-height: 40vh; overflow: auto; padding: 10px;
+  background: var(--bg-panel); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 10px; box-shadow: var(--shadow-md);
+}
+.room-pick button { padding: 7px 10px; text-align: start; color: inherit; background: var(--bg-app); }
+.room-pick button:focus-visible { outline: 2px solid var(--text-main); outline-offset: -2px; }
 /* the Draw cabinet tool's hint and family chooser in the plan
    (js/interaction/fit_cabinet_chooser.js), where #plan-hint stands */
 #view-2d > .fitcab-plan {
@@ -1231,9 +1239,6 @@ body.compact-nav #floor-tabs {
   color: var(--text-muted);
   padding: 4px 0;
 }
-html[data-ui="legacy"] .insp-more > summary { display: none; }
-html[data-ui="legacy"] .insp-more { display: contents; }
-html[data-ui="legacy"] #wallProps details.insp-more { display: contents; }
 
 .furn-crumbs {
   display: flex;
@@ -1271,93 +1276,118 @@ html[data-ui="legacy"] #wallProps details.insp-more { display: contents; }
 }
 .start-screen[hidden] { display: none !important; }
 .start-card {
-  width: min(640px, 100%);
+  position: relative;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: min(760px, 100%);
+  margin: auto;
+  padding: 26px 28px 18px;
+  border-radius: 16px;
   background: var(--bg-panel);
   border: 1px solid var(--border-color);
-  border-radius: 16px;
   box-shadow: var(--shadow-md);
-  padding: 28px 24px 18px;
 }
-.start-card h2 { margin: 0 0 8px; font-size: 1.35rem; }
-.start-card p {
-  margin: 0 0 18px;
-  color: var(--text-muted);
-  line-height: 1.45;
-}
-.start-actions {
+.start-screen { overflow-y: auto; overscroll-behavior: contain; }
+.start-card h2 { margin: 0 44px 6px 0; font-size: 1.45rem; letter-spacing: -0.01em; }
+.start-card h3 { margin: 20px 0 8px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+.start-card p { margin: 0 44px 18px 0; color: var(--text-muted); line-height: 1.45; }
+.start-card button { cursor: pointer; }
+.start-x {
+  position: absolute;
+  top: 16px;
+  right: 16px;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 18px;
 }
+.start-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .start-actions button {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 4px;
-  padding: 14px;
-  text-align: start;
   height: auto;
-  box-shadow: none;
-  border-radius: 12px;
-  border: 1px solid var(--btn-border);
-  background: var(--btn-bg);
+  padding: 0 14px 14px;
+  overflow: hidden;
+  text-align: start;
   white-space: normal;
   line-height: 1.35;
-  word-break: break-word;
-  transition: 0.2s cubic-bezier(0.4, 0, 0.2, 1); transition-property: var(--ease-paint);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-panel);
+  box-shadow: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
-.start-actions button:hover {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent-soft) 45%, var(--btn-bg));
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-sm);
+.start-actions button:hover { border-color: var(--accent); background: var(--accent-soft); }
+.start-actions strong { font-size: 14.5px; font-weight: 600; }
+.start-actions span { font-size: 12.5px; font-weight: 400; color: var(--text-muted); }
+/* small plan drawings, one per way to begin: a room pulled out between two
+   corners, walls drawn over a sheet, a plan already divided and furnished */
+.start-art {
+  display: block;
+  width: calc(100% + 28px);
+  height: 104px;
+  margin: 0 -14px 10px;
+  padding: 14px 0;
+  box-sizing: border-box;
+  background: var(--btn-bg);
+  border-bottom: 1px solid var(--border-color);
 }
-.start-actions button i {
-  font-size: 1.4rem;
-  color: var(--accent);
-  opacity: 1;
-}
-.start-actions strong {
-  font-size: 14px;
-  white-space: normal;
-}
-.start-actions span {
-  font-size: 12px;
-  color: var(--text-muted);
-  font-weight: 500;
-  white-space: normal;
-}
-.start-skip {
-  margin-top: 12px;
-  width: 100%;
+.start-art path { fill: none; stroke-linejoin: miter; }
+.start-art .sa-wall { stroke: var(--text-main); stroke-width: 3; }
+.start-art .sa-dim { stroke: var(--text-muted); stroke-width: 1; }
+.start-art .sa-sheet { fill: var(--bg-panel); stroke: var(--border-color); stroke-width: 1; }
+.start-art .sa-ref { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.start-art .sa-fill { fill: var(--accent-soft); }
+.start-art .sa-item { stroke: var(--accent); stroke-width: 1.5; }
+.start-art .sa-dot { fill: var(--accent); }
+.start-secondary { grid-template-columns: 1fr 1fr; }
+.start-secondary button { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 0; align-items: center; padding: 10px 14px; }
+.start-secondary button i { grid-row: 1 / 3; font-size: 22px; color: var(--accent); }
+.start-links { display: flex; flex-wrap: wrap; gap: 4px; margin: 16px -10px 0; padding-top: 10px; border-top: 1px solid var(--border-color); }
+.start-links button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
   background: transparent;
   box-shadow: none;
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 500;
 }
-/* Two groups: the three ways to start a plan of your own on one row, then
-   the ready-made and file starts. Without a gap the groups' grids butted into
-   each other, and two columns left a hole after the third primary card. */
-.start-card { max-width: 720px; width: min(720px, 100%); margin: auto; flex-shrink: 0; }
-.start-screen { overflow-y: auto; overscroll-behavior: contain; }
-.start-actions:not(.start-secondary) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-/* Buttons centre their content by default; a card with a shorter text then
-   floated lower than its row-mates. */
-.start-actions button { justify-content: flex-start; }
-.start-secondary {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color);
-}
-.start-secondary > button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.start-links button[hidden] { display: none; }
+.start-links i { font-size: 16px; color: var(--text-muted); }
+.start-links .start-skip { margin-inline-start: auto; color: var(--text-muted); }
+.start-links button:hover, .start-x:hover { background: var(--btn-bg-hover); color: var(--text-main); }
+.start-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* phones: a row per choice with its drawing at the side */
 @media (max-width: 640px) {
-  .start-actions:not(.start-secondary) { grid-template-columns: 1fr; }
+  .start-actions:not(.start-secondary) { grid-template-columns: 1fr; gap: 8px; }
+  .start-actions:not(.start-secondary) button { display: grid; grid-template-columns: 92px 1fr; column-gap: 14px; align-content: center; min-height: 76px; padding: 0 12px 0 0; }
+  .start-actions .start-art { grid-row: 1 / 3; width: 92px; height: 100%; margin: 0; padding: 10px 4px; border: 0; }
+  .start-actions:not(.start-secondary) strong { align-self: end; }
+  .start-actions:not(.start-secondary) span { align-self: start; }
+  .start-secondary button { padding: 10px; column-gap: 9px; }
+  .start-secondary button span { display: none; }
+  .start-secondary button i { grid-row: 1; }
+  .start-links button { height: 44px; }
+  .start-links .start-skip { margin-inline-start: 0; }
 }
-/* Phones list nine starts: the ready-made ones go two to a row as compact
-   tiles so the whole choice fits with little or no scrolling. */
-@media (max-width: 480px), (max-height: 700px) {
-  .start-actions.start-secondary button { min-height: 52px; padding: 10px 12px; justify-content: center; }
-  .start-actions.start-secondary button span { display: none; }
-  .start-actions:not(.start-secondary) button { padding: 12px 14px; }
-}
+@media (max-height: 700px) { .start-art { height: 78px; padding: 8px 0; } }
+
 /* The card sits between the compact top bar (z 100) and the bottom dock
    (z 121). The scroller itself ends at both, so neither the heading nor the
    last row can scroll underneath them. */
@@ -1373,22 +1403,20 @@ body.compact-nav.dock-rail .start-screen {
   bottom: calc(var(--ps-dock-h, 56px) + 10px + env(safe-area-inset-bottom, 0px));
 }
 
-html:not([data-ui="legacy"]) #cad-status .cad-target,
-html:not([data-ui="legacy"]) #cadTuneBtn {
+html #cad-status .cad-target,
+html #cadTuneBtn {
   display: none;
 }
-html:not([data-ui="legacy"])[data-tool="wall"] #cad-status .cad-target,
-html:not([data-ui="legacy"])[data-tool="rect"] #cad-status .cad-target,
-html:not([data-ui="legacy"])[data-tool="arcwall"] #cad-status .cad-target,
-html:not([data-ui="legacy"])[data-tool="walloffset"] #cad-status .cad-target,
-html:not([data-ui="legacy"])[data-tool="wall"] #cadTuneBtn,
-html:not([data-ui="legacy"])[data-tool="rect"] #cadTuneBtn,
-html:not([data-ui="legacy"])[data-tool="arcwall"] #cadTuneBtn,
-html:not([data-ui="legacy"])[data-tool="walloffset"] #cadTuneBtn {
+html[data-tool="wall"] #cad-status .cad-target,
+html[data-tool="rect"] #cad-status .cad-target,
+html[data-tool="arcwall"] #cad-status .cad-target,
+html[data-tool="walloffset"] #cad-status .cad-target,
+html[data-tool="wall"] #cadTuneBtn,
+html[data-tool="rect"] #cadTuneBtn,
+html[data-tool="arcwall"] #cadTuneBtn,
+html[data-tool="walloffset"] #cadTuneBtn {
   display: inline-flex;
 }
-
-#legacyUiBtn.active-legacy { color: var(--accent); }
 
 /* Spanned across a vertical hinge (a dual-screen, or a fold in book
    posture) the centred card ran its text across the seam. It keeps to the
@@ -1401,9 +1429,7 @@ body.fold-span .start-card {
   margin-inline: 0;
   margin-left: max(0px, env(viewport-segment-left 0 0, 0px));
 }
-body.fold-span .start-actions:not(.start-secondary) { grid-template-columns: 1fr; }
-body.fold-span .start-actions.start-secondary button { min-height: 52px; padding: 10px 12px; justify-content: center; }
-body.fold-span .start-actions.start-secondary button span { display: none; }
+body.fold-span .start-actions { grid-template-columns: 1fr; }
 /* Planner grip mode (js/interaction/grip_modes.js): while dragging a selected
    wall's end, the mode Tab picks (Stretch, Rotate, Move), beside the pointer. */
 .plan-grip-mode {
@@ -1412,3 +1438,14 @@ body.fold-span .start-actions.start-secondary button span { display: none; }
   color: var(--text-main); font-size: 12px; white-space: nowrap;
 }
 .plan-grip-mode[hidden] { display: none; }
+
+#modeler #mdSketch [data-equation-variable] .md-var-kind { grid-column: 1; grid-row: 1; min-width: 0; }
+#modeler #mdSketch [data-equation-variable] .md-var-val { grid-column: 2 / -1; }
+
+.md-recovery .md-decision-actions button[data-decision="accept"] {
+  background: var(--accent); color: var(--on-accent); border-color: var(--accent);
+}
+.md-recovery .md-decision-actions button[data-decision="cancel"] {
+  flex-basis: 100%; background: transparent; border-color: transparent; color: var(--text-muted);
+}
+.md-recovery .md-decision-actions button:hover { text-decoration: underline; }

@@ -1,6 +1,9 @@
 /* The 3D view's shadow walls, layer roots, ghosts, furniture cache and item
    sync, split out of js/view3d.js. It shares the editor's state through live
    imports from ../view3d.js. */
+import { boundaryWallIds } from "../geometry/room_boundary.js";
+import { wholeWallTexture } from "../wall_face_finish.js";
+import { phaseWalls } from "../phase_view.js";
 import { itemMeshSignature } from "./item_signature.js";
 import { restoreDoorMotion } from "./door_motion.js";
 import { wallXrayOpacity } from "../build3d_prefs.js";
@@ -11,7 +14,7 @@ import { refreshRuntimePlacements } from "../core/runtime.js";
 import { createWallBuildKeys } from "../core/wall_build_key.js";
 import { FURN } from "../furniture.js";
 import { contentBounds, detectRooms, hiddenSets, jointContext, jointOpenings, roomByKey, roomFloor, roomHidden, roomName, wallById, wallGeom, wallPointAt, wallTangentAt } from "../geometry.js";
-import { bindWindowOccluders, exteriorWindow, followDoorShadow, trackDaylightDoor, windowCasterIndex, WINDOW_ANGLE, WINDOW_PENUMBRA } from "./backdrop.js";
+import { bindWindowOccluders, exteriorWindow, followDoorShadow, trackDaylightDoor, windowCasterIndex, WINDOW_PENUMBRA } from "./backdrop.js";
 import { isLayerGhosted, isLayerVisible, layerRank } from "../layers.js";
 import { buildMEP3D } from "../mep.js";
 import { mergeMEPMeshes } from "../mep/merge3d.js";
@@ -20,7 +23,7 @@ import { legacyFloorKey, legacyTextureUrl, materialById, pbrEntryFor } from "../
 import { clearPhysics, isPhysicsEnabled } from "../physics_facade.js";
 import { box, floorTexture, groundTexture, loadCustomBitmap, polyMesh, worldUVs } from "../primitives.js";
 import { roofMeshTriangles } from "../roof.js";
-import { holesForRoom, openingCorners, slabOpenings } from "../slab_openings.js";
+import { floorSurface, openingCorners, slabOpenings } from "../slab_openings.js";
 import { FLOOR, S, TILE, WALLC, clamp } from "../state.js";
 import { buildSurveyGeometry } from "../survey_mesh.js";
 import { captureTextureMisses, matchesTextureRefresh } from "../texture_dependencies.js";
@@ -31,8 +34,10 @@ import { applySite } from "../view3d/gizmo_env.js";
 import { buildBounceLights, fitBounceLights, fitPracticalLights, initPhysicsForScene, itemBouncePlacement, schedulePrewarm } from "../view3d/lighting.js";
 import { failPlannerRendering } from "./renderer_setup.js";
 import { settleSeeFades, updateSeeThrough, warmFadePipelines } from "../view3d/see_through.js";
-import { cutH, cutH0, makeShadowOnly } from "../view3d/site_cutaway.js";
+import { cutH, cutH0, daylightOverviewActive, makeShadowOnly } from "../view3d/site_cutaway.js";
 import { mepRebuiltEvent } from "../view3d/stack_band.js";
+import { ceilingDrawn } from "./hidden_ceilings.js";
+import { buildCeilings, syncCoves, wallDressed } from "./room_finishes3d.js";
 import { resetSurfaceRefresh, trackSurfaceMaterial } from "./surface_refresh.js";
 import { plannerStartup } from "./startup_progress.js";
 import { buildSiteDressing, mepXray } from "../view3d/walk_mode.js";
@@ -49,7 +54,7 @@ import {
   set_reusableWalls, set_selectionBoundsCache, set_shadowRoot,
   set_shadowStandIns, set_shadowsDirty, set_shadowsFromRebuild,
   set_structureRoot, set_stubRoot, set_wallBuildArgs, set_windowLights,
-  shadowRoot, structureRoot, stubRoot, sun, surfaceMaterial, svBox, wallBuildArgs,
+  shadowRoot, structureRoot, stubRoot, sun, surfaceMaterial, svBox, walk, wallBuildArgs,
   windowLights,
 } from "../view3d.js";
 
@@ -320,8 +325,7 @@ function applyItemOps() {
       return;
     }
     // where the piece was and where it lands: both shadows change
-    region.union(new THREE.Box3().setFromObject(c.g));
-    if (FURN[it.type]?.lamp || FURN[it.type]?.taskLamp) movedLampGroups.add(c.g);
+    const oldBounds = new THREE.Box3().setFromObject(c.g);
     if (mode === "move") {
       const before = !bounceChanged && itemBouncePlacement(c.g);
       placeItem(c.g, it);
@@ -329,13 +333,21 @@ function applyItemOps() {
     } else {
       bounceChanged = true;
       var signature = itemSig(it);
-      if (signature != null && signature === c.sig) placeItem(c.g, it);
-      else if (!c.textureRefresh && c.catalogRev === catalogRev && updateCabinetRuntimeMesh(c.g, it)) {
+      if (signature != null && signature === c.sig) {
+        // A switch, dimmer or colour edit changes radiance but no occluder.
+        // Compare the actual pose, since mounting is absent from the signature
+        // and the live item may already have been mutated in place.
+        const g = c.g, position = g.fixture && g.position.clone(), angle = g.rotation?.y;
+        placeItem(g, it);
+        if (position && position.equals(g.position) && angle === g.rotation.y) return;
+      } else if (!c.textureRefresh && c.catalogRev === catalogRev && updateCabinetRuntimeMesh(c.g, it)) {
         placeItem(c.g, it, !isPhysicsEnabled());
         c.sig = itemSig(it);
       } else if (!buildAndCache(it)) escalate = true;
       else materialsChanged = true;
     }
+    region.union(oldBounds);
+    if (FURN[it.type]?.lamp || FURN[it.type]?.taskLamp) movedLampGroups.add(c.g);
     var now = itemCache.get(id);
     if (now) region.union(new THREE.Box3().setFromObject(now.g));
   });
@@ -358,6 +370,9 @@ function applyItemOps() {
   // physics owns item transforms while it runs, and bodies are built per
   // rebuild — hand back to the full path rather than desyncing them
   if (escalate || isPhysicsEnabled()) S.dirty3D = true;
+  // The details picture draws its own copy of the piece. A material whose image
+  // lands late rebuilds the piece here, and that copy kept the stand-in colour.
+  if (materialsChanged && typeof window !== "undefined") window.dispatchEvent(new Event("scene3d:surfaces"));
 }
 
 // Zero opacity keeps the camera and AO pass clear. The renderer's shadow
@@ -368,12 +383,12 @@ function plannerCeilingMaterial(xray) {
   var paint = surfaceMaterial(materialById("ceiling_paint"), {
     repeat: [160 / 200, 160 / 200], tint: 0xf3efe6, side: THREE.DoubleSide,
   });
-  if (S.showCeiling && !xray && paint) return paint;
+  if (ceilingDrawn(S, walk) && !xray && paint) return paint;
   var material = new THREE.MeshStandardMaterial({
     color: 0xf3efe6, roughness: 0.96, side: THREE.DoubleSide,
-    transparent: !S.showCeiling || xray,
-    opacity: xray ? 0.18 : S.showCeiling ? 1 : 0,
-    depthWrite: !!S.showCeiling && !xray,
+    transparent: !ceilingDrawn(S, walk) || xray,
+    opacity: xray ? 0.18 : ceilingDrawn(S, walk) ? 1 : 0,
+    depthWrite: ceilingDrawn(S, walk) && !xray,
   });
   if (paint) {
     material.bounceTint = paint.bounceTint || paint.color;
@@ -403,7 +418,7 @@ function renewWallMaterials(group) {
 function reusableWallKey(w, color, texture, keyForWall, context) {
   // Openings, framing, curved/profiled walls, live physics and textured finishes
   // retain the established builder until their additional lifecycles are covered.
-  if (isPhysicsEnabled() || gameRendererLock || texture ||
+  if (isPhysicsEnabled() || gameRendererLock || texture || wallDressed(w) ||
       normalizeWallKind(w) !== 'normal' || wallGeom(w).kind !== 'line' ||
       normalizeWallProfile(w).length || hasHeightMismatchedJoin(w, context) || jointOpenings(context, w.id).length) return null;
   var type = S.wallTypes.find(function (entry) { return entry.id === w.wallTypeId; });
@@ -512,7 +527,7 @@ function rebuild3D(relight) {
   dyn.add(structureRoot);
   const previousDoors = scene.doors || [];
   scene.doors = [];
-  var wallJoints = jointContext(), bb = builtContentBounds = contentBounds(wallJoints);
+  var wallJoints = jointContext(undefined, phaseWalls()), bb = builtContentBounds = contentBounds(wallJoints);
   /* The lawn grows in 10 m steps, not with every wall move: its texture repeat
      is part of the material, so each new size was a new shader (the lit one
      and one per shadow pass, ~200 ms of every rebuild while a wall was
@@ -535,7 +550,7 @@ function rebuild3D(relight) {
   var showSV = st.enabled && st.streetView && svBox;
   // Under-floor runs sit below this plane. A transparent room slab alone is
   // insufficient: the opaque site ground would still depth-occlude every pipe.
-  gp.visible = !showSV && !mepXray("floor");
+  gp.visible = !S.blueprintTrace?.imported && !showSV && !mepXray("floor");
   
   gp.userData.role = "ground";
   set_groundPlaneRef(gp); // Save reference for toggling in applySite
@@ -647,6 +662,7 @@ function rebuild3D(relight) {
   var xrayFloor = mepXray("floor");
   var xrayCeiling = mepXray("ceiling");
   var xrayWalls = mepXray("walls");
+  buildCeilings(rooms); // also without rooms: it forgets the last storey's coves
   if (rooms.length) {
     rooms.forEach(function (r) {
       if (roomHidden(r.key)) return;
@@ -663,7 +679,7 @@ function rebuild3D(relight) {
         fmat.opacity = 0.18;
         fmat.depthWrite = false;
       }
-      var holes = holesForRoom(r.pts);
+      var holes = floorSurface(r);
       var m = polyMesh(r.pts, 0, scaleVal, fmat, holes);
       if (m) {
         m.receiveShadow = !xrayFloor;
@@ -683,7 +699,7 @@ function rebuild3D(relight) {
     // with a floor patch so the surface is visually continuous.
     var wallToRoomKey = {};
     rooms.forEach(function (r) {
-      r.key.split(",").forEach(function (id) { wallToRoomKey[id] = r.key; });
+      boundaryWallIds(r).forEach(function (id) { wallToRoomKey[id] = r.key; });
     });
     var bridged = {};
     S.openings.forEach(function (o) {
@@ -804,9 +820,9 @@ function rebuild3D(relight) {
         var cMat = trackSurfaceMaterial(() => plannerCeilingMaterial(xrayCeiling));
         var cm = polyMesh(pts, jH, 160, cMat);
         if (cm) {
-          cm.receiveShadow = S.showCeiling && !xrayCeiling;
+          cm.receiveShadow = ceilingDrawn(S, walk) && !xrayCeiling;
           cm.castShadow = !xrayCeiling;
-          cm.userData.role = S.showCeiling || xrayCeiling ? "ceiling" : "ceilingHidden";
+          cm.userData.role = ceilingDrawn(S, walk) || xrayCeiling ? "ceiling" : "ceilingHidden";
           structureRoot.add(cm);
         }
       }
@@ -818,16 +834,16 @@ function rebuild3D(relight) {
          the active storey renders, so punching the ceiling too opened the room
          to empty sky instead of to the floor above. Floor-only is the honest
          cut until stacked storeys render together. */
-      var m = polyMesh(r.pts, r.ceilH, 160, rmat);
+      var m = polyMesh(r.pts, r.ceilH, 160, rmat, r.holes);
       if (m) {
         // hidden or not, the ceiling is what keeps the noon sun off the floor
         m.castShadow = !xrayCeiling;
-        m.receiveShadow = S.showCeiling && !xrayCeiling;
+        m.receiveShadow = ceilingDrawn(S, walk) && !xrayCeiling;
         /* With ceilings switched off this slab is still built, at opacity 0, so
            the room keeps a surface for rays and physics. Say so, rather than
            leaving an export to guess from the material why a ceiling it can see
            in the outliner is invisible in the viewport. */
-        m.userData.role = S.showCeiling || xrayCeiling ? "ceiling" : "ceilingHidden";
+        m.userData.role = ceilingDrawn(S, walk) || xrayCeiling ? "ceiling" : "ceilingHidden";
         m.userData.roomKey = r.key;
         m.userData.roomLabel = roomName(r.key) || "";
         structureRoot.add(m);
@@ -848,8 +864,8 @@ function rebuild3D(relight) {
     /* Without a closed room there is no room polygon to punch, and the void
        used to be a silent no-op on the flat fallback slab. Cut the fallback
        too, so a stairwell drawn before the walls close still reads as a hole. */
-    var fallbackHoles = holesForRoom(slab);
-    if (fallbackHoles.length) {
+    var fallbackHoles = floorSurface({ pts: slab });
+    if (fallbackHoles.cells || fallbackHoles.holes.length) {
       var fmatFlat = new THREE.MeshStandardMaterial({ color: FLOOR, roughness: 0.9 });
       if (xrayFloor) {
         fmatFlat.transparent = true;
@@ -896,7 +912,8 @@ function rebuild3D(relight) {
       structureRoot.add(rim);
     }
   });
-  // per-room wall color overrides (a wall shared by two painted rooms takes the last one's color)
+  // per-room wall color overrides. A wall shared by two painted rooms is built in
+  // the last one's color; dressWall (room_finishes3d.js) coats the other face
   var wallColorMap = {};
   rooms.forEach(function (r) {
     var c = S.roomMeta[r.key] && S.roomMeta[r.key].wall;
@@ -908,10 +925,10 @@ function rebuild3D(relight) {
   set_drawingWalls(S.walls.filter(function (w) { return !hid.walls[w.id]; }));
   set_drawingHoverObj(null); // its meshes were just disposed
   var nextReusableWalls = new Map();
-  var keyForWall = createWallBuildKeys(S);
+  var keyForWall = createWallBuildKeys(S, wallJoints);
   S.walls.forEach(function (w) {
     if (hid.walls[w.id]) return;
-    wallBuildArgs[w.id] = [wallColorMap[w.id] != null ? wallColorMap[w.id] : S.wallColor, w.tex];
+    wallBuildArgs[w.id] = [wallColorMap[w.id] != null ? wallColorMap[w.id] : S.wallColor, wholeWallTexture(w)];
     var args = wallBuildArgs[w.id], key = reusableWallKey(w, args[0], args[1], keyForWall, wallJoints);
     var cached = reusableWalls.get(w.id);
     if (key && cached && cached.wall === w && cached.key === key &&
@@ -962,11 +979,11 @@ function rebuild3D(relight) {
   set_windowLights([]);
   S.openings.forEach(function (o) {
     if (hid.walls[o.wall]) return;
-    var aperture = exteriorWindow(o, wallById(o.wall), rooms);
+    var aperture = exteriorWindow(o, wallById(o.wall), rooms, undefined, daylightOverviewActive());
     if (!aperture || roomHidden(aperture.room.key)) return;
     bindWindowOccluders(aperture, THREE, windowCasters);
     var { x, y, z, nx, nz, baseI, reach } = aperture;
-    var pl = takeLight("SpotLight", 0xffffff, baseI * (S.windowSkyK || 0), reach, 2, WINDOW_ANGLE, WINDOW_PENUMBRA);
+    var pl = takeLight("SpotLight", 0xffffff, baseI * (S.windowSkyK || 0), reach, 2, aperture.angle, WINDOW_PENUMBRA);
     windowLights.push(pl);
     pl.position.set(x, y, z);
     pl.target.position.set(x + nx * 200, y - 70, z + nz * 200);
@@ -982,6 +999,7 @@ function rebuild3D(relight) {
     dyn.add(pl);
   });
   dyn.add(itemsRoot);
+  syncCoves();
   syncItems(hid);
   if (!plannerRelight) fitPracticalLights();
   buildBounceLights(rooms, !!plannerRelight);

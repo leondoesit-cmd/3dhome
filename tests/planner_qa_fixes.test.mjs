@@ -58,10 +58,8 @@ test("the lock read-out and the length field quote the same measurement", () => 
 });
 
 test("the captured face length survives save and undo like the rest of the lock", () => {
-  // serializer, history snapshot, and history restore
+  // the plan snapshot is what both a saved file and Undo keep
   assert.match(ui, /lockClearL: fin\(w\.lockClearL\) \? w\.lockClearL : undefined/);
-  assert.match(ui, /lockClearL: w\.lockClearL/);
-  assert.match(ui, /r\.w\.lockClearL = r\.lockClearL/);
 });
 
 test("the plan toolbar is bounded by its pane instead of spilling out of it", () => {

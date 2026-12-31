@@ -1,3 +1,54 @@
+import { framePoint } from "./frame.js";
+
+export function extrusionNeedsFit(camera, box) {
+  if (!camera.isCamera) return false;
+  camera.updateMatrixWorld();
+  const point = camera.position.clone();
+  let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
+  for (const x of [box.x0, box.x1]) for (const y of [box.y0, box.y1]) for (const z of [box.z0, box.z1]) {
+    point.set(x,y,z).project(camera);
+    if (Math.abs(point.z) > 1 || Math.abs(point.x) > 1 || Math.abs(point.y) > 1) return true;
+    left = Math.min(left, point.x);
+    right = Math.max(right, point.x);
+    bottom = Math.min(bottom, point.y);
+    top = Math.max(top, point.y);
+  }
+  return Math.max(right-left, top-bottom) < .3;
+}
+
+export function revealExtrusionView(camera, frame, sketch, params, turn, fit, userFramed, resultBounds) {
+  if (userFramed) return;
+  const direction = camera.getWorldDirection(camera.position.clone());
+  const faceOn = Math.abs(direction.dot(frame.normal)) >= 0.99999;
+  if (resultBounds) {
+    if (!extrusionNeedsFit(camera, resultBounds)) return;
+    if (faceOn) turn("iso");
+    fit(resultBounds);
+    return;
+  }
+  if (faceOn) turn("iso");
+  const bounds = sketchGeometryBounds(sketch);
+  if (!bounds) return;
+  const sign = params.direction === "reverse" ? -1 : 1;
+  const depth = sign * (Number(params.depth) || 0);
+  const start = sign * (Number(params.offset) || 0);
+  const middle = params.symmetric || params.endCondition === "mid-plane";
+  const ends = middle ? [start - depth / 2, start + depth / 2] : [start, start + depth];
+  const points = [];
+  for (const u of [bounds.u0, bounds.u1]) {
+    for (const v of [bounds.v0, bounds.v1]) {
+      for (const w of [0, ...ends]) points.push(framePoint(frame, u, v, w));
+    }
+  }
+  const box = {};
+  for (const axis of ["x", "y", "z"]) {
+    const values = points.map(point => point[axis]);
+    box[axis + "0"] = Math.min(...values);
+    box[axis + "1"] = Math.max(...values);
+  }
+  if (faceOn || extrusionNeedsFit(camera, box)) fit(box);
+}
+
 export function sketchGeometryBounds(sketch) {
   const points=new Map((sketch?.points || []).map(point=>[point.id,point]));let bounds=null;
   const span=(x,y)=>{if(!Number.isFinite(x)||!Number.isFinite(y))return;bounds=bounds?{u0:Math.min(bounds.u0,x),u1:Math.max(bounds.u1,x),v0:Math.min(bounds.v0,y),v1:Math.max(bounds.v1,y)}:{u0:x,u1:x,v0:y,v1:y};};

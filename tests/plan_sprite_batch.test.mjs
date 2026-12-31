@@ -197,6 +197,7 @@ test("a library thumbnail waits for its shared custom finish to be decoded", asy
   const deps = {
     THREE: { Group: class {} }, pictureMaterialLoads, quietPbrLoads,
     keyOf: () => "fixture#same-key", cache: new Map(), FURN: { fixture: {} },
+    entryOf: () => ({}), lookOf: () => null, plainType: type => type,
     buildItem(model) {
       builds++;
       if (!texture.image) usePendingBitmap(texture);

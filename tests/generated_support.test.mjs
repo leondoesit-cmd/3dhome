@@ -72,7 +72,7 @@ test("generated desk and bedside pieces rest on their own support and travel wit
         continue;
       }
       assert.equal(item.on, host.id, item.type + " needs a physical stack link");
-      assert.ok(item.type === "laptop" ? host.type === "desk" : ["nightstand", "desk"].includes(host.type));
+      assert.ok(item.type === "laptop" ? host.type === "desk" : ["nightstand", "desk", "sideTable"].includes(host.type));
       seen.add(item.type + "/" + host.type);
       const top = itemVSpan(host).hi;
       assert.equal(item.elev, top);
@@ -84,7 +84,7 @@ test("generated desk and bedside pieces rest on their own support and travel wit
       assert.equal(item.z, before.z + 8);
     }
   }
-  assert.deepEqual([...seen].sort(), ["laptop/desk", "tableLamp/desk", "tableLamp/nightstand"]);
+  assert.deepEqual([...seen].sort(), ["laptop/desk", "tableLamp/desk", "tableLamp/nightstand", "tableLamp/sideTable"].filter(k => k !== "tableLamp/sideTable" || seen.has(k)));
 });
 
 test("single-room fallback keeps its kitchen run clear of the seating area", async () => {

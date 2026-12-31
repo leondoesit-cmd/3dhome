@@ -54,6 +54,7 @@ body.pro-compact #ctx-menu.as-sheet button { min-height: 48px; font-size: 15px; 
 }
 :is(body.pro-skin, body.pro-compact) .bp-modal :is(input, select, textarea):focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
 body.pro-compact .bp-modal :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), select, textarea) { min-height: 42px; font-size: 16px; }
+body.pro-compact .bp-modal :is(.bp-btnrow button, .modal-close-x) { min-width: 44px; min-height: 44px; }
 /* a phone: the dialog is a sheet from the bottom, the buttons under the thumb */
 body.pro-compact .bp-overlay { align-items: flex-end; }
 body.pro-compact .bp-modal {
@@ -96,7 +97,7 @@ body.pro-compact.dock-rail .pro-toast { bottom: calc(var(--ps-dock-h, 52px) + 28
 :is(body.pro-skin, body.pro-compact) :is(#view-2d, #view-3d).structure-live::after { display: none; }
 
 /* ---- the survey panel: under the ribbon, above the phone toolbar ----------- */
-body.pro-skin .survey-panel { top: calc(var(--pro-chrome-top, 168px) + 8px); }
+body.pro-skin .survey-panel { top: calc(168px + 8px); }
 @media (max-width: 760px) {
   body.pro-compact .survey-panel { bottom: calc(var(--ps-dock-h, 52px) + 10px + env(safe-area-inset-bottom, 0px)); }
 }
@@ -128,6 +129,68 @@ dialog.pro-dialog button { min-height: 38px; margin: 8px 8px 0 0; padding: 0 16p
 dialog.pro-dialog button[type="submit"] { background: var(--accent); color: var(--on-accent, #fff); }
 dialog.pro-dialog [role="status"]:not(:empty) { color: var(--danger, #dc2626); font-size: 13px; }
 body.pro-compact dialog.pro-dialog { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 20px 20px 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+
+/* the frame from js/pro_dialog.js: head and foot stay put, the fields scroll */
+dialog.pro-dialog:has(> form > .pro-dialog-head) { width: min(27rem, 92vw); padding: 0; overflow: hidden; }
+dialog.pro-dialog[open] > form:has(> .pro-dialog-head) { display: flex; flex-direction: column; max-height: 82vh; }
+.pro-dialog-head { display: flex; align-items: center; gap: 12px; padding: 14px 12px 10px 20px; }
+.pro-dialog[dir="rtl"] .pro-dialog-head { padding: 14px 20px 10px 12px; }
+dialog.pro-dialog .pro-dialog-head h2 { flex: 1; margin: 0; line-height: 1.3; text-wrap: balance; }
+.pro-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 4px 20px 4px; overflow: auto; overscroll-behavior: contain; }
+.pro-dialog-body h3 { margin: 6px 0 -6px; font-size: 13px; font-weight: 600; }
+.pro-dialog-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 14px 20px 18px; }
+dialog.pro-dialog .pro-dialog-foot button { margin: 0; }
+dialog.pro-dialog .pro-dialog-primary { background: var(--accent); color: var(--on-accent, var(--bg-panel)); }
+dialog.pro-dialog .pro-dialog-danger { margin-inline-end: auto; background: transparent; color: var(--danger); }
+.pro-dialog-foot .pro-dialog-danger { order: -1; }
+dialog.pro-dialog :is(.pro-dialog-x, .pro-dialog-icon) {
+  flex: none; display: inline-grid; place-items: center; width: 34px; height: 34px; min-height: 0; margin: 0; padding: 0;
+  background: transparent; box-shadow: none; color: var(--text-muted); font-size: 17px;
+}
+dialog.pro-dialog button { cursor: pointer; transition: background-color 120ms ease, filter 120ms ease; }
+#roomResizeChoice .pro-dialog-body button {
+  min-height: 44px;
+  margin: 0;
+  text-align: start;
+  white-space: normal;
+  line-height: 1.5;
+}
+#roomResizeChoice .pro-dialog-body button:is(:hover, :focus-visible) { outline: 2px solid var(--accent); }
+#roomResizeChoice .pro-dialog-body button[aria-disabled="true"] {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+dialog.pro-dialog button:not(.pro-dialog-primary, [type="submit"]):hover { background: var(--btn-bg-hover); color: var(--text-main); }
+dialog.pro-dialog button:is(.pro-dialog-primary, [type="submit"]):hover { filter: brightness(1.08); }
+dialog.pro-dialog button:active { filter: brightness(0.94); }
+dialog.pro-dialog :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pro-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 11.5rem); align-items: center; gap: 12px; }
+.pro-field[hidden] { display: none; }
+.pro-field > :is(input, select) { width: 100%; }
+.pro-field > input[type="checkbox"] { width: 1.1rem; height: 1.1rem; justify-self: start; accent-color: var(--accent); }
+.pro-field > [aria-invalid="true"] { border-color: var(--danger); }
+.pro-dialog-hint { margin: 2px 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.45; }
+.pro-dialog-text { margin: 0; line-height: 1.5; }
+dialog.pro-dialog .pro-dialog-status { margin: 0; padding: 0 20px; }
+dialog.pro-dialog .pro-dialog-status:not(:empty) { padding-top: 10px; }
+.pro-report { margin: 0; padding: 0; list-style: none; }
+.pro-report > li + li { border-top: 1px solid var(--border-color); }
+.pro-report-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; width: 100%; padding: 9px 0; }
+.pro-report-row.is-total { font-weight: 600; }
+.pro-report-value { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.is-total > .pro-report-value { color: inherit; }
+dialog.pro-dialog button.pro-report-row { margin: 0 -10px; width: calc(100% + 20px); padding: 9px 10px; border-radius: 8px; background: transparent; font-weight: 400; white-space: normal; text-align: start; }
+.pro-note-row { display: flex; align-items: center; gap: 4px; padding: 4px 0; }
+.pro-note-row > :is(span, input) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.pro-dialog[open] { animation: pro-dialog-in 160ms cubic-bezier(0.2, 0.7, 0.3, 1); }
+  dialog.pro-dialog[open]::backdrop { animation: pro-dialog-fade 160ms ease; }
+  @keyframes pro-dialog-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
+  @keyframes pro-dialog-fade { from { opacity: 0; } }
+}
+body.pro-compact dialog.pro-dialog:has(> form > .pro-dialog-head) { width: 100vw; padding-bottom: env(safe-area-inset-bottom, 0px); }
+body.pro-compact .pro-dialog-foot button { flex: 1; min-height: 44px; }
+body.pro-compact dialog.pro-dialog :is(.pro-dialog-x, .pro-dialog-icon) { width: 44px; height: 44px; }
 
 /* Import DXF (js/ui_dxf_import.js): units, a preview of the ticked layers
    over the rest, the layer list, then the options */

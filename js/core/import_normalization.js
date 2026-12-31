@@ -2,6 +2,7 @@ import { createDefinition, createParameter, mainReferences } from "./schema.js";
 import { inferAuthoringMode } from "./authoring_mode.js";
 import { topologyDescriptorSignature } from "./topology.js";
 import {modelDimensions} from './model_dimensions.js';
+import { keepImportLengthUnit } from "./document_length_units.js";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const clone = (value) => value == null ? value : typeof structuredClone === "function"
@@ -431,7 +432,7 @@ export function createImportedDefinition(source = {}, options = {}) {
   } else {
     parameters=envelopeParameters(b,false);
     part={...common,kind:"direct",bounds:{x0:b.min.x,x1:b.max.x,y0:b.min.y,y1:b.max.y,z0:b.min.z,z1:b.max.z},meshData:normalized.meshData,importSource:normalized.source,sourcePayload:normalized.exactPayload};
-    feature={id:normalized.id,type:"import",name:"Imported direct body",inputs:[],params:{bounds:clone(b),topology:normalized.topology,source:normalized.source,sourcePayload:normalized.exactPayload},metadata:{directOnly:true}};
+    feature={id:normalized.id,type:"import",name:source.sourceName || normalized.name,inputs:[],params:{bounds:clone(b),topology:normalized.topology,source:normalized.source,sourcePayload:normalized.exactPayload},metadata:{directOnly:true}};
     rules={id:"import.direct",version:1,source:"import",family:"direct",dimensions:{width:{adjustable:false},depth:{adjustable:false},height:{adjustable:false}},configuration:{representation:"direct"},invariants:["source-geometry"]};
     authoringMode="direct-only";
   }
@@ -448,6 +449,7 @@ export function createImportedDefinition(source = {}, options = {}) {
     },
   });
   Object.assign(definition,modelDimensions({x0:b.min.x,x1:b.max.x,y0:b.min.y,y1:b.max.y,z0:b.min.z,z1:b.max.z}));
+  if(source.workingDocument)keepImportLengthUnit(definition,source.workingDocument);
   definition.authoringMode=inferAuthoringMode(definition);
   return definition;
 }

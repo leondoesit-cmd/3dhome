@@ -10,6 +10,8 @@ import { framePoint } from "./core/frame.js";
 import { bomIdentity } from "./toolbox/schema.js";
 import { assemblyPartNumber, documentDescription, documentProperty } from "./core/custom_properties.js";
 import { drawingMaterialName } from "./cad_appearances.js";
+import { formatDocumentLength } from "./core/document_length_units.js";
+import { partBounds } from "./modeler_part_geometry.js";
 
 export async function detectInterference(assemblyComponents, options={}) {
   const interferences = [];
@@ -96,25 +98,50 @@ function componentStandardPart(component) {
   return null;
 }
 
-export function generateBOM(assembly) {
+// Measure the definition in its own coordinates, before mating or exploding it.
+function bomPartSize(def, unit, partsOf) {
+  if (!def) return "";
+  const limit = Number.isInteger(def.rollback) && def.rollback >= 0 ? def.rollback : undefined;
+  const parts = partsOf ? partsOf(def) : def.parts?.slice(0, limit);
+  const axes = ["x", "y", "z"];
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  for (const part of parts || []) {
+    if (!part || part.suppressed) continue;
+    const bounds = partBounds(part);
+    if (!axes.every(axis => bounds[axis + "1"] > bounds[axis + "0"])) continue;
+    axes.forEach((axis, i) => {
+      low[i] = Math.min(low[i], bounds[axis + "0"]);
+      high[i] = Math.max(high[i], bounds[axis + "1"]);
+    });
+  }
+  const spans = high.map((value, i) => value - low[i]);
+  if (!spans.every(Number.isFinite)) return "";
+  return spans.sort((a, b) => b - a).map(value => formatDocumentLength(value, unit, 7)).join(" × ");
+}
+
+export function generateBOM(assembly, options = {}) {
   replayComponentPatterns(assembly);
-  return generateOccurrenceBOM(assembly.components || []);
+  return generateOccurrenceBOM(assembly.components || [], {unit: assembly.context?.units?.length || "mm", ...options});
 }
 
 // Aggregate already resolved occurrences. A temporary row collection has no
 // source recipes and must never replay/delete generated pattern children.
-export function generateOccurrenceBOM(components) {
+export function generateOccurrenceBOM(components, {unit, resolveDef, partsOf} = {}) {
   const map = new Map();
   for (const comp of components || []) {
     if (!comp || comp.suppressed) continue;
     const meta = componentStandardPart(comp);
+    const def = comp.def || resolveDef?.(comp);
     // a sub-assembly is one line, as in a top-level-only BOM
     const sourceKey = (meta && bomIdentity(meta)) || (meta && meta.designation) || comp.modelKey || comp.assemblyKey || comp.name || "Unknown";
     const row = {
       name: (meta && meta.designation) || comp.name || sourceKey, quantity: 0,
-      description: documentDescription(comp) || documentDescription(comp.def) || "",
-      partNumber: assemblyPartNumber(comp, comp.def),
-      standard: meta && meta.standard || "", material: documentProperty(comp, "Material") || comp.material || (meta && meta.material) || documentProperty(comp.def, "Material") || drawingMaterialName(comp.def) || "",
+      description: documentDescription(comp) || documentDescription(def) || "",
+      partNumber: assemblyPartNumber(comp, def),
+      standard: meta && meta.standard || "",
+      material: documentProperty(comp, "Material") || comp.material || meta?.material ||
+        documentProperty(def, "Material") || drawingMaterialName(def) ||
+        (def?.parts?.length === 1 ? def.parts[0]?.material : "") || "",
       finish: meta && meta.finish || "", category: meta && meta.category || "",
       materialId: meta && meta.materialId || "", propertyClass: meta && meta.propertyClass || "",
     };
@@ -124,6 +151,10 @@ export function generateOccurrenceBOM(components) {
     const configurationId = comp.configurationId || comp.def?.activeConfiguration || comp.asm?.activeConfiguration || "";
     const key = JSON.stringify([sourceKey, configurationId, row.partNumber, row.description, row.material, row.finish, row.standard, row.propertyClass]);
     const existing = map.get(key) || {...row, key};
+    if (!existing.quantity && unit && !comp.asm) {
+      const size = bomPartSize(def, unit, partsOf);
+      if (size) Object.assign(existing, {size, sizeUnit:unit});
+    }
     existing.quantity += 1;
     map.set(key, existing);
   }

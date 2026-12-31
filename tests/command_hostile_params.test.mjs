@@ -2,6 +2,7 @@
 // every JSON-parameter planner command, every documented parameter, junk
 // values. A command may refuse (ok:false) but must never throw, and a plan it
 // accepts must carry only finite numbers, so junk can never reach the model.
+import { rememberPreset } from "../js/catalog/placing.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PLANNER_COMMANDS, PLANNER_COMMAND_PARAMETERS, prepareCommand, executeCommand } from "../js/commands/index.js";
@@ -32,6 +33,7 @@ function nonFinitePath(value, path = "plan", seen = new Set()) {
   return null;
 }
 
+rememberPreset("p_hostile", { type: "chair", size: { w: 50, d: 55 } });
 // A scene the commands can act on: a room, a door host and a chair.
 function sceneEnv() {
   const env = freshEnv();
@@ -48,7 +50,9 @@ function validParams(id, state) {
     "item.place": { type: "table", x: 120, z: 120 },
     "item.duplicate": { sourceIds: [item && item.id] },
     "item.move": { itemId: item && item.id, x: 150, z: 150 },
+    "item.replace": { itemId: item && item.id, productId: "p_hostile" },
     "room.create": { from: { x: 600, z: 400 }, to: { x: 900, z: 700 } },
+    "room.resize": { roomKey: state.walls.map(w => w.id).join(","), deltaWidth: 30 },
     "room.stamp": { preset: "bedroom", x: 1200, z: 1200, dock: false },
   }[id];
 }

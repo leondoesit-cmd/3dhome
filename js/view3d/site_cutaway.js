@@ -1,24 +1,30 @@
 /* The 3D view's geometry helpers for the garden/site dressing, the dollhouse
    cutaway and shadow-only walls, split out of js/view3d.js. It shares the
    editor's state through live imports from ../view3d.js. */
-import { faceShiftAt, jointContext, jointOpenings, straightThroughAt, tJoinStep, wallGeom, wallSolidAtNode } from "../geometry.js";
+import { bevelEnd } from "../wall_junctions.js";
+import { faceShiftAt, jointContext, jointOpenings, straightThroughAt, tJoinStep, wallBandOutline, wallGeom, wallSolidAtNode } from "../geometry.js";
 import { legacyTextureUrl, pbrEntryFor, sharedRepeat } from "../pbr_material.js";
 import { box, limitPaintReflectance, loadCustomBitmap, usePendingBitmap } from "../primitives.js";
 import { wallXrayOpacity } from "../build3d_prefs.js";
 import { initializeDoorPose } from "./door_motion.js";
 import { trackSurfaceMaterial } from "./surface_refresh.js";
+import { wallCoresAt } from "../wall_cores.js";
+import { addWallCores } from "./wall_cores3d.js";
 import { GLASS, HANDLE, MAT_PROPS, S, WALLC, WOOD, clamp } from "../state.js";
 import { getTexturePresetBumpUrl } from "../textures.js";
-import { THREE } from "../three_lazy.js";
+import { THREE, TSL } from "../three_lazy.js";
 import { mepXray } from "../view3d/walk_mode.js";
-import { addWallFraming } from "../view3d/wall_build.js";
+import { addWallFraming, clippedBandShape } from "../view3d/wall_build.js";
 import { classifyOpeningCut, clipTrianglesBelowY, cutGeometrySide, cutHeightFor, topFaceTriangles } from "../wall_cut.js";
 import { normalizeWall, wallLayerBands, wallThickness } from "../wall_types.js";
+import { paintRoughness } from "../material_finishes.js";
 import {
-  CAP_COLORS, SHADOW_ONLY_LAYER, buildingShadowWalls, isSharedSurface, scene,
+  sun, renderer,
+  CAP_COLORS, SHADOW_ONLY_LAYER, buildingShadowWalls, extTick, gameRendererLock, isSharedSurface, scene,
   structureRoot, stubBuildH, surfaceMaterial, walk,
 } from "../view3d.js";
 import { frameSpec } from "./backdrop.js";
+import { addAutoSkirting } from "./room_finishes3d.js";
 export { frameSpec };
 
 function houseBounds() {
@@ -44,6 +50,44 @@ function cutH() {
   if (stubBuildH) return stubBuildH; // a near-wall stub is building (stubFor)
   if (buildingShadowWalls) return Infinity;
   return cutHeightFor(S.cutaway, { walk: walk, game: game });
+}
+
+export function daylightOverviewActive() {
+  return S.workspace?.daylightOverview === true && !walk && !extTick && !gameRendererLock &&
+    (S.cutaway?.on || (!S.showCeiling && (!S.roof || S.invisibleRoof)));
+}
+
+/* A home seen from outside with its roof off is read as a drawing, so by day it
+   is developed about half a stop brighter: a room without a window still shows
+   its finishes. Exposure alone; the light stays as it was, and so do the walk
+   and the photo. */
+let shadowLift = null; // uniform: how far the dark tones are opened (0 to 1)
+/* The same look, second half: a tone curve on the finished picture. Dark tones
+   are opened up to double, bright ones stay as they are and order is kept. */
+export function openShadows(colour) {
+  shadowLift ||= TSL.uniform(0); // shared by both picture qualities
+  const c = TSL.vec4(colour).toVar();
+  const dark = TSL.smoothstep(0, 0.35, TSL.luminance(c.rgb)).oneMinus();
+  return TSL.vec4(c.rgb.mul(dark.mul(shadowLift).add(1)), c.a);
+}
+
+export function openTopLift() {
+  const open = !walk && !extTick && !gameRendererLock && (S.cutaway?.on || (!S.showCeiling && (!S.roof || S.invisibleRoof)));
+  return open ? 1 + 0.5 * (sun?.userData.daySky ?? 1) : 1;
+}
+
+// Entering a walk or hiding the roof changes no light, so the frame asks.
+export function followOpenTop() {
+  if (shadowLift) shadowLift.value = 2 * (openTopLift() - 1);
+  const light = sun?.userData.lightExposure;
+  if (light && !gameRendererLock && !extTick) renderer.toneMappingExposure = light * openTopLift();
+}
+
+export function overviewFixtureCut(type, cut) {
+  if (!daylightOverviewActive()) return cut;
+  if (type === "ceilingLight" || type === "trackLight") return true;
+  if (type === "pendant" || type === "chandelier") return false;
+  return cut;
 }
 
 function makeShadowOnly(o) {
@@ -206,7 +250,9 @@ function wallBandFinish(w, tex, layerColor, matOpts, isGlass, xray) {
   var wallPbr = !isGlass && pbrEntryFor(bandTex);
   if (wallPbr) {
     var pbrScale = w.texScale || wallPbr.sizeCm;
-    var pbrMat = surfaceMaterial(wallPbr, { repeat: [1 / pbrScale, 1 / pbrScale] });
+    // The body carries the common sheen. Single-face textures get theirs on the coat.
+    var pbrMat = surfaceMaterial(wallPbr, { repeat: [1 / pbrScale, 1 / pbrScale],
+      roughness: w.sheen && !w.texSide ? paintRoughness(w.sheen) : undefined });
     if (pbrMat) {
       mat = pbrMat;
       bandTex = null;
@@ -250,11 +296,34 @@ function wallBandFinish(w, tex, layerColor, matOpts, isGlass, xray) {
   return mat;
 }
 
+/* A slab is extruded upwards, a whole wall sideways. Give the slab the wall's
+   texture coordinates (along the wall, and up from the floor), so a tile course
+   runs on from the neighbouring wall. */
+export function uprightUvs(geom) {
+  const { position: p, normal: n, uv } = geom.attributes;
+  for (let i = 0; i < p.count; i++) {
+    if (Math.abs(n.getY(i)) > 0.5) uv.setXY(i, p.getX(i), p.getZ(i));
+    else uv.setXY(i, Math.abs(n.getX(i)) > Math.abs(n.getZ(i)) ? p.getZ(i) : p.getX(i), p.getY(i));
+  }
+  uv.needsUpdate = true;
+  return geom;
+}
+
 function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
   if (col == null) col = WALLC;
   normalizeWall(w, S);
   var gm = wallGeom(w);
-  if (gm.L < 1) return;
+  // A sub-centimetre piece can carry part of a longer run's mitre.
+  // The short wall inside a slanted corner is built from its outline too: one
+  // of its faces can end off its own face line.
+  const joined = [w.a,w.b].some(node=>context.arms.get(node)?.length>=2);
+  const slanted = joined && !!bevelEnd(w, w.a, undefined, context)?.bridge;
+  function outlineOf(from, to) {
+    const band = wallBandOutline(w,from,to,undefined,false,context);
+    return band && (band.points || slanted) ? { ...band, points: band.points || [band.a0,band.b0,band.b1,band.a1] } : null;
+  }
+  const footprint = joined && outlineOf(-w.thickness/2,w.thickness/2);
+  if (gm.L < 1 && !footprint) return;
   var g = new THREE.Group();
   g.position.set(gm.a.x, 0, gm.a.z);
   g.rotation.y = Math.atan2(-gm.dz, gm.dx);
@@ -312,10 +381,9 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
     return isStart ? bNear - 0.1 : L - bNear + 0.1;
   }
 
-  var startCursor = getCursor(true);
-  var endCursor = getCursor(false);
-  if (stepA) startCursor = Math.min(stepA.tp, stepA.tm) - 0.05;
-  if (stepB) endCursor = L - Math.min(stepB.tp, stepB.tm) + 0.05;
+  const stations = footprint?.points?.map(p=>(p.x-gm.a.x)*gm.ux+(p.z-gm.a.z)*gm.uz);
+  const startCursor = stations ? Math.min(...stations) : stepA ? Math.min(stepA.tp, stepA.tm) - 0.05 : getCursor(true);
+  const endCursor = stations ? Math.max(...stations) : stepB ? L - Math.min(stepB.tp, stepB.tm) + 0.05 : getCursor(false);
 
   /* ---- mitred ends ----
      getCursor above stops (or spans) the wall at ONE position along its axis,
@@ -370,6 +438,12 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
 
   var skirtC = new THREE.Color(col).multiplyScalar(0.8).getHex(),
     skT = T + 2.6; // baseboard color + thickness (1.3cm proud per face)
+  /* A corner of three or more walls has a patch beyond the wall's own end
+     (js/wall_cores.js), clear of an opening's jambs. An opening that reaches
+     into it stays where the plan has it. */
+  var patched = wallCoresAt(w, 0, context).map(function (core) { return core.node; }),
+    openStart = footprint?.branchA || patched.includes(w.a) ? Math.min(0, startCursor) : startCursor,
+    openEnd = footprint?.branchB || patched.includes(w.b) ? Math.max(L, endCursor) : endCursor;
   var ops = jointOpenings(context, w.id)
     .filter(function (o) {
       return o.wall === w.id;
@@ -383,7 +457,7 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
            resolved back to the document. */
         src: o,
         // clamp opening to fit within the actual drawn wall segment
-        s: clamp(o.s, startCursor + o.width / 2, endCursor - o.width / 2),
+        s: clamp(o.s, openStart + o.width / 2, openEnd - o.width / 2),
         width: o.width,
         height: o.height,
         sill: o.type === "window" ? o.sill : 0,
@@ -418,8 +492,98 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
      surface. After an oblique mitre, averaged vertex normals reveal the two
      triangulation halves as a large light/dark wedge even though the geometry
      is coplanar. Flat shading keeps each planar face visually straight. */
-  var matOpts = { roughness: 0.9, flatShading: true };
+  var matOpts = { roughness: paintRoughness(w.sheen), flatShading: true };
 
+  const straightWallCutsOut = straightWallCuts(endCursor, startCursor, ops, H);
+  var { hasWall, wallShapes, skirtShapes } = straightWallCutsOut;
+  const { makeWallShapes } = straightWallCutsOut;
+
+  if (hasWall && wallShapes.length) {
+    // X-ray mode: dim, see-through walls so embedded MEP conduits show through
+    var xray = mepXray("walls");
+    var layerBands = wallLayerBands(w, S);
+    function addLayerGeom(band, shapes, z0, z1, applyMitre, slab) {
+      var depth = z1 - z0;
+      if (!(depth > 0.01) || !shapes || !shapes.length) return;
+      // a framed cavity is drawn as its studs (addWallFraming); under a cut
+      // its outline still stands, unseen, so the cap closes the whole top
+      var cavityOnly = !!(band.airGap && band.framing);
+      if (cavityOnly && !(H < Hfull)) return;
+      var geom = new THREE.ExtrudeGeometry(shapes, { depth: slab ? slab.top-slab.bottom : depth, bevelEnabled: false });
+      if (slab) uprightUvs(geom.rotateX(-Math.PI/2).translate(0,slab.bottom,0));
+      else {
+        geom.translate(0, 0, z0);
+        if (applyMitre) mitre(geom);
+      }
+      if (cavityOnly) {
+        var cavity = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+        cavity.visible = false;
+        cavity.raycast = function () {};
+        cavity.userData.exportSkip = true;
+        cavity.userData.wallLayer = { wallId: w.id, layerId: band.id, material: band.material, capOnly: true };
+        g.add(cavity);
+        return;
+      }
+      var isGeneric = w.wallTypeId === "generic" || layerBands.length === 1 && band.material === "generic-masonry";
+      var layerColor = isGeneric ? col : (band.color || col);
+      var isGlass = band.role === "glazing" || /glass/i.test(String(band.material || ""));
+      var build = () => wallBandFinish(w, tex, layerColor, matOpts, isGlass, xray);
+      var mat = tex && !xray && !isGlass ? trackSurfaceMaterial(build) : build();
+      var mesh = new THREE.Mesh(geom, mat);
+      mesh.receiveShadow = !xray;
+      mesh.castShadow = !xray;
+      mesh.userData.wallLayer = { wallId: w.id, layerId: band.id, material: band.material };
+      if (!isGlass) mesh.userData.physicsProps = MAT_PROPS.masonry;
+      g.add(mesh);
+    }
+    layerBands.forEach(function (band) {
+      if (stations) {
+        const {points}=outlineOf(band.start,band.end);
+        for (const slab of straightWallCutsOut.slabs()) {
+          const shape=clippedBandShape(points,gm,slab.start,slab.stop,true);
+          if (shape) addLayerGeom(band,[shape],band.start,band.end,false,slab);
+        }
+        return;
+      }
+      var slices;
+      if ((stepA || stepB) && band.start < -0.01 && band.end > 0.01) {
+        slices = [
+          { z0: band.start, z1: 0, side: -1 },
+          { z0: 0, z1: band.end, side: 1 },
+        ];
+      } else if (stepA || stepB) {
+        slices = [{ z0: band.start, z1: band.end, side: (band.start + band.end) / 2 >= 0 ? 1 : -1 }];
+      } else {
+        slices = [{ z0: band.start, z1: band.end, side: 0 }];
+      }
+      slices.forEach(function (slice) {
+        var x0 = startCursor, x1 = endCursor, shapes = wallShapes;
+        if (slice.side) {
+          if (stepA) x0 = (slice.side > 0 ? stepA.tp : stepA.tm) - 0.05;
+          if (stepB) x1 = L - (slice.side > 0 ? stepB.tp : stepB.tm) + 0.05;
+          shapes = makeWallShapes(x0, x1);
+        }
+        addLayerGeom(band, shapes, slice.z0, slice.z1, !slice.side);
+      });
+    });
+
+    // the studs stop at the dollhouse cut, as the boards do
+    addWallFraming(g, H < Hfull ? Object.assign({}, w, { height: H }) : w, xray);
+
+    addWallCores(g, w, H, context);
+    addAutoSkirting(w, g, skirtShapes, skT, mitre, skirtC, xray);
+  }
+
+  straightOpeningFrames(ops, g, openStart, openEnd, T, H, startCursor, endCursor);
+  if (H < Hfull) {
+    clipBelow(g, H);
+    addWallCaps(g, H);
+    g.userData.drawExtent.y1 = H;
+  } else addWallCaps(g, Hfull, true); // a layered top would show every layer and the room light's split
+}
+
+// lifted out of buildStraightWall()
+function straightWallCuts(endCursor, startCursor, ops, H) {
   var hasWall = endCursor > startCursor;
 
   // Openings that span the shape's full height (seamless passages, and any
@@ -427,7 +591,7 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
   // left/right shapes: a hole covering the outer contour's full vertical
   // extent disconnects it, which the triangulator can't represent — it left
   // stray wall faces and an uncut baseboard band across the opening.
-  var wallCuts = [], wallHoles = [], wallSills = [], skirtCuts = [], skirtHoles = [];
+  var wallCuts = [], wallHoles = [], wallSills = [], skirtCuts = [], skirtHoles = [], openings = [];
   ops.forEach(function (o) {
     var widthOffset = frameSpec(o).jamb;
     var l = Math.max(startCursor, Math.min(endCursor, o.s - o.width / 2 - widthOffset)),
@@ -439,6 +603,7 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
     var cutY0 = y0 <= 0 ? -2.5 : y0; // Cut all the way through the base
     if (y1 > H) y1 = H;
     var how = classifyOpeningCut(cutY0, y1, H, -2.5);
+    if (how === "cut" || how === "notch" || how === "hole") openings.push({ l, r, y0:cutY0, y1 });
     if (how === "cut") wallCuts.push({ l: l, r: r });
     else if (how === "notch") {
       // a window reaching the cut: split the wall, keep the block under it
@@ -523,81 +688,23 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
         return sh;
       })
     : [];
-
-  if (hasWall && wallShapes.length) {
-    // X-ray mode: dim, see-through walls so embedded MEP conduits show through
-    var xray = mepXray("walls");
-    var layerBands = wallLayerBands(w, S);
-    function addLayerGeom(band, shapes, z0, z1, applyMitre) {
-      var depth = z1 - z0;
-      if (!(depth > 0.01) || !shapes || !shapes.length) return;
-      // a framed cavity is drawn as its studs (addWallFraming); under a cut
-      // its outline still stands, unseen, so the cap closes the whole top
-      var cavityOnly = !!(band.airGap && band.framing);
-      if (cavityOnly && !(H < Hfull)) return;
-      var geom = new THREE.ExtrudeGeometry(shapes, { depth: depth, bevelEnabled: false });
-      geom.translate(0, 0, z0);
-      if (applyMitre) mitre(geom);
-      if (cavityOnly) {
-        var cavity = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
-        cavity.visible = false;
-        cavity.raycast = function () {};
-        cavity.userData.exportSkip = true;
-        cavity.userData.wallLayer = { wallId: w.id, layerId: band.id, material: band.material, capOnly: true };
-        g.add(cavity);
-        return;
-      }
-      var isGeneric = w.wallTypeId === "generic" || layerBands.length === 1 && band.material === "generic-masonry";
-      var layerColor = isGeneric ? col : (band.color || col);
-      var isGlass = band.role === "glazing" || /glass/i.test(String(band.material || ""));
-      var build = () => wallBandFinish(w, tex, layerColor, matOpts, isGlass, xray);
-      var mat = tex && !xray && !isGlass ? trackSurfaceMaterial(build) : build();
-      var mesh = new THREE.Mesh(geom, mat);
-      mesh.receiveShadow = !xray;
-      mesh.castShadow = !xray;
-      mesh.userData.wallLayer = { wallId: w.id, layerId: band.id, material: band.material };
-      if (!isGlass) mesh.userData.physicsProps = MAT_PROPS.masonry;
-      g.add(mesh);
+  // The same openings viewed in horizontal slices, for an end whose
+  // footprint turns within a layer. Keep frame clearances and sill cuts.
+  function slabs() {
+    const levels=[...new Set([-2.5,H,...openings.flatMap(o=>[o.y0,o.y1])])].sort((a,b)=>a-b);
+    const result=[];
+    for (let i=1;i<levels.length;i++) {
+      const bottom=levels[i-1], top=levels[i];
+      const cuts=openings.filter(o=>o.y0<top && o.y1>bottom);
+      for (const [start,stop] of splitSegs(startCursor,endCursor,cuts)) result.push({start,stop,bottom,top});
     }
-    layerBands.forEach(function (band) {
-      var slices;
-      if ((stepA || stepB) && band.start < -0.01 && band.end > 0.01) {
-        slices = [
-          { z0: band.start, z1: 0, side: -1 },
-          { z0: 0, z1: band.end, side: 1 },
-        ];
-      } else if (stepA || stepB) {
-        slices = [{ z0: band.start, z1: band.end, side: (band.start + band.end) / 2 >= 0 ? 1 : -1 }];
-      } else {
-        slices = [{ z0: band.start, z1: band.end, side: 0 }];
-      }
-      slices.forEach(function (slice) {
-        var x0 = startCursor, x1 = endCursor, shapes = wallShapes;
-        if (slice.side) {
-          if (stepA) x0 = (slice.side > 0 ? stepA.tp : stepA.tm) - 0.05;
-          if (stepB) x1 = L - (slice.side > 0 ? stepB.tp : stepB.tm) + 0.05;
-          shapes = makeWallShapes(x0, x1);
-        }
-        addLayerGeom(band, shapes, slice.z0, slice.z1, !slice.side);
-      });
-    });
-
-    // the studs stop at the dollhouse cut, as the boards do
-    addWallFraming(g, H < Hfull ? Object.assign({}, w, { height: H }) : w, xray);
-
-    if (skirtShapes.length) {
-      var skGeom = new THREE.ExtrudeGeometry(skirtShapes, { depth: skT, bevelEnabled: false });
-      skGeom.translate(0, 0, -skT / 2);
-      mitre(skGeom);
-      var skMat = new THREE.MeshStandardMaterial({ color: skirtC, roughness: 0.9, flatShading: true });
-      if (xray) { skMat.transparent = true; skMat.opacity = wallXrayOpacity(); skMat.depthWrite = false; skMat.userData.wallXray = true; }
-      var skMesh = new THREE.Mesh(skGeom, skMat);
-      skMesh.receiveShadow = !xray;
-      skMesh.castShadow = !xray;
-      g.add(skMesh);
-    }
+    return result;
   }
+  return { hasWall, makeWallShapes, wallShapes, skirtShapes, slabs };
+}
 
+// lifted out of buildStraightWall()
+function straightOpeningFrames(ops, g, openStart, openEnd, T, H, startCursor, endCursor) {
   // Draw frames for openings
   ops.forEach(function (o) {
     /* Straight walls build an opening's frames, leaf and glazing straight into
@@ -612,8 +719,8 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
     var childrenBefore = g.children.length;
     var FR = frameSpec(o);
     var widthOffset = FR.jamb;
-    var l = Math.max(startCursor, Math.min(endCursor, o.s - o.width / 2 - widthOffset)),
-      r = Math.max(startCursor, Math.min(endCursor, o.s + o.width / 2 + widthOffset));
+    var l = Math.max(openStart, Math.min(openEnd, o.s - o.width / 2 - widthOffset)),
+      r = Math.max(openStart, Math.min(openEnd, o.s + o.width / 2 + widthOffset));
     if (l >= r) return;
     var fT = T + FR.depth;
     // jamb/head can't eat more than the opening itself
@@ -623,11 +730,11 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
     if (o.type === "door") {
       var head = Math.min(FR.head, o.height - 5);
       if (!(head > 0)) head = 0;
-      if (jamb > 0) {
-        localBox(g, l, l + jamb, 0, o.height, fT, 0xece4d4, { rough: 0.8 });
-        localBox(g, r - jamb, r, 0, o.height, fT, 0xece4d4, { rough: 0.8 });
-      }
-      if (head > 0) localBox(g, l + jamb, r - jamb, o.height - head, o.height, fT, 0xece4d4, { rough: 0.8 });
+      // A wall end can clip either jamb. The inside faces still define the scheduled width.
+      const left = Math.max(l, o.s - o.width / 2), right = Math.min(r, o.s + o.width / 2);
+      if (left > l) localBox(g, l, left, 0, o.height, fT, 0xece4d4, { rough: 0.8 });
+      if (right < r) localBox(g, right, r, 0, o.height, fT, 0xece4d4, { rough: 0.8 });
+      if (head > 0) localBox(g, left, right, o.height - head, o.height, fT, 0xece4d4, { rough: 0.8 });
       if (o.type === "door") {
         var doorPivot = new THREE.Group();
         doorPivot.userData = { isDoor: true, open: false, slideDir: 1, type: "swing", width: o.width, maxOpen: Math.PI / 2 };
@@ -693,18 +800,18 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
           var pairDir = o.swingDir || "R_IN";
           var pairInward = pairDir.endsWith("IN");
           var pairSign = pairInward ? 1 : -1;
-          var pairWidth = r - l - 2 * jamb;
+          var pairWidth = right - left;
           var leafA = Math.max(1, Math.min(pairWidth - 1, +(o.leafA || pairWidth / 2)));
           var leafB = pairWidth - leafA;
           var pairZ0 = pairInward ? -2 : 0;
           var pairZ1 = pairInward ? 0 : 2;
           var leftLeaf = new THREE.Group();
-          leftLeaf.position.set(l + jamb, 0, 0);
+          leftLeaf.position.set(left, 0, 0);
           leftLeaf.userData.maxOpen = pairSign * Math.PI / 2;
           box(leftLeaf, 0, leafA, 1, o.height - head, pairZ0, pairZ1, WOOD, { rough: 0.6 });
           box(leftLeaf, leafA - 4, leafA - 1, o.height * 0.5 - 6, o.height * 0.5 + 6, pairZ1, pairZ1 + 0.4, HANDLE, { metal: 0.7, rough: 0.3 });
           var rightLeaf = new THREE.Group();
-          rightLeaf.position.set(r - jamb, 0, 0);
+          rightLeaf.position.set(right, 0, 0);
           rightLeaf.userData.maxOpen = -pairSign * Math.PI / 2;
           box(rightLeaf, -leafB, 0, 1, o.height - head, pairZ0, pairZ1, WOOD, { rough: 0.6 });
           box(rightLeaf, -leafB + 1, -leafB + 4, o.height * 0.5 - 6, o.height * 0.5 + 6, pairZ1, pairZ1 + 0.4, HANDLE, { metal: 0.7, rough: 0.3 });
@@ -720,8 +827,8 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
             ? (isInward ? maxRot : -maxRot)
             : (isInward ? -maxRot : maxRot);
 
-          doorPivot.position.set(isLeftHinge ? l + jamb : r - jamb, 0, 0);
-          var dw = r - l - 2 * jamb;
+          doorPivot.position.set(isLeftHinge ? left : right, 0, 0);
+          var dw = right - left;
           
           var zP0 = isInward ? -2 : 0;
           var zP1 = isInward ? 0 : 2;
@@ -770,14 +877,9 @@ function buildStraightWall(w, col, tex, context = jointContext([w.a, w.b])) {
     for (var ci = childrenBefore; ci < g.children.length; ci++)
       g.children[ci].userData.opening = o.src;
   });
-  if (H < Hfull) {
-    clipBelow(g, H);
-    addWallCaps(g, H);
-    g.userData.drawExtent.y1 = H;
-  } else addWallCaps(g, Hfull, true); // a layered top would show every layer and the room light's split
 }
 
 export {
   addWallCaps, buildStraightWall, clipBelow, cutH, cutH0, houseBounds,
-  localBox, makeShadowOnly, relMatrix, shadowCopy,
+  localBox, makeShadowOnly, relMatrix, shadowCopy, wallBandFinish,
 };

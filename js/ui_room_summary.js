@@ -7,6 +7,7 @@ import { S } from './state.js';
 import { t } from './i18n.js';
 import { roomMeasurements, ROOM_FLOORS } from './room_summary.js';
 import { ROOM_PRESETS } from './room_presets.js';
+import { roomDisplayName } from "./generator/room_names.js";
 import { roomTypeOf } from './room_types.js';
 import { select } from './ui_props.js';
 import { disarmRoomStamp, setTool } from './interaction.js';
@@ -18,7 +19,7 @@ export function selectedRoomSection(room, helpers, edit, resize, area) {
   if(!room){node.append(el('p',t('guide_select_room_hint'),'guide-note'));return node;}
   const key=room.key, meta=S.roomMeta[key]||{};
   node.classList.add('guide-room');node.dataset.entryId='selected-room-'+key;
-  const name=el('input');name.value=meta.name||'';name.maxLength=80;
+  const name=el('input');name.value=roomDisplayName(meta);name.maxLength=80;
   name.addEventListener('change',()=>edit({roomKey:key,name:name.value}));
   const types=[['','guide_untyped'],...ROOM_PRESETS.map(p=>[p.id,p.i18n])];
   const type=choices(types,roomTypeOf(meta)||'',value=>{if(value)edit({roomKey:key,roomType:value});});
@@ -41,7 +42,9 @@ export function selectedRoomSection(room, helpers, edit, resize, area) {
     width.parentElement.firstChild.textContent=unitText('guide_resize_width');depth.parentElement.firstChild.textContent=unitText('guide_resize_depth');
     const apply=button('guide_resize_apply',()=>{
       const w=parseLen(width.value,'rooms'),d=parseLen(depth.value,'rooms');
-      if(Number.isFinite(w)&&Number.isFinite(d))resize({roomKey:key,width:w,depth:d});
+      resize({roomKey:key,width:w,depth:d});
+      writeLen(width,measurement.interior.width,{domain:'rooms'});
+      writeLen(depth,measurement.interior.depth,{domain:'rooms'});
     });
     node.append(form,apply,el('p',t('guide_resize_hint'),'guide-note'));
   }

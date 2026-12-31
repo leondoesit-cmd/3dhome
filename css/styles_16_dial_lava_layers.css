@@ -1348,7 +1348,7 @@ body.compact-nav #plan-tools::after { display: none; }
 .guide-panel { gap: 10px; overflow-y: auto; padding: 14px; min-width: 0; }
 .guide-panel h3, .guide-panel p { margin: 0; }
 .guide-note { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
-.guide-field { display: flex; flex-direction: column; gap: 5px; margin-block: 8px; font-size: 12px; min-width: 0; }
+.guide-field { display: flex; flex-direction: column; align-items: stretch; gap: 5px; margin-block: 8px; font-size: 12px; min-width: 0; }
 .guide-panel input, .guide-panel select { width: 100%; min-width: 0; box-sizing: border-box; min-height: 36px; }
 .guide-panel button { white-space: normal; min-height: 36px; overflow-wrap: anywhere; text-align: start; }
 .guide-section { border-block-start: 1px solid var(--border-color); padding-block: 10px; }
@@ -1358,7 +1358,7 @@ body.compact-nav #plan-tools::after { display: none; }
 .guide-room .guide-section { border: 0; padding-bottom: 0; }
 .guide-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .guide-actions > button { flex: 1 1 100px; }
-.start-secondary button { min-height: 68px; }
+.start-secondary button { min-height: 56px; }
 @media (max-width: 768px) {
   .guide-panel button, .guide-panel input, .guide-panel select, .guide-section > summary { min-height: 44px; }
 }
@@ -1954,7 +1954,7 @@ body.planner-3d-active:not(.workflow-hide-layers) #view-3d #layer-chips .lchip {
 }
 #view-3d > .view-max-btn { top: 8px; inset-inline-end: 8px; }
 #view-3d > .view-dollhouse-btn { top: 8px; inset-inline-end: 48px; }
-#view-3d > .view-drawing-btn { top: 8px; inset-inline-end: 156px; }
+#view-3d > .view-drawing-btn { top: 8px; inset-inline-end: 168px; }
 
 .planner-navigation {flex-wrap:wrap;justify-content:center;width:max-content;position:absolute;bottom:34px;left:50%;transform:translateX(-50%);display:flex;gap:4px;z-index:15;max-width:calc(100% - 116px);padding:4px;border-radius:8px;background:var(--bg-panel);border:1px solid var(--border-color);box-shadow:var(--shadow-md);backdrop-filter:var(--glass-blur);}
 .planner-navigation button {min-height:36px;white-space:nowrap;padding:5px 10px;border:1px solid var(--btn-border);border-radius:6px;background:var(--btn-bg);color:var(--text-main);cursor:pointer;}
@@ -2267,7 +2267,6 @@ body:not(.pro-skin) #view-2d.plan-tools-tight #plan-tools.pt-dock .pt-panel[data
   inset-inline-start: 8px;
   inset-inline-end: auto;
 }
-body.legacy-ui #planner-workflow,
 body.compact-nav #planner-workflow { display: none !important; }
 @media (max-width: 900px) {
   #planner-workflow .workflow-hint { display: none; }
@@ -2276,13 +2275,13 @@ body.compact-nav #planner-workflow { display: none !important; }
 }
 @media print { #planner-workflow { display: none; } }
 
-html[lang="he"] .sidebar-pane,
-html[lang="he"] .panel-section p,
-html[lang="he"] .panel-section .hint,
-html[lang="he"] .panel-section .prop-hint,
-html[lang="he"] .bp-modal-content,
-html[lang="he"] .tool-search-guide,
-html[lang="he"] .survey-body p {
+html[data-text-dir="rtl"] .sidebar-pane,
+html[data-text-dir="rtl"] .panel-section p,
+html[data-text-dir="rtl"] .panel-section .hint,
+html[data-text-dir="rtl"] .panel-section .prop-hint,
+html[data-text-dir="rtl"] .bp-modal-content,
+html[data-text-dir="rtl"] .tool-search-guide,
+html[data-text-dir="rtl"] .survey-body p {
   direction: rtl;
   text-align: start;
 }

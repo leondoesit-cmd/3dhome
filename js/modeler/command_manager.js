@@ -1,6 +1,8 @@
+import { copiesTitle } from "./assembly_copy_text.js";
 /* The CAD editor's command catalog and search, selection filters, navigators
    and active-command handling, split out of js/modeler.js. It shares the
    editor's state through live imports from ../modeler.js. */
+import { hebrewForm } from "./hebrew_texts.js";
 import { assemblyHasExplodedOffsets } from "../cad_exploded_view.js";
 import { applyCommandHelp } from "../command_help.js";
 import { cancelCadWorkerWork } from "../core/cad_worker_client.js";
@@ -13,13 +15,15 @@ import { selectedSketchNavigationEntity, sketchEntityStep, sketchEntitySwipe, sk
 import { getLang } from "../i18n.js";
 import { VIEW_PRESETS, confirmationCornerState, contextMenuItems, contextToolbarItems, featureHistoryIndex, gestureFromSwipe, selectionBreadcrumb, shortcutBarItems } from "../modeler_chrome.js";
 import { FEATURE_COMMAND, buildCommandCatalog, commandUnavailableReason as catalogUnavailableReason } from "../modeler_commands.js";
-import { commandLocationIndex, commandSearchRows, commandSearchText, proRibbonLocationEntries, readRecentCommands, rememberRecentCommand } from "../modeler_command_search.js";
+import { commandLocationIndex, commandSearchRows, commandSearchText, proRibbonLocationEntries, readRecentCommands, rememberRecentCommand, withRibbonNames } from "../modeler_command_search.js";
 import { proLabel, proTools } from "../pro_catalog.js";
 import { featureControlValue, validateFeatureInputs } from "../modeler_feature_form.js";
 import { cadIcon } from "../modeler_icons.js";
 import { revealModelerFeatureForm, showModelerSheet, syncModelerMobile } from "../modeler_mobile.js";
-import { FACE_DRIVEN_OPERATIONS, cloneData } from "../modeler_part_geometry.js";
+import { FACE_DRIVEN_OPERATIONS, cloneData, partSupportsExactMesh } from "../modeler_part_geometry.js";
 import { registerQuickForm } from "../modeler_quick_form.js";
+import { registerEditor } from "../pro_shell.js";
+import { taskPlaces } from "../studio_tasks.js";
 import { isolateVisibility } from "../modeler_smartmates.js";
 import { t } from "../modeler_strings.js";
 import { featuresForClosedProfile } from "../modeler_workflow.js";
@@ -32,7 +36,7 @@ import { finishPoly, flash } from "./drawing_sheet_touch.js";
 import { btn, el, markUnavailable, namedButton } from "../modeler/editor_dom.js";
 import { openFeatureEditor } from "../modeler/editor_forms.js";
 import { activeLoftCreation, clearFeaturePreview, featureField, preselectedRevolveAxis, revolveContour } from "../modeler/feature_create.js";
-import { cancelFeatureParameterEdit, currentTreeModel, selectTreeNode } from "../modeler/feature_tree.js";
+import { cancelFeatureParameterEdit, currentTreeModel, selectTreeNode, treeDeps } from "../modeler/feature_tree.js";
 import { finishFeatureTargets, fullRoundActive, runSelectionOperation, saveNamedSelection, showNamedSelections } from "../modeler/finish_preview.js";
 import { surfaceUVGuide } from "../modeler/inspector.js";
 import { invalidateInterference } from "../modeler/library_assembly_state.js";
@@ -41,7 +45,7 @@ import { activeParts, defBounds, featureTypeLabel } from "../modeler/library_sto
 import { runCommand, selectedSolid } from "../modeler/part_commands.js";
 import { addedConstraintIds, constraintCaption, constraintFits, refusalMessage, showSketchRefusal } from "../modeler/sketch_dimension_editor.js";
 import { resolveSketch, selectSketch, syncHint } from "../modeler/sketch_entities.js";
-import { closeFeaturePanel, finishSketchWorkflow, isCanonicalAuthoring, modelLengthUnit, orientModelToView, restoreSketchCameraPose, setCommandTab, setTab, setView, syncAuthoringWorkflow } from "../modeler/sketch_workflow.js";
+import { cancelFacePick, closeFeaturePanel, finishSketchWorkflow, isCanonicalAuthoring, modelLengthUnit, orientModelToView, restoreSketchCameraPose, setCommandTab, setTab, setView, syncAuthoringWorkflow } from "../modeler/sketch_workflow.js";
 import { finishWallChain, partsForFeature } from "../modeler/tree_assembly.js";
 import { setPanelCollapsed } from "../modeler/view_modes.js";
 import { hidePickCycle } from "../modeler/viewport_input.js";
@@ -55,6 +59,7 @@ import {
 } from "../modeler.js";
 
 function openQuickForm(spec) {
+  spec = hebrewForm(spec);
   E.quickFormInstance?.dismiss();
   if(motionPlaybackCancel)motionPlaybackCancel();
   var host = root && root.querySelector("#mdQuickSettings");
@@ -70,16 +75,28 @@ function openQuickForm(spec) {
   var ownsForm = () => instance.isCurrent() && E.quickAction === action;
   host.appendChild(el("div", "md-feature-form-title",
     '<i class="ph ' + (spec.icon || "ph-sliders-horizontal") + '"></i><span><b>' + spec.title +
-    "</b><small>" + (spec.hint || t("featureFormHint")) + "</small></span>"));
+    "</b><small dir=\"auto\">" + (spec.summaryText ? "" : spec.hint || t("featureFormHint")) + "</small></span>"));
+  if(spec.summaryText)host.querySelector(".md-feature-form-title small").textContent=spec.summaryText;
   var section = el("details", "md-feature-group");
   section.open = true;
   section.appendChild(el("summary", "", '<i class="ph ph-sliders-horizontal"></i><span>' + spec.title + "</span><small>" + spec.fields.length + "</small>"));
   var body = el("div", "md-feature-group-body");
   var inputs = {};
   var fields=spec.fields.map(function(field){return field.unit==='length' ? {...field,inputUnit:modelLengthUnit()} : field;});
-  fields.forEach(function (field) { inputs[field.key] = featureField(body, field, field.value); });
-  section.appendChild(body);
-  host.appendChild(section);
+  var more;
+  fields.forEach(function (field) {
+    if(field.advanced && !more){
+      more=el("details","md-feature-group");
+      more.appendChild(el("summary","",t("exportMore")));
+      more.appendChild(el("div","md-feature-group-body"));
+    }
+    inputs[field.key] = featureField(field.advanced ? more.lastChild : body, field, field.value);
+  });
+  if(fields.length){
+    section.appendChild(body);
+    host.appendChild(section);
+    if(more)host.appendChild(more);
+  }
 
   var read = function () {
     var values = {};
@@ -104,7 +121,7 @@ function openQuickForm(spec) {
     if(!spec.presentationOnly&&!spec.drawingOnly)refreshAll();
   }, "md-quick-cancel"), t("cancelCommand"));
   actions.appendChild(cancelButton);
-  var applyButton = btn('<i class="ph ph-check"></i> ' + t("quickApply"), async function () {
+  var applyButton = btn('<i class="ph ph-check"></i> ' + (spec.applyLabel || t("quickApply")), async function () {
     if (!ownsForm()) return;
     if (instance.applying) return instance.applying;
     if (!validateFeatureInputs(host)) return;
@@ -162,8 +179,21 @@ function openQuickForm(spec) {
 
 function commandCatalog() {
   var catalog=buildCommandCatalog({ t: t, editor: E, closedSketchProfile: closedSketchProfile, selectedAxisProfile:function(){var axis=preselectedRevolveAxis();return isSketchAxis(axis) && (revolveContour(axis) || revolveContour(axis,true));}, openSketchChain: function(){return analyzeSketchChains(ensureSketch(E.def)).chains.length>0;}, activeParts: activeParts, canonicalAuthoring: isCanonicalAuthoring });
+  if(E.docType==="part" && E.def){
+    const bodies=activeParts(E.def);
+    if(bodies.length && !bodies.some(partSupportsExactMesh)){
+      const exactTools=["fillet","chamfer","shell","draft","dome","thicken","hole","extrudeCut","pattern","mirror"];
+      for(const item of catalog){
+        if(exactTools.some(type=>FEATURE_COMMAND[type]===item.id)){
+          item.available=()=>false;
+          item.reason=()=>t("exactBodyRequired");
+        }
+      }
+    }
+  }
   catalog.push({id:"temporaryaxes",label:"Temporary axes",group:"View",terms:"axis cylindrical conical centerline"});
-  return catalog.map(function(command){var key=(E.commandShortcuts || {})[command.id];return key ? {...command,shortcut:key.toUpperCase()} : command;});
+  var lang=getLang();
+  return withRibbonNames(catalog,proTools("model"),function(text){return proLabel(text,lang);}).map(function(command){var key=(E.commandShortcuts || {})[command.id];return key ? {...command,shortcut:key.toUpperCase()} : command;});
 }
 
 function commandUnavailableReason(id) {
@@ -197,6 +227,7 @@ function syncExplodeCommandState() {
 }
 function syncCommandManager() {
   if (!root) return;
+  registerEditor("model", { commandReason: commandUnavailableReason });
   syncRelationCommands();
   var catalog = commandCatalog();
   /* Two of Direct's five buttons quietly become sketch tools in a parametric-v1
@@ -219,6 +250,11 @@ function syncCommandManager() {
       (feature && id === FEATURE_COMMAND[feature]) || (id === "measure" && !!E.measure) || (id === "model3d" && E.mode === "3d"));
     b.classList.toggle("unavailable", !!why);
     b.setAttribute("aria-disabled", why ? "true" : "false");
+    if (id === "drawing" && def) {
+      const caption = b.querySelector("span");
+      if (caption && caption.textContent !== def.label) caption.textContent = def.label;
+      b.setAttribute("aria-label", def.label);
+    }
     if (why) b.title = why;
     else if (COMMAND_TOOLTIP[id]) b.title = COMMAND_TOOLTIP[id]();
     else if (def) b.title = def.label + (def.shortcut ? " · " + def.shortcut : "");
@@ -264,26 +300,10 @@ function syncCommandSearchAria(commands) {
   input.setAttribute("aria-activedescendant", active ? commandSearchOptionId(active.id) : "");
 }
 
-/* Every command's place on the ribbon the user sees, as "Tab › Group": the pro
-   ribbon's catalog when that ribbon is showing (the default layout), else the
-   editor's own command manager, read off its buttons. */
-function ribbonCommandLocations() {
-  var pro = document.querySelector('.pr-editor-ribbon[data-pro-editor="model"]');
-  if (pro && pro.getClientRects().length) {
-    var lang = getLang();
-    return commandLocationIndex(proRibbonLocationEntries(proTools("model"), function (text) { return proLabel(text, lang); }));
-  }
-  var tabs = {}, entries = [];
-  root.querySelectorAll("[data-cmdtab]").forEach(function (b) { tabs[b.getAttribute("data-cmdtab")] = b.textContent.trim(); });
-  root.querySelectorAll("[data-command-pane]").forEach(function (pane) {
-    var tab = tabs[pane.getAttribute("data-command-pane")] || "";
-    pane.querySelectorAll(".md-command[data-command]").forEach(function (b) {
-      var label = b.closest(".md-command-group");
-      label = label && label.querySelector(".md-command-group-label");
-      entries.push({ id: b.getAttribute("data-command"), tab: tab, group: label ? label.textContent.trim() : "" });
-    });
-  });
-  return commandLocationIndex(entries);
+/* Every command's place on the task rail, as "Task › Group". */
+function commandLocations() {
+  var lang = getLang();
+  return commandLocationIndex(proRibbonLocationEntries(taskPlaces("model", lang, function (text) { return proLabel(text, lang); })));
 }
 
 function browserStorage() { return window.localStorage; }
@@ -308,7 +328,7 @@ function renderCommandResults() {
   if (!root) return;
   var input = root.querySelector("#mdCommandSearchInput"), host = root.querySelector("#mdCommandResults");
   var rows = commandSearchRows(commandCatalog(), input.value, {
-    locations: commandSearchLocations || (commandSearchLocations = ribbonCommandLocations()),
+    locations: commandSearchLocations || (commandSearchLocations = commandLocations()),
     recent: readRecentCommands(browserStorage),
   });
   var list = rows.map(function (r) { return r.command; });
@@ -421,6 +441,8 @@ function commandSelectionPrefer() {
   if (E.facePick) return "face";
   if (fullRoundActive()) return "face";
   var type = E.authoring && !E.authoring.featureEdit ? E.authoring.featureType : null;
+  if (type === "hole" && E.authoring.featurePreviewState?.params.layout === "sketch" &&
+      !E.authoring.featurePreviewState.params.cylindricalSource) return "face";
   // Shell and draft consume faces only; an edge picked here lands in the
   // selection and is then silently dropped by finishFeatureTargets().
   if (FACE_DRIVEN_OPERATIONS.has(type)) return "face";
@@ -460,6 +482,7 @@ function hideOverlay(id) {
 }
 
 function chromeCommandLabel(id) {
+  if (id === "componentcopies") return copiesTitle();
   var keys = {
     newsketch: "createSketch", extrude: "opExtrude", extrudecut: "extrudeCut", revolvefeature: "opRevolve",
     /* The cut/sweep/loft verbs reach the phone's docked action row, which asks
@@ -510,6 +533,7 @@ function fillActionHost(host, items, close) {
 }
 
 function runChromeCommand(id) {
+  if (E.facePick) cancelFacePick(false);
   if (["selectloop", "selecttangency", "selectconnected", "selectinvert", "selectgrow", "selectshrink"].includes(id)) {
     runSelectionOperation(id);
     return;
@@ -583,6 +607,7 @@ function syncSelectionChrome() {
     part: E.sel && E.sel.kind ? E.sel : null,
     component: E.docType === "assembly" ? E.componentSel[E.componentSel.length - 1] : null,
   });
+  crumbs = crumbsShown(crumbs);
   var bar = root.querySelector("#mdBreadcrumb");
   if (bar) {
     bar.hidden = !crumbs.length;
@@ -665,8 +690,10 @@ function syncFeatureNavigator() {
   var model=currentTreeModel(),nodes=featureBrowseNodes(model);
   var formOpen=!!root.querySelector('#mdQuickSettings:not([hidden])');
   strip.hidden=E.docType!=='part'||E.mode!=='3d'||E.authoring?.phase==='sketch'||formOpen||!nodes.length;
+  // the strip is built anew, so the keyboard's place in it is found again by name
+  var held=strip.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
   strip.innerHTML='';if(strip.hidden)return;
-  var owner=E.def,hebrew=getLang()!=='en';
+  var owner=E.def,hebrew=getLang()!=='en',shownName=treeDeps().nameOf;
   var chosen=nodes.find(function(node){return node.kind==='feature'?(E.authoring.featureSelection || []).includes(node.targetId):(E.authoring.sketchSelection || []).includes(node.targetId);});
   function pick(id){
     if(E.def!==owner)return;
@@ -684,11 +711,26 @@ function syncFeatureNavigator() {
   strip.appendChild(el('span','md-feature-nav-icon',cadIcon(chosen?.icon || 'feature')));
   var select=el('select','md-feature-nav-select');select.setAttribute('aria-label',hebrew?'עיון בשלבי המודל':'Browse model features');
   var placeholder=el('option');placeholder.value='';placeholder.textContent=hebrew?'בחר שלב במודל':'Choose a model feature';select.appendChild(placeholder);
-  nodes.forEach(function(node,index){var option=el('option');option.value=node.id;option.textContent=(index+1)+'. '+node.name+' · '+node.detail;option.disabled=!!(node.suppressed||node.rolled);select.appendChild(option);});
-  select.value=chosen?.id || '';select.title=chosen?chosen.name+' · '+chosen.detail:placeholder.textContent;
+  nodes.forEach(function(node,index){var option=el('option');option.value=node.id;option.textContent=(index+1)+'. '+shownName(node)+(node.detail?' · '+node.detail:'');option.disabled=!!(node.suppressed||node.rolled);select.appendChild(option);});
+  select.value=chosen?.id || '';select.title=chosen?shownName(chosen)+(chosen.detail?' · '+chosen.detail:''):placeholder.textContent;
   select.addEventListener('change',function(){pick(select.value);});strip.appendChild(select);
   var next=btn('›',function(){step(1);});next.setAttribute('aria-label',hebrew?'השלב הבא':'Next feature');strip.appendChild(next);
   var tree=btn(hebrew?'עץ':'Tree',function(){showModelerSheet('tree');});tree.setAttribute('aria-label',hebrew?'פתח עץ מודל מלא':'Expand feature tree');strip.appendChild(tree);
+  if(held)Array.from(strip.children).find(function(item){return item.getAttribute('aria-label')===held;})?.focus({preventScroll:true});
+}
+
+/* The step by its tree name; its own body by what it is, so one name is not
+   said twice in a row. */
+function crumbsShown(crumbs) {
+  if (!crumbs.length) return crumbs;
+  var nodes = featureBrowseNodes(currentTreeModel()), nameOf = treeDeps().nameOf, hebrew = getLang() !== "en";
+  var kinds = hebrew ? { face: "פאה", edge: "קצה", vertex: "קודקוד", body: "גוף" } : { face: "Face", edge: "Edge", vertex: "Vertex", body: "Body" };
+  var step = crumbs.find(function (crumb) { return crumb.kind === "feature"; });
+  return crumbs.map(function (crumb) {
+    var node = crumb.kind === "feature" && nodes.find(function (item) { return item.targetId === crumb.id; });
+    var label = node ? nameOf(node) : crumb.kind === "body" && step && step.label === crumb.label ? kinds.body : kinds[crumb.label] || crumb.label;
+    return { ...crumb, label: label };
+  });
 }
 
 /* Each crumb names something already in the document, so selecting it is a
@@ -731,7 +773,9 @@ function closeChromeOverlays() {
   E.overlays.menu = false;
   E.overlays.gesture = false;
   hideOverlay("#mdShortcutBar");
+  var views = root && root.querySelector("#mdViewSelector"), hadFocus = !!views && views.contains(document.activeElement);
   hideOverlay("#mdViewSelector");
+  if (hadFocus && viewsOpener && viewsOpener.isConnected) viewsOpener.focus({ preventScroll: true });
   hideOverlay("#mdContextMenu");
   hideOverlay("#mdGestureWheel");
 }
@@ -752,20 +796,26 @@ function showShortcutBar() {
   host.appendChild(row);
 }
 
+var viewsOpener = null;
 function showViewSelector() {
   var host = root && root.querySelector("#mdViewSelector");
   if (!host) return;
+  if (host.hidden) viewsOpener = document.activeElement;
   closeChromeOverlays();
   E.overlays.views = true;
   host.hidden = false;
+  host.setAttribute("role", "dialog"); host.setAttribute("aria-label", t("viewSelector"));
   host.innerHTML = "";
   host.appendChild(el("div", "md-overlay-caption", t("viewSelector")));
   var labels = { front: t("view_front"), top: t("view_top"), bottom: t("view_bottom"), right: t("view_right"), back: t("view_back"), left: t("view_left"), iso: t("isoView"), normalTo: t("normalTo") };
   VIEW_PRESETS.forEach(function (preset) {
-    var button = el("button", "", (labels[preset.id] || preset.id) + (preset.shortcut ? " · " + preset.shortcut : ""));
+    var button = el("button", "");
+    button.appendChild(el("span", "", labels[preset.id] || preset.id));
+    if (preset.shortcut) button.appendChild(el("kbd", "", preset.shortcut));
     button.type = "button";
     button.addEventListener("click", function () {
       closeChromeOverlays();
+      if (E.pv) E.pv.userFramed = true;
       if (preset.id === "normalTo") orientModelToView(true);
       else if (preset.id === "top" || preset.id === "front") setView(preset.id);
       else if (preset.id === "right") setView("side");
@@ -775,20 +825,23 @@ function showViewSelector() {
     host.appendChild(button);
   });
   host.appendChild(btn('Save current view…',openNamedCameraViewForm));
+  // a view's own name is text, never markup and never translated
+  function plain(label,go){var button=btn('',go);button.textContent=label;return button;}
   var owner=E.docType==='assembly'?E.assembly:E.def;
   try{namedCameraViews(owner).forEach(function(saved){
     var row=el('div','md-feature-actions');
-    row.appendChild(btn(saved.name,function(){
+    row.appendChild(plain(saved.name,function(){
       if(owner!==(E.docType==='assembly'?E.assembly:E.def)){flash('The view owner changed');return;}
       try{var current=namedCameraViews(owner).find(function(record){return record.id===saved.id;});if(!current)throw new Error('The named view no longer exists');restoreNamedCameraPose(E.pv,current.pose,namedCameraCenterY());closeChromeOverlays();syncViewButtons();drawSketch();}catch(error){flash(error.message);}
     }));
-    row.appendChild(btn('Delete '+saved.name,function(){
+    row.appendChild(plain((getLang()==='he'?'מחיקת ':'Delete ')+saved.name,function(){
       if(owner!==(E.docType==='assembly'?E.assembly:E.def)){flash('The view owner changed');return;}
       if(!namedCameraViews(owner).some(function(record){return record.id===saved.id;})){flash('The named view no longer exists');return;}
       pushUndo('Delete named view');var live=E.docType==='assembly'?E.assembly:E.def;
       if(removeNamedCameraView(live,saved.id)){scheduleModelerDraft();syncDirty();syncUndoButtons();showViewSelector();}
     }));host.appendChild(row);
   });}catch(error){host.appendChild(el('small','',error.message));}
+  host.querySelector("button").focus({ preventScroll: true });
 }
 
 function namedCameraCenterY(){if(E.docType==='assembly')return 0;var bounds=defBounds(E.def);return (bounds.y0+bounds.y1)/2;}
@@ -1023,6 +1076,7 @@ async function leavingQuickForm(leave) {
 }
 
 export {
+  namedCameraCenterY,
   applyMouseGesture, cancelActiveCommand, chromeCommandLabel,
   chromeSelectionInput, clearMobileSelection, closeChromeOverlays,
   closeCommandSearch, collectingEndFace, commandCatalog,

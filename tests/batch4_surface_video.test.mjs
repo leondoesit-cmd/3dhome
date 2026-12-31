@@ -21,8 +21,8 @@ test("eraser margin follows both edges of a rotated slab opening", () => {
 
 test("baked furniture roughness uses the part finish before maps overwrite it", () => {
   const source = sourceFunctionText(moduleSource("js/primitives.js"), "applyDetail");
-  const detail = new Function("pbrEntryFor", "pbrTextures", "worldUVs", "applyPbrMaps",
-    source + "\nreturn applyDetail;")(() => ({ rough: [0.4, 0.8] }), () => true, () => {}, m => { m.roughness = 1; });
+  const detail = new Function("pbrEntryFor", "pbrTextures", "worldUVs", "applyPbrMaps", "grainPlace", "GRAINED",
+    source + "\nreturn applyDetail;")(() => ({ rough: [0.4, 0.8] }), () => true, () => {}, m => { m.roughness = 1; }, () => null, {});
   for (const rough of [undefined, 0.45]) {
     const material = { roughness: 0.55 };
     detail(material, {}, 0, { pbr: "steel", rough }, 0);
@@ -109,8 +109,9 @@ test("adding shots and toggling playback retain existing timeline thumbnails", (
   const studio = { frames: [], currentIndex: 0, isPlaying: false };
   const document = { createElement: element, getElementById: () => null };
   const body = sourceFunctionText(moduleSource("js/video_studio.js"), "updateTimeline");
-  const update = new Function("studio", "timelineStrip", "document", "scrubSlider", "playBtn", "t",
-    body + "\nreturn updateTimeline;")(studio, timeline, document, {}, {}, key => key);
+  const update = new Function("studio", "timelineStrip", "document", "scrubSlider", "playBtn", "t", "appendFrameCard",
+    body + "\nreturn updateTimeline;")(studio, timeline, document, {}, {}, key => key,
+    (strip, _studio, frame) => strip.appendChild({ src: frame.src }));
   studio.frames.push({ label: "one", src: "1.png" });
   update("append");
   const first = timeline.children[0];
@@ -120,5 +121,5 @@ test("adding shots and toggling playback retain existing timeline thumbnails", (
   update("playback");
   assert.equal(timeline.children.length, 2);
   assert.equal(timeline.children[0], first);
-  assert.equal(timeline.children[1].children[0].src, "2.png");
+  assert.equal(timeline.children[1].src, "2.png");
 });

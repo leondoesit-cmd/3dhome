@@ -1,7 +1,9 @@
 /* The CAD editor's preview setup, display modes and section view, split out of
    js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
+import { noteViewHistory } from "./view_history_ui.js";
 import { framePoint } from "../core/frame.js";
+import { syncMateJogHandle } from "./mate_jog_handle.js";
 import { sketchGeometryBounds } from "../core/sketch_view_fit.js";
 import { fmtLen } from "../display_units.js";
 import { createEditorView } from "../editor_view.js";
@@ -23,6 +25,8 @@ import { modelLengthUnit, setView } from "../modeler/sketch_workflow.js";
 import { beginInstant3dDrag, hitInstant3d, instant3dAuthoringState, pickAssemblyComponent, showSelectThrough, syncInstant3dValue } from "../modeler/viewport_input.js";
 import { refreshDecorations } from "../modeler/viewport_state.js";
 import { ensureSketch, ensureSketchDoc } from "../sketch_solver.js";
+import { syncEvaluateClipping } from "./evaluate_overlay.js";
+import { referenceMeshBounds } from "./reference_mesh_ui.js";
 import { THREE, loadThree, threeLoaded } from "../three_lazy.js";
 import { getRigLights } from "../view3d.js";
 import { E, root, swapView } from "../modeler.js";
@@ -69,11 +73,13 @@ function initPreview() {
     longPress: showSelectThrough,
     doubleClick: function () { growSelectionFromDoubleClick(); },
     afterRender: function (view) {
+      noteViewHistory(view);
+      syncMateJogHandle(view);
       syncViewButtons();
       syncInstant3dValue(view);
       syncNotesAndMarkups(view);
       refreshDecorationScale();
-      syncViewCube(view, { visible: E.mode === "3d", setView: setView });
+      syncViewCube(view, { visible: E.mode === "3d", setView: id => { view.userFramed = true; setView(id); } });
       syncScaleBar(view, { visible: E.mode === "3d", unit: modelLengthUnit() });
       syncViewEffectPills(view, E, { section: function () { setSectionState({ enabled: false }); }, transparent: function () { setModelDisplay("solid", true); }, isolate: toggleIsolate }, { visible: E.mode === "3d" });
       /* The sketch is a 2D canvas projected through this camera. Repaint after
@@ -284,6 +290,7 @@ function setSectionState(next) {
   if (E.pv) {
     applySectionClipping(E.pv.grp);
     applySectionClipping(E.pv.roomGrp);
+    syncEvaluateClipping();
     syncSectionHelper();
     E.pv.render();
   }
@@ -338,12 +345,16 @@ function activeSketchWorldBounds() {
   return b;
 }
 
-function fitPreview() {
+function joinBounds(a, b) {
+  return a && b ? { x0:Math.min(a.x0,b.x0), x1:Math.max(a.x1,b.x1), y0:Math.min(a.y0,b.y0), y1:Math.max(a.y1,b.y1), z0:Math.min(a.z0,b.z0), z1:Math.max(a.z1,b.z1) } : a || b;
+}
+
+function fitPreview(previewBounds) {
   if (!E.pv || !E.def) return;
   if (E.docType === "assembly") {
     /* Framing off the component count showed two small parts as specks and cut
        widely mated ones off at the edges. Measure what is actually there. */
-    var box = assemblyBounds();
+    var box = joinBounds(assemblyBounds(), referenceMeshBounds());
     var span = box
       ? Math.max(1, Math.hypot(box.x1 - box.x0, box.y1 - box.y0, box.z1 - box.z0))
       : 180;
@@ -357,8 +368,8 @@ function fitPreview() {
   }
   /* Frame the solids and the live sketch together, the way Zoom to Fit does:
      either one alone can be the larger of the two. */
-  var sketchBox = activeSketchWorldBounds();
-  var b = renderedParts(E.def).length ? defBounds(E.def) : sketchBox;
+  var sketchBox = joinBounds(activeSketchWorldBounds(), previewBounds);
+  var b = joinBounds(renderedParts(E.def).length ? defBounds(E.def) : sketchBox, referenceMeshBounds());
   if(E.contextEdit){
     var ghost=E.pv.grp?.children.find(function(object){return object.userData.cadAssemblyContext;});
     if(ghost){var ghostBox=new THREE.Box3().setFromObject(ghost);if(!ghostBox.isEmpty()){

@@ -1,7 +1,7 @@
 /* Project display units. Geometry stays in centimetres; every planner readout
    and length field goes through here so a US sheet in feet does not require
    mental conversion on the HUD, the inspector, the project guide, or the plan. */
-import { t, setDisplayUnitVars, setStaticUnitVars, applyStatic, onLangChange } from "./i18n.js";
+import { t, sentenceLength, getLang, setDisplayUnitVars, setStaticUnitVars, applyStatic, onLangChange } from "./i18n.js";
 import { parseLength, formatLength, formatArea, parseArea, toDisplayLength, fromDisplayLength, PLANNING_UNITS } from "./planning_units.js";
 import { getDomainUnit, getDomainDigits, inferDomainFromElementId, loadUnitSettings } from "./unit_settings.js";
 
@@ -39,13 +39,60 @@ export function fmtLen(cm, options) {
   return formatLength(cm, unit, Object.assign(withDisplayOptions(opts), { digits: digits }));
 }
 
+/* A length inside a sentence: one decimal at most, and Hebrew unit names. */
+export function fmtLenText(cm) {
+  return hebrewUnits(fmtLen(displayUnit() === "mm" ? cm : Math.round(cm * 10) / 10));
+}
+
+// Keep the selected precision unless rounding would change a movement by
+// more than half a percent. Feet-and-inches readouts round the inches.
+export function fmtMovement(cm) {
+  const unit = displayUnit();
+  const mixed = unit === "ft" && loadUnitSettings().feetInches !== false;
+  const value = toDisplayLength(cm, mixed ? "in" : unit);
+  let digits = getDomainDigits("plan");
+  while (digits < 20 && Math.abs(Number(value.toFixed(digits)) - value) > Math.abs(value) * 0.005)
+    digits++;
+  return hebrewUnits(fmtLen(cm, {unit, digits}));
+}
+
+/* A Hebrew sheet says ס״מ, not cm. */
+export function fmtLimit(cm, domain = "rooms", lang = getLang()) {
+  const digits = Math.max(getDomainDigits(domain), displayUnit(domain) === "m" ? 2 : 1);
+  return hebrewUnits(fmtLen(cm, { domain, digits, suffix: true }), lang);
+}
+
+export function hebrewUnits(text, lang = getLang()) {
+  return sentenceLength(text, lang);
+}
+
+/* The same for text painted on the plan, whose canvas is left to right: the
+   unit stands left of its number, and "300 × 400" keeps its order. */
+export function canvasUnits(text) {
+  const size = getLang() === "he" && /^(.*\d) ?(mm|cm|m)$/.exec(text);
+  return size ? "\u2067\u2066" + size[1] + "\u2069" + hebrewUnits(" " + size[2]) + "\u2069" : text;
+}
+
+/* "400 × 300 cm", in one unit and one reading order in every language. */
+export function fmtSizeText(w, d, domain = "rooms") {
+  return canvasUnits(fmtLen(w, { domain, suffix: false }) + " × " + fmtLen(d, { domain }));
+}
+
 export function fmtAreaM2(m2, options) {
   if (m2 == null || !Number.isFinite(Number(m2))) return "";
   var opts = typeof options === "string" ? { domain: options } : (options || {});
   var dom = opts.domain || "area";
   var unit = opts.unit || displayUnit(dom);
   var digits = opts.digits != null ? opts.digits : getDomainDigits(dom);
-  return formatArea(Number(m2) * 10000, unit, Object.assign(withDisplayOptions(opts), { digits: digits }));
+  var text = formatArea(Number(m2) * 10000, unit, Object.assign(withDisplayOptions(opts), { digits: digits }));
+  return getLang() === "he" ? text.replace("m²", t("sqm")) : text; // a Hebrew sheet says מ"ר
+}
+
+export function roomAreaLabel(room, clearArea) {
+  var text = clearArea.area == null
+    ? t("room_area_reference_short", { area: fmtAreaM2(room.area / 10000) })
+    : t("room_area_usable_short", { area: fmtAreaM2(clearArea.area) });
+  return getLang() === "he" ? "\u2067" + text + "\u2069" : text; // read from the right also on the plan, beside "390 × 490"
 }
 
 export function parseAreaM2(text, domainOrFallback) {

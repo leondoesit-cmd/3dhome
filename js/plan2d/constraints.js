@@ -1,7 +1,7 @@
 /* The plan view's constraint overlays: targets, angle constraints, hit targets
    and labels, split out of js/plan2d.js. It shares the editor's state through
    live imports from ../plan2d.js. */
-import { wallById } from "../geometry.js";
+import { jointBearing, wallById, wallGeom } from "../geometry.js";
 import { layerRank } from "../layers.js";
 import { planRotRad, rotatePx, sx, sz, unrotatePx } from "../plan_view.js";
 import { traceWallCentre } from "../plan2d/walls.js";
@@ -63,37 +63,32 @@ function drawConTargetHighlight(c, col, hot) {
   pc.restore();
 }
 
-/* The live opening of a sector, in degrees, for the reference readouts. */
-function conAngleOf(sec) {
-  if (!sec) return null;
-  var ni = anchorNode(sec.joint), w1 = wallById(sec.w1), w2 = wallById(sec.w2);
-  if (ni == null || !w1 || !w2) return null;
-  var J = S.nodes[ni],
-    f1 = w1.a === ni ? S.nodes[w1.b] : S.nodes[w1.a],
-    f2 = w2.a === ni ? S.nodes[w2.b] : S.nodes[w2.a];
-  if (!J || !f1 || !f2) return null;
-  var d = (Math.atan2(f2.z - J.z, f2.x - J.x) - Math.atan2(f1.z - J.z, f1.x - J.x)) * 180 / Math.PI;
-  return ((d % 360) + 360) % 360;
-}
 function fmtDeg(v) {
   return v == null ? "?" : (Math.round(v * 10) / 10) + "\u00b0";
 }
 
-function drawAngleConstraint(sec, txt, col, radius) {
-  if (!sec) return;
+/* An angle that holds is quiet on a wall too short on screen for its number:
+   a small arc marks it, and zooming in or selecting the wall brings the number. */
+export function angleMark(radius, armPx, needed) {
+  return needed || armPx >= radius * 3.5 ? { radius, labelled: true }
+    : { radius: Math.max(6, Math.min(radius, armPx * 0.3)), labelled: false };
+}
+
+function drawAngleConstraint(sec, txt, col, radius, needed = true) {
+  if (!sec || document.body.classList.contains?.("st-fitting")) return; // only the gap counts while fitting
   var ni = anchorNode(sec.joint), w1 = wallById(sec.w1), w2 = wallById(sec.w2);
   if (ni == null || !w1 || !w2) return;
-  var J = S.nodes[ni], f1 = w1.a === ni ? S.nodes[w1.b] : S.nodes[w1.a],
-    f2 = w2.a === ni ? S.nodes[w2.b] : S.nodes[w2.a];
-  if (!J || !f1 || !f2) return;
-  var X = sx(J.x), Y = sz(J.z);
-  var a1 = Math.atan2(sz(f1.z) - Y, sx(f1.x) - X),
-    a2 = Math.atan2(sz(f2.z) - Y, sx(f2.x) - X),
+  var J = S.nodes[ni], a1 = jointBearing(w1, ni), a2 = jointBearing(w2, ni);
+  if (a1 == null || a2 == null) return;
+  var X = sx(J.x), Y = sz(J.z),
     d = a2 - a1;
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
+  var mark = angleMark(radius, Math.min(wallGeom(w1).L, wallGeom(w2).L) * S.SC, needed);
+  radius = mark.radius;
   pc.setLineDash([]); pc.beginPath(); pc.moveTo(X, Y);
   pc.arc(X, Y, radius, a1, a1 + d, d < 0); pc.strokeStyle = col; pc.stroke();
+  if (!mark.labelled) return;
   var mid = a1 + d / 2;
   conLabel(J.x, J.z, txt, col, Math.sin(mid) * (radius + 13));
 }
@@ -199,6 +194,7 @@ function keepModelPlanLabels() {
     return { x: b.x, y: b.y, w: b.w, h: b.h, model: true };
   });
 }
+export function currentPlanLabelBoxes() { return planLabelBoxes; }
 /* A model-pass box centred exactly where a HUD label wants to go is that same
    label's own copy under it (the HUD repaints a selected wall's dimension on
    top of the model's): the repaint covers it, so it is not an obstacle.
@@ -229,6 +225,9 @@ function placePlanLabel(x, y, w, h, steps, avoid) {
         if (ax - Math.abs(dx) < ay - Math.abs(dy)) cx = avoid.x + (dx < 0 ? -ax : ax);
         else cy = avoid.y + (dy <= 0 ? -ay : ay);
       }
+      // A round handle by the piece: slide just past it, so the number stays by its gap.
+      const grip = avoid.handle, gx = grip && (grip.w + w) / 2 + 2;
+      if (grip && Math.abs(cy - grip.y) < (grip.h + h) / 2 && Math.abs(cx - grip.x) < gx) cx = grip.x + (cx < grip.x ? -gx : gx);
       if (i < 0) pick = { x: cx, y: cy };
     }
     if (planLabelFree(cx, cy, w, h)) { pick = { x: cx, y: cy }; break; }
@@ -240,23 +239,38 @@ function placePlanLabel(x, y, w, h, steps, avoid) {
 var PLAN_LABEL_FONT = "'Inter', system-ui, 'Segoe UI', sans-serif";
 
 function planPill(x, y, w, h, color, strong) {
-  pc.beginPath();
-  if (pc.roundRect) pc.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
-  else pc.rect(x - w / 2, y - h / 2, w, h);
-  pc.fillStyle = strong ? "rgba(255,255,255,.96)" : "rgba(255,255,255,.92)";
-  pc.shadowColor = "rgba(15,23,32,.28)";
-  pc.shadowBlur = 3;
-  pc.shadowOffsetY = 1;
-  pc.fill();
-  pc.shadowColor = "transparent";
-  pc.shadowBlur = 0;
-  pc.shadowOffsetY = 0;
-  var baseAlpha = pc.globalAlpha;
-  pc.globalAlpha *= strong ? 0.75 : 0.4;
-  pc.strokeStyle = color;
-  pc.lineWidth = 1;
-  pc.stroke();
-  pc.globalAlpha = baseAlpha;
+  // Under destination-over every later draw lands BEHIND the earlier ones, so
+  // the order is reversed: outline, then the fill, then the shadow underneath.
+  var under = pc.globalCompositeOperation === "destination-over";
+  function path() {
+    pc.beginPath();
+    if (pc.roundRect) pc.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
+    else pc.rect(x - w / 2, y - h / 2, w, h);
+  }
+  function fill(shadow) {
+    path();
+    pc.fillStyle = strong ? "rgba(255,255,255,.96)" : "rgba(255,255,255,.92)";
+    if (shadow) {
+      pc.shadowColor = "rgba(15,23,32,.28)";
+      pc.shadowBlur = 3;
+      pc.shadowOffsetY = 1;
+    }
+    pc.fill();
+    pc.shadowColor = "transparent";
+    pc.shadowBlur = 0;
+    pc.shadowOffsetY = 0;
+  }
+  function outline() {
+    path();
+    var baseAlpha = pc.globalAlpha;
+    pc.globalAlpha *= strong ? 0.75 : 0.4;
+    pc.strokeStyle = color;
+    pc.lineWidth = 1;
+    pc.stroke();
+    pc.globalAlpha = baseAlpha;
+  }
+  if (under) { outline(); fill(false); fill(true); }
+  else { fill(true); outline(); }
 }
 
 /* A label's pill size in pixels, as label() draws it. */
@@ -277,20 +291,31 @@ function label(wx_, wz_, txt, color, big, shift) {
   if (shift) { scr.x += shift.dx || 0; scr.y += shift.dy || 0; }
   pc.save();
   if (shift && shift.alpha != null) pc.globalAlpha *= shift.alpha;
-  pc.font = (big ? "700 13px " : "600 12px ") + PLAN_LABEL_FONT;
+  // shift.scale (0.7..1): a stamp squeezed into a room too small for it
+  var k = shift && shift.scale > 0 && shift.scale < 1 ? Math.max(0.7, shift.scale) : 1;
+  pc.font = (big ? "700 " + 13 * k + "px " : "600 " + 12 * k + "px ") + PLAN_LABEL_FONT;
   pc.textAlign = "center";
   pc.textBaseline = "middle";
-  var w = Math.ceil(pc.measureText(txt).width) + (big ? 14 : 12),
-    h = big ? 22 : 20,
+  var w = Math.ceil(pc.measureText(txt).width) + (big ? 14 : 12) * k,
+    h = (big ? 22 : 20) * k,
     dy = h + 3, dx = w + 4;
-  var at = placePlanLabel(scr.x, scr.y, w, h,
+  var at = shift?.fixed ? scr : placePlanLabel(scr.x, scr.y, w, h,
     [[0, -dy], [0, dy], [dx, 0], [-dx, 0], [0, -2 * dy], [0, 2 * dy]], shift?.avoid);
+  if (shift?.fixed) planLabelBoxes.push({ x: at.x, y: at.y, w: w, h: h });
   var base = unrotatePx(at.x, at.y), x = base.x, y = base.y;
   if (a) { pc.translate(x, y); pc.rotate(-a); pc.translate(-x, -y); } // keep text upright
   color = color || "#33312c";
-  planPill(x, y, w, h, color, big);
-  pc.fillStyle = color;
-  pc.fillText(txt, x, y + 0.5);
+  // Under destination-over (room stamps sit beneath the HUD) a later draw lands
+  // BEHIND an earlier one, so the text goes first or the pill would hide it.
+  if (pc.globalCompositeOperation === "destination-over") {
+    pc.fillStyle = color;
+    pc.fillText(txt, x, y + 0.5);
+    planPill(x, y, w, h, color, big);
+  } else {
+    planPill(x, y, w, h, color, big);
+    pc.fillStyle = color;
+    pc.fillText(txt, x, y + 0.5);
+  }
   pc.restore();
   return { x: at.x, y: at.y, w: w, h: h }; // its true-screen box (clickable pills, js/keep_paint.js)
 }
@@ -330,9 +355,10 @@ function alignedLabel(wx_, wz_, txt, color, ang, strong) {
   pc.fillStyle = color;
   pc.fillText(txt, 0, 0.5);
   pc.restore();
+  return { x: at.x, y: at.y, w: bw, h: bh };
 }
 
 export {
-  alignedLabel, beginPlanLabels, conAngleOf, conLabel, drawAngleConstraint,
+  alignedLabel, beginPlanLabels, conLabel, drawAngleConstraint,
   drawConTargetHighlight, fmtDeg, keepModelPlanLabels, label, labelSize,
 };

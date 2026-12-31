@@ -2,9 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as cab from "../js/cabinet.js";
 import * as nest from "../js/nest.js";
+import { itemPrice } from "../js/furniture_meta.js";
+import { estimateProject } from "../js/quant/estimate.js";
+import { estimateSettings } from "../js/quant/settings.js";
 import * as stock from "../js/stock.js";
 import { S } from "../js/state.js";
-import { saveCabinetPreset, deleteCabinetPreset, cabinetPresets, setCabinetPresets } from "../js/cabinet_presets.js";
+import { saveCabinetPreset, deleteCabinetPresetAt, cabinetPresets, setCabinetPresets } from "../js/cabinet_presets.js";
 import { installSpatialProject, exportSpatialProject, importSpatialProject } from "../js/core/spatial_project.js";
 
 function mk(preset, w, d, h, tweak) {
@@ -17,6 +20,22 @@ function world(it) {
   S.items = [it];
   return it;
 }
+
+test("planner and designer share the cabinet build estimate, distinct from the shop price and cut quote", () => {
+  const it = mk("w_classic", 200, 60, 240);
+  const build = cab.cabPrice(it, cab.layoutCab(it));
+  const estimate = (item) => estimateProject({
+    storeys: [{ scene: { walls: [], items: [item] }, rooms: [] }],
+    settings: estimateSettings({}), priceOf: itemPrice, labelOf: () => "Wardrobe",
+  }).total;
+  assert.equal(estimate(it), build);
+  const quote = nest.quote([it], { vatRate: 0.18 });
+  assert.equal(quote.estimate, build);
+  assert.equal(quote.estimateMaterial, cab.cabQuote(it).material);
+  assert.equal(quote.total, Number((quote.subtotal + quote.vat).toFixed(2)));
+  assert.ok(quote.vat > 0);
+  assert.equal(estimate({ ...it, product: { price: 1200, currency: "ILS" } }), 1200);
+});
 
 test("cabinet.js is importable in Node without Three.js", () => {
   assert.equal(typeof cab.layoutCab, "function");
@@ -195,7 +214,7 @@ test("user cabinet presets live on the spatial document", () => {
   const restored = { workspace: { id: "other", floors: [] } };
   importSpatialProject(restored, saved);
   assert.equal(restored.spatial.cabinetPresets[0].name, "Mine");
-  deleteCabinetPreset(0, state);
+  deleteCabinetPresetAt(0, state);
   assert.equal(cabinetPresets(state).length, 0);
 });
 

@@ -1,3 +1,4 @@
+import { wallHeights } from "./wall_curves.js";
 import {roomShapeEditCommand} from "./commands/room_shape_edit.js";
 import {captureLock} from "./constraint_engine.js";
 import {S} from './state.js';
@@ -32,7 +33,7 @@ export function shapeToolsSection(helpers){
  node.append(el('p',t('shape_hint'),'guide-note'));
  node.append(button('shape_preview',()=>{
   cancelLayoutAnalysis();const defaults=resolveWallDrawDefaults();
-  const params={...draft,spec:{thickness:defaults.thickness,height:defaults.height,wallTypeId:defaults.typeId,kind:defaults.kind,loc:defaults.loc,dimSide:defaults.dimSide,datum:defaults.datum}};
+  const params={...draft,spec:{thickness:defaults.thickness,...wallHeights(defaults),wallTypeId:defaults.typeId,kind:defaults.kind,loc:defaults.loc,dimSide:defaults.dimSide,datum:defaults.datum}};
   const prepared=prepareCommand(roomShapeCommand,params,env());
   if(!prepared.ok){flash(t('shape_invalid'),'error');preview=null;return;}
   preview={prepared,stamp:stamp()};renderAgentPreview({kind:'room',outline:prepared.plan.params.points});

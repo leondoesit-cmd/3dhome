@@ -2,7 +2,7 @@
 // the geo logic lives in js/site.js; this file owns the DOM. Lets the user
 // pick a location (search or map), overlays real aerial/street imagery onto the
 // 2D/3D views, and auto-imports the real building footprint as walls.
-import { S, uid, WALL_T, WALL_H } from "./state.js";
+import { canEditPlan, S, uid, WALL_T, WALL_H } from "./state.js";
 import { t, getLang } from "./i18n.js";
 import { pushHistory } from "./history.js";
 import { buildStatusPaletteSetting } from "./color_vision.js";
@@ -84,6 +84,7 @@ async function refreshAerial() {
 }
 
 async function setLocation(lat, lon, label, zoom) {
+  if (!canEditPlan()) return;
   var st = S.site;
   st.lat = lat;
   st.lon = lon;
@@ -93,6 +94,7 @@ async function setLocation(lat, lon, label, zoom) {
   st.footprint = null;
   clearAerialCache();
   syncPanel();
+  window.dispatchEvent(new Event("site:moved")); // the real sun may follow it
   // map picks arrive without an address — resolve one so the panel shows a
   // real label instead of raw coordinates (best effort, keeps coords on fail)
   if (!label) {
@@ -151,6 +153,7 @@ async function refreshStreetView() {
 
 // ---- footprint -> walls ----------------------------------------------------
 async function grabFootprint() {
+  if (!canEditPlan()) return;
   var st = S.site;
   if (st.lat == null) {
     status(t("site_need_loc"), true);
@@ -172,7 +175,11 @@ async function grabFootprint() {
 
 // Convert the fetched lat/lon polygon into scene nodes+walls, anchored at the
 // pin (= content center + offset) and rotated by the site's ground rotation.
+import { guardedWallTool } from "./interaction/wall_edit.js";
+import { afterWallEdit } from "./wall_protection.js";
+
 function importFootprintWalls() {
+  if (!canEditPlan()) return;
   var st = S.site;
   if (!st.footprint || !st.footprint.polygonLL) {
     status(t("site_fp_first"), true);
@@ -222,7 +229,7 @@ function importFootprintWalls() {
   render2D();
   fitView();
   if (typeof updateCost === "function") updateCost();
-  flash(t("site_imported"));
+  afterWallEdit(S,()=>flash(t("site_imported")));
   status("");
 }
 
@@ -754,6 +761,7 @@ export function initSite() {
 
   if ($("site_enable"))
     $("site_enable").onchange = function () {
+      if (!canEditPlan()) return;
       S.site.enabled = this.checked;
       if (this.checked && S.site.lat != null && !S.site.footprint) refreshAerial();
       else rerender();
@@ -780,12 +788,14 @@ export function initSite() {
     };
   if ($("site_rot"))
     $("site_rot").oninput = function () {
+      if (!canEditPlan()) return;
       S.site.groundRot = parseFloat(this.value);
       syncNorthToSite();
       rerender();
     };
   if ($("site_floor"))
     $("site_floor").onchange = function () {
+      if (!canEditPlan()) return;
       S.site.floor = Math.max(0, Math.round(parseFloat(this.value) || 0));
       this.value = S.site.floor;
       rerender();
@@ -793,6 +803,7 @@ export function initSite() {
   // offset nudge buttons (data-nudge="x|z" data-sign="1|-1")
   document.querySelectorAll("[data-site-nudge]").forEach(function (b) {
     b.onclick = function () {
+      if (!canEditPlan()) return;
       var axis = b.getAttribute("data-site-nudge");
       var sign = parseFloat(b.getAttribute("data-sign")) || 1;
       var stepEl = $("site_step");
@@ -804,10 +815,11 @@ export function initSite() {
   });
   if ($("site_provider"))
     $("site_provider").onchange = function () {
+      if (!canEditPlan()) return;
       S.site.provider = this.value;
     };
   if ($("site_footprint")) $("site_footprint").onclick = grabFootprint;
-  if ($("site_import")) $("site_import").onclick = importFootprintWalls;
+  if ($("site_import")) $("site_import").onclick = ()=>guardedWallTool(importFootprintWalls);
   // Google key + map-source now live in the Settings modal (topbar gear).
   if ($("btn_settings")) $("btn_settings").onclick = openSettings;
   window.addEventListener("agent-open-settings", function () { openSettings("agent"); });

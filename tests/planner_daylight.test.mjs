@@ -103,6 +103,9 @@ test("only exterior glazing emits sky flux, proportional to its clear area in cm
     assert.equal(exteriorWindow(opening, wall, [next]).nz, -1);
     assert.equal(ap.area, (120 - 2) * (130 - 6));
     assert.ok(Math.abs(spotFlux(ap.baseI, WINDOW_ANGLE, WINDOW_PENUMBRA) - CLEAR_GLASS * ap.area) < 1e-8);
+    const overview = exteriorWindow(opening, wall, [room], undefined, true);
+    assert.ok(overview.angle < ap.angle);
+    assert.ok(Math.abs(spotFlux(overview.baseI, overview.angle, WINDOW_PENUMBRA) - CLEAR_GLASS * ap.area) < 1e-8);
     assert.ok(ap.reach >= 4 * Math.hypot(400 - ap.x, 300 - ap.z, ap.y));
     const double = exteriorWindow({ ...opening, width: 238 }, wall, [room]);
     assert.equal(double.baseI, 2 * ap.baseI);
@@ -213,7 +216,7 @@ test("noon and night use their calibrated sky and camera grades", () => {
   const noon = daylightCalibration(solarState(12, 0), zen, hor, look);
   const { envStrength } = noon;
   assert.equal(envStrength, 0.53);
-  assert.equal(noon.exposure, 1.28);
+  assert.equal(noon.exposure, 1.1 + 0.06); // was 1.28: day walls beside a lit lamp clipped to white
   const night = daylightCalibration(solarState(23, 0), zen, hor, look);
   assert.equal(night.direct, 0);
   assert.equal(night.exposure, 1.1);

@@ -140,7 +140,7 @@ let client;
 // not duplicate large saved meshes/signature strings into every CAD worker.
 export function cadWorkerDocument(source) {
   const document={...source};
-  for(const key of ['meshData','exactMesh','topology','diagnostics','lastRebuild'])delete document[key];
+  for(const key of ['meshData','exactMesh','topology','diagnostics','lastRebuild','referenceMeshes'])delete document[key];
   if(Array.isArray(source.parts))document.parts=source.parts.map(part=>{
     const recipe={...part};
     for(const key of ['meshData','exactMesh','topology','topologyCache','diagnostics'])delete recipe[key];
@@ -174,6 +174,13 @@ export function interferenceInCadWorker(components,options={}) {
 export function assemblyStepInCadWorker(components,options={}) {
   if(!cadWorkerAvailable())throw new Error('Assembly STEP export needs a browser CAD worker');
   return browserClient().request({kind:'assembly-step',components},{...options,scope:'assembly-step'});
+}
+// Evaluate requests (core/worker_analysis.js): mesh files, colour maps,
+// distances, sections, structured STEP. One scope: a new one never waits for
+// a cancelled one, and Cancel leaves the rest of the worker's work alone.
+export function evaluateInCadWorker(request,options={}) {
+  if(!cadWorkerAvailable())return Promise.reject(new Error('This analysis needs a browser CAD worker'));
+  return browserClient().request(request,{scope:'evaluate',...options});
 }
 export function assemblyPrintInCadWorker(components,settings,options={}) {
   if(!cadWorkerAvailable())throw new Error('Assembly print export needs a browser CAD worker');

@@ -1,9 +1,11 @@
+import { sceneLists } from "./floor_scene.js";
 import { newDocumentKey } from "./redesign.js";
 // Shared application state + constants + tiny helpers.
 // All mutable cross-module state lives on the single object `S` so any module can read/write it.
 import { refreshRuntimePlacement } from "./core/runtime.js";
 import { installSpatialProject } from "./core/spatial_project.js";
-import { ensureWallTypes } from "./wall_types.js";
+import { ensureWallTypes, wallLocationOffset } from "./wall_types.js";
+import { openingAtLanding, projectToWall, wallCurveGeom, wallSplitEndpoint } from "./wall_curves.js";
 
 export const WALL_H = 270,
   WALL_T = 10,
@@ -183,6 +185,8 @@ export const S = {
      wall_types.js on first use; keeping it in project state makes user-defined
      assemblies portable with the drawing instead of browser-local presets. */
   wallTypes: [],
+  wallDefaults: {},
+  acceptedAngles: {},
   wallDrawDefaults: {
     typeId: "generic",
     kind: "normal",
@@ -208,6 +212,7 @@ export const S = {
      from another corner or reference point, joint angles, parallel offsets.
      See js/wall_constraints.js; anchors are wall-id + end, never node indices. */
   wallCons: [],
+  wallEditProposal: null,
   roomMeta: {}, // roomMeta: key(sorted wall ids) -> {name,floor,locked}
   /* Room-level requirements — area, minimum dimension, squared-up (see
      js/room_cons.js). Keyed by the same sorted-wall-id room key as roomMeta.
@@ -329,6 +334,7 @@ export const S = {
   layers: defaultLayers(),
   phaseView: "all",
   layerSolo: null,
+  serviceViewActive: false,
   workSet: "furniture",
   workSetPinned: false,
   // 3D edit mode: left-drag in the 3D view moves the piece under the cursor
@@ -430,6 +436,7 @@ export const S = {
   // interaction state
   tool: "select",
   action: null,
+  navigation: null,
   /* Wall placement is a connected run, like Chief Architect's continuous
      wall mode. `drawFrom` is carried to the end of each committed segment;
      right-click, double-click or Escape ends the run. `wallPress` makes the
@@ -437,6 +444,7 @@ export const S = {
      the topology path both gestures eventually use. */
   freshWall: null, // legacy transient; cleared when tools change
   wallPress: null, // {pointerId,x,y}: possible first-segment click-drag
+  rectPress: null, // the same for a rectangle's first corner
   wallDrag: null, // whole-wall translation: {wall, sx, sz, orig:[{i,x,z}]}
   /* transient guide shown while a wall with one neighbour at each end is
      translated near the equal-end-angle position.  interaction.js owns the
@@ -501,6 +509,7 @@ export const S = {
   // library item armed for click-to-place on the plan (modern chrome)
   placeType: null,
   drawFrom: null,
+  drawLanding: null,
   drawFromSplit: false,
   drawWalls: [], // ids committed in the current wall-placement run
   previewPt: null,
@@ -575,8 +584,262 @@ Object.defineProperty(S, "lockStruct", {
   },
 });
 
+// The planner installs its history owner at boot. Headless callers can supply
+// their own snapshot callback without importing the renderer.
+let plannerHistory;
+export let wallSharing;
+export function installWallSharing(hooks) {
+  wallSharing = hooks;
+}
+export function installPlannerHistory(push) {
+  plannerHistory = push;
+}
+export function beforeWallEdit(state, history) {
+  const push = history || (state === S ? plannerHistory : null);
+  if (push) push();
+}
+
+// A first landing between corners has no document index until the segment commits.
+export function drawOrigin(index) {
+  return index === -1 ? S.drawLanding : S.nodes[index];
+}
+
+// Resolve indices only when a tool reads them. A remote install can reorder
+// the array or replace the records between two clicks.
+function cornerRef(index) {
+  if (index === -1) return S.drawLanding;
+  const node = S.nodes[index];
+  return node?.vid ?? node;
+}
+function cornerIndex(ref) {
+  if (ref && ref === S.drawLanding) return -1;
+  const index = typeof ref === "string"
+    ? S.nodes.findIndex(node => node?.vid === ref)
+    : S.nodes.indexOf(ref);
+  return index < 0 ? null : index;
+}
+function bindCorner(target, field) {
+  let ref;
+  Object.defineProperty(target, field, {
+    enumerable: true, configurable: true,
+    get() { return ref == null ? null : cornerIndex(ref); },
+    set(index) { ref = index == null ? null : cornerRef(index); },
+  });
+}
+bindCorner(S, "drawFrom");
+bindCorner(S, "drawStart");
+
+for (const field of ["arcDraft", "conPick", "sel"]) {
+  let current = S[field];
+  Object.defineProperty(S, field, {
+    enumerable: true, configurable: true,
+    get() { return current; },
+    set(value) {
+      current = value;
+      if (!value) return;
+      if (field === "arcDraft" && value.startNode != null) {
+        const start = value.startNode;
+        bindCorner(value, "startNode");
+        value.startNode = start;
+      }
+      if (field === "sel" && value.kind === "node") {
+        const index = value.ref;
+        bindCorner(value, "ref");
+        value.ref = index;
+      }
+      const key = field === "conPick" ? "nodes" : field === "sel" && value.kind === "nodes" ? "refs" : null;
+      if (key && value[key]) {
+        const refs = value[key].map(cornerRef);
+        Object.defineProperty(value, key, {
+          enumerable: true, configurable: true, get: () => refs.map(cornerIndex),
+        });
+      }
+    },
+  });
+}
+
+function draftHostGeometry(wall, state = S) {
+  const g = wallCurveGeom(wall, state.nodes);
+  if (!g) return null;
+  const offset = g.kind === "arc" ? 0 : wallLocationOffset(wall, state);
+  return [g.a.x, g.a.z, g.b.x, g.b.z, g.bulge, offset, wall.thickness];
+}
+
+export function rememberDraftHost(wall, {s,anchor,end}) {
+  return {id:wall.id, s, end, geometry:draftHostGeometry(wall), anchor:{x:anchor.x,z:anchor.z}};
+}
+
+// The draft remembers the station of the shared point on each reference line.
+function refreshDraftLanding(landing, S) {
+  if (!landing) return null;
+  const refs = landing.walls || (landing.host ? [landing.host] : []);
+  for (const ref of refs) {
+    const wall = S.walls.find(w => w.id === ref.id);
+    const geometry = wall && draftHostGeometry(wall, S);
+    if (!geometry) return "draft_removed";
+    if (geometry.some((value, i) => value !== ref.geometry[i])) {
+      const hit = projectToWall(wall, ref.anchor.x, ref.anchor.z, S.nodes);
+      if (!hit || hit.distance > 1e-6 || geometry[5] !== ref.geometry[5]) return "draft_removed";
+      if (wallSplitEndpoint(wall, hit.s, wallCurveGeom(wall, S.nodes).L) != null) return "draft_removed";
+      ref.s = hit.s;
+      ref.end = null;
+      ref.geometry = geometry;
+      if (!landing.walls) landing.s = hit.s;
+    }
+    if (openingAtLanding(S.openings, wall, ref.s)) return "wall_end_in_opening";
+  }
+  return null;
+}
+
+export function validateDraftTargets(notify, state = S) {
+  const pick = state.conPick;
+  const problem = (state.drawing && refreshDraftLanding(state.drawLanding, state)) || refreshDraftLanding(state.arcDraft?.startPoint, state);
+  const missingWall = id => id != null && !state.walls.some(w => w.id === id);
+  const missing = problem || (state.drawing && (state.drawFrom == null || state.drawStart == null || state.drawWalls.some(missingWall))) ||
+    (state.arcDraft && state.arcDraft.startNode == null && !state.arcDraft.startPoint) ||
+    missingWall(state.joinPick?.id) || missingWall(state.offsetDraft?.hostId) || missingWall(pick?.wall) ||
+    pick?.nodes?.includes(null) || (pick?.opening != null && !state.openings.some(o => o.id === pick.opening)) ||
+    state.mep?.route?.pts?.some(p => missingWall(p.wall));
+  if ((state.sel?.kind === "node" && state.sel.ref == null) || (state.sel?.kind === "nodes" && state.sel.refs.includes(null)))
+    state.sel = null;
+  if (!missing) return true;
+  if (state !== S) return false;
+  cancelDraftGestures();
+  notify?.(problem || "draft_removed");
+  return false;
+}
+
+// A guest consumes a private interval across all floors. The saved counter
+// stays a high-water mark, including ids received from other editors.
+const idBlock = 2 ** 24;
+let guestIds, reservedThrough = 0;
+const consumed = new Map();
+export function advancePlanIds(state, next) {
+  if (!Number.isSafeInteger(next)) return;
+  state.idc = Math.max(state.idc || 1, next);
+  if (state === S && !guestIds) reservedThrough = Math.max(reservedThrough, next);
+}
+export function reservePlanIds(state) {
+  let first = Math.max(reservedThrough, state.idc || 1);
+  const scenes = [state, ...(state.workspace?.floors || []).map(floor => floor.scene)];
+  for (const scene of scenes) {
+    if (!scene) continue;
+    first = Math.max(first, scene.idc || 1);
+    const spatial = sceneLists(scene);
+    for (const list of [spatial.items, spatial.walls, spatial.openings,
+      spatial.slabOpenings, spatial.roomCons, spatial.wallCons, spatial.mep.nodes, spatial.mep.runs])
+      for (const row of list || [])
+        if (Number.isSafeInteger(row.id)) first = Math.max(first,row.id+1);
+    for (const node of spatial.nodes || []) {
+      const id = Number(node?.vid?.slice(1));
+      if (Number.isSafeInteger(id)) first = Math.max(first,id+1);
+    }
+    for (const variable of spatial.planVars || []) {
+      const id = Number(/^pv(\d+)$/.exec(variable.id)?.[1]);
+      if (Number.isSafeInteger(id)) first = Math.max(first, id + 1);
+    }
+  }
+  if (!Number.isSafeInteger(first + idBlock)) return null;
+  reservedThrough = state.idc = first + idBlock;
+  return first;
+}
+
+export function usePlanIds(first, owner = "") {
+  const key = owner + "/" + first;
+  guestIds = Number.isSafeInteger(first) && first > 0 && Number.isSafeInteger(first + idBlock)
+    ? {key, next:consumed.get(key) ?? first, end:first + idBlock} : null;
+}
+
+// A preview borrows the next range without consuming it. A competing edit
+// invalidates that range before the preview can commit.
+const previewIds = new WeakMap();
+export function previewPlanIds(draft, owner) {
+  if (owner !== S) return;
+  const first = guestIds?.next ?? Math.max(S.idc || 1, reservedThrough);
+  previewIds.set(draft, {first, next:first, end:guestIds?.end, guest:guestIds});
+}
+export function claimPlanIds(draft) {
+  const range = previewIds.get(draft);
+  if (!range || range.first === range.next) return true;
+  if (range.guest !== guestIds || range.first !== (guestIds?.next ?? Math.max(S.idc || 1, reservedThrough))) return false;
+  advancePlanIds(S, range.next);
+  if (guestIds) {
+    guestIds.next = range.next;
+    consumed.set(guestIds.key, range.next);
+  }
+  return true;
+}
+
+// A synchronous wall edit may be refused after allocating split ids.
+export function checkpointPlanIds(state) {
+  if (state !== S || !guestIds) return ()=>{};
+  const range = guestIds, next = range.next;
+  return ()=>{
+    if (guestIds !== range) return;
+    range.next = next;
+    consumed.set(range.key,next);
+  };
+}
+
+export function allocatePlanId(state, owner = state) {
+  const preview = previewIds.get(state);
+  if (preview) {
+    if (preview.next >= preview.end) throw new RangeError("Shared plan ID range exhausted");
+    const id = preview.next++;
+    state.idc = Math.max(state.idc || 1, id + 1);
+    return id;
+  }
+  if (owner !== S) {
+    state.idc ||= 1;
+    return state.idc++;
+  }
+  if (guestIds) {
+    if (guestIds.next >= guestIds.end) throw new RangeError("Shared plan ID range exhausted");
+    const id = guestIds.next++;
+    consumed.set(guestIds.key, guestIds.next);
+    state.idc = Math.max(state.idc || 1,id + 1);
+    return id;
+  }
+  state.idc = Math.max(state.idc || 1, reservedThrough);
+  const id = state.idc++;
+  if (reservedThrough) reservedThrough = Math.max(reservedThrough, state.idc);
+  return id;
+}
+
+// A preview belongs to one document, design option and storey.
+export function planPlace(state) {
+  const ws = state.workspace;
+  return JSON.stringify([ws?.documentKey ?? ws?.id, ws?.designOption?.active, ws?.activeFloor ?? state.floorId]);
+}
+
+export function canEditPlan(state = S) {
+  return state?.workspace?.role !== "viewer" && !state?.sharedViewOnly && !state?.joiningPlan;
+}
+
+let refreshReferenceControls;
+export function installReferenceControls(refresh) {
+  refreshReferenceControls = refresh;
+}
+
+export function syncProjectRole() {
+  refreshReferenceControls?.();
+  if (!canEditPlan() && S.action && typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent("planner-cancel-gesture"));
+  if (typeof document !== "undefined" && document.body?.dataset) {
+    document.body.dataset.projectRole = canEditPlan() ? S.workspace?.role || "owner" : "viewer";
+    const add = document.querySelector?.("#floor-tabs .floor-add");
+    if (add) add.disabled = !canEditPlan();
+  }
+}
+
+// A standalone replacement can reproduce the original seeded layout.
+// A shared document must never recycle ids from an earlier layout.
+export function startReplacementIds() {
+  if (!guestIds && !reservedThrough) S.idc = 1;
+}
+
 export function uid() {
-  return S.idc++;
+  return allocatePlanId(S);
 }
 /* Queue a piece for the cheap per-item 3D path instead of a whole-scene
    rebuild. Dragging a sofa used to set S.dirty3D on every pointermove, and
@@ -641,17 +904,23 @@ export function throttle(fn) {
    this — its clearing is per-tool ("leaving the arc tool drops the arc draft"),
    a different rule that happens to touch some of the same fields. */
 export function cancelDraftGestures() {
+  S.wallEditProposal = null;
   // the wall / rectangle / arc / offset / join drafts, and their preview
   S.drawing = false;
+  S.drawLanding = null;
   S.drawFrom = null;
   S.drawStart = null;
   S.drawFromSplit = false;
   S.drawWalls = [];
   S.wallPress = null;
+  S.rectPress = null;
   S.rectDraft = null;
   S.roomGhost = null;
   S.roomPrepared = null;
   S.arcDraft = null;
+  S.conPick = null;
+  S.annotationDraft = null;
+  if (S.mep) S.mep.route = null;
   S.offsetDraft = null;
   S.joinPick = null;
   S.biteDraft = null;
@@ -666,6 +935,7 @@ export function cancelDraftGestures() {
   S.snapFlashKey = null;
   // live pointer state and what it had hold of
   S.action = null;
+  S.navigation = null;
   S.nodeDrag = null;
   S.dragRoom = null;
   S.mepDrag = null;

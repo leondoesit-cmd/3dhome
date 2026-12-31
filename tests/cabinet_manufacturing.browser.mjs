@@ -19,7 +19,7 @@ test('cut plan exposes manufacturing review and exports identifiable, face-speci
    try{for(const id of ['nzManufacturingJson','nzDrill','nzDxf'])document.getElementById(id).click();return {names,contents:await Promise.all(blobs.map(b=>b.text()))};}
    finally{URL.createObjectURL=saved;HTMLAnchorElement.prototype.click=click;}
   });
-  assert.deepEqual(exports.names,['manufacturing-review.json','drilling-review.csv','nesting-review.dxf']);
+  assert.deepEqual(exports.names,['manufacturing-review-manufacturing-ui.json','drilling-review-manufacturing-ui.csv','nesting-review-manufacturing-ui.dxf']);
   const json=JSON.parse(exports.contents[0].replace(/^\uFEFF/,''));assert.equal(json.machineReady,false);assert.ok(json.operationCount>0);
   assert.ok(exports.contents[1].includes('"Face"'));assert.ok(exports.contents[1].includes('"THROUGH"'));assert.ok(exports.contents[2].includes('REVIEW REQUIRED'));
  }finally{await page.close();}

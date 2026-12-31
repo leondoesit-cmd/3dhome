@@ -283,8 +283,6 @@ export function deepEntries(doc, runAction) {
     placement("more:autoGenerate", "act:autoGenerate", "menu_more", 3, "autoGenerate"),
     placement("more:friends", "act:friends", "menu_more", 3, "friends"),
     placement("more:agent", "act:agent", "menu_more", 3, "agent"),
-    divider("sep:more-2", "menu_more", 3, 1),
-    placement("more:toggleLegacy", "act:toggleLegacy", "menu_more", 3, "toggleLegacy"),
     deep("btn:friends", "command", "fr_title", "Collaborators", "ph-users-three",
       at("#friendsBtn")),
     deep("act:shortcuts", "command", "keys_title", "Keyboard shortcuts", "ph-keyboard",

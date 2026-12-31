@@ -1,5 +1,6 @@
 import {requirementDraft} from './draft_requirements.js';
 import {polygonBooleanArea} from './polygon_area.js';
+import {planApartment} from './generator/plans.js';
 import {footprint} from './layout_analysis.js';
 // Basic layouts for small and large apartments
 const LAYOUTS = {
@@ -87,79 +88,6 @@ const LAYOUTS = {
   }
 };
 
-// Randomized procedural layouts (same schema as LAYOUTS)
-function seededRandom(seed) {
-  var value = (Number(seed) >>> 0) || 1;
-  return function() {
-    value = (value * 1664525 + 1013904223) >>> 0;
-    return value / 4294967296;
-  };
-}
-function rnd(a, b, random) { return a + random() * (b - a); }
-function ri(a, b, random) { return Math.round(rnd(a, b, random) / 10) * 10; }
-
-function randomLayout(seed) {
-  var random = seededRandom(seed);
-  if (random() < 0.45) {
-    // 1-bedroom flat: open living/kitchen strip + bedroom & bathroom strip
-    const w = ri(620, 760, random), d = ri(680, 840, random);
-    const split = ri(Math.max(300, d * 0.4), d * 0.47, random);
-    const bathW = ri(180, 220, random);
-    return {
-      w, d,
-      rooms: [
-        { name: "Living / Kitchen", x0: 0, z0: split, x1: w, z1: d, floor: "wood" },
-        { name: "Bedroom", x0: bathW, z0: 0, x1: w, z1: split, floor: "wood" },
-        { name: "Bathroom", x0: 0, z0: 0, x1: bathW, z1: split, floor: "tiles" }
-      ],
-      doors: [
-        { from: "Living / Kitchen", to: "Bedroom", width: 80, s: 100 },
-        { from: "Living / Kitchen", to: "Bathroom", width: 70, s: 100 },
-        { from: "Outside", to: "Living / Kitchen", width: 90, s: 60, wall: "bottom" }
-      ],
-      windows: [
-        { room: "Living / Kitchen", width: ri(120, 200, random), height: 120, sill: 90 },
-        { room: "Bedroom", width: 120, height: 120, sill: 90 },
-        { room: "Bathroom", width: 60, height: 60, sill: 140 }
-      ]
-    };
-  }
-  // 2-bedroom: kitchen|living bottom row, bedrooms + bath off a corridor on top
-  const w = ri(900, 1200, random), d = ri(800, 1000, random);
-  const kx = ri(w * 0.3, w * 0.42, random);        // kitchen / living split
-  const zSplit = ri(Math.max(400, d * 0.42), d * 0.5, random); // enough depth for usable bedrooms/bath
-  const bx1 = kx + ri(230, 260, random);           // service core wide enough for real fixtures
-  const corridorDepth = ri(120, 140, random);      // fits an 80cm bedroom door plus its frame returns
-  const corrZ = zSplit - corridorDepth;
-  return {
-    w, d,
-    rooms: [
-      { name: "Living Room", x0: kx, z0: zSplit, x1: w, z1: d, floor: "wood" },
-      { name: "Kitchen", x0: 0, z0: zSplit, x1: kx, z1: d, floor: "tiles" },
-      { name: "Corridor", x0: kx, z0: corrZ, x1: bx1, z1: zSplit, floor: "wood" },
-      { name: "Master Bedroom", x0: bx1, z0: 0, x1: w, z1: zSplit, floor: "wood" },
-      { name: "Bedroom 2", x0: 0, z0: 0, x1: kx, z1: zSplit, floor: "wood" },
-      { name: "Bathroom", x0: kx, z0: 0, x1: bx1, z1: corrZ, floor: "tiles" }
-    ],
-    doors: [
-      { from: "Corridor", to: "Living Room", width: 120, s: 100, isPassage: true },
-      { from: "Living Room", to: "Kitchen", width: 150, s: 200, isPassage: true },
-      { from: "Corridor", to: "Master Bedroom", width: 80, s: 50 },
-      { from: "Corridor", to: "Bedroom 2", width: 80, s: 50 },
-      { from: "Corridor", to: "Bathroom", width: 70, s: 50 },
-      { from: "Outside", to: "Living Room", width: 90, s: 100, wall: "bottom" }
-    ],
-    windows: [
-      { room: "Living Room", width: ri(160, 240, random), height: 200, sill: 20 },
-      { room: "Kitchen", width: 100, height: 120, sill: 90 },
-      { room: "Master Bedroom", width: ri(120, 160, random), height: 120, sill: 90 },
-      { room: "Bedroom 2", width: 120, height: 120, sill: 90 },
-      { room: "Bathroom", width: 60, height: 60, sill: 140 }
-    ]
-  };
-}
-
-
 export function generationPlan(size, replace, state, seed, constraints={}) {
   const occupied = replace ? [] : [...state.nodes, ...(state.items || []).flatMap(item => footprint(item))]
     .filter(p => Number.isFinite(p.x) && Number.isFinite(p.z));
@@ -177,7 +105,9 @@ export function generationPlan(size, replace, state, seed, constraints={}) {
   }
   let layout;
   if (size === "random") {
-    layout = randomLayout(seed);
+    // js/generator/plans.js: a floor plan for the brief, one per seed
+    layout = planApartment(constraints.brief || {}, seed);
+    if (!layout) throw new Error("no-plan-fits");
   } else {
     layout = LAYOUTS[size] || LAYOUTS["large"];
     // Clone layout because we might shift it
@@ -186,6 +116,7 @@ export function generationPlan(size, replace, state, seed, constraints={}) {
 
   if (!replace) {
      layout.rooms.forEach(r => { r.x0 += appendX; r.x1 += appendX; });
+     layout.doors.forEach(d => { if (d.at) d.at = { x: d.at.x + appendX, z: d.at.z }; });
   }
 
   return layout;

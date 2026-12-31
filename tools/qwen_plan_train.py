@@ -16,7 +16,7 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.nn import functional as F
 from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 
-from qwen_plan_data import BASE_SCHEMA, GOLD, KINDS, PROMPT, ROOT, WORK, baseline_prompt, compact_target, read, score_rooms, write
+from qwen_plan_data import BASE_SCHEMA, GOLD, KINDS, PROMPT, ROOM_OUTPUT_TOKENS, ROOT, WORK, baseline_prompt, compact_target, read, score_rooms, write
 
 BASE = ROOT / "models/hf/Qwen/Qwen3.5-0.8B"
 
@@ -137,7 +137,8 @@ def load_phase_checkpoint(path,adapters,optimizer,scaler):
 def train_step(model, processor, pages):
     tokenizer = processor.tokenizer
     prompts = [image_inputs(processor,page)[0] for page in pages]
-    answers = tokenizer([compact_target(page)+tokenizer.eos_token for page in pages],add_special_tokens=False).input_ids
+    answers = tokenizer([compact_target(page)+tokenizer.eos_token for page in pages],
+                        add_special_tokens=False,truncation=False).input_ids
     suffixes = [torch.tensor(tokens,dtype=torch.long) for tokens in answers]
     ids = [torch.cat((prompt.input_ids[0],suffix)) for prompt,suffix in zip(prompts,suffixes,strict=True)]
     inputs = {"input_ids":pad_sequence(ids,batch_first=True,padding_value=tokenizer.pad_token_id),
@@ -261,7 +262,7 @@ def benchmark(args, generate, processor, image_token_id, generate_batch=None):
     baseline = args.baseline
     directory = GOLD if args.split=="gold" else WORK
     pages = read(directory / ("pages.json" if args.split=="gold" else "dev.json"))
-    options = {"max_new_tokens": args.max_new_tokens or (3000 if baseline else 640), "do_sample": False}
+    options = {"max_new_tokens": args.max_new_tokens or ROOM_OUTPUT_TOKENS, "do_sample": False}
     if baseline:
         options["prefix_allowed_tokens_fn"] = baseline_constraints(processor.tokenizer)
     target = pages[:getattr(args,"limit",None)]

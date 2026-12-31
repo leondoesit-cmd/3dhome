@@ -37,7 +37,7 @@ import { analyzeSketchProfiles } from "../sketch_profiles.js";
 
 const EPS = 1e-6;
 const DEG = Math.PI / 180;
-const tangencyModes = new WeakMap();
+const unsignedTangentTrial = new WeakSet();
 
 function pointMap(sketch) {
   const map = new Map();
@@ -168,6 +168,13 @@ function curveContacts(sketch) {
    equations being solved. */
 // One constraint can produce several residuals; `push` tags each with the
 // constraint that owns it so conflicts can be reported per constraint.
+function circleTangencyReach(constraint, a, b, distance, steer) {
+  if (constraint.tangency !== "internal") return sub(distance, add(a.radius, b.radius));
+  const gap = scale(sub(a.radius, b.radius), constraint.tangentSide || 1);
+  if (valueOf(gap) < 2 * EPS) steer(scale(atLeast(sub(2 * EPS, gap), 0), 20));
+  return sub(distance, gap);
+}
+
 function residualTerms(sketch, tags, index) {
   const contacts = { map: null }, out = [];
   const { entities, pt, line, circ, ell, centre, across, onCurve } = residualReaders(sketch, index, contacts);
@@ -379,7 +386,9 @@ function residualTerms(sketch, tags, index) {
           const o = ca && ca.e.id !== la.e.id ? ca : cb;
           if (o && valueOf(la.length) > EPS) {
             const touch = onCurve(o.e.id, la.e.a) ? la.a : onCurve(o.e.id, la.e.b) ? la.b : null;
-            const reach = sub(abs(across(o.center.x, o.center.y, la)), o.radius);
+            const offset = across(o.center.x, o.center.y, la);
+            const side = unsignedTangentTrial.has(sketch) ? null : c.tangentSide;
+            const reach = sub(side ? scale(offset, side) : abs(offset), o.radius);
             if (touch) {
               push(div(add(mul(sub(touch.x, o.center.x), la.dx), mul(sub(touch.y, o.center.y), la.dy)), la.length));
               steer(reach);
@@ -390,9 +399,7 @@ function residualTerms(sketch, tags, index) {
           const touch = shared != null ? pt(shared) : null;
           // circle-circle: external tangency, or internal when one encloses the other
           const d = hypot(sub(cb.center.x, ca.center.x), sub(cb.center.y, ca.center.y));
-          const reach = tangencyModes.get(c) === "internal"
-            ? sub(d, abs(sub(ca.radius, cb.radius)))
-            : sub(d, add(ca.radius, cb.radius));
+          const reach = circleTangencyReach(c, ca, cb, d, steer);
           if (touch) {
             // both centres on one line through the shared point
             const ax = sub(ca.center.x, touch.x), ay = sub(ca.center.y, touch.y);
@@ -592,6 +599,52 @@ export function sketchJacobian(sketch) {
   };
 }
 
+/* Capture the branch while the geometry still represents the user's intent.
+   Legacy constraints acquire it on their first solve. */
+export function rememberSketchTangency(sketch, circlesOnly = false) {
+  const tangents = (sketch.constraints || []).filter((c) => c.type === "tangent" && !c.splineEnd && !c.suppressed);
+  if (!tangents.length) return;
+  const entities = entityMap(sketch), points = pointMap(sketch);
+  for (const c of tangents) {
+    const a = entities.get(c.a), b = entities.get(c.b);
+    const ca = circleData(a, points), cb = circleData(b, points);
+    if (ca && cb) {
+      const difference = Math.abs(ca.radius - cb.radius);
+      const distance = Math.hypot(ca.center.x - cb.center.x, ca.center.y - cb.center.y);
+      if (c.tangency !== "internal" && c.tangency !== "external") {
+        c.tangency = difference > 1e-8 && Math.abs(distance - difference) <= Math.abs(distance - ca.radius - cb.radius)
+          ? "internal" : "external";
+      }
+      if (c.tangency === "internal" && c.tangentSide !== 1 && c.tangentSide !== -1) {
+        c.tangentSide = ca.radius >= cb.radius ? 1 : -1;
+      }
+      continue;
+    }
+    if (circlesOnly) continue;
+    const line = lineData(a, points) || lineData(b, points), circle = ca || cb;
+    if (line && circle && line.length > EPS && c.tangentSide !== 1 && c.tangentSide !== -1) {
+      const offset = (circle.center.x - line.a.x) * line.dy - (circle.center.y - line.a.y) * line.dx;
+      c.tangentSide = Math.sign(offset) || 1;
+    }
+  }
+}
+
+function retryLineTangency(sketch, vars, start, descend, tolerance) {
+  const signed = vars.map((slot) => slot.obj[slot.k]);
+  vars.forEach((slot, index) => { slot.obj[slot.k] = start[index]; });
+  unsignedTangentTrial.add(sketch);
+  let trial;
+  try {
+    trial = descend();
+  } finally {
+    unsignedTangentTrial.delete(sketch);
+  }
+  const error = normOf(residuals(sketch));
+  if (error < tolerance) return {error, steps: trial.steps};
+  vars.forEach((slot, index) => { slot.obj[slot.k] = signed[index]; });
+  return null;
+}
+
 /* Re-exported rather than moved out of reach: wall_dof.js builds its own
    Jacobian and asks this module for the rank, and the sketch is where that
    reading is documented. The implementation is shared with the assembly
@@ -692,21 +745,10 @@ function blockRank(J, tolerance) {
 }
 
 export function solveSketch(sketch, options = {}) {
-  const entities = entityMap(sketch), points = pointMap(sketch);
-  for (const constraint of sketch.constraints || []) {
-    if (constraint.type !== "tangent") continue;
-    const a = circleData(entities.get(constraint.a), points);
-    const b = circleData(entities.get(constraint.b), points);
-    if (!a || !b) continue;
-    const difference = Math.abs(a.radius - b.radius);
-    const distance = Math.hypot(a.center.x - b.center.x, a.center.y - b.center.y);
-    // Pick the nearest valid branch once, not again for each Jacobian sample.
-    // Equal circles have no non-degenerate internal tangency.
-    const internal = difference > 1e-8 && (constraint.tangency === "internal"
-      || (!constraint.tangency && Math.abs(distance - difference) <= Math.abs(distance - a.radius - b.radius)));
-    tangencyModes.set(constraint, internal ? "internal" : "external");
-  }
+  rememberSketchTangency(sketch, true);
   const vars = variables(sketch);
+  const hasStoredLineSide = (sketch.constraints || []).some((c) => c.type === "tangent" && !c.suppressed && c.tangentSide && !c.tangency);
+  const initial = hasStoredLineSide ? vars.map((slot) => slot.obj[slot.k]) : null;
   const tolerance = options.tolerance || 1e-5;
   const maxIterations = options.maxIterations || 60;
   // Keep a global reference path for comparison and numerical investigations.
@@ -729,7 +771,8 @@ export function solveSketch(sketch, options = {}) {
     }
     return { error, steps };
   };
-  const run = descend();
+  let run = descend();
+  if (initial && run.error >= tolerance) run = retryLineTangency(sketch, vars, initial, descend, tolerance) || run;
   let iteration = run.steps, error = run.error;
   /* A solve can stall where a relation's residual is not zero but its slope is:
      two exactly parallel lines asked to be perpendicular sit at the extremum of
@@ -768,6 +811,7 @@ export function solveSketch(sketch, options = {}) {
      this block alone. A caller dragging a point sixty times a second wants the
      geometry to follow, not a fresh degrees-of-freedom count, so it can ask for
      `diagnostics:false` and keep the last report until the drag ends. */
+  if (converged) rememberSketchTangency(sketch);
   if (options.diagnostics === false) {
     return {
       converged, iterations: iteration, error, diagnostics: false,

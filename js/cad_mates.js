@@ -1,4 +1,5 @@
 import {replayComponentPatterns} from "./core/assembly_component_pattern.js";
+import {mirrorCopiesMated,replayMirrors} from "./core/assembly_mirror.js";
 // Topology-aware assembly mates: the public face of the mate system.
 //
 // A topology reference stores both a persistent feature/topology key and a
@@ -36,7 +37,15 @@ export {rotationLimitMateSpec,captureRotationLimitZero,rotationLimitMeasure} fro
  * components of their own first. */
 export function solveTopologyMates(assembly, options = {}) {
   const before=replayComponentPatterns(assembly);
-  const result=solveAssemblyMates(assembly, options);
+  let result=solveAssemblyMates(assembly, options);
+  /* A linked mirror copy moves only after its source is solved, so whatever is
+     mated to the copy needs another pass. A copy mated back to its own source
+     may never settle; say so instead of looping. */
+  if(mirrorCopiesMated(assembly)) {
+    let passes=0;
+    while(replayMirrors(assembly) && passes++<6)result=solveAssemblyMates(assembly, options);
+    if(passes>6){result.issues.push({code:'non-convergent',message:'A mirrored copy is mated back to its own source'});result.ok=false;}
+  }
   const after=replayComponentPatterns(assembly);
   const issues=before.concat(after).filter((issue,index,list)=>list.findIndex(other=>other.patternId===issue.patternId && other.message===issue.message)===index);
   result.issues.push(...issues);

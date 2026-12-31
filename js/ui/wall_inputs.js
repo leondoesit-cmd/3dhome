@@ -1,13 +1,17 @@
 /* The planner's walk-mode toggles and wall, item and room property inputs,
    lifted out of initUI, split out of js/ui/init_ui.js. It shares the editor's
    state through live imports from ../ui.js. */
+import { guardedWallTool, sayWallLocked } from "../interaction/wall_edit.js";
+import { manuallyLocked } from "../layers.js";
 import { executeCommand, itemMoveCommand } from "../commands/index.js";
-import { hangStraightRunOnFace, setWallReference, setWallThicknessPreservingClear, snapshotNodes } from "../constraint_engine.js";
+import { hangStraightRunOnFace, setWallReference } from "../constraint_engine.js";
 import { applyItemDimension, requestItemDimension } from "../core/project.js";
 import { parseLen } from "../display_units.js";
+import { checkCab } from "../cabinet.js";
+import { fixCard } from "../cabinet/fix_card.js";
 import { ceilingHeight } from "../elevation.js";
 import { FURN, clearCabinetVSpanCache, clearVSpanCache } from "../furniture.js";
-import { roomByKey, setWallEnd, wallClearLength, wallDimSide, wallGeom } from "../geometry.js";
+import { roomByKey, wallClearLength, wallDimSide, wallGeom } from "../geometry.js";
 import { beginHistory, cancelPending, captureHistorySession, commitPending, currentHistoryId, pushHistory, restoreHistorySession } from "../history.js";
 import { t } from "../i18n.js";
 import { applyCabinetDimension, requestCabinetDimension } from "../parametric_cabinet.js";
@@ -15,17 +19,23 @@ import { setStrength } from "../physics_facade.js";
 import { applyStairVariant } from "../stair_floors.js";
 import { render2D } from "../plan2d.js";
 import { roomMeasurements } from "../room_summary.js";
-import { S, fin, touchItem3D } from "../state.js";
+import { canEditPlan, S, touchItem3D } from "../state.js";
+import { setRoomName } from "../room_types.js";
 import { resizeSelectedRoom } from "../ui_planning_guide.js";
 import { fillProps, roomMetaFor, syncWallEnd, syncWallSide } from "../ui_props.js";
 import { refreshTree, updateCost } from "../ui_tree.js";
-import { renderWarnPanel } from "../ui_warn.js";
-import { afterWallDim, applyRoomFloor, bindLength, bindNum, editEnd, flash, openModal, parseFieldLength, pinDimSide, restack, syncWalkView, turnItem, writeFieldLength } from "../ui.js";
-import { normalizeWallKind, normalizeWallProfile, setWallKind } from "../wall_curves.js";
+import { applyWallPlan } from "./wall_edit_actions.js";
+import { offerWallSlide } from "./wall_slide_dialog.js";
+import { applyRoomFloor, bindLength, bindNum, editEnd, flash, openModal, parseFieldLength, restack, syncWalkView, turnItem, writeFieldLength } from "../ui.js";
+import { wireOpeningGaps } from "./opening_gap_fields.js";
+import { normalizeWallKind, normalizeWallProfile, setInspectorWallHeight, setWallKind } from "../wall_curves.js";
 import { settleKept } from "../item_keep_edit.js";
 import { releaseLockedRiders } from "../stack.js";
+import { fitItemToSurfaces } from "../item_surface_limits.js";
 import { refLocked } from "../user_layers.js";
-import { normalizeWall, setWallPhase, setWallType, wallLayers } from "../wall_types.js";
+import { wallThicknessLimits } from "../wall_limits.js";
+import { cannotKeepWall } from "../renovation.js";
+import { normalizeWall, setWallPhase, wallPhase } from "../wall_types.js";
 
 // lifted out of initUI()
 function wireWalkTogglesAndWallInputs() {
@@ -57,69 +67,16 @@ function wireWalkTogglesAndWallInputs() {
     var w = S.sel.ref;
     if (S.sel.kind !== "wall") return;
     v = Math.max(5, Math.min(3000, v));
-    pinDimSide(w);
-    // typed by hand: from now on this length outranks any DERIVED one when the
-    // relaxation has to choose which wall yields in an over-constrained loop
-    w.dimUser = 1;
-    var before = snapshotNodes();
-    var gm = wallGeom(w);
-    // Add the hidden offset to get the full node-to-node length
-    var targetL = v + (gm.L - wallClearLength(w));
-    var end = editEnd(w);
-    if (end === "mid") {
-      // grow/shrink symmetrically about the midpoint — both halves change
-      var mx = (gm.a.x + gm.b.x) / 2, mz = (gm.a.z + gm.b.z) / 2, h = targetL / 2;
-      // gm is the wall's own line; setWallEnd maps back onto the node line
-      setWallEnd(w, "a", { x: mx - gm.ux * h, z: mz - gm.uz * h });
-      setWallEnd(w, "b", { x: mx + gm.ux * h, z: mz + gm.uz * h });
-    } else if (end === "a") {
-      var b = S.nodes[w.b];
-      S.nodes[w.a] = { x: b.x - gm.ux * targetL, z: b.z - gm.uz * targetL };
-    } else {
-      var a = S.nodes[w.a];
-      S.nodes[w.b] = { x: a.x + gm.ux * targetL, z: a.z + gm.uz * targetL };
-    }
-    // the typed number IS the interior dimension the wall now holds. The lock
-    // pass runs FIRST (it decides which joints survive the edit); only then are
-    // the interior spans of whatever is still attached restored.
-    afterWallDim(w, before, v, end);
-    return v;
-  }, null, "change");
+    if (offerWallSlide(w.id, v)) return;
+    const plan = applyWallPlan({ input: { id: w.id, length: v, end: editEnd(w) } }, { recorded: true });
+    if (plan.ok) return wallClearLength(w);
+  }, null, "change", true);
   bindNum("w_ang", function (v) {
     var w = S.sel.ref;
     if (S.sel.kind !== "wall") return;
-    pinDimSide(w);
-    if (!fin(w.clearL)) w.clearL = wallClearLength(w);
-    var heldLength = w.clearL;
-    var before = snapshotNodes();
-    var gm = wallGeom(w),
-      ang = (v * Math.PI) / 180;
-    // Pivot about the better-connected end and swing the freer one, matching
-    // w_len. This used to always move `b`, so retyping an angle could drag a
-    // junction and silently reshape every wall meeting it — while editing the
-    // same wall's LENGTH correctly left that junction alone.
-    var end = editEnd(w);
-    if (end === "mid") {
-      var mx = (gm.a.x + gm.b.x) / 2, mz = (gm.a.z + gm.b.z) / 2, h = gm.L / 2;
-      setWallEnd(w, "a", { x: mx - Math.cos(ang) * h, z: mz - Math.sin(ang) * h });
-      setWallEnd(w, "b", { x: mx + Math.cos(ang) * h, z: mz + Math.sin(ang) * h });
-    } else if (end === "a") {
-      var b = S.nodes[w.b];
-      S.nodes[w.a] = {
-        x: b.x - Math.cos(ang) * gm.L,
-        z: b.z - Math.sin(ang) * gm.L,
-      };
-    } else {
-      var a = S.nodes[w.a];
-      S.nodes[w.b] = {
-        x: a.x + Math.cos(ang) * gm.L,
-        z: a.z + Math.sin(ang) * gm.L,
-      };
-    }
-    w.lockAng = v;
-    afterWallDim(w, before, heldLength, end);
-    return v;
-  }, null, "change");
+    const plan = applyWallPlan({ input: { id: w.id, angle: v, end: editEnd(w) } }, { recorded: true });
+    if (plan.ok) return v;
+  }, null, "change", true);
   // segmented picker: which half of the wall a length/angle edit moves
   var wEndBox = document.getElementById("w_end");
   if (wEndBox)
@@ -137,17 +94,19 @@ function wireWalkTogglesAndWallInputs() {
   if (wSideBox)
     wSideBox.addEventListener("click", function (e) {
       var b = e.target.closest("button[data-side]");
-      if (!b || !S.sel || S.sel.kind !== "wall") return;
+      if (!canEditPlan() || !b || !S.sel || S.sel.kind !== "wall") return;
       var w = S.sel.ref,
         v = b.dataset.side;
-      pushHistory();
-      // on a face-located wall the stored line IS this face, so changing it
-      // re-hangs the wall — setWallReference owns both cases
-      setWallReference(w, { dimSide: v === "" ? null : +v });
-      S.dirty3D = true;
-      syncWallSide(w);
-      fillProps();
-      render2D();
+      guardedWallTool(()=>{
+        pushHistory();
+        // on a face-located wall the stored line IS this face, so changing it
+        // re-hangs the wall — setWallReference owns both cases
+        setWallReference(w, { dimSide: v === "" ? null : +v });
+        S.dirty3D = true;
+        syncWallSide(w);
+        fillProps();
+        render2D();
+      });
     });
   /* Which line of the wall the model stores. The corner stays where it is and
      the wall re-hangs on it — see setWallReference. "Whole run" (and a
@@ -157,44 +116,45 @@ function wireWalkTogglesAndWallInputs() {
   if (wLocBox)
     wLocBox.addEventListener("click", function (e) {
       var b = e.target.closest("button[data-loc]");
-      if (!b || b.disabled || !S.sel || S.sel.kind !== "wall") return;
+      if (!canEditPlan() || !b || b.disabled || !S.sel || S.sel.kind !== "wall") return;
       var w = S.sel.ref,
         v = b.dataset.loc;
-      pushHistory();
-      if (v === "face-run") hangStraightRunOnFace(w, wallDimSide(w));
-      else setWallReference(w, { loc: v });
-      S.dirty3D = true;
-      refreshTree();
-      syncWallSide(w);
-      fillProps();
-      render2D();
+      guardedWallTool(()=>{
+        pushHistory();
+        if (v === "face-run") hangStraightRunOnFace(w, wallDimSide(w));
+        else setWallReference(w, { loc: v });
+        S.dirty3D = true;
+        refreshTree();
+        syncWallSide(w);
+        fillProps();
+        render2D();
+      });
     });
 
   function editWallDefinition(change, affectsGeometry) {
-    if (!S.sel || S.sel.kind !== "wall") return;
-    pushHistory();
-    normalizeWall(S.sel.ref, S);
-    change(S.sel.ref);
-    if (affectsGeometry !== false) S.dirty3D = true;
-    fillProps();
-    render2D();
-    updateCost();
+    if (!canEditPlan() || !S.sel || S.sel.kind !== "wall") return;
+    guardedWallTool(()=>{
+      pushHistory();
+      normalizeWall(S.sel.ref, S);
+      change(S.sel.ref);
+      if (affectsGeometry !== false) S.dirty3D = true;
+      fillProps();
+      render2D();
+      updateCost();
+    });
   }
 
   var wallTypeSelect = document.getElementById("w_type");
   if (wallTypeSelect)
     wallTypeSelect.addEventListener("change", function () {
       var typeId = this.value;
-      editWallDefinition(function (w) {
-        pinDimSide(w);
-        var oldThickness = w.thickness;
-        setWallType(w, typeId, S);
-        var targetThickness = w.thickness;
-        // Let the established thickness path keep the selected clear face in
-        // place; changing assembly must not silently resize the room.
-        w.thickness = oldThickness;
-        setWallThicknessPreservingClear(w, targetThickness, editEnd(w));
-      });
+      if (S.sel?.kind !== "wall") return;
+      const w = S.sel.ref;
+      if (manuallyLocked(S,"wall",w)) {
+        fillProps();
+        return sayWallLocked();
+      }
+      applyWallPlan({ input: { id: w.id, typeId, end: editEnd(w) } });
     });
 
   var wallKindSelect = document.getElementById("w_kind");
@@ -210,6 +170,10 @@ function wireWalkTogglesAndWallInputs() {
   if (wallPhaseSelect)
     wallPhaseSelect.addEventListener("change", function () {
       var phase = this.value;
+      if (S.sel?.kind === "wall" && cannotKeepWall(S.sel.ref, phase)) {
+        this.value = wallPhase(S.sel.ref);
+        return flash(t("phase_wall_replaced"), "error");
+      }
       editWallDefinition(function (w) { setWallPhase(w, phase); });
     });
 
@@ -222,7 +186,7 @@ function wireWalkTogglesAndWallInputs() {
         mainInside: "main-interior",
         inner: "interior",
       }[this.value] || "center";
-      editWallDefinition(function (w) { w.datum = datum; });
+      editWallDefinition(function (w) { setWallReference(w, { datum }); });
     });
 
   var upperTypeSelect = document.getElementById("w_upper_type");
@@ -310,35 +274,22 @@ function wireWalkTogglesAndWallInputs() {
 
   bindLength("w_th", function (v) {
     if (S.sel.kind !== "wall") return;
-    v = Math.max(2, Math.min(60, v));
     var w = S.sel.ref;
-    normalizeWall(w, S);
-    pinDimSide(w);
-    var authoredLayers = wallLayers(w, S);
-    if (w.layersReversed) authoredLayers.reverse();
-    authoredLayers = authoredLayers.map(function (layer) { return Object.assign({}, layer); });
-    var total = authoredLayers.reduce(function (sum, layer) { return sum + layer.thickness; }, 0);
-    var main = authoredLayers.find(function (layer) { return layer.main; }) || authoredLayers[0];
-    var others = total - main.thickness;
-    v = Math.max(v, others + 0.1);
-    main.thickness = v - others;
-    w.layers = authoredLayers;
-    var result = setWallThicknessPreservingClear(w, v, editEnd(w));
-    renderWarnPanel();
-    fillProps();
-    if (result.released)
-      flash(t("f_jointReleased", { n: result.released }));
-    return v;
-  }, null, "change");
+    var limits = wallThicknessLimits(w, S), belowMinimum = v < limits.min;
+    v = Math.max(limits.min, Math.min(limits.max, v));
+    const plan = applyWallPlan({ input: { id: w.id, thickness: v, end: editEnd(w) } }, { recorded: true });
+    if (plan.ok && belowMinimum) flash(t("wall_minThickness", { min: limits.min }));
+    if (plan.ok) return w.thickness;
+  }, null, "change", true);
   bindLength("w_h", function (v) {
-    if (S.sel.kind === "wall")
-      S.sel.ref.height = Math.max(20, Math.min(600, v));
-    return S.sel.kind === "wall" ? S.sel.ref.height : v;
+    if (S.sel.kind !== "wall") return v;
+    return setInspectorWallHeight(S.sel.ref, Math.max(20, Math.min(600, v)));
   }, null, "change");
 }
 
 function bindInspectorRotation(id, otherId) {
   document.getElementById(id).addEventListener("input", function () {
+    if (!canEditPlan()) return;
     const angle = parseFloat(this.value);
     if (Number.isNaN(angle) || S.sel?.kind !== "item") return;
     const item = S.sel.ref;
@@ -361,7 +312,7 @@ function bindInspectorRotation(id, otherId) {
         canPlaceItem: target => !refLocked(target),
         commitItemPlacement(target, placement) {
           // Inspector rotation preserves the existing support and marker links.
-          turnItem(target, placement.rotation);
+          if (turnItem(target, placement.rotation) === false) return { ok: false, reason: "INVALID_ITEM_POSITION" };
           settleKept(target);
           return { ok: true };
         },
@@ -424,9 +375,9 @@ function wireItemAndRoomInputs(runAction) {
        the moment the finger lifts, not to the middle of a drag — and the dial
        ends every gesture with a real blur, so both still get their say. */
     function validateDimension(event) {
-      if (!S.sel || S.sel.kind !== "item") return;
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "item") return;
       var live = !!event && event.type === "mf-scrub";
-      var it = S.sel.ref, value = parseFieldLength(this.value);
+      var it = S.sel.ref, value = parseFieldLength(this.value, this);
       var field = { width: "w", depth: "d", height: "h" }[dimension];
       if (!Number.isFinite(value) || Math.abs(value - it[field]) < 0.0001) return;
       var result = it.cab
@@ -454,12 +405,13 @@ function wireItemAndRoomInputs(runAction) {
   bindInspectorRotation("i_rot_range", "i_rot");
   // style/finish variant of the selected piece
   document.getElementById("i_variant").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "item" || refLocked(S.sel.ref)) return;
+    if (!canEditPlan() || !S.sel || S.sel.kind !== "item" || refLocked(S.sel.ref)) return;
     pushHistory();
     releaseLockedRiders(S.sel.ref);
     S.sel.ref.variant = this.value;
     var stairReshaped = applyStairVariant(S.sel.ref, this.value); // L / curved reshape a flight
     clearVSpanCache(S.sel.ref.type); // a shape variant changes how high the piece reaches
+    fitItemToSurfaces(S.sel.ref);
     restack(S.sel.ref);
     touchItem3D(S.sel.ref, "build");
     render2D();
@@ -506,6 +458,7 @@ function wireItemAndRoomInputs(runAction) {
       return S.sel.ref.height;
     }
   });
+  wireOpeningGaps(bindLength, syncPaired);
   bindLength("o_sill", function (v) {
     if (S.sel.kind === "opening") {
       S.sel.ref.sill = Math.max(0, Math.min(300, v));
@@ -591,24 +544,32 @@ function wireItemAndRoomInputs(runAction) {
   // room name / floor / wall color
   // The command owns history; ordinary bindNum would create a second checkpoint.
   const resizeInspectorRoom = (width, depth) => {
-    if (!S.sel || S.sel.kind !== "room") return;
+    if (!canEditPlan() || !S.sel || S.sel.kind !== "room") return;
     resizeSelectedRoom({roomKey:S.sel.ref, width, depth});
-    // Also restore the accepted values after a refusal or invalid input.
-    fillProps();
   };
   for (const [id, axis] of [["r_w", "width"], ["r_d", "depth"]]) {
-    document.getElementById(id).addEventListener("change", function () {
-      if (!S.sel || S.sel.kind !== "room") return;
+    const input = document.getElementById(id);
+    const apply = () => {
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "room") return;
       const size = roomMeasurements(S, roomByKey(S.sel.ref))?.interior;
       if (!size) return;
-      const value = this.value.trim() === "" ? NaN : parseFieldLength(this.value, id);
+      const value = input.value.trim() === "" ? NaN : parseFieldLength(input.value, id);
+      // Opening the dialog blurs the input. Restore its accepted value first.
+      writeFieldLength(input, size[axis]);
       resizeInspectorRoom(axis === "width" ? value : size.width,
         axis === "depth" ? value : size.depth);
+    };
+    input.addEventListener("change", apply);
+    input.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      apply();
     });
   }
   const bindNudgeBtn = (id, deltaW, deltaD) => {
     document.getElementById(id)?.addEventListener("click", () => {
-      if (!S.sel || S.sel.kind !== "room") return;
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "room") return;
       const size = roomMeasurements(S, roomByKey(S.sel.ref))?.interior;
       if (size) resizeInspectorRoom(size.width + deltaW, size.depth + deltaD);
     });
@@ -621,11 +582,11 @@ function wireItemAndRoomInputs(runAction) {
     var m = roomMetaFor();
     if (!m) return;
     commitPending();
-    m.name = this.value;
+    setRoomName(m, this.value);
     render2D();
   });
   document.getElementById("r_floor").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "room") return;
+    if (!canEditPlan() || !S.sel || S.sel.kind !== "room") return;
     applyRoomFloor(S.sel.ref, this.value);
   });
   var floorPickBtn = document.getElementById("r_floor_pick");
@@ -658,6 +619,7 @@ function wireItemAndRoomInputs(runAction) {
 function finishSmartDimension(it, dimension) {
   if (it.cab) clearCabinetVSpanCache();
   else clearVSpanCache(it.type);
+  fitItemToSurfaces(it);
   if (dimension === "height") restack(it);
   touchItem3D(it, "build");
   fillProps();
@@ -665,7 +627,7 @@ function finishSmartDimension(it, dimension) {
   render2D();
 }
 function applySmartChoice(it, dimension, result, alternativeId, dlg) {
-  if (refLocked(it)) return;
+  if (!canEditPlan() || refLocked(it)) return;
   if (dlg) beginHistory();
   const applied = it.cab ? applyCabinetDimension(S, it, result, alternativeId)
     : applyItemDimension(S, it, result, alternativeId, FURN[it.type] || {});
@@ -677,7 +639,23 @@ function applySmartChoice(it, dimension, result, alternativeId, dlg) {
   commitPending();
   if (dlg) dlg.close();
   finishSmartDimension(it, dimension);
+  if (dlg && it.cab) offerCabinetFix(it);
   return true;
+}
+
+/* The size that was kept left a warning the app can fix: show what the fix
+   changes right here, instead of sending the user into the cabinet designer. */
+async function offerCabinetFix(it) {
+  const issue = checkCab(it, ceilingHeight()).find(c => c.fixes?.length);
+  if (!issue) return;
+  const { planCabinetFix, applyCabinetFix } = await import("../ui_cabinet.js");
+  if (S.sel?.ref !== it) return;
+  const dlg = openModal(t("cab_fixTitle"));
+  const text = document.createElement("p");
+  text.textContent = issue.msg;
+  dlg.body.append(text, fixCard(issue.fixes[0], {
+    open: true, plan: fix => planCabinetFix(it, fix), apply: plan => applyCabinetFix(it, plan), done: dlg.close,
+  }));
 }
 
 export { wireItemAndRoomInputs, wireWalkTogglesAndWallInputs };

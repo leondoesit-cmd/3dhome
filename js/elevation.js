@@ -1,3 +1,4 @@
+import { inRoom } from "./geometry/room_boundary.js";
 // Orthographic 2D elevations of the model. The plan view (viewAxis 'top') is the
 // existing top-down floor plan; the four side views (front/back/left/right)
 // project the model onto a vertical plane and draw it as a flat 2D elevation —
@@ -5,6 +6,7 @@
 // Elevations are select-only for wall drawing; items, openings and placeholder
 // points can be placed and dragged in the view's two visible axes (u + height).
 import { S, WALL_H } from "./state.js";
+import { constrainStackElevation, constrainItemPosition } from "./item_surface_limits.js";
 import {
   wallGeom,
   wallById,
@@ -13,19 +15,19 @@ import {
   hiddenSets,
   contentBounds,
   detectRooms,
-  pointInPoly,
-} from "./geometry.js";
+  } from "./geometry.js";
 import {
   normalizeWallKind,
   normalizeWallProfile,
-  wallProfileHeight,
 } from "./wall_curves.js";
+import { baseProfile, finiteNumber, wallVerticalAt } from "./wall_vertical.js";
 import { FURN, flabel, itemVSpan, fcolor } from "./furniture.js";
 import { t } from "./i18n.js";
 import { markers, markerItem, markerLabel } from "./markers.js";
 import { measure4, markerOrigin } from "./measure.js";
 import { layerRank } from "./layers.js";
 import { itemUserUnpickable, itemUserVis } from "./user_layers.js";
+import { drawWallZones, zoneFocusItems } from "./wall_zones_elevation.js";
 
 export const ELEV_VIEWS = ["front", "back", "left", "right"];
 export function isElevation() {
@@ -39,9 +41,9 @@ function shown() {
     walls: S.walls.filter(function (w) {
       return !hid.walls[w.id];
     }),
-    items: S.items.filter(function (it) {
+    items: zoneFocusItems(S.items.filter(function (it) {
       return !hid.items[it.id];
-    }),
+    })),
   };
 }
 
@@ -50,8 +52,9 @@ function shown() {
 function proj(view, x, y, z) {
   if (view === "front") return { u: x, v: y, depth: z };
   if (view === "back") return { u: -x, v: y, depth: -z };
-  if (view === "right") return { u: z, v: y, depth: x };
-  if (view === "left") return { u: -z, v: y, depth: -x };
+  // somebody looking west (at the right side) has north on the right hand
+  if (view === "right") return { u: -z, v: y, depth: x };
+  if (view === "left") return { u: z, v: y, depth: -x };
   return { u: x, v: y, depth: z };
 }
 function projU(view, x, z) {
@@ -66,8 +69,8 @@ function projDepth(view, x, z) {
 function unproj(view, u, depth) {
   if (view === "front") return { x: u, z: depth };
   if (view === "back") return { x: -u, z: -depth };
-  if (view === "right") return { x: depth, z: u };
-  if (view === "left") return { x: -depth, z: -u };
+  if (view === "right") return { x: depth, z: -u };
+  if (view === "left") return { x: -depth, z: u };
   return { x: u, z: depth };
 }
 // Which compass direction of the horizontal clearances runs to the RIGHT of
@@ -75,8 +78,8 @@ function unproj(view, u, depth) {
 const U_KEYS = {
   front: { pos: "e", neg: "w" },
   back: { pos: "w", neg: "e" },
-  right: { pos: "s", neg: "n" },
-  left: { pos: "n", neg: "s" },
+  right: { pos: "n", neg: "s" },
+  left: { pos: "s", neg: "n" },
 };
 // Ceiling height for the view: the tallest wall standing, or the default.
 export function ceilingHeight() {
@@ -95,66 +98,6 @@ export function ceilingHeight() {
    middle of the path.  The same is true of a wall whose top/base profile has
    intermediate controls.  These helpers create one shared representation for
    drawing, fitting and hit-testing, so those operations cannot disagree. */
-
-function finiteNumber(value, fallback) {
-  value = Number(value);
-  return Number.isFinite(value) ? value : fallback;
-}
-
-function profileEntries(source) {
-  if (!Array.isArray(source)) return [];
-  return source.map(function (entry) {
-    if (Array.isArray(entry)) return { s: finiteNumber(entry[0], 0), height: finiteNumber(entry[1], 0) };
-    return {
-      s: finiteNumber(entry && (entry.s ?? entry.distance ?? entry.at ?? entry.position), 0),
-      height: finiteNumber(entry && (entry.height ?? entry.h ?? entry.y ?? entry.base), 0),
-    };
-  }).sort(function (a, b) { return a.s - b.s; });
-}
-
-function baseProfile(w, length) {
-  var profile = w && w.profile;
-  var source = profile && !Array.isArray(profile) && Array.isArray(profile.base)
-    ? profile.base
-    : Array.isArray(w && w.baseProfile) ? w.baseProfile : [];
-  return profileEntries(source).map(function (entry) {
-    return { s: Math.max(0, Math.min(length, entry.s)), height: Math.max(0, entry.height) };
-  });
-}
-
-function interpolateControls(points, s, fallback) {
-  if (!points.length) return fallback;
-  if (s <= points[0].s) return points[0].height;
-  for (var i = 1; i < points.length; i++) {
-    if (s > points[i].s) continue;
-    var a = points[i - 1], b = points[i], span = b.s - a.s;
-    return span > 1e-9 ? a.height + (b.height - a.height) * ((s - a.s) / span) : b.height;
-  }
-  return points[points.length - 1].height;
-}
-
-function wallVerticalAt(w, s, length) {
-  var profile = w && w.profile;
-  var shaped = Object.assign({}, w, { length: length });
-  var topControls = normalizeWallProfile(shaped);
-  var top = wallProfileHeight(shaped, s, finiteNumber(w && w.height, WALL_H));
-  var bottomControls = baseProfile(w, length);
-  var bottom = interpolateControls(bottomControls, s, 0);
-
-  // Compatibility with the compact endpoint profile written by schedules and
-  // older saved projects.  The richer {top:[...],base:[...]} form above wins.
-  if (!topControls.length && profile && !Array.isArray(profile)) {
-    var topA = finiteNumber(profile.topA, finiteNumber(w && w.height, WALL_H));
-    var topB = finiteNumber(profile.topB, topA);
-    top = topA + (topB - topA) * (length > 1e-9 ? s / length : 0);
-  }
-  if (!bottomControls.length && profile && !Array.isArray(profile)) {
-    var baseA = finiteNumber(profile.baseA, 0), baseB = finiteNumber(profile.baseB, baseA);
-    bottom = baseA + (baseB - baseA) * (length > 1e-9 ? s / length : 0);
-  }
-  bottom = Math.max(0, bottom);
-  return { bottom: bottom, top: Math.max(bottom, top) };
-}
 
 function sampleDistances(w, g, includeOpenings) {
   var distances = [0, g.L];
@@ -239,7 +182,18 @@ function itemCorners(it) {
 
 // current fit transform (recomputed each render, reused by hit-testing)
 var TF = { sc: 1, ox: 0, y0: 0 };
+let pan = { x: 0, y: 0 };
+
+export function panElevation(dx, dy) {
+  pan = { x: pan.x + dx, y: pan.y + dy };
+}
+
 function computeFit(view, vis) {
+  if (TF.view !== view || TF.workspace !== S.workspace) {
+    pan = { x: 0, y: 0 };
+    TF.view = view;
+    TF.workspace = S.workspace;
+  }
   var us = [], vMax = 0;
   vis.walls.forEach(function (w) {
     if (normalizeWallKind(w) === "roomDivider") return;
@@ -258,12 +212,25 @@ function computeFit(view, vis) {
   var uSpan = uMax - uMin || 1, vSpan = vMax || 1;
   var sc = Math.min((S.CW * 0.86) / uSpan, (S.CH * 0.7) / vSpan);
   TF.sc = sc;
-  TF.ox = (S.CW - uSpan * sc) / 2 - uMin * sc;
-  TF.y0 = S.CH - Math.max(70, S.CH * 0.14); // ground line near the bottom
+  TF.ox = (S.CW - uSpan * sc) / 2 - uMin * sc + pan.x;
+  TF.y0 = S.CH - Math.max(70, S.CH * 0.14) + pan.y;
   TF.uMin = uMin; TF.uMax = uMax; TF.vMax = vMax;
 }
 function X(u) { return TF.ox + u * TF.sc; }
 function Y(v) { return TF.y0 - v * TF.sc; }
+
+/* Where things land on this elevation, for what is drawn or dragged on a wall
+   face (js/wall_zones_elevation.js). */
+export function elevationFrame() {
+  var view = S.viewAxis;
+  return {
+    sc: TF.sc, X: X, Y: Y,
+    u: function (x, z) { return projU(view, x, z); },
+    depth: function (x, z) { return projDepth(view, x, z); },
+    uAt: function (px) { return (px - TF.ox) / TF.sc; },
+    vAt: function (py) { return (TF.y0 - py) / TF.sc; },
+  };
+}
 
 export function drawElevation(pc) {
   var view = S.viewAxis,
@@ -560,6 +527,7 @@ function drawWallElev(pc, view, w) {
   pc.strokeStyle = sel ? "#3f6b78" : "#9a8f77";
   pc.lineWidth = sel ? 2.5 : 1.2;
   strokeWallProfile(pc, r.samples);
+  drawWallZones(pc, elevationFrame(), w);
   // openings on this wall → punch through as lighter rectangles
   S.openings.forEach(function (o) {
     if (o.wall !== w.id) return;
@@ -704,10 +672,10 @@ export function elevPick(px, py) {
     var probe = half + 6,
       rooms = detectRooms();
     var inPos = rooms.some(function (r) {
-      return pointInPoly(cx + n1x * probe, cz + n1z * probe, r.pts);
+      return inRoom(r, cx + n1x * probe, cz + n1z * probe);
     });
     var inNeg = rooms.some(function (r) {
-      return pointInPoly(cx - n1x * probe, cz - n1z * probe, r.pts);
+      return inRoom(r, cx - n1x * probe, cz - n1z * probe);
     });
     var flip;
     if (inPos !== inNeg) flip = inNeg; // exactly one side is a room -> use it
@@ -880,6 +848,12 @@ export function elevItemGrab(it, px, py) {
   };
 }
 
+function fitElevationPose(it, p, y) {
+  const target = constrainItemPosition({ ...it, elev: y }, p.x, p.z);
+  it.elev = constrainStackElevation(it, y, target.x, target.z);
+  Object.assign(it, target);
+}
+
 export function elevDragItemTo(it, px, py, grab) {
   var view = S.viewAxis,
     uv = elevPointerUV(px, py, grab?.frame);
@@ -887,9 +861,7 @@ export function elevDragItemTo(it, px, py, grab) {
   var u = uv.u - (grab && grab.du ? grab.du : 0);
   var v = uv.v - (grab && grab.vRel != null ? grab.vRel : 0);
   var p = unproj(view, u, projDepth(view, it.x, it.z));
-  it.x = p.x;
-  it.z = p.z;
-  it.elev = Math.max(0, Math.round(v));
+  fitElevationPose(it, p, Math.round(v));
   return { x: it.x, z: it.z, elev: it.elev };
 }
 
@@ -897,9 +869,7 @@ export function elevNudgeItem(it, du, dv) {
   var view = S.viewAxis,
     span = itemVSpan(it),
     p = unproj(view, projU(view, it.x, it.z) + du, projDepth(view, it.x, it.z));
-  it.x = p.x;
-  it.z = p.z;
-  it.elev = Math.max(0, Math.round(span.lo + dv));
+  fitElevationPose(it, p, Math.round(span.lo + dv));
 }
 
 export function elevOpeningGrab(o, px, py) {

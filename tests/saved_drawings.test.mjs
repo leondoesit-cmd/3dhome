@@ -1,12 +1,15 @@
+import { pointerEdit, settleBeforeRead } from "../js/wall_protection.js";
+import { floorList } from "../js/floor_scene.js";
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
 import { moduleSource } from "./helpers/module_source.mjs";
 import { sourceFunctionText } from "./helpers/source_function.mjs";
-import { S, fin, hexStr, uid } from "../js/state.js";
+import { S, canEditPlan, fin, hexStr, uid, DEFAULT_HOUR, cancelDraftGestures } from "../js/state.js";
+import { planDocumentChanged } from "../js/plan_sync.js";
 import { FURN } from "../js/furniture.js";
-import { exportSpatialProject } from "../js/core/spatial_project.js";
+import { exportSpatialProject, importSpatialProject } from "../js/core/spatial_project.js";
 import { exportParametricProject, importParametricProject, rebuildProject } from "../js/core/project.js";
 import { ensureWallTypes } from "../js/wall_types.js";
 import { loadClears, CLEAR_RULE } from "../js/constraint_engine.js";
@@ -14,21 +17,32 @@ import { normalizeMarkers } from "../js/markers.js";
 import { normalizeSlabOpenings } from "../js/slab_openings.js";
 import { normalizeStacks } from "../js/stack.js";
 import { keptOnLoad } from "../js/item_keep_plan.js";
-import { loadMEP } from "../js/mep.js";
+import { savedItemFinish, savedWallFinish } from "../js/item_finishes.js";
+import { savedProduct } from "../js/catalog/placing.js";
+import { loadMEP, ensureMEP } from "../js/mep.js";
 import { ensureSmartHome, loadSmart, snapshotSmart } from "../js/smarthome.js";
 import { usedCustomModels } from "../js/model_catalog.js";
+import { loadProjectBoards, projectBoards } from "../js/cabinet/custom_boards.js";
 import { normalizePlanStyle } from "../js/plan_style.js";
 import { normalizeCutaway } from "../js/wall_cut.js";
-import { normalizeBlueprintReference } from "../js/blueprint_trace.js";
+import { packSheet, unpackSheet, normalizeBlueprintReference, clearBlueprintReference } from "../js/blueprint_trace.js";
 import { normalizeSurvey, normalizeSurveyFeatures } from "../js/survey.js";
 import { normalizeNavigationProfile } from "../js/navigation_profile.js";
+import { ensureFloors, configureFloorIO } from "../js/floors.js";
+import { resetLayers } from "../js/layers.js";
+import { setStartWallLocation } from "../js/wall_draw.js";
+import { isProjectFile, projectIdStart, repairDuplicateIds, normalizeProjectScenes } from "../js/core/project_store.js";
+import { rememberWallSolve } from "../js/wall_constraints.js";
+import { wallCurveGeom, wallHeights } from "../js/wall_curves.js";
+import { startMsg } from "../js/studio_shell/start_strings.js";
 import { normalizePlanningGuide } from "../js/planning_guide.js";
 import { mergeBaselineArchives, newDocumentKey, normalizeBaselines, normalizeRedesign } from "../js/redesign.js";
+import { attachMeshModels, registerProjectMeshModels } from "../js/mesh_models.js";
 import {
   addDrawing, drawingById, drawingDiffers, drawingOptions, MAX_DRAWINGS, normalizeDrawings, removeDrawing, updateDrawing,
 } from "../js/saved_drawings.js";
 
-const uiFunctionSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest", "finishSceneApply"]);
+const uiFunctionSources = moduleFunctionTexts("js/ui.js", ["sceneObject", "serialize", "applyData", "applyDataRequest", "loadPlanCatalogue", "savedRelations", "loadPlanNodes", "finishSceneApply", "syncDocumentControls"]);
 
 const initialWorkspace = structuredClone(S.workspace);
 const choice = { floorId: "floor-1", phase: "demolition", furniture: false, standard: "il", paper: "A3", scale: "50" };
@@ -117,12 +131,13 @@ const document = { body: { dataset: {} }, getElementById: () => null };
 // as in user_layers_persist.test.mjs.
 function sceneCodec() {
   const context = {
-    S, FURN, fin, hexStr, uid, document, window, CLEAR_RULE, loadClears, ensureWallTypes, keptOnLoad,
+    S, planDocumentChanged, BLANK_SITE: { ...S.site }, FURN, fin, hexStr, uid, document, window, CLEAR_RULE, loadClears, ensureWallTypes, keptOnLoad, savedItemFinish, savedWallFinish, savedProduct,
+    floorList, projectIdStart, repairDuplicateIds, normalizeProjectScenes, rememberWallSolve, wallCurveGeom, wallHeights,
     exportSpatialProject, exportParametricProject, importParametricProject, rebuildProject,
     normalizeMarkers, normalizeSlabOpenings, normalizeStacks, normalizeSurvey, normalizeSurveyFeatures,
     normalizeNavigationProfile, normalizePlanningGuide, normalizeDrawings, mergeBaselineArchives, newDocumentKey,
-    normalizeBaselines, normalizeRedesign, normalizePlanStyle, normalizeCutaway, normalizeBlueprintReference,
-    loadMEP, ensureSmartHome, loadSmart, snapshotSmart, usedCustomModels, withoutRoomPrompts: (fn) => fn(),
+    normalizeBaselines, normalizeRedesign, normalizePlanStyle, normalizeCutaway, packSheet, unpackSheet,
+    pointerEdit, settleBeforeRead, loadMEP, ensureSmartHome, loadSmart, snapshotSmart, usedCustomModels, projectBoards, loadProjectBoards, attachMeshModels, registerProjectMeshModels, withoutRoomPrompts: (fn) => fn(),
     projectNeedsBuilder: () => false,
     syncPlanStyleUI: noop, syncCutawayUI: noop, syncBlueprintTraceControls: noop, setQualityPreset: noop,
     updatePlanGizmo: noop, refreshMEPPanel: noop, syncEnvUI: noop, refreshTree: noop,
@@ -159,10 +174,10 @@ test("undo restores a deleted drawing from the workspace snapshot", async (conte
   const historyURL = new URL("../js/history.js", import.meta.url).href;
   const stubs = {
     "./plan2d.js": "export const render2D = () => {}",
-    "./ui.js": "export const fillProps = () => {}, refreshTree = () => {}",
+    "./ui.js": "export const fillProps = () => {}, refreshTree = () => {}, flash = () => {}, serialize = () => '{}', syncDocumentControls = () => {}",
     "./ui_tree.js": "export const withoutRoomPrompts = fn => fn()",
     "./ui_mep.js": "export const renderPanel = () => {}",
-    "./persist.js": "export const markDirty = () => {}",
+    "./persist.js": "export const markDirty = () => {}, keepBeforeNavigation = () => true, recoveryLineage = () => 0, restoreRecoveryLineage = () => {}",
     "./ui_props.js": "export const select = () => {}",
   };
   const hooks = registerHooks({
@@ -180,6 +195,52 @@ test("undo restores a deleted drawing from the workspace snapshot", async (conte
   assert.equal(removeDrawing(drawing.id), true);
   assert.equal(undo(), true);
   assert.deepEqual(drawingById(drawing.id), drawing);
+});
+
+test("Start resets an entire document and one undo restores both floors, blueprint and services", async context => {
+  const { pushHistory, undo, currentHistoryId } = await import("../js/history.js");
+  const { applyData } = sceneCodec();
+  const project = moduleFunctionTexts("js/ui.js", ["freshWorkspace", "importProject"]).join("\n");
+  const start = moduleFunctionTexts("js/planner_chrome.js", ["startFreshDocument","commitFreshDocument"]).join("\n");
+  const deps = {
+    S, canEditPlan, planDocumentChanged, pushHistory, applyData, isProjectFile, normalizeProjectScenes,
+    startMsg, normalizePlanningGuide, newDocumentKey,
+    importSpatialProject, importParametricProject, cancelDraftGestures, loadMEP, loadSmart,
+    clearBlueprintReference, setStartWallLocation, resetLayers, ensureFloors, DEFAULT_HOUR,
+    BLANK_SITE: { ...S.site }, window, saveLayers: noop, select: noop,
+    prepareReplacement: async () => true,
+  };
+  const { importProject, startFreshDocument } = new Function(...Object.keys(deps),
+    project + "\n" + start + "\nreturn { importProject, startFreshDocument };")(...Object.values(deps));
+  configureFloorIO({ sceneObject: () => ({ spatial: exportSpatialProject(S), mep: S.mep, blueprintTrace: S.blueprintTrace }), applyData });
+  globalThis.window = window;
+  globalThis.document = { ...document, documentElement: { dataset: {} } };
+  context.after(() => { delete globalThis.window; delete globalThis.document; });
+  const previous = S.workspace;
+  previous.activeFloor = "floor-2";
+  previous.floors[0].scene = { nodes: [], walls: [], annotations: [{ id: 7 }] };
+  previous.cameraViews = [{ name: "Garden" }];
+  S.annotations = [{ id: 10 }];
+  S.markers = [{ id: 11 }];
+  S.blueprintTrace = normalizeBlueprintReference({ dataUrl: "data:image/png;base64,AA==", width: 10, height: 10, cmPerPx: 1 });
+  ensureMEP().nodes = [{ id: 12, sys: "power", k: "socket", x: 0, z: 0 }];
+  const before = currentHistoryId();
+  assert.throws(() => importProject("{}"), /ModelForge/);
+  assert.throws(() => importProject({ title: "notes" }), /ModelForge/);
+  assert.equal(currentHistoryId(), before);
+  assert.equal(S.workspace, previous);
+  await startFreshDocument("recreate");
+  assert.equal(S.workspace.floors.length, 1);
+  assert.equal(S.workspace.cameraViews, undefined);
+  assert.deepEqual([S.annotations, S.markers, S.blueprintTrace, S.mep.nodes], [[], [], null, []]);
+  assert.ok(undo());
+  assert.equal(currentHistoryId(), before);
+  assert.equal(S.workspace.activeFloor, "floor-2");
+  assert.deepEqual(S.workspace.floors[0].scene.annotations, [{ id: 7 }]);
+  assert.deepEqual(S.workspace.cameraViews, previous.cameraViews);
+  assert.equal(S.workspace.floors[1].scene.mep.nodes[0].id, 12);
+  assert.equal(S.workspace.floors[1].scene.blueprintTrace.cmPerPx, 1);
+  assert.deepEqual([S.annotations, S.markers], [[{ id: 10 }], [{ id: 11 }]]);
 });
 
 test("download names drop bidi controls and reserved characters but keep Hebrew", () => {

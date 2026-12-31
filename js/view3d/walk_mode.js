@@ -5,7 +5,7 @@ import { createCameraSweep } from "../camera_sweep.js";
 import { switchFloorAndWait } from "../floors.js";
 import { contentBounds, detectRooms, usedNodes, wallById, wallPointAt } from "../geometry.js";
 import { isLayerGhosted, isLayerVisible } from "../layers.js";
-import { walkStairs, moveSurveyWalker, navigationFloorTransition, navigationPosition } from "../navigation_geometry.js";
+import { stairEncounter, walkStairs, moveSurveyWalker, navigationFloorTransition, navigationPosition } from "../navigation_geometry.js";
 import { cameraRetraction, navigationProfile } from "../navigation_profile.js";
 import { materialById } from "../pbr_material.js";
 import { itemTransformHeld } from "../picture_idle.js";
@@ -16,11 +16,13 @@ import { hitSlabOpening } from "../slab_openings.js";
 import { S, clamp, fin } from "../state.js";
 import { THREE } from "../three_lazy.js";
 import { setSize } from "../view3d/gizmo_env.js";
+import { ceilingDrawn } from "../view3d/hidden_ceilings.js";
 import { layerRoots } from "../view3d/items_layers.js";
 import { fitPracticalLights } from "../view3d/lighting.js";
-import { upd } from "../view3d/see_through.js";
+import { upd, updateSeeThrough } from "../view3d/see_through.js";
 import { cutH, houseBounds } from "../view3d/site_cutaway.js";
 import { createWalkIdle } from "../view3d/walk_idle.js";
+import { pickWalkSpawn } from "../view3d/walk_spawn.js";
 import { wallXrayOn } from "../wall_xray.js";
 import {
   EYE_H, avatar, camera, cameraAt, cameraBoom, cameraSweep, dyn, freeMove,
@@ -29,7 +31,7 @@ import {
   set_cameraSweep, set_freeMove, set_gameRendererLock, set_keys,
   set_needsRender, set_pitch, set_siteDressRef, set_tpDist, set_usePost,
   set_walk, set_walkFloorPending, set_walkPos, set_walkView, set_yaw,
-  structureRoot, surfaceMaterial, touchMove, tpDist, walk, walkControls,
+  getOrbitCamera, structureRoot, surfaceMaterial, touchMove, tpDist, walk, walkControls,
   walkFloorPending, walkPos, walkView, yaw,
 } from "../view3d.js";
 
@@ -150,6 +152,7 @@ function walkLook() {
     camera.lookAt(eyeX + dx * lookDist, eyeY + dy * lookDist, eyeZ + dz * lookDist);
   }
 }
+const newStairEncounter = stairEncounter();
 let walkProfileDistance;
 // sceneMoved: the render loop's word that something in the scene may have
 // moved since the last frame (anything but false counts as moved)
@@ -194,6 +197,8 @@ function moveWalk(dt, sceneMoved) {
     var curX = walkPos.x, curZ = walkPos.z, nx, nz;
     const stairs=freeMove?null:walkStairs(S);
     const next=freeMove?{x:curX+dx,y:walkPos.y,z:curZ+dz}:moveSurveyWalker(S,walkPos,dx,dz,profile,detectRooms(),stairs);
+    if (newStairEncounter(next.stairBlock))
+      window.dispatchEvent(new CustomEvent("walk-stair-blocked", { detail: next.stairBlock }));
     nx=next.x;nz=next.z;walkPos.y=next.y;
     walkPos.x = nx;
     walkPos.z = nz;
@@ -271,11 +276,15 @@ export function toggleWalk(on) {
   if (!ready3D) return false;
   const next = on == null ? !walk : !!on;
   if (next !== walk && itemTransformHeld()) cancelPlannerGesture();
+  newStairEncounter(null);
   set_walk(next);
   // walking needs full-height walls; leaving walk puts the dollhouse cut back
-  if (S.cutaway && S.cutaway.on) S.dirty3D = true;
+  // and its rooms their ceilings back, or off again (ceilingDrawn)
+  if (S.cutaway?.on || S.workspace?.daylightOverview || ceilingDrawn(S, true) !== ceilingDrawn(S, false)) S.dirty3D = true;
   set_keys({}); // drop any keys held from before (prevents "stuck" movement)
   touchMove.x = touchMove.z = 0;
+  // the orbit cut hid the near walls; a person inside needs them back at once
+  if (walk) updateSeeThrough(true);
   if (walkControls) walkControls.hidden = !walk;
   if (walk) {
     buildAvatar();
@@ -284,14 +293,17 @@ export function toggleWalk(on) {
     set_walkPos(ib
       ? { x: (ib.minx + ib.maxx) / 2, y: 0, z: (ib.minz + ib.maxz) / 2 }
       : { x: bb.cx, y: 0, z: bb.cz });
-    if(!navigationPosition(S,walkPos,navigationProfile(S),detectRooms()).clear){
-      const rooms=detectRooms();let found=null;
+    const rooms=detectRooms(),orbitTarget=getOrbitCamera().target;
+    const spawn=pickWalkSpawn(rooms,orbitTarget,(x,z)=>navigationPosition(S,{x,y:0,z},navigationProfile(S),rooms).clear);
+    if(spawn)set_walkPos({x:spawn.x,y:0,z:spawn.z});
+    else if(!navigationPosition(S,walkPos,navigationProfile(S),rooms).clear){
+      let found=null;
       for(const room of rooms){for(const p of room.pts){const candidate={x:(p.x+room.cx)/2,y:0,z:(p.z+room.cz)/2};if(navigationPosition(S,candidate,navigationProfile(S),rooms).clear){found=candidate;break;}}if(found)break;}
       if(found)set_walkPos(found);
     }
-    const support=navigationPosition(S,walkPos,navigationProfile(S),detectRooms());
+    const support=navigationPosition(S,walkPos,navigationProfile(S),rooms);
     if(support.clear)walkPos.y=support.y;
-    set_yaw(Math.PI);
+    set_yaw(spawn?spawn.yaw:Math.PI);
     set_pitch(0);
     walkProfileDistance = navigationProfile(S).cameraDistance;
     set_tpDist(walkProfileDistance);

@@ -179,7 +179,7 @@ test('parallel lines asked to be perpendicular turn, and a real conflict names w
 
 test('a refusal from the toolbar holds the hint long enough to read, and lets it wrap', () => {
   const src = modelerSource();
-  assert.match(src, /showSketchRefusal\(sketch, names\.join\(", "\), added\.map\(function \(c\) \{ return c\.id; \}\), why\)/);
+  assert.match(src, /showSketchRefusal\(sketch, names\.join\(", "\), added\.map\(function \(c\) \{ return c\.id; \}\), why, added\)/);
   assert.match(src, /flash\(refusalMessage\(sketch, subject, keepIds, why\), RELATION_REFUSAL_MS\)/);
   assert.match(src, /hint\.classList\.toggle\("wrap", !!holdMs\)/);
   const css = stylesSource();

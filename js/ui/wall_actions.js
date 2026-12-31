@@ -1,6 +1,7 @@
 /* The planner's wall modifier, wall constraint and node constraint actions,
    dispatched by runAction, split out of js/ui/run_action.js. It shares the
    editor's state through live imports from ../ui.js. */
+import { deliberateHold } from "../wall_validation.js";
 import { isLocked, setLocked } from "../constraint_engine.js";
 import { parseLen } from "../display_units.js";
 import {
@@ -14,14 +15,20 @@ import { S } from "../state.js";
 import { fillProps, select, wallFaceMaterials, wallFlipSymmetric } from "../ui_props.js";
 import { refreshTree, updateCost } from "../ui_tree.js";
 import { renderWarnPanel } from "../ui_warn.js";
-import { flash, openWallTypeEditorDialog, showJointAngleDialog, squareJoint, squareWall, squaredMsg } from "../ui.js";
-import { addEqualLengthSet, addEqualSpacing, addOffset, addWallAngle, addWallRelation, flipConDirection, removeCon, repin, solveWallCons } from "../wall_constraints.js";
-import { normalizeWallKind } from "../wall_curves.js";
+import { openWallBatchDialog } from "../ui_wall_batch.js";
+import { openWallTypeEditorDialog } from "../ui_wall_types.js";
+import { flash, showJointAngleDialog, squareJoint, squareWall, squaredMsg } from "../ui.js";
+import { addEqualLengthSet, addEqualSpacing, addOffset, addWallAngle, addWallRelation, flipConDirection, removeCon, repin } from "../wall_constraints.js";
+import { normalizeWallKind, wallHeights } from "../wall_curves.js";
 import { flipWall, normalizeWall } from "../wall_types.js";
+import { settleRelation } from "./wall_edit_actions.js";
 import { withActionCheckpoint } from "./action_rollback.js";
 
+import { guardedWallTool } from "../interaction/wall_edit.js";
+import { afterWallEdit } from "../wall_protection.js";
+
 export function withWallActionCheckpoint(act, mutate) {
-  withActionCheckpoint(act, mutate, {
+  return guardedWallTool(()=>withActionCheckpoint(act, mutate, {
     // The drawing defaults are outside the plan's undo snapshot.
     capture: () => ({ session: captureHistorySession(), wallDrawDefaults: S.wallDrawDefaults }),
     restore({ session, wallDrawDefaults }) {
@@ -30,11 +37,11 @@ export function withWallActionCheckpoint(act, mutate) {
     },
     hasActiveHistoryOwner,
     flash,
-  });
+  }));
 }
 
 export const RUN_WALL_MODIFIER_ACTIONS = new Set([
-  "wallTypeEditor", "wmFillet", "wmChamfer", "wmParallel", "wmPerpendicular", "wmCollinear",
+  "wallTypeEditor", "wallBatch", "wmFillet", "wmChamfer", "wmParallel", "wmPerpendicular", "wmCollinear",
   "wmEqualLength", "wmOffset", "wmEqualSpacing", "wmWallAngle", "wmEqualLenSet",
   "reverseWallLayers", "copyWallStyle", "straightenWall", "restoreSharpCorner",
   "updateCornerTreatment", "squareWall", "lockWallDim",
@@ -44,6 +51,7 @@ export const RUN_WALL_MODIFIER_ACTIONS = new Set([
 // also runs this handler with its own history stubs.
 async function runWallModifierAction(act, ev, checkpoint = (_act, mutate) => mutate()) {
   if (act === "wallTypeEditor") openWallTypeEditorDialog();
+  else if (act === "wallBatch") openWallBatchDialog();
   else if (act === "wmFillet") {
     checkpoint(act, () => {
       var radiusInput = document.getElementById("wm_fillet_radius");
@@ -100,11 +108,11 @@ async function runWallModifierAction(act, ev, checkpoint = (_act, mutate) => mut
         }
         if (relation) {
           commitPending();
-          solveWallCons(); fillProps(); render2D(); refreshTree();
-          flash("Wall relation added", "success");
+          settleRelation(relation.id);
+          flash(t("fl_wrel_added"), "success");
         } else {
           cancelPending();
-          flash("This relation does not fit the selected walls", "error");
+          flash(t("fl_wrel_nofit"), "error");
         }
       });
     }
@@ -124,7 +132,7 @@ async function runWallModifierAction(act, ev, checkpoint = (_act, mutate) => mut
       fillProps(); render2D(); updateCost();
       // near-white finishes make the swap almost invisible in 3D; name it
       var flipped = wallFaceMaterials(S.sel.ref);
-      flash(t("wallReverseWhat", { out: flipped.out, in: flipped.in }), "success");
+      afterWallEdit(S,()=>flash(t("wallReverseWhat", { out: flipped.out, in: flipped.in }), "success"));
     });
   } else if (act === "copyWallStyle" && S.sel && S.sel.kind === "wall") {
     checkpoint(act, () => {
@@ -133,16 +141,16 @@ async function runWallModifierAction(act, ev, checkpoint = (_act, mutate) => mut
         typeId: styleWall.wallTypeId,
         kind: normalizeWallKind(styleWall),
         datum: styleWall.datum,
+        ...(styleWall.coreFace === true ? { coreFace: true } : {}),
         loc: styleWall.loc === "face" ? "face" : "center",
         dimSide: styleWall.dimSide === 1 || styleWall.dimSide === -1 ? styleWall.dimSide : 0,
         from: styleWall.loc === "face"
-          ? (styleWall.datum === "interior" || styleWall.datum === "main-interior" ? (styleWall.datum || "interior") : "exterior")
+          ? (["interior", "main-interior", "main-exterior"].includes(styleWall.datum) ? styleWall.datum : "exterior")
           : "center",
         phase: styleWall.phase,
         layersReversed: !!styleWall.layersReversed,
-        upperWallTypeId: styleWall.upperWallTypeId,
-        splitHeight: styleWall.splitHeight,
-        height: styleWall.height,
+        ...wallHeights(styleWall),
+        thickness: styleWall.thickness, thicknessOf: S.wallDrawDefaults?.thicknessOf, fromPicked: true,
       };
       flash(document.documentElement.lang === "en" ? "Wall style copied to drawing defaults" : "סגנון הקיר הועתק לברירת המחדל", "success");
       window.dispatchEvent(new CustomEvent("planner-draw-defaults"));
@@ -186,9 +194,8 @@ async function runWallModifierAction(act, ev, checkpoint = (_act, mutate) => mut
     });
   } else if (act === "squareWall" && S.sel && S.sel.kind === "wall") {
     checkpoint(act, () => {
-      pushHistory();
       var sqw = squareWall(S.sel.ref, S.wallEditEnd);
-      if (sqw) flash(squaredMsg(sqw, "f_wallSquared"));
+      if (sqw) afterWallEdit(S,()=>flash(squaredMsg(sqw, "f_wallSquared")));
       else flash(t("f_squareBlocked"), "error");
     });
   } else if (act === "lockWallDim" && S.sel && S.sel.kind === "wall") {
@@ -197,8 +204,8 @@ async function runWallModifierAction(act, ev, checkpoint = (_act, mutate) => mut
          stretched and swung by edits at its corners like any ordinary sketch
          line. Locking it again holds whatever it measures right now. */
       pushHistory();
-      setLocked(S.sel.ref, !isLocked(S.sel.ref));
-      flash(t(isLocked(S.sel.ref) ? "f_wallLocked" : "f_wallUnlocked"));
+      setLocked(S.sel.ref, !deliberateHold(S.sel.ref));
+      afterWallEdit(S,()=>flash(t(isLocked(S.sel.ref) ? "f_wallLocked" : "f_wallUnlocked")));
       fillProps();
       render2D();
     });
@@ -220,18 +227,15 @@ async function runNodeConstraintAction(act, ev, checkpoint) {
        wrong number for another. */
     if (S.sel && S.sel.kind === "node") {
       checkpoint(act, () => {
-        pushHistory();
-        var sq = squareJoint(S.sel.ref);
-        if (sq) flash(squaredMsg(sq));
-        else flash(t("f_squareBlocked"), "error");
+        squareJoint(S.sel.ref);
       });
     }
   } else if (act === "ndSetAngle") {
     if (S.sel && S.sel.kind === "node") showJointAngleDialog(S.sel.ref);
   } else if (act === "ndPin") checkpoint(act, () => togglePinSelected());
   else if (act === "ndCoincident") checkpoint(act, () => applyNodePairRelation("coincident"));
-  else if (act === "ndSymmetric") applyNodePairRelation("symmetric");
-  else if (act === "ndSymmetricPerp") applyNodePairRelation("symmetricPerp");
+  else if (act === "ndSymmetric") checkpoint(act,()=>applyNodePairRelation("symmetric"));
+  else if (act === "ndSymmetricPerp") checkpoint(act,()=>applyNodePairRelation("symmetricPerp"));
   else if (act === "ndCompareAngle") {
     checkpoint(act, () => {
       /* Same relation as "Equal angles", authored as a REFERENCE dimension:
@@ -278,15 +282,15 @@ async function runWallConstraintAction(act, ev, checkpoint) {
       } else if (!flipConDirection(pc0.id)) {
         flash(t("wc_flipFail"), "error");
       }
-      solveWallCons();
+      if (act === "conFlip") settleRelation(pc0.id);
       S.dirty3D = true;
       fillProps(); render2D(); refreshTree(); renderWarnPanel(true);
     });
   } else if ((act === "conHorizontal" || act === "conVertical") && S.sel && S.sel.kind === "wall") {
     checkpoint(act, () => {
       pushHistory();
-      addWallRelation(act === "conHorizontal" ? "horizontal" : "vertical", S.sel.ref.id);
-      solveWallCons();
+      const made = addWallRelation(act === "conHorizontal" ? "horizontal" : "vertical", S.sel.ref.id);
+      if (made) settleRelation(made.id);
       fillProps(); render2D(); refreshTree(); renderWarnPanel(true);
     });
   } else if (

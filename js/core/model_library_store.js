@@ -1,4 +1,5 @@
 import { createReferenceResolver } from "./library_occurrence.js";
+import { modelerDraftKey, readModelerDraft } from "../modeler_draft.js";
 
 const DB_NAME="home3d_model_library";
 const DB_VERSION=2;
@@ -275,17 +276,40 @@ function recoverableDraft(record) {
   const document=record.docType === "assembly" ? record.assembly : record.def;
   return !!document && typeof document === "object" && !Array.isArray(document);
 }
-export async function listModelerDraftRecords() {
+export async function listModelerDraftRecords(storage) {
+  const records = [];
+  let failure;
+  try { records.push(...await listIndexedDraftRecords()); }
+  catch (error) { failure = error; }
+  const prefix = modelerDraftKey() + ":";
+  try {
+    for (let i = 0; i < storage?.length; i++) {
+      const key = storage.key(i);
+      if (!key?.startsWith(prefix) || key.length === prefix.length) continue;
+      const owner = key.slice(prefix.length);
+      const draft = readModelerDraft(storage, owner);
+      if (!recoverableDraft(draft) || !Number.isFinite(draft.at)) continue;
+      const id = draftId(owner);
+      if (!records.some(r => r.id === id && r.at === draft.at)) records.push({...draft,id});
+    }
+  } catch (error) {
+    if (!records.length) throw error;
+  }
+  if (failure && !records.length) throw failure;
+  return records.sort((a,b)=>(b.at || 0)-(a.at || 0));
+}
+
+async function listIndexedDraftRecords() {
   await Promise.allSettled([...draftWrites.values()]);
   if (typeof indexedDB === "undefined") {
-    return [...draftMemory.entries()].filter(([,draft])=>recoverableDraft(draft)).map(([id,draft])=>({id,...clone(draft)})).sort((a,b)=>(b.at || 0)-(a.at || 0));
+    return [...draftMemory.entries()].filter(([,draft])=>recoverableDraft(draft)).map(([id,draft])=>({id,...clone(draft)}));
   }
   const records = await run(DRAFT_STORE,"readonly",store=>new Promise((resolve,reject)=>{
     const request=store.getAll();
     request.onsuccess=()=>resolve(request.result || []);
     request.onerror=()=>reject(request.error);
   }));
-  return records.filter(recoverableDraft).map(clone).sort((a,b)=>(b.at || 0)-(a.at || 0));
+  return records.filter(recoverableDraft).map(clone);
 }
 
 export async function saveModelerDraftRecord(draft, owner) {
@@ -353,6 +377,8 @@ export function parseLibraryBundle(raw) {
   return {
     models: Array.isArray(data.models) ? data.models.filter((item) => item && item.key) : [],
     assemblies: Array.isArray(data.assemblies) ? data.assemblies.filter((item) => item && item.key) : [],
+    // Files written before geometry travelled along have none.
+    attachments: Array.isArray(data.attachments) ? data.attachments : [],
   };
 }
 

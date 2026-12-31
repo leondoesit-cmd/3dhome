@@ -84,6 +84,28 @@ test('a visible swing arc and leaf correct a window guess, while glazing stays a
   assert.equal(result.reconstruction.openings[0].type,'window');
 });
 
+test('three adjacent panes need offset tracks to become one sliding door',()=>{
+  for(const sliding of [false,true]){
+    const pixels={width:300,height:200,data:new Uint8ClampedArray(300*200*4).fill(255)};
+    const openings=[80,150,220].map((s,i)=>({id:i+2,type:'window',wall:1,s,width:66}));
+    for(const [i,o] of openings.entries()){
+      for(const y of [92,108,sliding?96+i*4:100]){
+        for(let x=o.s-35;x<o.s+35;x++){
+          pixels.data.fill(0,4*(y*300+x),4*(y*300+x)+3);
+        }
+      }
+    }
+    const graph={nodes:[{x:0,z:100},{x:300,z:100}],walls:[{id:1,a:0,b:1,thickness:20}],openings};
+    refineBlueprintOpenings({reconstruction:graph,recognition:{},warnings:[],
+      referenceCalibration:{cmPerPx:1,originX:0,originZ:0}},pixels);
+    assert.equal(graph.openings.length,sliding?1:3);
+    if(sliding){
+      assert.equal(graph.openings[0].isSliding,true);
+      assert.equal(graph.openings[0].width,206);
+    }else assert.ok(graph.openings.every(o=>o.type==='window'));
+  }
+});
+
 test('matching a dining set cannot discard an unrelated chair elsewhere in the plan',()=>{
   const result=proposal(),cal=result.referenceCalibration;
   const chair=result.reconstruction.items.find(it=>it.type==='chair');

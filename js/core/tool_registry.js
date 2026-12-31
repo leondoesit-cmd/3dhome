@@ -10,6 +10,7 @@ const commands = new Map();
 const curatedCommandLinks = Object.freeze({
   wall: "wall.draw",
   room: "room.create",
+  resizeRoom: "room.resize",
   door: "opening.place",
   window: "opening.place",
   passage: "opening.place",
@@ -110,7 +111,7 @@ export function seedCuratedToolMetadata(entries = []) {
       help: clone(entry.help),
       keywords: String(entry.keywords || ""),
       icon: entry.icon || "",
-      location: entry.location || "",
+      location: entry.place || entry.location || "",
       selector: entry.selector || "",
       prerequisites: entry.prerequisites || [],
       effects: entry.effects || [],
@@ -173,5 +174,6 @@ export function validateRegistryConformance(options = {}) {
   { id: "opening.place", title: "Place opening", entityKinds: ["opening"], failureCodes: ["AMBIGUOUS_TARGET", "HOST_WALL_NOT_FOUND", "INVALID_HOST_WALL", "INVALID_OPENING_TYPE", "INVALID_OPENING_VALUE"] },
   { id: "wall.draw", title: "Draw wall", entityKinds: ["wall", "node"], failureCodes: ["INVALID_WALL_POINT", "ZERO_LENGTH_WALL", "INVALID_WALL_VALUE", "WALL_MATERIALIZATION_FAILED"] },
   { id: "item.place", title: "Place item", entityKinds: ["item"], failureCodes: ["INVALID_ITEM_TYPE", "ITEM_TYPE_NOT_FOUND", "INVALID_ITEM_POSITION", "INVALID_ITEM_DIMENSIONS", "ITEM_CREATE_FAILED"] },
-  { id: "room.create", title: "Create room", entityKinds: ["room", "wall", "node"], failureCodes: ["INVALID_ROOM_BOUNDS", "ROOM_TOO_SMALL", "ROOM_WALL_FAILED"] },
+  { id: "room.resize", title: "Resize room", entityKinds: ["room", "wall", "node", "opening", "item"] },
+  { id: "room.create", title: "Create room", entityKinds: ["room", "wall", "node"], failureCodes: ["INVALID_ROOM_BOUNDS", "ROOM_TOO_SMALL", "ROOM_WALL_FAILED", "ROOM_EXISTS", "ROOM_SIZE_CHANGED", "ROOM_WALL_OVERLAP", "ROOM_WALL_CROSSED", "ROOM_GAP_TOO_SMALL", "ROOM_LOCKED", "ROOM_RECT_HELD", "ROOM_FACE_MISMATCH", "OPENING_BLOCKED", "HOST_WALL_LOCKED", "SPLIT_RELATION"] },
 ].forEach((entry) => defineCapability({ ...entry, capability: "model-command", status: "planned" }));

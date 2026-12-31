@@ -68,6 +68,7 @@ export function cadSampleDocument(shipped, sample, options) {
   var document = shippedCadSample(shipped);
   document.key = opts.key || "cm_" + Date.now().toString(36);
   var name = cadSampleText(sample.title, opts.lang);
+  if (document.drawing?.title) document.drawing.title.title = name; // the title block names the part
   document.name = cadSampleText(CAD_SAMPLE_TEXT.docName, opts.lang).replace("{name}", name);
   return document;
 }

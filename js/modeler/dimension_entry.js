@@ -1,6 +1,8 @@
 /* The CAD editor's typed dimension entry while drawing, split out of
    js/modeler.js. It shares the editor's state through live imports from
    ../modeler.js. */
+import { controlTakesKey } from "../core/native_keys.js";
+import { viewHistoryKey } from "./view_history_ui.js";
 import { lengthToDocument } from "../core/document_length_units.js";
 import { relativeEntryKey } from "./cursor_entry_extras.js";
 import { framePoint } from "../core/frame.js";
@@ -9,13 +11,15 @@ import { ensureSketchOriginPoint, pickIsOrigin, sketchOriginPoint, smartDimensio
 import { bindThreeFingerPan } from "../editor_view.js";
 import { KEY_TOOL, KEY_VIEW } from "../modeler_commands.js";
 import { modelerDecisionOpen } from "../modeler_decision.js";
-import { nextInferenceIndex } from "../modeler_inference.js";
+import { clearDraftSnap, cycleDraftSnap } from "./sketch_snap_cycle.js";
+import { dragSketchPointOnTangentBranch } from "./sketch_tangent_side.js";
 import { dimensionValueFromDrag } from "../modeler_instant3d.js";
 import { edgePoints } from "../modeler_mesh_geometry.js";
 import { cloneData } from "../modeler_part_geometry.js";
 import { topologyReferenceFromEntry } from "../modeler_pick_geometry.js";
 import { t } from "../modeler_strings.js";
-import { applyMouseGesture, closeChromeOverlays, closeCommandSearch, commandCatalog, dismissProfileOffer, openCommandSearch, openSketchPointCoordinates, selectionFilterAvailable, setSelectionFilter, showContextMenu, showShortcutBar, showViewSelector, syncContextActions } from "../modeler/command_manager.js";
+import { drawnShape, rememberDrawn, runsOff, sizeDrawnShape, sizeSeparator } from "./drawn_size.js";
+import { applyMouseGesture, cancelActiveCommand, closeChromeOverlays, closeCommandSearch, commandCatalog, dismissProfileOffer, openCommandSearch, openSketchPointCoordinates, selectionFilterAvailable, setSelectionFilter, showContextMenu, showShortcutBar, showViewSelector, syncContextActions } from "../modeler/command_manager.js";
 import { activeSketchFrame, cutSkipNote, doRedo, doUndo, invalidateSketchProjection, moveInView, partEditableInSketch, pushUndo, scheduleModelerDraft, sketchProjection, toPx, toUV, worldToSketchPx } from "../modeler/document_history.js";
 import { closeEvalCard } from "../modeler/document_outputs.js";
 import { saveCurrentDocument, syncTools } from "../modeler/document_save.js";
@@ -78,7 +82,7 @@ function dynAnchor() {
   if (E.tool === "wall" || E.tool === "constr") return E.wallPts && E.wallPts.length ? E.wallPts[E.wallPts.length - 1] : null;
   if (E.tool === "sslot") return E.slotPts && E.slotPts.length ? E.slotPts[0] : null;
   if (E.tool === "sell") return E.ellPts && E.ellPts.length ? E.ellPts[0] : null;
-  if (E.tool === "srect" || E.tool === "scirc" || E.tool === "spoly") return E.drag && (E.drag.mode === "srect" || E.drag.mode === "scirc" || E.drag.mode === "spoly") ? { u:E.drag.u, v:E.drag.v } : null;
+  if (E.tool === "srect" || E.tool === "scirc" || E.tool === "spoly") return E.drag && (E.drag.mode === "srect" || E.drag.mode === "scirc" || E.drag.mode === "spoly") ? { u:E.drag.u, v:E.drag.v } : drawnShape(E)?.from || null;
   return null;
 }
 function dynFields() { return DYN_TOOLS[E.tool] && dynAnchor() ? DYN_TOOLS[E.tool] : null; }
@@ -89,7 +93,7 @@ function dynFields() { return DYN_TOOLS[E.tool] && dynAnchor() ? DYN_TOOLS[E.too
 function dynLive() {
   var anchor = dynAnchor(), m = E._mouse;
   if (!anchor) return {};
-  var to = m || anchor;
+  var to = drawnShape(E)?.to || m || anchor;
   var du = to.u - anchor.u, dv = to.v - anchor.v, reach = Math.hypot(du, dv);
   if (E.tool === "wall" || E.tool === "constr") return { length: reach, angle: (Math.atan2(dv, du) * 180) / Math.PI };
   if (E.tool === "srect") return { width: Math.abs(du), height: Math.abs(dv) };
@@ -165,7 +169,7 @@ function dynKey(e) {
     drawSketch();
     return true;
   }
-  if (e.key === "Tab" && fields.length > 1) {
+  if ((e.key === "Tab" || sizeSeparator(e.key, E.dynInput)) && fields.length > 1 && (E.dynInput || !drawnShape(E))) {
     e.preventDefault();
     var t2 = start();
     var at = fields.findIndex(function (f) { return f.k === t2.field; });
@@ -222,7 +226,16 @@ function dynCommit() {
   }
 
   pushUndo(t("opSketch"));
-  var sketch = null;
+  var sketch = null, drawn = drawnShape(E);
+  if (drawn) {
+    sketch = ensureSketch(E.def);
+    sizeDrawnShape(sketch, drawn, Object.fromEntries(typedKeys.map(function (k) { return [k, Math.abs(dynTyped(k))]; })), function () { resolveSketch(false); }, autoDimTyped());
+    E.dynInput = E.drawnShape = null;
+    resolveSketch(false);
+    if (runsOff(sketch, drawn, toPx, E.cw, E.ch)) fitSketch();
+    refreshAll();
+    return true;
+  }
   if (E.tool === "srect") {
     var w = Math.abs(dynValue("width", live)), h = Math.abs(dynValue("height", live));
     var m = E._mouse || { u: anchor.u + w, v: anchor.v + h };
@@ -306,6 +319,7 @@ function dynEllipse(live, typedKeys) {
 function dynDrawHud(c, px, py) {
   var fields = dynFields();
   if (!fields) return;
+  if (drawnShape(E) && !E.dynInput) return; // drawn and done: no numbers until some are typed
   /* Measured first, typed second. This used to require E.dynInput — which the
      first keystroke creates — so a rubber-band carried no numbers at all until
      you had already committed to typing one, and there was no way to see the
@@ -496,7 +510,7 @@ function wireSketch() {
     }
     if(exactPrecision)E._osnap=null;
     E._suppressInference = !!exactPrecision || e.ctrlKey || e.metaKey;
-    var sp = exactPrecision ? uv : snapPt(uv, null, (E.tool === "wall" || E.tool === "constr") ? E.wallPts?.at(-1) : null, e.shiftKey), su = sp.u, sv = sp.v;
+    var sp = exactPrecision ? uv : snapPt(uv, null, (E.tool === "wall" || E.tool === "constr") ? E.wallPts?.at(-1) : null, e.shiftKey, true), su = sp.u, sv = sp.v;
     if (E.tool === "sketchpoint") {
       var active = ensureSketch(E.def);
       pushUndo("Sketch point");
@@ -568,6 +582,7 @@ function wireSketch() {
       // what the press landed on decides the first point's relation (origin, existing point)
       E.drag = { mode: mode, u: su, v: sv, px: e.clientX, py: e.clientY, snap: E._osnap ? { k: E._osnap.k, pointId: E._osnap.pointId || null } : null };
       E._mouse = { u: su, v: sv };
+      E.dynInput = null;
       drawSketch();
       return;
     }
@@ -863,7 +878,7 @@ function wireSketch() {
     var movePoint = touchPrecisionPoint(E.touchPrecision && E.touchPrecision.pointerId === e.pointerId ? E.touchPrecision : null, localX, localY);
     var uv = toUV(movePoint.x, movePoint.y);
     E._mouse = uv;
-    syncStatus();
+    E._suppressInference = e.ctrlKey || e.metaKey;
     if (E.drag) {
       if (E.drag.mode === "orbit") {
         if (E.pv) {
@@ -907,30 +922,29 @@ function wireSketch() {
         // dragging a sketch point solves the whole sketch every frame, so the
         // rest of the geometry follows its constraints live
         var pp = snapPt(uv);
-        E.drag.pt.x = pp.u; E.drag.pt.y = pp.v;
-        E.drag.moved = true;
-        resolveSketch(false, true);   // geometry now, DOF count on release
+        if (dragSketchPointOnTangentBranch(ensureSketch(E.def), E.drag.pt, pp)) E.drag.moved = true;
         fillInspector();
       } else if (E.drag.mode === "scirc" || E.drag.mode === "srect" || E.drag.mode === "spoly") {
-        E._mouse = snapPt(uv);
+        E._mouse = snapPt(uv, null, null, e.shiftKey, true);
       } else if (E.drag.mode === "vertex" && E.sel) {
         var vp = snapPt(uv, E.sel); // snap dragged vertex to other parts' geometry
         E.sel.pts[E.drag.idx].u = vp.u;
         E.sel.pts[E.drag.idx].v = vp.v;
         updatePreview();
       }
-      drawSketch();
+      drawSketch(); syncStatus();
       return;
     }
     // live snap feedback while sketching: cursor magnetizes to the target
     if (E.wallPts && E.wallPts.length) {
-      E._mouse = snapPt(uv, null, E.wallPts[E.wallPts.length - 1], e.shiftKey);
+      E._mouse = snapPt(uv, null, E.wallPts[E.wallPts.length - 1], e.shiftKey, true);
       drawSketch();
     } else if (E.poly || (E.tool !== "select" && !E.drag)) {
-      var mp = snapPt(uv);
+      var mp = snapPt(uv, null, null, e.shiftKey, true);
       if (E._osnap) E._mouse = mp;
       drawSketch();
     }
+    syncStatus();
   }
 
   cv.addEventListener("pointermove", function (e) {
@@ -993,7 +1007,7 @@ function wireSketch() {
       // shape, so the second point can be clicked — or typed
       if (!travelled && !E.drag.sticky) { E.drag.sticky = true; drawSketch(); syncHint(); return; }
       var exactRelease=precisionModelPoint(e);
-      finishTwoPointTool(exactRelease ? {u:exactRelease.x,v:exactRelease.y} : snapPt(toUV(releasePoint.x, releasePoint.y)));
+      finishTwoPointTool(exactRelease ? {u:exactRelease.x,v:exactRelease.y} : snapPt(toUV(releasePoint.x, releasePoint.y), null, null, e.shiftKey, true));
       return;
     }
     if (E.drag && E.drag.mode === "spoint") {
@@ -1207,7 +1221,7 @@ function wireSketch() {
     apLast = now;
     E.ox -= dx * ramp * dt;
     E.oy -= dy * ramp * dt;
-    var uv = toUV(apPtr.x, apPtr.y), origin = E.wallPts?.at(-1), sp = snapPt(uv, null, origin, apPtr.shiftKey);
+    var uv = toUV(apPtr.x, apPtr.y), origin = E.wallPts?.at(-1), sp = snapPt(uv, null, origin, apPtr.shiftKey, true);
     E._mouse = origin || E._osnap ? sp : uv;
     drawSketch();
     syncStatus();
@@ -1227,7 +1241,7 @@ function wireSketch() {
     apPtr = null;
   }
   cv.addEventListener("pointermove", autoPanFrom);
-  cv.addEventListener("pointerleave", stopAutoPan);
+  cv.addEventListener("pointerleave", function () { stopAutoPan(); clearDraftSnap(); drawSketch(); syncStatus(); });
   window.addEventListener("blur", stopAutoPan);
 }
 
@@ -1249,6 +1263,7 @@ function finishTwoPointTool(to) {
     : addSketchPolygon(from, to, E.polySides, drag.snap);
   if (!made) { H.discard(); refreshAll(); return; }
   markDrawnSelection(made);
+  rememberDrawn(E, drag.mode, from, to, made);
   E.sel = E.ssel[E.ssel.length - 1];
   refreshAll();
 }
@@ -1343,12 +1358,13 @@ function onKey(e) {
   var commandSearch = root && root.querySelector("#mdCommandSearch");
   var focusedField = document.activeElement;
   var editingField = focusedField && (focusedField.tagName === "INPUT" || focusedField.tagName === "TEXTAREA" || focusedField.isContentEditable);
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && controlTakesKey(focusedField, e.key)) return;
   // The start screen is modal-ish: only Escape (dismiss) gets through.
   if (E.welcomeOpen) {
     if (e.key === "Escape") { e.preventDefault(); closeWelcome(); }
     return;
   }
-  if (handleSelectionFilterChord(e, editingField)) return;
+  if (handleSelectionFilterChord(e, editingField) || e.altKey && e.key.startsWith("Arrow") && viewHistoryKey(e, editingField)) return;
   if (e.ctrlKey || e.metaKey) {
     var chord = e.key.toLowerCase();
     if (chord === "s") { e.preventDefault(); saveCurrentDocument(); return; }
@@ -1362,8 +1378,7 @@ function onKey(e) {
     if (chord === "y") { e.preventDefault(); doRedo(); return; }
     if (chord === "k") { e.preventDefault(); openCommandSearch(); return; }
     if (chord === "b") { e.preventDefault(); regenerateExactModel("force"); return; }
-    // Normal To, on request only — SolidWorks' Ctrl+8, same job. This chord
-    // used to sit after a `ctrlKey` early-return, so the shortcut never fired.
+    if (chord === "d" && !editingField && !e.shiftKey && !e.altKey && E.docType === "assembly" && E.componentSel.length) { e.preventDefault(); runCommand("componentcopies", true); return; }
     if (e.key === "8" && !editingField) { e.preventDefault(); orientModelToView(true); drawSketch(); return; }
   }
   if (commandSearch && !commandSearch.hidden) {
@@ -1444,11 +1459,18 @@ function onKey(e) {
     if (E.facePick) { e.preventDefault(); cancelFacePick(false); return; }
     var referencePicker = root && root.querySelector("#mdReferencePicker");
     if (referencePicker && !referencePicker.hidden) { e.preventDefault(); cancelReferenceSelection(); return; }
+    if (E.quickFormInstance?.isCurrent()) {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (editingField) focusedField.blur();
+      else cancelActiveCommand();
+      return;
+    }
     /* Esc belongs to the editor while a tutorial track runs: it ends a line
        chain or cancels a tool, which the steps ask for. It closes only the
        hub and the mode chooser. */
     if (E.tour.active && !E.tour.mode) { e.preventDefault(); closeTour(); return; }
-    if (E.measure) { e.preventDefault(); closeEvalCard(); return; }
+    if (E.measure || E.evaluateTool) { e.preventDefault(); closeEvalCard(); return; }
     if (dynHasEntry()) { E.dynInput = null; drawSketch(); return; }
     if (E.wallPts) { finishWallChain(true); return; }
     if (E.poly) { E.poly = null; drawSketch(); return; }
@@ -1495,10 +1517,8 @@ function onKey(e) {
   if (e.key === "/") { e.preventDefault(); openCommandSearch(); return; }
   if (e.key === " " && !editingField) { e.preventDefault(); if (e.shiftKey && E.pickCycle) stepPickCycle(); else showViewSelector(); return; }
   if (!editingField && e.key.toLowerCase() === "s" && !dynHasEntry()) { e.preventDefault(); showShortcutBar(); return; }
-  if (e.key === "Tab" && E.inferenceCandidates && E.inferenceCandidates.length > 1 && !editingField) {
+  if (ae?.tagName !== "SELECT" && (e.key === "[" || e.key === "]") && cycleDraftSnap(e.key === "]" ? 1 : -1)) {
     e.preventDefault();
-    E.inferenceIndex = nextInferenceIndex(E.inferenceCandidates, E.inferenceIndex);
-    drawSketch();
     return;
   }
   if (E.docType === "assembly") {

@@ -23,11 +23,15 @@ test('panel validator rejects invalid dimensions, missing faces, unsafe depths a
  assert.ok(validateDrillingPanel({...panel([]),thickness:NaN}).length);
 });
 test('physical carcass sizes and distinct divider faces survive drill generation',()=>{
- const item=cabinet();item.cab.cols=[0,1].map(()=>({w:50,door:{t:'none'},secs:[{t:'shelves',h:140,n:3}]}));normalizeSpec(item.cab,item.w,item.h,item.d);
+ const item=cabinet();item.cab.cols=[0,1].map(()=>({w:50,door:{t:'none'},secs:[{t:'shelves',h:140,n:3}]}));item.cab.cols[1].secs[0].n=2;normalizeSpec(item.cab,item.w,item.h,item.d);
  const L=layoutCab(item),patterns=drillPlan(item,L),divider=patterns.find(p=>p.role==='divider');
  assert.deepEqual([...new Set(divider.holes.map(h=>h.face))].sort(),['A','B']);
  for(const p of patterns){const actual=L.parts[p.partIndex];assert.equal(p.l,Math.round((actual.y1-actual.y0)*10));assert.equal(p.w,Math.round((actual.z1-actual.z0)*10));}
- const report=cabinetManufacturingReport([item]);assert.ok(report.issues.some(i=>i.code==='hole-intersection'));
+ const report=cabinetManufacturingReport([item]);assert.ok(!report.issues.some(i=>i.code==='hole-intersection'));
+ // equal shelves on both sides ask for one spot twice: it is drilled once, through
+ item.cab.cols[1].secs[0].n=3;normalizeSpec(item.cab,item.w,item.h,item.d);
+ const same=drillPlan(item).find(p=>p.role==='divider').holes;assert.ok(same.length&&same.every(h=>h.through));
+ assert.ok(!cabinetManufacturingReport([item]).issues.some(i=>i.code==='hole-intersection'));
 });
 test('shaker cups are assigned to physical stiles rather than a fictional full-width board',()=>{
  const item=cabinet('shaker'),report=cabinetManufacturingReport([item]);

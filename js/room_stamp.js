@@ -22,6 +22,8 @@
  * without a DOM.
  */
 
+import { allocatePlanId } from "./state.js";
+import { guardWallEdit } from "./wall_protection.js";
 import { presetRect, presetConnection, roomPreset } from "./room_presets.js";
 import { stampRect, rectOverlapsRooms, rectInsideRoom, pointInPolygon, roomMetaKey, DEFAULT_WALL_SPEC, removeWall } from "./room_graph.js";
 import { solveDock, corridorRect, translateRect } from "./room_dock.js";
@@ -71,7 +73,7 @@ export function cutOpening(state, wallId, spec) {
   const width = Math.min(want, gap.hi - gap.lo);
   if (!(width >= 60)) return null;
   const opening = {
-    id: Number(state.idc || 1),
+    id: allocatePlanId(state),
     type: (spec && spec.type) || "door",
     wall: wallId,
     s: (gap.lo + gap.hi) / 2,
@@ -79,7 +81,6 @@ export function cutOpening(state, wallId, spec) {
     height: Number(spec && spec.height) || 205,
     sill: Number(spec && spec.sill) || 0,
   };
-  state.idc = opening.id + 1;
   state.openings.push(opening);
   return opening;
 }
@@ -137,6 +138,10 @@ export function roomMetaFor(state, key, preset, rect) {
  * applied to it — it is passed in only so the connection can be cut in the
  * right place and the corridor built. Pass null for a free-standing room. */
 export function placeRoom(state, options) {
+  return guardWallEdit(state,()=>placeRoomEdit(state, options),"ROOM_LOCKED");
+}
+
+function placeRoomEdit(state, options) {
   const opts = options || {};
   const preset = typeof opts.preset === "string" ? roomPreset(opts.preset) : opts.preset;
   const spec = Object.assign({}, DEFAULT_WALL_SPEC, opts.spec || {});

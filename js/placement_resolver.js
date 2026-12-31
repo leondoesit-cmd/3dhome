@@ -1,9 +1,11 @@
+import { inRoom } from "./geometry/room_boundary.js";
 // Pure placement-intent resolver. It consumes a complete live-scene snapshot
 // prepared by agent_context.js; model prompt budgets and viewport state never
 // participate in command geometry.
 import { S } from "./state.js";
 import { wallLayerBands } from "./wall_types.js";
 import { doorSwingBand, doorSwingPolys } from "./swing_clearance.js";
+import { embedDepth, placementBottom, placementFootprint } from "./item_embedding.js";
 
 // Shared by the interactive seat orientation and the layout worker.
 export const SEAT_TYPES = { chair: 1, officeChair: 1, barstool: 1, stool: 1 };
@@ -79,12 +81,17 @@ export function canonicalPlacementItem(item, geometry) {
   if (!item) return null;
   geometry = geometry || {};
   var span = null, hold = null;
-  try { if (typeof geometry.itemVSpan === "function") span = geometry.itemVSpan(item); } catch (_) {}
+  try { if (!item.cab && typeof geometry.itemVSpan === "function") span = geometry.itemVSpan(item); } catch (_) {}
   try { if (item.hold) hold = JSON.parse(JSON.stringify(item.hold)); } catch (_) {}
-  var lo = span && Number.isFinite(Number(span.lo)) ? Number(span.lo) : num(item.elev);
+  var lo = span && Number.isFinite(Number(span.lo)) ? Number(span.lo) : num(placementBottom(item));
   var hi = span && Number.isFinite(Number(span.hi)) ? Number(span.hi) : lo + Math.max(0, num(item.h));
+  const footprint = placementFootprint(item);
   return {
     id: item.id, type: item.type, x: item.x, z: item.z, w: item.w, d: item.d,
+    ...(item.embed && { embed: structuredClone(item.embed) }),
+    ...(item.variant && { variant: item.variant }),
+    ...(footprint.w !== item.w || footprint.d !== item.d || footprint.offsetX || footprint.offsetZ
+      ? {footprint} : {}),
     h: Math.max(0, hi - lo), elev: lo, rot: item.rot || 0,
     on: item.on == null ? null : item.on,
     blocksPlacement: !NON_BLOCKING_PLACEMENT_TYPES[item.type],
@@ -145,7 +152,13 @@ export function itemCorners(item, x, z, rotation) {
     return { x: x + pair[0] * ca - pair[1] * sa, z: z + pair[0] * sa + pair[1] * ca };
   });
 }
-export function polygonsOverlap(a, b) {
+// The origin of a lamp or fitting need not be the centre of its solid.
+export function physicalCorners(item, x, z, rotation) {
+  const foot = item.footprint ?? placementFootprint(item), a = normRot(rotation) * Math.PI / 180;
+  return itemCorners(foot, x + foot.offsetX * Math.cos(a) - foot.offsetZ * Math.sin(a),
+    z + foot.offsetX * Math.sin(a) + foot.offsetZ * Math.cos(a), rotation);
+}
+export function polygonsOverlap(a, b, epsilon = PLACEMENT_EPS_CM) {
   var polys = [a, b];
   for (var p = 0; p < polys.length; p++) for (var i = 0; i < polys[p].length; i++) {
     var q = polys[p], next = q[(i + 1) % q.length], edge = { x: next.x - q[i].x, z: next.z - q[i].z };
@@ -155,7 +168,7 @@ export function polygonsOverlap(a, b) {
     var amin = Infinity, amax = -Infinity, bmin = Infinity, bmax = -Infinity;
     a.forEach(function(pt) { var d = pt.x * axis.x + pt.z * axis.z; amin = Math.min(amin, d); amax = Math.max(amax, d); });
     b.forEach(function(pt) { var d = pt.x * axis.x + pt.z * axis.z; bmin = Math.min(bmin, d); bmax = Math.max(bmax, d); });
-    if (amax <= bmin + PLACEMENT_EPS_CM || bmax <= amin + PLACEMENT_EPS_CM) return false;
+    if (amax <= bmin + epsilon || bmax <= amin + epsilon) return false;
   }
   return true;
 }
@@ -173,10 +186,12 @@ function properSegmentsCross(a, b, c, d) {
 }
 export function polygonInsideRoom(poly, room) {
   if (!room || !Array.isArray(room.pts)) return true;
-  if (!poly.every(function(pt) { return pointInPoly(pt.x, pt.z, room.pts); })) return false;
-  for (var i = 0; i < poly.length; i++) for (var j = 0; j < room.pts.length; j++) {
+  if (!poly.every(function(pt) { return inRoom(room, pt.x, pt.z, pointInPoly); })) return false;
+  if (room.holes?.some(hole => hole.some(p => pointInPoly(p.x, p.z, poly)))) return false;
+  for (const loop of [room.pts, ...(room.holes || [])])
+    for (var i = 0; i < poly.length; i++) for (var j = 0; j < loop.length; j++) {
     if (properSegmentsCross(poly[i], poly[(i + 1) % poly.length],
-      room.pts[j], room.pts[(j + 1) % room.pts.length])) return false;
+      loop[j], loop[(j + 1) % loop.length])) return false;
   }
   return true;
 }
@@ -185,21 +200,38 @@ function verticalOverlap(a, b) {
   // closed. An explicit zero-height datum remains non-blocking.
   var ah = a.h == null ? Infinity : Math.max(0, num(a.h));
   var bh = b.h == null ? Infinity : Math.max(0, num(b.h));
-  var a0 = num(a.elev), a1 = a0 + ah;
-  var b0 = num(b.elev), b1 = b0 + bh;
+  var a0 = num(placementBottom(a)), a1 = a0 + ah;
+  var b0 = num(placementBottom(b)), b1 = b0 + bh;
   return Math.min(a1, b1) > Math.max(a0, b0) + PLACEMENT_EPS_CM;
 }
-export function wallSolidOverlap(wall, poly) {
+export function wallSolidOverlap(wall, poly, item) {
   if (!wall || wall.physical === false) return false;
   wall=wall.material||wall;
   var half = Math.max(0, num(wall.thickness) / 2);
   return segments(wall).some(function(seg) {
     var nx = -seg.tz * half, nz = seg.tx * half;
-    return polygonsOverlap(poly, [
+    if (!polygonsOverlap(poly, [
       { x: seg.a.x + nx, z: seg.a.z + nz }, { x: seg.b.x + nx, z: seg.b.z + nz },
       { x: seg.b.x - nx, z: seg.b.z - nz }, { x: seg.a.x - nx, z: seg.a.z - nz },
-    ]);
+    ])) return false;
+    if (!item) return true;
+    const distances = poly.map(p => (p.z - seg.a.z) * seg.tx - (p.x - seg.a.x) * seg.tz);
+    const lo = Math.min(...distances), hi = Math.max(...distances), extent = hi - lo;
+    const permit = Math.min(half * 2, embedDepth(item, "wall", extent));
+    return permit + 1e-6 < extent && Math.min(half - lo, hi + half) > permit + PLACEMENT_EPS_CM;
   });
+}
+
+function fitsRoomBoundary(poly, room, scene, item) {
+  if (polygonInsideRoom(poly, room)) return true;
+  if (!embedDepth(item, "wall", Math.hypot(item.w, item.d))) return false;
+  // Enclosure polygons follow the wall datum. An allowed recess can put a
+  // corner beyond that line, as long as it is still inside the host material.
+  const outside = poly.filter(p => !inRoom(room, p.x, p.z, pointInPoly));
+  return outside.length > 0 && outside.every(p => roomWalls(scene,room).some(wall => {
+    const hit = closestOnWall(wall, p.x, p.z);
+    return hit && hit.distance <= wall.thickness / 2 + PLACEMENT_EPS_CM;
+  }));
 }
 function poseFitsScene(scene, item, pose, room, ignoredObstacleIds) {
   var movingIds = new Set(carriedIds(scene, item)), delta = normRot(pose.rot) - normRot(item.rot);
@@ -217,20 +249,41 @@ function poseFitsScene(scene, item, pose, room, ignoredObstacleIds) {
     });
   });
   return moving.every(function(candidate) {
-    var placed = itemCorners(candidate, candidate.x, candidate.z, candidate.rot);
-    if (!polygonInsideRoom(placed, room)) return false;
-    if ((scene.walls || []).some(function(wall) { return wallSolidOverlap(wall, placed); })) return false;
+    var placed = physicalCorners(candidate, candidate.x, candidate.z, candidate.rot);
+    if (!fitsRoomBoundary(placed, room, scene, candidate)) return false;
+    if ((scene.walls || []).some(function(wall) { return wallSolidOverlap(wall, placed, candidate); })) return false;
     if (candidate.blocksPlacement === false) return true;
     if ((scene.walls||[]).some(wall=>wall.openingZones?.some(zone=>
       verticalOverlap(candidate,zone)&&polygonsOverlap(placed,zone.points)))) return false;
     return !(scene.items || []).some(function(other) {
       if (!other || ignored.has(String(other.id)) || other.blocksPlacement === false || movingIds.has(String(other.id)) ||
           !verticalOverlap(candidate, other)) return false;
-      return polygonsOverlap(placed, itemCorners(other, other.x, other.z, other.rot));
+      return polygonsOverlap(placed, physicalCorners(other, other.x, other.z, other.rot));
     });
   });
 }
 
+/** The pieces a piece would overlap at `rot`, as {itemId, type}. */
+export function piecesInTheWay(scene, item, rot = item.rot) {
+  var mine = new Set(carriedIds(scene, item)), corners = physicalCorners(item, item.x, item.z, rot);
+  return (scene.items || []).filter(function(other) {
+    return other && other.blocksPlacement !== false && !mine.has(String(other.id)) && verticalOverlap(item, other) &&
+      polygonsOverlap(corners, physicalCorners(other, other.x, other.z, other.rot));
+  }).map(function(other) { return { itemId: other.id, type: other.type }; });
+}
+/* Why a turn in place does not fit, for the agent: what stands in the way and
+   which compass sides do fit. */
+export function facingHelp(args, scene) {
+  var item = itemById(scene || {}, args && args.itemId), face = normalizeFace(args && args.face, false);
+  if (!item || args.wall || args.beside || COMPASS_ROT[face] == null) return {};
+  var room = roomForPoint(scene, item.x, item.z);
+  return {
+    blockedBy: piecesInTheWay(scene, item, COMPASS_ROT[face]),
+    facesThatFit: Object.keys(COMPASS_ROT).filter(function(side) {
+      return poseFitsScene(scene, item, { x: item.x, z: item.z, rot: COMPASS_ROT[side] }, room);
+    }),
+  };
+}
 /* Validate the final state of a semantic multi-item proposal, not each move in
    isolation against the turn-start positions. Raw coordinate moves are not
    passed here because overlap is an existing manual capability. */
@@ -265,7 +318,7 @@ export function placementBatchFitsScene(scene, placements) {
 }
 function roomForPoint(scene, x, z) {
   var matches = (scene.rooms || []).filter(function(room) {
-    return room && Array.isArray(room.pts) && pointInPoly(x, z, room.pts);
+    return room && Array.isArray(room.pts) && inRoom(room, x, z, pointInPoly);
   });
   matches.sort(function(a, b) { return num(a.area, Infinity) - num(b.area, Infinity); });
   return matches[0] || null;
@@ -333,17 +386,22 @@ function inwardNormal(room, hit, thickness) {
   var probes = [0.1, 0.5, 1, 2, Math.max(2, num(thickness) + 1)];
   for (var i = 0; i < probes.length; i++) {
     var eps = probes[i];
-    var plus = pointInPoly(hit.x + nx * eps, hit.z + nz * eps, room.pts);
-    var minus = pointInPoly(hit.x - nx * eps, hit.z - nz * eps, room.pts);
+    var plus = inRoom(room, hit.x + nx * eps, hit.z + nz * eps, pointInPoly);
+    var minus = inRoom(room, hit.x - nx * eps, hit.z - nz * eps, pointInPoly);
     if (plus !== minus) return plus ? { x: nx, z: nz } : { x: -nx, z: -nz };
   }
   return null;
 }
-function supportRadius(item, rotation, axis) {
+function reachToward(item, rotation, axis) {
   var a = normRot(rotation) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
-  var lx = { x: ca, z: sa }, lz = { x: -sa, z: ca };
-  return Math.abs(lx.x * axis.x + lx.z * axis.z) * num(item.w) / 2 +
-    Math.abs(lz.x * axis.x + lz.z * axis.z) * num(item.d) / 2;
+  const foot = item.footprint ?? placementFootprint(item);
+  const lx = ca * axis.x + sa * axis.z, lz = -sa * axis.x + ca * axis.z;
+  return Math.abs(lx) * foot.w / 2 + Math.abs(lz) * foot.d / 2 + foot.offsetX * lx + foot.offsetZ * lz;
+}
+function wallStandOff(item, rotation, normal, thickness) {
+  const back = reachToward(item, rotation, {x:-normal.x, z:-normal.z});
+  const extent = back + reachToward(item, rotation, normal);
+  return thickness / 2 + back - Math.min(thickness, embedDepth(item, "wall", extent));
 }
 function rotationFacing(vector) {
   return normRot(Math.atan2(-vector.x, vector.z) * 180 / Math.PI);
@@ -385,21 +443,22 @@ function wallPose(item, wall, room, anchor, rotation) {
   if (!wall || !anchor) return null;
   var normal = inwardNormal(room, anchor, wall.thickness);
   if (!normal) return null;
-  var tangentSupport = supportRadius(item, rotation, { x: anchor.tx, z: anchor.tz });
   // Leave room for the solid of a wall meeting this segment at either end.
   // Without this joint allowance, a correctly flush item can clip the next
   // wall by a few centimetres at a corner.
-  var endpointClearance = tangentSupport + Math.max(0, num(wall.thickness) / 2);
-  if (anchor.total < endpointClearance * 2 - 1e-6) return null;
-  var station = Math.max(endpointClearance, Math.min(anchor.total - endpointClearance, anchor.station));
+  const half = Math.max(0, num(wall.thickness) / 2);
+  const start = half + reachToward(item, rotation, { x: -anchor.tx, z: -anchor.tz });
+  const end = half + reachToward(item, rotation, { x: anchor.tx, z: anchor.tz });
+  if (anchor.total < start + end - 1e-6) return null;
+  var station = Math.max(start, Math.min(anchor.total - end, anchor.station));
   var point = pointAt(wall, station);
   if (!point) return null;
   normal = inwardNormal(room, point, wall.thickness);
   if (!normal) return null;
-  var offset = num(wall.thickness) / 2 + supportRadius(item, rotation, normal);
+  var offset = wallStandOff(item, rotation, normal, num(wall.thickness));
   for (let extra=0;extra<=(wall.curved?Math.max(item.w,item.d)/2:0);extra+=0.5){
-    const pose={x:round1(point.x+normal.x*(offset+extra)),z:round1(point.z+normal.z*(offset+extra)),rot:round1(normRot(rotation))};
-    if (!wall.curved || !wallSolidOverlap(wall,itemCorners(item,pose.x,pose.z,pose.rot)))
+    const pose={x:point.x+normal.x*(offset+extra),z:point.z+normal.z*(offset+extra),rot:normRot(rotation)};
+    if (!wall.curved || !wallSolidOverlap(wall,physicalCorners(item,pose.x,pose.z,pose.rot),item))
       return {...pose,wallId:wall.id,hostWallId:wall.id,inward:normal,station};
   }
   return null;
@@ -443,7 +502,7 @@ function resolveBeside(args, scene, item, options) {
   if (facingPartner) rotation=rotationFacing({x:-direction.x,z:-direction.z});
   if (args.face==='keep') rotation=normRot(item.rot);
   if (COMPASS_ROT[facing]!=null) rotation=COMPASS_ROT[facing];
-  var gap = supportRadius(other, other.rot, direction) + supportRadius(item, rotation, direction)+(seating?12:coffee?40:0);
+  var gap = reachToward(other, other.rot, direction) + reachToward(item, rotation, {x:-direction.x,z:-direction.z})+(seating?12:coffee?40:0);
   var base = { x: other.x + direction.x * gap, z: other.z + direction.z * gap, rot: rotation };
   if(item.type==='nightstand'&&['bed','bunk'].includes(other.type)&&['left','right'].includes(side)){
     base.x+=localZ.x*(item.d-other.d)/2;
@@ -466,7 +525,7 @@ function resolveBeside(args, scene, item, options) {
       if(!anchor)return {ok:false,reason:"NO_PLACEMENT_FIT"};
       const nx=-anchor.tz,nz=anchor.tx,side=item.hold.side===-1?-1:1;
       const actual=((freePose.x-anchor.x)*nx+(freePose.z-anchor.z)*nz)*side;
-      const wanted=solid.thickness/2+supportRadius(item,rot,{x:nx,z:nz})+(Number(item.hold.gap)||0);
+      const wanted=wallStandOff(item,rot,{x:nx*side,z:nz*side},solid.thickness)+Math.max(0,Number(item.hold.gap)||0);
       if(Math.abs(actual-wanted)>0.2)return {ok:false,reason:"NO_PLACEMENT_FIT"};
     }
     if (!poseFitsScene(scene, item, freePose, room, options && options.ignoreItemIds))

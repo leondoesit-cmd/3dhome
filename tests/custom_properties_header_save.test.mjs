@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,13 +51,15 @@ for(const type of ['assembly','part'])test('custom properties dialog synchronize
   }
 });
 
-test('drawing settings title updates Description and survives actual assembly Save header read',async()=>{
+test('sheet title updates Description and survives actual assembly Save header read',async()=>{
   const f=fixture();
-  const el=(tag,_class,text)=>Object.assign(node(tag),{textContent:text});
-  const show=new Function('E','root','document','el','sheetRow','sheetSelect','SHEET_SIZES','pushUndo','setDocumentProperty','refreshAll','exportDrawingSvg','syncHead','t',withSetters(showAssemblyDrawingSettingsSource)+';return showAssemblyDrawingSettings;')
-    (f.E,f.root,{createElement:node},el,(host,label,input)=>{input.label=label;host.appendChild(input);return input;},(_options,value)=>Object.assign(node('select'),{value}),{Letter:{}},()=>{},setDocumentProperty,()=>{},()=>{},f.syncHead,key=>key);
-  show();const dialog=f.root.children[0];
-  dialog.children.find(child=>child.label==='Title').value='BUTTERFLY ASSEMBLY';
-  dialog.children.find(child=>child.textContent==='Apply drawing settings').onclick();
+  const [source]=modelerFunctionTexts(['bindTitleField']);
+  const bind=Function('E','drawingDocument','pushUndo','setDocumentProperty','syncHead','drawSketch','t',source+';return bindTitleField;')
+    (f.E,()=>f.doc.drawing,()=>{},setDocumentProperty,f.syncHead,()=>{},key=>key);
+  f.doc.drawing={title:{}};
+  const input=node('input');
+  input.addEventListener=(event,fn)=>input[event]=fn;
+  bind(input,'title');
+  input.value='BUTTERFLY ASSEMBLY';input.input();
   await f.save();assert.equal(f.saved.customProperties.Description,'BUTTERFLY ASSEMBLY');
 });

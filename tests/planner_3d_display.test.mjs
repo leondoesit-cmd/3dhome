@@ -9,7 +9,15 @@ import { setLang } from "../js/i18n.js";
 import { buildText } from "../js/build3d_strings.js";
 import { setWallXray, wallXrayOn } from "../js/wall_xray.js";
 import { XRAY_EDGE_ANGLE, addXrayEdges, isXrayMaterial } from "../js/view3d/xray_edges.js";
-import { northIndicatorDeg, northText, showFlatNorth } from "../js/plan_north.js";
+import { planGizmoInteractive, northIndicatorDeg, northText, showFlatNorth } from "../js/plan_north.js";
+
+test("the compass yields to armed tools and unfinished draws, then works with Select", () => {
+  for (const tool of ["wall", "rect", "arcwall", "point", "slabvoid", "mepPipe"])
+    assert.equal(planGizmoInteractive({ tool }), false);
+  for (const draft of [{ drawing: true }, { rectDraft: {} }, { arcDraft: {} }, { placeType: "bed" }])
+    assert.equal(planGizmoInteractive({ tool: "select", ...draft }), false);
+  assert.equal(planGizmoInteractive({ tool: "select", drawing: false }), true);
+});
 import { dimLabelShift } from "../js/plan2d/stamp_slots.js";
 import { pageTitle } from "../js/view_modes.js";
 import { moduleFunctionTexts } from "./helpers/module_function_lookup.mjs";
@@ -64,6 +72,7 @@ test("item pickup and release paint their overlay on the scene frame", () => {
     vertexInput: () => false, sample: () => { calls.push("sample hit boxes"); return { hit: {} }; },
     dispatchPlannerInput: phase => { calls.push(phase); S.action = phase === "down" ? "item" : null; return true; },
     itemDragGrabY: () => 0, requestRender: () => calls.push("request scene"), queueOverlayPaint: () => calls.push("queue overlay"),
+    schedulePlanCommit: () => calls.push("share"),
   };
   const send = Function(...Object.keys(deps), `
     let queuedOverlay = 1, lastInput = null, dragGrab;
@@ -74,17 +83,17 @@ test("item pickup and release paint their overlay on the scene frame", () => {
   assert.deepEqual(calls, ["cancel pending frame", "paint", "sample hit boxes", "down", "request scene", "queue overlay"]);
   calls.length = 0;
   assert.equal(send("up", {}), true);
-  assert.deepEqual(calls, ["sample hit boxes", "up", "request scene", "queue overlay"]);
+  assert.deepEqual(calls, ["sample hit boxes", "up", "share", "request scene", "queue overlay"]);
 });
 
 test("cabinet double-click and double-tap honor individual and furniture layer locks", async () => {
-  const { S }=await import("../js/state.js"), { canDrag }=await import("../js/layers.js");
+  const { S, canEditPlan }=await import("../js/state.js"), { canDrag }=await import("../js/layers.js");
   const { isCabinetItem }=await import("../js/build3d_input.js");
   const source=readFileSync(new URL("../js/planner_3d.js",import.meta.url),"utf8");
   const it={id:1,type:"cabsys"}, layer=S.layers.furniture, previous={...layer}, workSet=S.workSet;
-  const hit=Function("S","plannerPointer3D","isCabinetItem","canDrag",
+  const hit=Function("S","plannerPointer3D","isCabinetItem","canDrag","canEditPlan",
     sourceFunctionText(source,"cabinetAt")+";return cabinetAt;")(
-      {tool:"select"},()=>({hit:{kind:"item",ref:it}}),isCabinetItem,canDrag);
+      {tool:"select"},()=>({hit:{kind:"item",ref:it}}),isCabinetItem,canDrag,canEditPlan);
   try {
     S.workSet="furniture"; Object.assign(layer,{vis:"show",locked:false});
     assert.equal(hit({}),it); it.locked=true; assert.equal(hit({}),null);

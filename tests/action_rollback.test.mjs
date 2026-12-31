@@ -16,6 +16,7 @@ const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const historySource = read("../js/history.js")
   .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*/gm, "")
   .replace(/export /g, "");
+import { canEditPlan } from "../js/state.js";
 const noop = () => {};
 
 function historyRig(S = {
@@ -32,13 +33,13 @@ function historyRig(S = {
       beginHistoryTransaction, captureHistorySession, restoreHistorySession, hasActiveHistoryOwner
     })
   `, {
-    S, createHistory, createHistoryValuePool, historyPoolRoots, retainHistoryPool,
+    S, canEditPlan: () => canEditPlan(S), planDocumentChanged: noop, createHistory, createHistoryValuePool, historyPoolRoots, retainHistoryPool,
     exportSpatialProject, importSpatialProject, ensureParametricProject, importParametricProject,
     normalizeBlueprintReference, structuredClone, setTimeout: noop, clearTimeout: noop,
     snapshotSmart: () => null, loadSmart: noop, rebuildProject: noop, FURN: {},
-    cancelDraftGestures: noop, captureFloor: noop, syncBlueprintTraceControls: noop,
+    rememberWallSolve: noop, cancelDraftGestures: noop, captureFloor: noop, syncBlueprintTraceControls: noop,
     ensureMEP: () => S.mep, render2D, fillProps: noop, refreshTree: noop,
-    withoutRoomPrompts: fn => fn(), refreshMEPPanel: noop, markDirty: noop,
+    withoutRoomPrompts: fn => fn(), refreshMEPPanel: noop, markDirty: noop, recoveryLineage: () => 0, restoreRecoveryLineage: noop,
     t: key => key, flabel: key => key, window: {},
   });
 }
@@ -67,7 +68,8 @@ function wallModifierDispatcher(r, scope) {
     ${sourceFunctionText(dispatcher, "runAction")}
     runAction
   `, {
-    ...r, withActionCheckpoint, reportActionFailure,
+    ...r, guardedWallTool: edit=>edit(), afterWallEdit: (_,notify)=>notify(),
+    canEditPlan: () => canEditPlan(r.S), withActionCheckpoint, reportActionFailure, cancelRoomPick: noop,
     RUN_SELECTION_ACTIONS: new Set(), RUN_HISTORY_ACTIONS: new Set(),
     RUN_WALL_MODIFIER_ACTIONS: new Set(["wmParallel", "copyWallStyle", "straightenWall"]),
     ...scope,
@@ -94,7 +96,7 @@ test("a wall relation that throws after committing renders the restored plan bef
       r.S.wallCons.push(relation);
       return relation;
     },
-    solveWallCons() {
+    settleRelation() {
       events.push(["solve", r.H.canUndo()]);
       r.S.nodes[0].x = 99;
       fail();
@@ -315,7 +317,7 @@ test("the dispatcher catches a rejected handler once even if the toast throws", 
     ${sourceFunctionText(source, "dispatchAction")}
     ${sourceFunctionText(source, "runAction")}
     runAction
-  `, { S: r.S, RUN_SELECTION_ACTIONS: new Set(["split"]), runSelectionAction, reportActionFailure, flash });
+  `, { S: r.S, canEditPlan: () => canEditPlan(r.S), cancelRoomPick: noop, RUN_SELECTION_ACTIONS: new Set(["split"]), runSelectionAction, reportActionFailure, flash });
   const event = {};
 
   assert.equal(await runAction("split", event), undefined);

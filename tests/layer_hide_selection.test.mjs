@@ -8,7 +8,9 @@ import {
   LAYER_IDS,
   layerState,
   resetLayers,
+  revealServiceLayers,
   applyAutoLock,
+  canDrag,
   setWorkLayer,
   selectionAfterHide,
   workSetForNewFloor,
@@ -45,6 +47,7 @@ function uiLayers() {
     window: { dispatchEvent() {} },
     CustomEvent: class {},
     render2D() {},
+    layerNote: null,
     flash() {},
     t: (k) => k,
     labelOf: (id) => id,
@@ -67,11 +70,99 @@ function uiLayers() {
       },
     },
   };
-  for (const name of ["dropHiddenSelection", "commit", "setWorkSet", "applyPreset", "soloed", "solo"]) {
+  for (const name of ["dropHiddenSelection", "commit", "dismissLayerNote", "showLayerNote", "setWorkSet", "applyPreset", "soloed", "solo"]) {
     ctx[name] = runInNewContext("(" + sourceFunctionText(uiSrc, name) + ")", ctx);
   }
   return ctx;
 }
+
+test("opening Electrical replaces the Wall notice and its Stay action", t => {
+  resetLayers();
+  const walls = S.walls;
+  t.after(() => { S.walls = walls; resetLayers(); });
+  S.walls = [{}];
+  const notices = new Set();
+  const ctx = {
+    S, strip: null, layerNote: null, labelOf: id => id,
+    t: (key, { name }) => key + " " + name,
+    flash(message, kind, action) {
+      const note = { message, action };
+      notices.add(note);
+      return () => notices.delete(note);
+    },
+    setWorkSet(id) { setWorkLayer(id); ctx.sync(); },
+  };
+  for (const name of ["dismissLayerNote", "showLayerNote", "followSet", "sync"])
+    ctx[name] = runInNewContext("(" + sourceFunctionText(uiSrc, name) + ")", ctx);
+  ctx.followSet("structure");
+  assert.equal([...notices][0].action.label, "lay_ws_stay furniture");
+  ctx.sync();
+  assert.equal(notices.size, 1);
+  revealServiceLayers();
+  ctx.sync();
+  assert.deepEqual([...notices], [{ message: "lay_ws_now mep", action: undefined }]);
+  ctx.followSet("structure");
+  assert.equal(notices.size, 1);
+  assert.equal([...notices][0].message, "lay_ws_auto structure");
+});
+
+test("changing language dismisses the active work set toast once", () => {
+  const noop = () => {};
+  let changeLanguage, dismissed = 0;
+  const ctx = {
+    S: { workSet: "furniture", walls: [{}], items: [] }, layerNote: null,
+    setWorkSet(id) { ctx.S.workSet = id; }, t: key => key, labelOf: id => id,
+    flash(message) { assert.equal(message, "lay_ws_auto"); return () => dismissed++; },
+    build: noop, onAfterRender: noop, initPill: noop, initHiddenNote: noop,
+    window: { addEventListener: noop }, sync: noop, onAfterRestore: noop, onKey: noop,
+    onLangChange(fn) { changeLanguage = fn; }, relabel: noop, syncToolStatus: noop, pillDetail: null,
+  };
+  for (const name of ["dismissLayerNote", "showLayerNote", "followSet", "initLayersUI"]) {
+    ctx[name] = runInNewContext("(" + sourceFunctionText(uiSrc, name) + ")", ctx);
+  }
+  ctx.initLayersUI();
+  ctx.followSet("structure");
+  assert.equal(dismissed, 0);
+  changeLanguage();
+  changeLanguage();
+  assert.equal(dismissed, 1);
+  assert.equal(ctx.S.workSet, "structure");
+});
+
+test("placing or designing furniture overrides a pinned structure layer with a way back", t => {
+  fresh();
+  t.after(fresh);
+  const ctx = uiLayers();
+  const listeners = {};
+  const noop = () => {};
+  let back;
+  Object.assign(ctx, {
+    layerNote: null, build: noop, onAfterRender: noop, initPill: noop, initHiddenNote: noop,
+    sync: noop, onAfterRestore: noop, onKey: noop, onLangChange: noop, relabel: noop, syncToolStatus: noop,
+    flash(message, type, action) {
+      if (message === "lay_ws_auto") back = action.run;
+      return noop;
+    },
+  });
+  ctx.window.addEventListener = (event, fn) => { listeners[event] = fn; };
+  for (const name of ["dismissLayerNote", "followSet", "initLayersUI"])
+    ctx[name] = runInNewContext("(" + sourceFunctionText(uiSrc, name) + ")", ctx);
+  ctx.initLayersUI();
+  const item = { id: 1, type: "cabsys" };
+  S.items = [item];
+  layerState("furniture").autoLock = true;
+  S.workSetPinned = true;
+  setWorkLayer("structure");
+  ctx.followSet("furniture");
+  assert.equal(S.workSet, "structure");
+  for (const event of ["planner-item-created", "planner-items-placed"]) {
+    listeners[event]({ detail: { item } });
+    assert.equal(canDrag({ kind: "item", ref: item }), true);
+    back();
+    assert.equal(S.workSet, "structure");
+    assert.equal(S.workSetPinned, true);
+  }
+});
 
 function fresh() {
   resetLayers();

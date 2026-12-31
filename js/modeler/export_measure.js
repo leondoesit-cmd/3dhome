@@ -2,14 +2,13 @@
    evaluation card and measure tool, split out of js/modeler.js. It shares the
    editor's state through live imports from ../modeler.js. */
 import { printMeshFromPositions } from "../cad_3mf.js";
-import { hasSingleToolboxKernelRecipe } from "../cad_assembly_toolbox.js";
 import { addFeature, ensureFeatureTree, releaseRegeneration } from "../cad_feature_tree.js";
 import { exportIges, exportStep, shapeToMeshData, validateBrepForExport } from "../cad_kernel.js";
-import { rotationOf } from "../cad_mate_model.js";
 import { createCoordinateSystem, createHelix, createReferenceAxis, createReferencePlane, createReferencePoint } from "../cad_reference_geometry.js";
 import { exportBinaryStl, stlMeshOptions } from "../cad_stl.js";
 import { flattenAssembly } from "../core/assembly_structure.js";
-import { assemblyPrintInCadWorker, assemblyStepInCadWorker, cadWorkerAvailable, cancelCadWorkerWork, partStepInCadWorker, regenerateInCadWorker as regenerateFeatures } from "../core/cad_worker_client.js";
+import { assemblyPrintInCadWorker, cadWorkerAvailable, cancelCadWorkerWork, partStepInCadWorker, regenerateInCadWorker as regenerateFeatures } from "../core/cad_worker_client.js";
+import { noteFeatureTimes } from "./rebuild_times_ui.js";
 import { captureExactDiagnostics } from "../core/exact_diagnostics.js";
 import { createExactPublicationDraft } from "../core/exact_publication_draft.js";
 import { captureExactTopology } from "../core/exact_topology_cache.js";
@@ -27,24 +26,28 @@ import { rebuildDefinition } from "../core/rebuild.js";
 import { retainedSketchRevolve, revolveRecipe } from "../core/revolve_geometry.js";
 import { cloneDomain, createParameter } from "../core/schema.js";
 import { toolFeatureRecipe } from "../core/tool_recipe.js";
-import { interferenceDocument } from "../core/worker_interference.js";
 import { clearTopologyCache, holeLoop } from "../modeler_mesh_geometry.js";
 import { cloneData, partBounds } from "../modeler_part_geometry.js";
-import { t } from "../modeler_strings.js";
+import { getLang } from "../i18n.js";
+import { t, tf } from "../modeler_strings.js";
+import { modelDimensions, sizeInMillimetres } from "../core/model_dimensions.js";
 import { openQuickForm, syncCommandManager } from "../modeler/command_manager.js";
 import { refreshParts, rejectFlexibleSpringPreview } from "../modeler/component_mates.js";
 import { currentHistoryNode, pushUndo } from "../modeler/document_history.js";
 import { exportThreeMfDocument, forceRebuildDocument } from "../modeler/document_io.js";
-import { assemblyPrintRequests, exportAssemblyPrintDocument, standardsGate } from "../modeler/document_outputs.js";
+import { endEvaluateTool } from "./evaluate_session.js";
+import { structuredStepExport } from "./step_structure_export.js";
+import { assemblyPrintRequests, endMeasure, exportAssemblyPrintDocument, standardsGate } from "../modeler/document_outputs.js";
 import { drawSketch, invalidateDrawing, syncSheetPanel } from "./drawing_sheet_render.js";
+import { hebrewText } from "./hebrew_texts.js";
 import { flash, report } from "./drawing_sheet_touch.js";
 import { btn, el } from "../modeler/editor_dom.js";
 import { publishExactBodies } from "../modeler/feature_create.js";
 import { modelParameterOverrides } from "../modeler/inspector.js";
 import { emitPartMerges, emitPartPatternTurn } from "../modeler/library_io.js";
 import { refreshChangedPartPreviews } from "../modeler/library_panel.js";
-import { activeParts, componentDef, topologyEntriesForPart } from "../modeler/library_store.js";
-import { selectedSolid } from "../modeler/part_commands.js";
+import { activeParts, assemblyBounds, defBounds, topologyEntriesForPart } from "../modeler/library_store.js";
+import { relayLayoutCopies, selectedSolid } from "../modeler/part_commands.js";
 import { invalidatePartMeshAfterEdit, scheduleExactMesh } from "../modeler/prefs_snap.js";
 import { syncSketchDrivenParts, syncStatus } from "../modeler/sketch_entities.js";
 import { isCanonicalAuthoring, syncAuthoringWorkflow } from "../modeler/sketch_workflow.js";
@@ -250,6 +253,9 @@ async function regenerateExactModel(rebuild,options={}) {
 
 async function regenerateExactModelNow(rebuild,queueIsCurrent=function(){return true;},options={}) {
   if (E.docType !== "part" || !activeParts(E.def).length) { flash(t("needParts")); return null; }
+  // Whatever changed the original (a dimension, a variable, a configuration),
+  // its copies take the same shape before they are built.
+  if (isCanonicalAuthoring() && E.def.parts.some(function (part) { return part.derivedFeatureId || part.merges3d?.length; })) relayLayoutCopies(false);
   /* The busy state is a flag, not a button handle. This used to reach for
      `#mdRegen`, an element the ribbon consolidation deleted — the throw landed
      *before* the try below, so Regenerate, Ctrl+B and both STEP/IGES exports
@@ -269,7 +275,8 @@ async function regenerateExactModelNow(rebuild,queueIsCurrent=function(){return 
       if ((!preserveRecognized && rebuild !== false) || !ensureFeatureTree(E.def).length) rebuildFeatureTreeFromDocument();
       E.coreRun = rebuildDefinition(E.def, modelParameterOverrides());
     }
-    var regenerated=await regenerateFeatures(executionDocument,{restoreMode:options.restoreMode,onProgress:function(progress){if(buildIsCurrent())flash("Computing exact geometry · "+(progress.name || progress.stage));}});
+    var parameterOverrides={...executionDocument.parameterOverrides,...modelParameterOverrides()};
+    var regenerated=await regenerateFeatures(executionDocument,{parameterOverrides,restoreMode:options.restoreMode,onProgress:function(progress){if(buildIsCurrent())flash("Computing exact geometry · "+(progress.name || progress.stage));}});
     if(!buildIsCurrent())return null;
     if(compiled){
       // Transfer onto shallow body copies. Keep the live recipes, exact meshes
@@ -320,6 +327,7 @@ async function regenerateExactModelNow(rebuild,queueIsCurrent=function(){return 
     if(compiled){commitDocument(); E.coreRun=core;}
     E.brepRun=regenerated;
     E.brepStamp=null;
+    if(regenerated.buildMs)noteFeatureTimes(rebuildingDocument,regenerated);
     E.exactDiagnosticRun=diagnostics;
     var adopted=true;
     if(compiled) invalidateDrawing();
@@ -350,7 +358,7 @@ async function regenerateExactModelNow(rebuild,queueIsCurrent=function(){return 
     E.brepStamp = exactRunStamp();
     // A current worker-proven restore can also validate a subsequent Save.
     // The cache clones proof and rejects native handles or unverified results.
-    if(compiled && buildIsCurrent())exactSaveCache.put(rebuildingDocument,compiled,regenerated);
+    if(compiled && buildIsCurrent())exactSaveCache.put(rebuildingDocument,compiled,regenerated,undefined,parameterOverrides);
     syncAuthoringWorkflow();
     flash("✓ " + t("kernelReady")); return E.brepRun;
   } catch (error) {
@@ -362,24 +370,19 @@ async function regenerateExactModelNow(rebuild,queueIsCurrent=function(){return 
     if(queueIsCurrent()){E.kernelBusy = false; syncCommandManager(); syncStatus();} }
 }
 
-/* An assembly is exported as one compound of its exact leaf bodies, placed where
-   the mates put them (the same occurrences the interference check measures). */
+/* An assembly is exported as a product tree of its exact leaf bodies, placed
+   where the mates put them (js/modeler/step_structure_export.js). */
 async function exportAssemblyStep() {
   if(rejectFlexibleSpringPreview())return;
   if (!E.assembly) return;
   if (!cadWorkerAvailable()) { flash(t("errStep") + ": needs the browser CAD worker"); return; }
-  var requests = flattenAssembly(E.assembly, { visibleOnly:true }).map(function (occurrence) {
-    var component = occurrence.component, def = componentDef(component), placement = occurrence.placement, transform = component.transform || {};
-    return { id:component.id, label:occurrence.parents.concat(component).map(function (item) { return item.name || item.modelKey || item.assemblyKey || String(item.id); }).join(" / "),
-      document:def?.metadata?.authoringSystem === "parametric-v1" && (activeParts(def).length === 1 || hasSingleToolboxKernelRecipe(def,activeParts(def))) ? interferenceDocument(def) : null,
-      placement:{ matrix:placement ? [placement.x.x, placement.y.x, placement.z.x, placement.x.y, placement.y.y, placement.z.y, placement.x.z, placement.y.z, placement.z.z] : rotationOf(transform).flat(),
-        translation:placement ? placement.origin : { x:Number(transform.x) || 0, y:Number(transform.y) || 0, z:Number(transform.z) || 0 } } };
-  });
-  if (!requests.length) { flash(t("noComponents")); return; }
+  if (!flattenAssembly(E.assembly, { visibleOnly:true }).length) { flash(t("noComponents")); return; }
   flash("STEP…");
   try {
-    var result = await assemblyStepInCadWorker(requests, { onProgress:function (progress) { flash((progress.name || progress.stage || "STEP") + "…"); } });
-    downloadBytes(result.bytes, (E.assembly.name || "assembly") + ".step", "model/step");
+    var name = E.assembly.name || "assembly";
+    var result = await structuredStepExport(function (progress) { flash((progress.name || progress.stage || "STEP") + "…"); });
+    if (!result) { flash(t("noComponents")); return; }
+    downloadBytes(result.bytes, name + ".step", "model/step");
     flash("✓ " + t("stepExported") + " · " + result.bodies);
   } catch (error) { report(t("reportKickerSave"), t("errStep"), String(error.message || error)); }
 }
@@ -393,14 +396,15 @@ async function exportStepDocument(unqualifiedDraft) {
     var bytes;
     if(cadWorkerAvailable()){
       flash("STEP…");
-      bytes=(await partStepInCadWorker(E.def,name+".step",{parameterOverrides:modelParameterOverrides(),onProgress:function(progress){flash((progress.name || progress.stage || "STEP")+"…");}})).bytes;
+      var showProgress=function(progress){flash((progress.name || progress.stage || "STEP")+"…");};
+      bytes=(await structuredStepExport(showProgress) || await partStepInCadWorker(E.def,name+".step",{parameterOverrides:modelParameterOverrides(),onProgress:showProgress})).bytes;
     }else{
       var run=exactRunIsCurrent()?E.brepRun:await regenerateExactModel();
       if(!run?.ok || !run.finalShape)throw new Error("No supported solid features");
       bytes=await exportStep(run.finalShape,name+".step");
     }
     var blob = new Blob([bytes], {type:"model/step"}), a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = name.replace(/[^a-z0-9_-]+/gi,"_") + ".step";
+    a.href = URL.createObjectURL(blob); a.download = exportFilename(name + ".step");
     a.hidden = true; document.body.appendChild(a); a.click(); a.remove();
     flash("✓ " + t("stepExported"));
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
@@ -446,8 +450,8 @@ async function openPrintLayerAnalysis() {
   }catch(error){flash(String(error.message || error),6000);return;}
   var preview=el("div","md-print-bed-preview"),exports=el("div","md-feature-actions");
   function show(values){
-    if(!analysis){preview.textContent="Apply to calculate actual geometric layer contours.";return;}
-    if(Number(values.layerHeightMm)!==analysis.layerHeightMm){preview.textContent="Layer height changed. Apply to calculate this comparison before exporting.";return;}
+    if(!analysis){preview.textContent=hebrewText("Apply to calculate actual geometric layer contours.");return;}
+    if(Number(values.layerHeightMm)!==analysis.layerHeightMm){preview.textContent=hebrewText("Layer height changed. Apply to calculate this comparison before exporting.");return;}
     try{
       assertCurrent(true);var number=Number(values.layer),layer=analysis.layers[number-1];
       var svg=printLayerSvg(analysis,number),loops=layer.objects.reduce((n,o)=>n+o.contours.length,0),holes=layer.objects.reduce((n,o)=>n+o.contours.filter(c=>c.hole).length,0);
@@ -468,7 +472,7 @@ async function openPrintLayerAnalysis() {
     {key:"layerHeightMm",label:"Layer height (mm)",type:"number",value:0.2,min:0.01,max:100,step:0.01},
     {key:"layer",label:"Selected layer",type:"number",value:1,min:1,max:2000,step:1}
   ],onLive:show,onApply:async function(values){
-    if(busy)return false;busy=true;preview.textContent="Calculating geometric layers…";
+    if(busy)return false;busy=true;preview.textContent=hebrewText("Calculating geometric layers…");
     try{
       assertCurrent(true);
       var calculated=await analyzePrintLayers(meshes,{layerHeightMm:Number(values.layerHeightMm),assertCurrent:function(){assertCurrent(true);},yieldControl:function(){return new Promise(resolve=>setTimeout(resolve,0));}});
@@ -513,9 +517,9 @@ async function openFffSlicePreview() {
   function currentValues(){var values={};for(var key of Object.keys(inputs || {}))if(inputs[key]?.value!==undefined)values[key]=inputs[key].value;return values;}
   function show(values){
     try {
-      if(!slice){preview.textContent="Apply to generate actual wall, skin, infill, support and adhesion paths.";return;}
+      if(!slice){preview.textContent=hebrewText("Apply to generate actual wall, skin, infill, support and adhesion paths.");return;}
       assertCurrent(true);
-      if(JSON.stringify(valuesSettings(values))!==applied){preview.textContent="Settings changed. Apply before exporting this comparison.";return;}
+      if(JSON.stringify(valuesSettings(values))!==applied){preview.textContent=hebrewText("Settings changed. Apply before exporting this comparison.");return;}
       var number=Math.min(slice.layerCount,Math.max(1,Number(values.layer)||1)),layer=slice.layers[number-1];
       preview.innerHTML=toolpathSvg(slice,number)+'<p>'+slice.layerCount+' deposition layers · '+number+' · Z '+layer.zMm.toFixed(3)+' mm · '+layer.paths.length+' paths · estimated filament '+slice.estimates.filamentLengthMm.toFixed(1)+' mm · support '+slice.estimates.supportVolumeMm3.toFixed(1)+' mm³</p><small>Walls cyan; infill purple; skin green; support orange; adhesion pink. '+slice.qualification+'</small>';
       preview.querySelector("svg").style.maxHeight="260px";
@@ -538,7 +542,7 @@ async function openFffSlicePreview() {
     {key:"adhesion",label:"Bed adhesion",type:"select",value:saved.adhesion,choices:[{value:"none",label:"None"},{value:"skirt",label:"Skirt"},{value:"brim",label:"Brim"},{value:"raft",label:"Raft"}]},
     {key:"layer",label:"Selected deposition layer",type:"number",value:1,min:1,max:500,step:1}
   ],onLive:show,onApply:async function(values){
-    if(busy)return false;busy=true;preview.textContent="Generating actual FFF paths…";
+    if(busy)return false;busy=true;preview.textContent=hebrewText("Generating actual FFF paths…");
     try {
       assertCurrent(true);var selected=valuesSettings(values);
       var calculated=await slicePrintMeshes(meshes,selected,{printSetup:meshSettings.printSetup,contourMarginMm:meshSettings.deviationMm,assertCurrent:function(){assertCurrent(true);},yieldControl:function(){return new Promise(resolve=>setTimeout(resolve,0));}});
@@ -580,7 +584,7 @@ async function openPrintSetupForm() {
       var fits=w>0 && d>0 && h>0 && ext.widthMm<=w+0.001 && ext.depthMm<=d+0.001 && ext.heightMm<=h+0.001;
       var scale=180/Math.max(w || 1,d || 1,ext.widthMm,ext.depthMm),color=fits?"#55d9e5":"#ff7070";
       var footprints=ext.footprints?ext.footprints.map(function(item){return '<rect x="'+(110+item.xMm*scale)+'" y="'+(110+item.yMm*scale)+'" width="'+item.widthMm*scale+'" height="'+item.depthMm*scale+'" fill="'+color+'" fill-opacity="0.25" stroke="'+color+'"/>';}).join(""):'<rect x="'+(110-ext.widthMm*scale/2)+'" y="'+(110-ext.depthMm*scale/2)+'" width="'+(ext.widthMm*scale)+'" height="'+(ext.depthMm*scale)+'" fill="'+color+'" fill-opacity="0.25" stroke="'+color+'"/>';
-      preview.innerHTML='<svg viewBox="0 0 220 220" role="img" aria-label="Centered component bounding footprints on print bed"><rect x="'+(110-w*scale/2)+'" y="'+(110-d*scale/2)+'" width="'+(w*scale)+'" height="'+(d*scale)+'" fill="none" stroke="currentColor"/>'+footprints+'</svg><p>'+ext.widthMm.toFixed(2)+' × '+ext.depthMm.toFixed(2)+' × '+ext.heightMm.toFixed(2)+' mm · '+(fits?'Fits print bed':'Exceeds print bed')+'</p><small>Export is centered in X/Y with lowest Z at 0 mm.'+(ext.footprints?.some(function(item){return item.lowestZMm>.001;})?' Some components are above the bed; inspect support needs.':'')+(ext.footprintOverlaps?.length?' '+ext.footprintOverlaps.length+' bounding-footprint overlap(s). This is a conservative tray warning; use Interference check for exact geometry.':'')+'</small>';
+      preview.innerHTML='<svg viewBox="0 0 220 220" role="img" aria-label="Centered component bounding footprints on print bed"><rect x="'+(110-w*scale/2)+'" y="'+(110-d*scale/2)+'" width="'+(w*scale)+'" height="'+(d*scale)+'" fill="none" stroke="currentColor"/>'+footprints+'</svg><p>'+ext.widthMm.toFixed(2)+' × '+ext.depthMm.toFixed(2)+' × '+ext.heightMm.toFixed(2)+' mm · '+hebrewText(fits?'Fits print bed':'Exceeds print bed')+'</p><small>'+hebrewText('Export is centered in X/Y with lowest Z at 0 mm.')+(ext.footprints?.some(function(item){return item.lowestZMm>.001;})?' '+hebrewText('Some components are above the bed; inspect support needs.'):'')+(ext.footprintOverlaps?.length?' '+ext.footprintOverlaps.length+' bounding-footprint overlap(s). This is a conservative tray warning; use Interference check for exact geometry.':'')+'</small>';
     }catch(error){preview.textContent=String(error.message || error);}
   }
   inputs=openQuickForm({action:"printsetup",icon:"ph-printer",title:"Print setup",hint:assemblyPreview?"Print snapshot of "+assemblyPreview.bodies+" exact visible components. Their current spacing is preserved; one orientation applies to the complete layout. Check interference, bed contact and support needs. CAD histories and mates remain in the source assembly.":"Choose the base plane and printer volume. STL, 3MF and AMF exports use this orientation and placement.",fields:[
@@ -610,26 +614,58 @@ function applyPrintMeshExportSettings(settings) {
   if(currentNative)E.brepStamp=exactRunStamp();
 }
 
+function exportSummary(document,format) {
+  const assembly=E.docType==="assembly";
+  const bounds=assembly ? assemblyBounds() : defBounds(document);
+  const name=document.name || (assembly ? "assembly" : "model");
+  const filename=exportFilename(name+"."+format);
+  if(!bounds)return filename;
+  const size=modelDimensions(bounds);
+  const plane=format==="step" ? null : document.printSetup?.basePlane;
+  if(plane==="front")[size.d,size.h]=[size.h,size.d];
+  if(plane==="right")[size.w,size.h]=[size.h,size.w];
+  return filename+" · "+sizeInMillimetres(size.w,size.d,size.h)+" mm";
+}
+
 function openStlExportForm(format) {
   if(E.docType!=="part" && E.docType!=="assembly")return;
-  format=format==="3mf" || format==="amf" ? format : "stl";
-  var printDocument=E.docType==="assembly"?E.assembly:E.def,saved=printDocument.stlExportSettings || {},inputs;
-  inputs=openQuickForm({action:"stlexport",icon:"ph-printer",title:format.toUpperCase()+" export",hint:format!=="stl" ? format.toUpperCase()+" includes millimeter units and a closed mesh in Z-up print coordinates. Smaller deviation and angle preserve curved surfaces with more triangles." : "STL coordinates are millimeters. Smaller deviation and angle preserve curved surfaces with more triangles. Export requires a closed native solid.",fields:[
-    {key:"quality",label:"Resolution",type:"select",value:saved.quality || "fine",choices:[{value:"coarse",label:"Coarse"},{value:"fine",label:"Fine"},{value:"custom",label:"Custom"}]},
-    {key:"deviationMm",label:"Deviation (mm)",type:"number",value:saved.deviationMm ?? 0.01,min:0.0001,max:100,step:0.001},
-    {key:"angleDegrees",label:"Angle (degrees)",type:"number",value:saved.angleDegrees ?? 5,min:0.1,max:45,step:0.1}
-  ],onLive:function(values){
-    ["deviationMm","angleDegrees"].forEach(function(key){var wrap=inputs?.[key]?.closest(".md-quick-field");if(wrap)wrap.classList.toggle("parameter-hidden",values.quality!=="custom");});
-  },onApply:function(values){
-    if((E.docType==="assembly"?E.assembly:E.def)!==printDocument)return false;
-    var settings={quality:values.quality,deviationMm:Number(values.deviationMm),angleDegrees:Number(values.angleDegrees)};
-    if(printDocument.printSetup)settings.printSetup=cloneData(printDocument.printSetup);
-    try{stlMeshOptions(settings);}catch(error){flash(error.message,4000);return false;}
-    if(E.docType==="assembly")return exportAssemblyPrintDocument(settings,format,printDocument);
-    applyPrintMeshExportSettings(settings);
-    if(format!=="stl")exportThreeMfDocument(settings,format);else exportStlDocument(settings);return true;
-  }});
-  if(inputs?.quality)inputs.quality.dispatchEvent(new Event("input",{bubbles:true}));
+  if(!["3mf","amf","step"].includes(format))format="stl";
+  const document=E.docType==="assembly"?E.assembly:E.def;
+  const saved=document.stlExportSettings || {};
+  const label=tf("exportFormat",{format:format.toUpperCase()});
+  const fields=format==="step" ? [] : [
+    {key:"quality",label:getLang()==="he"?"רזולוציה":"Resolution",type:"select",value:saved.quality || "normal",choices:[
+      {value:"coarse",label:t("exportDraft")},{value:"normal",label:t("exportNormal")},
+      {value:"fine",label:t("exportFine")},{value:"custom",label:getLang()==="he"?"מותאמת":"Custom"}
+    ]},
+    {key:"deviationMm",label:getLang()==="he"?"סטייה (מ״מ)":"Deviation (mm)",type:"number",value:saved.deviationMm ?? 0.01,min:0.0001,max:100,step:0.001,advanced:true},
+    {key:"angleDegrees",label:getLang()==="he"?"זווית (מעלות)":"Angle (degrees)",type:"number",value:saved.angleDegrees ?? 5,min:0.1,max:45,step:0.1,advanced:true}
+  ];
+  const inputs=openQuickForm({action:format==="step"?"stepexport":"stlexport",icon:"ph-file-arrow-down",
+    title:label,applyLabel:label,summaryText:exportSummary(document,format),fields,
+    onApply:async function(values){
+      if((E.docType==="assembly"?E.assembly:E.def)!==document)return false;
+      if(format==="step")return exportStepDocument();
+      const settings={quality:values.quality,deviationMm:Number(values.deviationMm),angleDegrees:Number(values.angleDegrees)};
+      if(document.printSetup)settings.printSetup=cloneData(document.printSetup);
+      stlMeshOptions(settings);
+      if(E.docType==="assembly")return exportAssemblyPrintDocument(settings,format,document);
+      applyPrintMeshExportSettings(settings);
+      return format==="stl" ? exportStlDocument(settings) : exportThreeMfDocument(settings,format);
+    }
+  });
+  if(!inputs?.quality)return;
+  const more=inputs.deviationMm.closest("details");
+  inputs.quality.addEventListener("change",function(){
+    if(inputs.quality.value==="custom"){more.open=true;return;}
+    const options=stlMeshOptions({quality:inputs.quality.value});
+    inputs.deviationMm.value=String(options.deflection*10);
+    inputs.angleDegrees.value=String(Number((options.angle*180/Math.PI).toFixed(3)));
+  });
+  for(const input of [inputs.deviationMm,inputs.angleDegrees]){
+    input.addEventListener("input",()=>{inputs.quality.value="custom";});
+  }
+  inputs.quality.dispatchEvent(new Event("change"));
 }
 
 async function exportStlDocument(settings,unqualifiedDraft) {
@@ -645,9 +681,13 @@ async function exportStlDocument(settings,unqualifiedDraft) {
   } catch (error) { flash(t("errStl") + ": " + String(error.message || error)); }
 }
 
+function exportFilename(name) {
+  return String(name).replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, "_");
+}
+
 function downloadBytes(bytes, name, type) {
   var blob = new Blob([bytes], {type:type}), a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = String(name).replace(/[^a-z0-9_.-]+/gi, "_");
+  a.href = URL.createObjectURL(blob); a.download = exportFilename(name);
   a.hidden = true; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
 }
@@ -849,6 +889,10 @@ function addReferenceGeometry(kind) {
 function openEvalCard(owner, kicker, title) {
   var host = root && root.querySelector("#mdEvalCard");
   if (!host) return null;
+  /* Another command takes the card: the one before it ends completely, or its
+     clicks and 3D marks would go on working with no card to close them. */
+  endEvaluateTool();
+  if (E.measure && owner !== "measure") endMeasure();
   E.evalCard = owner;
   var kickerEl = root.querySelector("#mdEvalKicker"); if (kickerEl) kickerEl.textContent = kicker;
   var titleEl = root.querySelector("#mdEvalTitle"); if (titleEl) titleEl.textContent = title;

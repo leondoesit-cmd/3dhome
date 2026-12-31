@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerSource } from "./helpers/modeler_source.mjs";
 import { sourceFunctionText, documentHistoryText, withSetters } from "./helpers/source_function.mjs";
 import test from 'node:test';
@@ -80,7 +81,7 @@ test('assembly insertion choices use catalog metadata without copying mesh or to
   const element=()=>({appendChild(){},setAttribute(){}});
   const prefix=fn('refreshComponents');
   const setup=prefix.slice(0,prefix.indexOf('  var count ='))+'\n}';
-  new Function('root','addFeatureFilter','modelLibraryCache','assemblyLibraryCache','el','document','btn','E','containsAssembly','t','insertAssemblyComponent','openNewContextPart','startTour','selectTourTrack',setup+';refreshComponents();')({querySelector:()=>host},()=>{},models,assemblies,(tag)=>tag==='select'?select:element(),{createElement:()=>element()},()=>element(),{assembly:{key:'current'}},()=>false,x=>x,()=>{},()=>{},()=>{},()=>{});
+  new Function('treeIssueText','root','addFeatureFilter','modelLibraryCache','assemblyLibraryCache','el','document','btn','E','containsAssembly','t','insertAssemblyComponent','openNewContextPart','startTour','selectTourTrack',setup+';refreshComponents();')(key=>key,{querySelector:()=>host},()=>{},models,assemblies,(tag)=>tag==='select'?select:element(),{createElement:()=>element()},()=>element(),{assembly:{key:'current'}},()=>false,x=>x,()=>{},()=>{},()=>{},()=>{});
   assert.equal(select.options[0].value,'fresh');
   assert.equal(select.options[0].textContent,'Fresh part');
 });

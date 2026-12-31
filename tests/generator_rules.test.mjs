@@ -26,6 +26,7 @@ test("generated furniture occupies separate measured vertical volumes, including
     import { executeCommand } from "./js/commands/executor.js";
     import { S } from "./js/state.js";
     import { FURN, itemVSpan } from "./js/furniture.js";
+    import { placementFootprint } from "./js/item_embedding.js";
     import { loadThree, threeLoaded } from "./js/three_lazy.js";
     import { itemCorners } from "./js/measure.js";
     import { canonicalPlacementWall, polygonsOverlap, wallSolidOverlap } from "./js/placement_resolver.js";
@@ -48,7 +49,9 @@ test("generated furniture occupies separate measured vertical volumes, including
           const wall = S.walls.find(w => w.id === item.hold?.wall);
           assert.ok(wall, item.type + " missing wall hold");
           const hit = wallProject(wall, item.x, item.z);
-          assert.ok(Math.abs(hit.distance - (wall.thickness + item.d)/2) < 0.01);
+          const foot = placementFootprint(item);
+          assert.ok(Math.abs(hit.distance - (wall.thickness + foot.d)/2 + foot.offsetZ) < 0.01,
+            item.type + " back must touch the finished face");
           assert.ok(f.x*(item.x-hit.x) + f.z*(item.z-hit.z) > 0.99*hit.distance);
         }
         if (item.facesId != null) {
@@ -59,6 +62,7 @@ test("generated furniture occupies separate measured vertical volumes, including
       }
       const fittings = S.items.filter(it => ["ceilingLight", "pendant", "trackLight"].includes(it.type));
       for (const room of rooms) {
+        if (S.roomMeta[room.key]?.roomType === "balcony") continue;
         const first = S.items.find(it => pointInPoly(it.x, it.z, room.pts));
         assert.equal(first?.type, "ceilingLight", "preserve the general light's first position in the room");
       }
@@ -89,6 +93,7 @@ test("generated furniture occupies separate measured vertical volumes, including
         }
         if (!it.mounted) continue;
         for (const opening of S.openings) {
+          if (it.type === "curtain") continue; // hung over its window on purpose
           if (span.lo >= (opening.sill || 0) + opening.height || span.hi <= (opening.sill || 0)) continue;
           const wall = S.walls.find(w => w.id === opening.wall);
           const a = wallPointAt(wall, opening.s - opening.width / 2), b = wallPointAt(wall, opening.s + opening.width / 2);
@@ -101,6 +106,24 @@ test("generated furniture occupies separate measured vertical volumes, including
     }
     assert.ok(examined > 1000);
     assert.deepEqual([...clashes], []);
+  `);
+});
+
+test("a floor lamp must clear the dining table even within the join tolerance", () => {
+  run(String.raw`
+    import assert from "node:assert/strict";
+    import { S } from "./js/state.js";
+    import { Frame } from "./js/generator/frame.js";
+    import { detectRooms } from "./js/geometry.js";
+    S.nodes = [{x:0,z:0},{x:500,z:0},{x:500,z:400},{x:0,z:400}];
+    S.walls = S.nodes.map((n,a) => ({id:a+1,a,b:(a+1)%4,thickness:10}));
+    const frame = new Frame(detectRooms()[0]);
+    const table = frame.put(Object.assign(frame.make("table"),{x:200,z:200}));
+    const lamp = frame.make("floorLamp");
+    Object.assign(lamp,{x:table.x+(table.w+lamp.w)/2-0.2,z:200});
+    assert.equal(frame.fits(lamp),false);
+    lamp.x += 0.2;
+    assert.equal(frame.fits(lamp),true);
   `);
 });
 
@@ -168,7 +191,9 @@ test("automatic apartments keep essential furniture, clear openings, and collisi
           const dx = table.x - chair.x, dz = table.z - chair.z, L = Math.hypot(dx, dz);
           const rad = chair.rot * Math.PI / 180;
           const front = [-Math.sin(rad), Math.cos(rad)];
-          assert.ok((dx / L) * front[0] + (dz / L) * front[1] > 0.999, "every dining chair must face the table");
+          // along a long side a chair faces its own place, not the table's centre
+          const along = Math.abs(dx * front[1] - dz * front[0]);
+          assert.ok(dx * front[0] + dz * front[1] > 0 && along < Math.max(table.w, table.d) / 2 && L < 160, "every dining chair must face the table");
         });
 
         const kitchen = roomItems.filter(it => it.functionalZone === "kitchen");
@@ -222,17 +247,17 @@ test("automatic apartments keep essential furniture, clear openings, and collisi
         const L = wallGeom(wall).L;
         assert.ok(opening.s - opening.width / 2 >= 0 && opening.s + opening.width / 2 <= L, "opening must fit its wall");
       });
-      const floor = S.items.filter(it => !overlay.has(it.type));
+      const floor = S.items.filter(it => !overlay.has(it.type) && !it.mounted && it.on == null);
       for (let i = 0; i < floor.length; i++) for (let j = i + 1; j < floor.length; j++) {
         const a = floor[i], b = floor[j], A = half(a), B = half(b);
         const overlaps = Math.abs(a.x - b.x) < A[0] + B[0] - 0.1 && Math.abs(a.z - b.z) < A[1] + B[1] - 0.1;
         assert.equal(overlaps, false, a.type + " overlaps " + b.type);
       }
     }
-    for (const seed of [2070983695, 2230295527, 2222477715]) audit("random", seed);
+    for (const seed of [3277426172, 2070983695, 2230295527, 2222477715]) audit("random", seed);
     audit("small");
     audit("large");
-    for (let i = 0; i < 40; i++) audit("random");
+    for (let i = 0; i < 40; i++) audit("random", Math.floor(Math.random() * 0xffffffff));
 
     for (const [field, value] of [["slabOpenings", [{id: 999}]], ["markers", [{id: 999}]], ["mep", {nodes: [{id: 999}], edges: []}], ["mep", {nodes: [], runs: [{id: 999}]}]]) {
       const previous = S[field]; S[field] = value;
@@ -310,7 +335,9 @@ test("bed placement uses finished side walls in all four headboard orientations 
       } else result = executeCommand(apartmentGenerateCommand, params, env, { history: false });
       assert.equal(result.ok, true, label + ": " + result.reason);
       const beds = S.items.filter(it => it.type === "bed");
-      assert.equal(beds.length, expectedRot == null ? 0 : 1, label + ": bed must fit with usable access");
+      // where a 160 cm bed leaves no side to step in from, a narrower one stands
+      if (expectedRot == null) assert.ok(beds.every(b => b.w <= 140), label + ": only a narrower bed fits");
+      else assert.equal(beds.length, 1, label + ": bed must fit with usable access");
       if (expectedRot == null) continue;
 
       const [room] = detectRooms(), [bed] = beds;

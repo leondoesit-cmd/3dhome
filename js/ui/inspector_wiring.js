@@ -2,31 +2,46 @@
    controls and point inspector, lifted out of initUI, split out of
    js/ui/init_ui.js. It shares the editor's state through live imports from
    ../ui.js. */
-import { captureClear, captureLock } from "../constraint_engine.js";
+import { captureClear } from "../constraint_engine.js";
 import { fmtLen, parseLen } from "../display_units.js";
 import { beginHistory, cancelPending, commitPending, pushHistory } from "../history.js";
 import { onLangChange, t } from "../i18n.js";
 import { setTool } from "../interaction.js";
 import { moveMarker, setMarkerSurface } from "../markers.js";
-import { broadcastPlanOp } from "../plan_sync.js";
 import { render2D } from "../plan2d.js";
 import { pushDevice } from "../smarthome_connect.js";
 import { syncSmartFromLamp } from "../smarthome.js";
-import { S, fin, touchItem3D } from "../state.js";
+import { canEditPlan, S, fin, touchItem3D } from "../state.js";
 import { fillProps, refreshMarkerReadout, roomMetaFor, selLamp } from "../ui_props.js";
 import { refreshTree } from "../ui_tree.js";
 import { renderWarnPanel } from "../ui_warn.js";
 import { addFurnItem, bindLength, bindNum, compass, flash, fmtHour, setCutaway, setPlanStyle, syncCutawayUI, syncPlanStyleUI, syncRotStepUI } from "../ui.js";
 import { applyEnv } from "../view3d.js";
+import { glazeWideSlider } from "../slide_space.js";
 import { wireBackdropControls } from "./backdrop_controls.js";
-import { conUnit, setConReport, setConSuppressed, setConValue, solveWallCons } from "../wall_constraints.js";
+import { initSunControls } from "./sun_controls.js";
+import { conUnit, setConReport, setConSuppressed } from "../wall_constraints.js";
+import { applyWallPlan } from "./wall_edit_actions.js";
+import { wallThicknessField } from "./wall_thickness_field.js";
 import { activeWallPresetId, isWallDrawTool, setWallDrawFrom, setWallDrawPreset } from "../wall_draw.js";
 
 // lifted out of initUI()
+import { protectedOpening } from "../wall_protection.js";
+import { sayWallLocked } from "../interaction/wall_edit.js";
+
+function editableOpening() {
+  if (!canEditPlan() || S.sel?.kind !== "opening") return false;
+  if (!protectedOpening(S,S.sel.ref)) return true;
+  sayWallLocked();
+  fillProps();
+  return false;
+}
+
 function wireWallColorAndLights() {
   document.getElementById("r_wall").addEventListener("input", function () {
     var m = roomMetaFor();
     if (!m) return;
+    if (!canEditPlan()) return;
     commitPending();
     m.wall = parseInt(this.value.slice(1), 16);
     S.dirty3D = true;
@@ -34,6 +49,7 @@ function wireWallColorAndLights() {
 
   // global wall color
   document.getElementById("wallcol").addEventListener("input", function () {
+    if (!canEditPlan()) return;
     commitPending();
     S.wallColor = parseInt(this.value.slice(1), 16);
     S.dirty3D = true;
@@ -45,29 +61,29 @@ function wireWallColorAndLights() {
     if (!it) return;
     pushHistory();
     it.lightOn = this.checked;
-    syncSmartFromLamp(it);
+    const smart = syncSmartFromLamp(it);
     touchItem3D(it, "build");
-    pushDevice(it, { on: this.checked });
+    if (smart) pushDevice(it, { on: this.checked });
   });
   document.getElementById("l_int").addEventListener("input", function () {
     var it = selLamp();
     if (!it) return;
     commitPending();
     it.lightI = parseFloat(this.value);
-    syncSmartFromLamp(it);
+    const smart = syncSmartFromLamp(it);
     document.getElementById("l_intval").textContent =
       Math.round(it.lightI * 100) + "%";
     touchItem3D(it, "build");
-    pushDevice(it, { brightness: it.smart ? it.smart.brightness : Math.round(it.lightI * 100) });
+    if (smart) pushDevice(it, { brightness: smart.brightness });
   });
   document.getElementById("l_col").addEventListener("input", function () {
     var it = selLamp();
     if (!it) return;
     commitPending();
     it.lightColor = parseInt(this.value.slice(1), 16);
-    syncSmartFromLamp(it);
+    const smart = syncSmartFromLamp(it);
     touchItem3D(it, "build");
-    pushDevice(it, { color: this.value });
+    if (smart) pushDevice(it, { color: this.value });
   });
   
   document.getElementById("l_type").addEventListener("change", function () {
@@ -78,27 +94,30 @@ function wireWallColorAndLights() {
     fillProps();
     touchItem3D(it, "build");
   });
-  document.getElementById("l_cone").addEventListener("input", function () {
+  document.getElementById("l_cone").addEventListener("change", function () {
     var it = selLamp();
-    if (!it) return;
-    commitPending();
-    it.cone = parseFloat(this.value);
+    if (!it || it.type === "trackLight" || !Number.isFinite(this.valueAsNumber)) return;
+    pushHistory();
+    this.value = Math.max(5, Math.min(179, this.valueAsNumber));
+    it.cone = Number(this.value) / 2;
     touchItem3D(it, "build");
   });
-  document.getElementById("l_pitch").addEventListener("input", function () {
+  document.getElementById("l_pitch").addEventListener("change", function () {
     var it = selLamp();
-    if (!it) return;
-    commitPending();
-    it.pitch = parseFloat(this.value);
+    if (!it || it.type === "trackLight" || !Number.isFinite(this.valueAsNumber)) return;
+    pushHistory();
+    this.value = Math.max(-90, Math.min(90, this.valueAsNumber));
+    it.pitch = Number(this.value);
     touchItem3D(it, "build");
   });
   
   document.getElementById("o_type_sel").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "opening") return;
+    if (!editableOpening()) return;
     pushHistory();
     S.sel.ref.isSliding = this.value === "sliding";
     S.sel.ref.isPocket = this.value === "pocket";
     S.sel.ref.isDouble = this.value === "double";
+    glazeWideSlider(S.sel.ref);
     if (S.sel.ref.isDouble) {
       S.sel.ref.leafA = Number(S.sel.ref.leafA) || S.sel.ref.width / 2;
       S.sel.ref.leafB = S.sel.ref.width - S.sel.ref.leafA;
@@ -108,20 +127,20 @@ function wireWallColorAndLights() {
     render2D();
   });
   document.getElementById("o_mat").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "opening") return;
+    if (!editableOpening()) return;
     pushHistory();
     S.sel.ref.mat = this.value;
     fillProps();
     S.dirty3D = true;
   });
   document.getElementById("o_col").addEventListener("input", function () {
-    if (!S.sel || S.sel.kind !== "opening") return;
+    if (!editableOpening()) return;
     commitPending();
     S.sel.ref.color = this.value;
     S.dirty3D = true;
   });
   document.getElementById("o_swing_dir").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "opening") return;
+    if (!editableOpening()) return;
     pushHistory();
     S.sel.ref.swingDir = this.value;
     fillProps();
@@ -130,7 +149,7 @@ function wireWallColorAndLights() {
   });
   document.querySelectorAll("#o_swing_grid [data-swing]").forEach(function (button) {
     button.addEventListener("click", function () {
-      if (!S.sel || S.sel.kind !== "opening") return;
+      if (!editableOpening()) return;
       pushHistory();
       S.sel.ref.swingDir = button.dataset.swing;
       fillProps();
@@ -139,6 +158,7 @@ function wireWallColorAndLights() {
     });
   });
   function setDoorLeaf(which, value) {
+    if (!canEditPlan()) return;
     if (!S.sel || S.sel.kind !== "opening" || !S.sel.ref.isDouble) return;
     var o = S.sel.ref, minLeaf = Math.min(20, o.width / 2);
     value = Math.max(minLeaf, Math.min(o.width - minLeaf, value));
@@ -149,7 +169,7 @@ function wireWallColorAndLights() {
   bindLength("o_leaf_a", function (v) { return setDoorLeaf("a", v); });
   bindLength("o_leaf_b", function (v) { return setDoorLeaf("b", v); });
   document.getElementById("o_slide_dir").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "opening") return;
+    if (!editableOpening()) return;
     pushHistory();
     S.sel.ref.slideDir = this.value;
     S.dirty3D = true;
@@ -182,6 +202,8 @@ function wireHistoryAndTools() {
     "o_w",
     "o_h",
     "o_sill",
+    "o_gap1",
+    "o_gap2",
     "o_leaf_a",
     "o_leaf_b",
     "o_fr_jamb",
@@ -209,13 +231,11 @@ function wireHistoryAndTools() {
     "nd_z",
     "l_int",
     "l_col",
-    "l_cone",
-    "l_pitch",
     "o_col",
   ].forEach(function (id) {
     var el = document.getElementById(id);
     if (!el) return;
-    el.addEventListener("focus", beginHistory);
+    el.addEventListener("focus", () => { if (canEditPlan()) beginHistory(); });
     el.addEventListener("blur", cancelPending);
   });
 
@@ -350,11 +370,14 @@ function wireHistoryAndTools() {
   }
   initToolScroll();
 
+  var wallThickness = null;
   function syncWallDrawPalette() {
     var pal = document.getElementById("plan-wall-palette");
     if (!pal) return;
+    wallThickness?.sync();
     var wasHidden = pal.hidden;
-    pal.hidden = !isWallDrawTool(S.tool);
+    // only where the type and thickness are used, not while cutting or joining
+    pal.hidden = !["wall", "arcwall", "rect", "walloffset", "wallpaint"].includes(S.tool);
     // A newly chosen wall tool opens its choices. Once placement begins the
     // palette compacts to one reveal button so it no longer covers the draw.
     if (wasHidden && !pal.hidden) pal.classList.remove("auto-collapsed");
@@ -393,6 +416,7 @@ function wireHistoryAndTools() {
   }
   var pal = document.getElementById("plan-wall-palette");
   if (pal) {
+    wallThickness = wallThicknessField({ redraw: render2D, refuse: text => flash(text, "error") });
     // Desktop ribbon uses named choices; touch layouts keep the visual buttons.
     [[".wd-types", "data-wall-preset", "preset"], [".wd-loc", "data-wall-from", "from"]].forEach(function (spec) {
       var group = pal.querySelector(spec[0]);
@@ -414,6 +438,7 @@ function wireHistoryAndTools() {
         render2D();
       });
     });
+    pal.querySelector(".wd-types")?.closest(".wd-sec").after(wallThickness.label);
     pal.addEventListener("click", function (e) {
       var collapseBtn = e.target.closest("#wallPaletteToggle");
       if (collapseBtn) {
@@ -485,6 +510,7 @@ function wireDisplayAndPointInspector() {
   var cbInterior = document.getElementById("cb_interior");
   if (cbInterior)
     cbInterior.addEventListener("change", function () {
+      if (!canEditPlan()) return;
       S.interiorDims = this.checked;
       if (S.interiorDims) S.walls.forEach(captureClear);
       render2D();
@@ -521,6 +547,7 @@ function wireDisplayAndPointInspector() {
     S.dirty3D = true;
   });
   document.getElementById("floorsel").addEventListener("change", function () {
+    if (!canEditPlan()) return;
     S.floorTex = this.value;
     S.dirty3D = true;
     render2D();
@@ -528,16 +555,19 @@ function wireDisplayAndPointInspector() {
 
   // environment (sun updates live, no full rebuild)
   document.getElementById("hour").addEventListener("input", function () {
+    if (!canEditPlan()) return;
     S.hour = parseFloat(this.value);
     document.getElementById("hourval").textContent = fmtHour(S.hour);
     applyEnv();
   });
   document.getElementById("north").addEventListener("input", function () {
+    if (!canEditPlan()) return;
     S.northAngle = parseFloat(this.value);
     document.getElementById("northval").textContent = compass(S.northAngle);
     applyEnv();
     render2D();
   });
+  initSunControls(); // the real sun of a place and date
   wireBackdropControls(); // 3D backdrop (Site / Studio) and Soft light
 
   // placeholder-point inspector: position (carries the object standing on it)
@@ -560,7 +590,7 @@ function wireDisplayAndPointInspector() {
   var mkSurf = document.getElementById("mk_surface");
   if (mkSurf)
     mkSurf.addEventListener("change", function () {
-      if (!S.sel || S.sel.kind !== "marker") return;
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "marker") return;
       pushHistory();
       setMarkerSurface(S.sel.ref, this.value);
       S.dirty3D = true;
@@ -573,17 +603,11 @@ function wireDisplayAndPointInspector() {
      set and moves corners, so typing "240" would drag the plan to 2 cm and
      then to 24 cm on the way. */
   document.getElementById("con_value").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "con") return;
+    if (!canEditPlan() || !S.sel || S.sel.kind !== "con") return;
     var unit = conUnit(S.sel.ref);
     var v = unit === "deg" ? parseFloat(this.value) : parseLen(this.value, "plan");
     if (!Number.isFinite(v)) return;
-    pushHistory();
-    setConValue(S.sel.ref.id, v);
-    var r = solveWallCons();
-    if (r.unresolved) flash(t("wc_unresolved", { n: r.unresolved }), "error");
-    fillProps();
-    refreshTree();
-    renderWarnPanel(true);
+    applyWallPlan({ dimension: { id: S.sel.ref.id, value: v } }, { mode: "whole" });
   });
 
   /* Report and suppress are the two ways to stop a dimension driving, and they
@@ -591,18 +615,16 @@ function wireDisplayAndPointInspector() {
      still measured and still shown — it simply has no say in where the
      geometry goes. */
   document.getElementById("con_report").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "con") return;
+    if (!canEditPlan() || !S.sel || S.sel.kind !== "con") return;
     pushHistory();
     setConReport(S.sel.ref.id, this.checked);
-    solveWallCons();
     S.dirty3D = true;
     fillProps(); render2D(); renderWarnPanel(true);
   });
   document.getElementById("con_off").addEventListener("change", function () {
-    if (!S.sel || S.sel.kind !== "con") return;
+    if (!canEditPlan() || !S.sel || S.sel.kind !== "con") return;
     pushHistory();
     setConSuppressed(S.sel.ref.id, this.checked);
-    solveWallCons();
     S.dirty3D = true;
     fillProps(); render2D(); renderWarnPanel(true);
   });
@@ -614,24 +636,14 @@ function wireDisplayAndPointInspector() {
     if (!S.sel || S.sel.kind !== "node") return;
     var n = S.nodes[S.sel.ref];
     if (!n) return;
-    commitPending();
-    if (fin(x)) n.x = x;
-    if (fin(z)) n.z = z;
-    solveWallCons();
-    S.walls.forEach(function (w) {
-      if (w.a !== S.sel.ref && w.b !== S.sel.ref) return;
-      captureLock(w);
-      captureClear(w);
-    });
-    S.dirty3D = true;
-    fillProps();
+    return applyWallPlan({ move: [{ node: S.sel.ref, x: fin(x) ? x : n.x, z: fin(z) ? z : n.z }] }, { recorded: true }).ok;
   }
   bindLength("nd_x", function (v) {
-    moveJoint(v, null);
-  });
+    if (moveJoint(v, null)) return v;
+  }, null, "change", true);
   bindLength("nd_z", function (v) {
-    moveJoint(null, v);
-  });
+    if (moveJoint(null, v)) return v;
+  }, null, "change", true);
 
   /* The point's brief: how much clear space this spot is supposed to keep, and
      a free-text note about what it is for. Neither moves anything — they change
@@ -641,7 +653,7 @@ function wireDisplayAndPointInspector() {
   var mkReq = document.getElementById("mk_req");
   if (mkReq)
     mkReq.addEventListener("input", function () {
-      if (!S.sel || S.sel.kind !== "marker") return;
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "marker") return;
       commitPending();
       var v = parseLen(this.value);
       S.sel.ref.req = this.value === "" || !Number.isFinite(v) ? null : Math.max(0, v);
@@ -651,7 +663,7 @@ function wireDisplayAndPointInspector() {
   var mkNote = document.getElementById("mk_note");
   if (mkNote)
     mkNote.addEventListener("input", function () {
-      if (!S.sel || S.sel.kind !== "marker") return;
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "marker") return;
       commitPending();
       S.sel.ref.note = this.value.slice(0, 80);
       render2D();
@@ -659,7 +671,7 @@ function wireDisplayAndPointInspector() {
   var mkName = document.getElementById("mk_name");
   if (mkName)
     mkName.addEventListener("input", function () {
-      if (!S.sel || S.sel.kind !== "marker") return;
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "marker") return;
       commitPending();
       S.sel.ref.name = this.value.slice(0, 24);
       refreshMarkerReadout();
@@ -670,12 +682,10 @@ function wireDisplayAndPointInspector() {
   bindLength("sv_x", function (v) {
     if (!S.sel || S.sel.kind !== "slabvoid") return;
     S.sel.ref.x = v;
-    broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
   });
   bindLength("sv_z", function (v) {
     if (!S.sel || S.sel.kind !== "slabvoid") return;
     S.sel.ref.z = v;
-    broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
   });
   bindLength("sv_w", function (v) {
     if (!S.sel || S.sel.kind !== "slabvoid") return;
@@ -690,13 +700,12 @@ function wireDisplayAndPointInspector() {
   bindNum("sv_rot", function (v) {
     if (!S.sel || S.sel.kind !== "slabvoid") return;
     S.sel.ref.rot = ((v % 360) + 360) % 360;
-    broadcastPlanOp({ type: "slabMove", id: S.sel.ref.id, x: S.sel.ref.x, z: S.sel.ref.z, rot: S.sel.ref.rot });
     return S.sel.ref.rot;
   });
   var svName = document.getElementById("sv_name");
   if (svName)
     svName.addEventListener("input", function () {
-      if (!S.sel || S.sel.kind !== "slabvoid") return;
+      if (!canEditPlan() || !S.sel || S.sel.kind !== "slabvoid") return;
       commitPending();
       S.sel.ref.name = this.value.slice(0, 32);
       document.getElementById("selname_sv").textContent = S.sel.ref.name || t("sv_title");

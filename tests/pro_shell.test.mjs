@@ -186,8 +186,14 @@ test("the AI switch defaults on, is remembered, and off never reaches the AI hel
   shellMod.setAiOn(true);
   assert.equal(shellMod.aiOn(), true);
   delete globalThis.localStorage;
-  // The planner's ask path checks the switch before the helper, after exact tool names.
-  assert.match(src("pro_ribbon.js"), /if \(tool\) return runProBinding\(tool\.bind\);\s*\/\/[^\n]*\n\s*if \(!aiOn\(\)\) \{ toast\(M\("aiOff"\)\); return false; \}\s*if \(!askAgent\(text\)\)/);
+  const ribbon = src("pro_ribbon.js");
+  const calls = [];
+  const send = new Function("aiOn", "askAgent", "toast", "M",
+    sourceFunctionText(ribbon, "askAssistant") + "\nreturn askAssistant;")(
+    () => false, text => calls.push(text), () => {}, key => key);
+  assert.equal(send("Delete"), false);
+  assert.deepEqual(calls, []);
+  assert.match(sourceFunctionText(ribbon, "submitAsk"), /if \(tool\) return runProBinding\(tool.bind\);\s*return askAssistant\(text\);/);
 });
 
 test("each bar offers AI only where that editor has a helper, and says why otherwise", () => {
@@ -203,8 +209,7 @@ test("each bar offers AI only where that editor has a helper, and says why other
 
 test("the shell mounts in all three editors and Share opens the Collaborate tab", () => {
   const ribbon = src("pro_ribbon.js");
-  assert.match(ribbon, /editorsRow\.insertAdjacentHTML\("beforebegin", projectChipHTML\(\)\)/);
-  assert.match(ribbon, /every\.insertAdjacentHTML\("beforebegin", shellActionsHTML\(\)\)/);
+  assert.match(ribbon, /projectChipHTML\(\) \+ editorSwitchHTML\("plan"\) \+ shellActionsHTML\(\)/);
   assert.match(ribbon, /commandBarHTML\("plan"\)/);
   assert.match(ribbon, /openWorkspace\("collaborate"\)/);
   const modeler = src("modeler.js");
@@ -334,7 +339,7 @@ test("the bar slides beside a side panel, climbs over a full-width strip, and st
     assert.equal(bar.style.bottom, (900 - 844) + "px");
     assert.ok(parseInt(bar.style.left, 10) + 300 >= 509);
   } finally { delete globalThis.getComputedStyle; }
-  assert.match(src("pro_ribbon.js"), /canvas\.style\.setProperty\("--ps-bar-clear"/);
+  assert.match(moduleSource("js/pro_ribbon.js"), /canvas\.style\.setProperty\("--ps-bar-clear"/);
 });
 
 test("the cabinet designer's status bar reports real production numbers and nothing invented", () => {
@@ -436,30 +441,26 @@ test("the model editor's right column shows the sketch while the middle shows th
   for (const k of ["sketchThumbChip", "sketchThumbTip"]) assert.ok(src("modeler_strings.js").includes(String.fromCharCode(10) + "  " + k + ": ["), k);
 });
 
-test("the Round-6 desktop layout: one header, the catalog ribbon in every editor, phones untouched", () => {
+test("the desktop layout: one header in every editor, phones untouched", () => {
   const ribbon = src("pro_ribbon.js");
-  // only on a desktop window, never in the compact layouts, and it can be turned off
-  assert.match(ribbon, /return !!\(DESK && DESK\.matches\) && !document\.body\.classList\.contains\("compact-nav"\) && store\("mf\.proSkin"\) !== "0";/);
+  // only on a desktop window, never in the compact layouts
+  assert.match(ribbon, /return !!\(DESK && DESK\.matches\) && !document\.body\.classList\.contains\("compact-nav"\);/);
   assert.match(ribbon, /var DESK = typeof matchMedia === "function" \? matchMedia\("\(min-width: 501px\)"\) : null;/);
   // what moves keeps its node and goes home when the layout does
   assert.match(ribbon, /relocate\(document\.getElementById\("toolSearch"\), null\);/);
   // "Every command" is the whole-catalog panel, on the pill and on Cmd/Ctrl K
-  assert.match(ribbon, /if \(document\.body\.classList\.contains\("pro-skin"\)\) \{ openEveryPanel\(activeEditor\(\)\); return; \}/);
   assert.match(ribbon, /if \(everyPanel\) closeEveryPanel\(\); else openEveryPanel\(activeEditor\(\)\);\s*\}, true\);/);
-  assert.match(ribbon, /relocate\(document\.getElementById\("toolSearch"\), null\);\s*ribbon\.remove\(\);/);
   // Split: the 3D over the inspector, redrawn after the move
   assert.match(ribbon, /insp\.insertBefore\(v3, insp\.firstChild\);/);
   assert.match(ribbon, /import\("\.\/view3d\.js"\)\.then\(function \(m\) \{ if \(m\.requestRender\) m\.requestRender\(\); \}\);/);
-  // the editors' ribbons are their catalog tabs, mounted through the shell
-  assert.match(ribbon, /var EDITOR_RIBBON_AFTER = \{ model: "\.md-head", cab: "\.cb-head-main" \};/);
-  assert.match(src("pro_shell.js"), /if \(editor && editor !== "plan" && shell\.mountEditorRibbon\) shell\.mountEditorRibbon\(editor, root\);/);
-  assert.match(ribbon, /document\.querySelectorAll\("\.pro-rail-grid \[data-pro-bind\], \.pr-editor-ribbon \[data-pro-bind\]"\)/);
+  // an editor tells the rail, the search and the badge when its page is built
+  assert.match(ribbon, /window\.dispatchEvent\(new Event\("editor-ready"\)\);/);
+  assert.match(src("pro_shell.js"), /if \(editor && editor !== "plan" && shell\.mountEditor\) shell\.mountEditor\(editor, root\);/);
   // the cabinet's view buttons are found by their own class, wherever they sit
   assert.match(src("ui_cabinet_view.js"), /E\.host\.querySelectorAll\("\.cb-vmodes button\[data-mode\]"\)/);
   assert.match(src("pro_catalog.js"), /\["Level", \[T\("Compose", "ph-layout", "cab:level:composition"\)/);
   const skin = src("../css/pro_skin.css");
   assert.match(skin, /body:not\(\.pro-skin\) #topbar \[data-ps-moved\] \{ display: none !important; \}/);
-  assert.match(skin, /body:not\(\.pro-skin\) \.pr-editor-ribbon \{ display: none; \}/);
   assert.match(skin, /body\.pro-skin #modeler \.md-commandmanager \{ display: none; \}/);
   assert.match(src("../index.html"), /<link\b(?=[^>]*\brel="stylesheet")(?=[^>]*\bhref="css\/pro_skin\.css")[^>]*>/);
 });
@@ -478,7 +479,7 @@ test("UI Customize mode is switched off: nothing mounts, no entry offers it", ()
 test("left-handed layout: a Touch setting, off by default, that mirrors only the tablet/fold columns", () => {
   const mirror = src("side_mirror.js");
   assert.match(mirror, /return localStorage\.getItem\(KEY\) === "1";/); // off unless chosen
-  assert.match(mirror, /var want = leftHanded\(\) && document\.body\.classList\.contains\("dock-rail"\);/);
+  assert.match(mirror, /var want = leftHanded\(\) !== mirrored\(\) && document\.body\.classList\.contains\("dock-rail"\);/);
   const ui = src("touch_precision_ui.js");
   assert.match(ui, /import \{ leftHanded, setLeftHanded \} from "\.\/side_mirror\.js";/);
   assert.match(ui, /\[\{ left: false, key: "touch_side_right" \}, \{ left: true, key: "touch_side_left" \}\]/);
@@ -500,4 +501,48 @@ test("leaveEditorsOf: an editor open on a piece being deleted leaves first, othe
   assert.equal(left, 1);
   leaveEditorsOf([cab]); // already closed: nothing more
   assert.equal(left, 1);
+});
+
+test("a cabinet export replaces an already open plan scope before clicking", async () => {
+  const {runProductionTool} = await import("../js/pro_shell.js");
+  const cabinet = {id:"one",cab:{}};
+  rig({showing:"cab"});
+  registerEditor("cab",{editing:()=>cabinet});
+  let scope = null, clicked;
+  const nest = {isNestOpen:()=>true, nestCabinet:()=>scope, nestScopeLabel:()=>scope, openNest:it=>{scope=it;}};
+  const doc = {querySelector:()=>({click:()=>{clicked=scope;}})};
+  await runProductionTool({kind:"nestgo",value:"#nzPo"},null,doc,async()=>nest);
+  assert.equal(clicked,cabinet);
+});
+
+test("cabinet scope controls the quote, switch and filenames, including after switching to the plan", async () => {
+  const {makeSpec, specOf} = await import("../js/cabinet.js");
+  const {quote} = await import("../js/nest.js");
+  const items = ["one","two"].map(id => ({id,type:"cabsys",x:0,y:0,w:100,h:200,d:60,rot:0,
+    cab:makeSpec("w_classic",100,200,60)}));
+  const E = {lang:"en",opt:{useStock:false}};
+  const buttons = new Map();
+  const root = {style:{},querySelector:selector => selector === "#nzScope" ?
+    {appendChild:button=>buttons.set(button.text,button.click)} : null};
+  const noop = () => {};
+  const deps = {E,root,S:{items},getLang:()=>"en",specOf,quote,
+    T:key=>({wholePlan:"Whole plan",thisCab:"This cabinet",allCabs:"Every cabinet in the plan"}[key]),
+    btn:(text,click)=>({text,click}),fillMaterials:noop,fillSaw:noop,fillRack:noop,fillBook:noop,
+    fillSheets:noop,fillQuote:noop,fillSuppliers:noop,fillWarnings:noop};
+  const source = src("ui_nest.js");
+  const functions = ["openNest","fillScope","cabItems","recompute","scopedFileName"];
+  const code = functions.map(name=>sourceFunctionText(source,name)).join("\n");
+  const {openNest,scopedFileName} = Function(...Object.keys(deps),code+";return {openNest,scopedFileName}")(...Object.values(deps));
+  openNest(items[0]);
+  assert.deepEqual(E.q.items,[items[0]]);
+  assert.equal(E.q.total,quote([items[0]],E.opt).total);
+  assert.equal(scopedFileName("quote.html"),"quote-one.html");
+  buttons.get("Whole plan")();
+  assert.equal(E.q.total,quote(items,E.opt).total);
+  assert.equal(scopedFileName("quote.html"),"quote.html");
+  buttons.get("This cabinet")();
+  assert.equal(scopedFileName("cut-list.csv"),"cut-list-one.csv");
+  openNest(null);
+  assert.deepEqual(E.q.items,items);
+  assert.equal(scopedFileName("cut-list.csv"),"cut-list.csv");
 });

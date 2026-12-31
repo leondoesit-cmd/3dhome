@@ -260,7 +260,7 @@ test("targetLocked understands layers, rooms, groups and any locked object", () 
 
 test("select-tool idle hover lights focused layers only", () => {
   const hover = interaction.slice(
-    interaction.indexOf('if (!S.action && S.tool === "select") {'),
+    interaction.indexOf('if (!S.action && (!editable || S.tool === "select")) {'),
   ).slice(0, 3200);
   assert.match(hover, /structure: layerRank\("structure"\) === 0/);
   assert.match(hover, /furniture: layerRank\("furniture"\) === 0/);

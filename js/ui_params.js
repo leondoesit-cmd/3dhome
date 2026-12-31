@@ -5,23 +5,23 @@
    their own model and neither belongs to the selected-object switch that file
    is organised around — a parameter is global, and a room requirement is
    keyed by a room rather than by a selection. */
-import { S } from "./state.js";
+import { canEditPlan, S } from "./state.js";
 import { t } from "./i18n.js";
 import { render2D } from "./plan2d.js";
 import { detectRooms } from "./geometry.js";
 import { pushHistory } from "./history.js";
 import { flash } from "./ui.js";
-import { solveWallCons } from "./wall_constraints.js";
+import { applyWallPlan } from "./ui/wall_edit_actions.js";
 import {
   planVars, addPlanVar, removePlanVar, setPlanVar, resolvePlanParams,
 } from "./plan_params.js";
 import {
   consForRoom, addRoomArea, addRoomMinDim, addRoomRect, removeRoomCon,
   setRoomConValue, setRoomConMode, roomConError, roomConSatisfied,
-  roomAreaM2, roomMinDim, solveRoomCons,
+  roomAreaM2, roomMinDim, hasFourRoomCorners, solveRoomCons,
 } from "./room_cons.js";
 import { roomClearArea } from "./room_area.js";
-import { fmtLen, fmtAreaM2 } from "./display_units.js";
+import { fmtLen, fmtAreaM2, hebrewUnits } from "./display_units.js";
 
 /* ---- parameters --------------------------------------------------------- */
 
@@ -30,7 +30,7 @@ import { fmtLen, fmtAreaM2 } from "./display_units.js";
    the same solve as typing the number would have. */
 function applyParams() {
   var r = resolvePlanParams();
-  solveWallCons();
+  applyWallPlan({}, { mode: "whole", recorded: true });
   S.dirty3D = true;
   render2D();
   renderParams();
@@ -42,7 +42,7 @@ export function renderParams() {
     count = document.getElementById("pvCount");
   if (!host) return;
   var vars = planVars(),
-    resolved = resolvePlanParams();
+    resolved = resolvePlanParams({ readOnly: true });
   if (count) {
     count.textContent = vars.length ? String(vars.length) : "";
     count.classList.toggle("on", vars.length > 0);
@@ -58,6 +58,7 @@ export function renderParams() {
     name.value = v.name;
     name.title = t("pv_name");
     name.addEventListener("change", function () {
+      if (!canEditPlan()) return;
       pushHistory();
       // a refused rename must put the old name back in the box, or the field
       // shows a name the model does not have
@@ -74,6 +75,7 @@ export function renderParams() {
     expr.value = v.expr;
     expr.title = t("pv_expr");
     expr.addEventListener("change", function () {
+      if (!canEditPlan()) return;
       pushHistory();
       setPlanVar(v.id, null, expr.value);
       var out = applyParams();
@@ -100,6 +102,7 @@ export function renderParams() {
     del.innerHTML = '<i class="ph ph-x"></i>';
     del.title = t("del");
     del.addEventListener("click", function () {
+      if (!canEditPlan()) return;
       pushHistory();
       removePlanVar(v.id);
       applyParams();
@@ -114,6 +117,7 @@ export function renderParams() {
 }
 
 export function addParam() {
+  if (!canEditPlan()) return;
   pushHistory();
   // a name that is free on the first try, so the row is usable immediately
   var n = 1, name;
@@ -140,7 +144,7 @@ export function renderRoomCons(key) {
   if (measure)
     measure.textContent = t(clear && clear.area != null ? "rc_measure_usable" : "rc_measure_reference", {
       a: area == null ? "?" : fmtAreaM2(area),
-      d: narrow == null ? "?" : fmtLen(narrow, { domain: "rooms" }),
+      d: narrow == null ? "?" : hebrewUnits(fmtLen(narrow, { domain: "rooms" })),
     });
   if (rectBtn) rectBtn.disabled = !canSquare(key);
 
@@ -170,6 +174,7 @@ export function renderRoomCons(key) {
       inp.addEventListener("change", function () {
         var v = parseFloat(inp.value);
         if (!isFinite(v)) return;
+        if (!canEditPlan()) return;
         pushHistory();
         setRoomConValue(c.id, v);
         renderRoomCons(key);
@@ -189,6 +194,7 @@ export function renderRoomCons(key) {
       });
       mode.value = c.mode || "min";
       mode.addEventListener("change", function () {
+        if (!canEditPlan()) return;
         pushHistory();
         setRoomConMode(c.id, mode.value);
         renderRoomCons(key);
@@ -202,7 +208,7 @@ export function renderRoomCons(key) {
     if (err != null && !roomConSatisfied(c)) {
       var e = document.createElement("span");
       e.className = "con-err";
-      e.textContent = t("rc_short", { v: Math.round(err * 10) / 10 });
+      e.textContent = c.type==="roomRect" ? t("rc_checkOnly") : t("rc_short", { v: Math.round(err * 10) / 10 });
       row.appendChild(e);
     }
 
@@ -211,6 +217,7 @@ export function renderRoomCons(key) {
     del.innerHTML = '<i class="ph ph-x"></i>';
     del.title = t("del");
     del.addEventListener("click", function () {
+      if (!canEditPlan()) return;
       pushHistory();
       removeRoomCon(c.id);
       renderRoomCons(key);
@@ -227,11 +234,12 @@ export function renderRoomCons(key) {
    re-derivation. */
 function canSquare(key) {
   var r = detectRooms().find(function (q) { return q.key === key; });
-  return !!r && r.pts.length === 4;
+  return hasFourRoomCorners(r);
 }
 
 /* The room-panel verbs. Returns true when it handled the action. */
 export function runRoomConAction(act, key) {
+  if (!canEditPlan()) return false;
   if (!key) return false;
   var made = null;
   if (act === "rcArea") {
@@ -248,7 +256,7 @@ export function runRoomConAction(act, key) {
     pushHistory();
     made = addRoomRect(key);
     if (made) {
-      solveRoomCons();
+      solveRoomCons(made.id);
       S.dirty3D = true;
     }
   } else return false;

@@ -19,7 +19,7 @@
 //                 reading gives plausible walls; a printed apartment area
 //                 favours the reading whose footprint matches it, and gives
 //                 the scale when none does (area_scale.js)
-//   4. hatching   families of close parallels in one pen are removed
+//   4. hatching   keep the fill between cut faces, discard the strokes
 //   5. pairing    parallel faces 4–65 cm apart become wall centrelines; a face
 //                 bounds one wall only, nothing parallel may lie between the
 //                 faces, and pairs over dark fill go first. Unpaired strokes as
@@ -34,13 +34,20 @@
 // wall pens, and the second pass only lets those be faces.
 
 import { dimensionScale, scaleNotes } from "./dimensions.js";
-import { roomLabelScale, runsRoomScale } from "./room_scale.js";
-import { lightWallFills } from "./wall_tones.js";
+import { bandLabelScale, roomLabelScale, runsRoomScale } from "./room_scale.js";
+import { bandThickness, floorEdge, lightWallFills, onFloor, spanHasInk } from "./wall_tones.js";
 import { statedAreas } from "./area_labels.js";
 import { areaCheck, mainDrawingBox, seedScale, footprintShare } from "./area_scale.js";
 import { convertCadToWalls } from "../cad_to_walls.js";
-import { arcScale } from "./door_scale.js";
-import { keepMainNetwork } from "./wall_network.js";
+import { arcScale, outlinedDoorScale } from "./door_scale.js";
+import { keepMainNetwork, distinctWalls, pruneFittings } from "./wall_network.js";
+import { glazedWalls } from "./glazed_walls.js";
+import { visibleInk } from "./hidden_ink.js";
+import { withoutGlyphs, textBand } from "./wall_text.js";
+import { hatchBands, hatchEvidence, removeHatching } from "./hatch_walls.js";
+import { arcOf, chainArcs, markTessellatedArcs } from "./plan_arcs.js";
+export { removeHatching };
+export { byDirection, levelIndex };
 export { arcScale };
 // for js/plan_recog/door_scale.js (live bindings: it sees every reassignment)
 export { DEG, DOOR_PRIOR_CM };
@@ -58,6 +65,10 @@ const OPENING_MIN_CM = 45, OPENING_MAX_CM = 320;
 // the commonest interior door leaf: 80 cm in Israel and most of Europe, 32" (81 cm) in the US
 const DOOR_PRIOR_CM = 80;
 const HATCH_PITCH_MAX_CM = 15;
+// a fill this broad on average (2 · area / perimeter) is a floor
+const FLOOR_MIN_CM = 80;
+// …and this much wall-wide fill edge makes a sheet of filled walls
+const FILLED_FACES_MIN_CM = 6000;
 const CAVITY_MIN_CM = 1, CAVITY_MAX_CM = 12;
 // with nothing to measure, assume the drawing spans about this much
 const ASSUMED_PLAN_CM = 1000;
@@ -110,91 +121,24 @@ function unionFind(n) {
 
 // ------------------------------------------------------------ 1. segments
 
-function fitCircle(points) {
-  // algebraic (Kåsa) least-squares circle
-  let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0, sz = 0;
-  const n = points.length;
-  for (const p of points) {
-    const z = p.x * p.x + p.y * p.y;
-    sx += p.x; sy += p.y; sxx += p.x * p.x; syy += p.y * p.y; sxy += p.x * p.y;
-    sxz += p.x * z; syz += p.y * z; sz += z;
-  }
-  const A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], B = [-sxz, -syz, -sz];
-  const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-  const D = det3(A);
-  if (!(Math.abs(D) > 1e-9)) return null;
-  const col = (k) => A.map((row, i) => row.map((v, j) => (j === k ? B[i] : v)));
-  const a = det3(col(0)) / D, b = det3(col(1)) / D, c = det3(col(2)) / D;
-  const cx = -a / 2, cy = -b / 2, r = Math.sqrt(Math.max(0, cx * cx + cy * cy - c));
-  return r > 0 && Number.isFinite(r) ? { x: cx, y: cy, r } : null;
-}
-
-function arcOf(points) {
-  if (points.length < 3) return null;
-  const c = fitCircle(points);
-  if (!c) return null;
-  const err = points.reduce((m, p) => Math.max(m, Math.abs(Math.hypot(p.x - c.x, p.y - c.y) - c.r)), 0);
-  if (err > Math.max(0.5, c.r * 0.04)) return null;
-  let sweep = 0;
-  for (let i = 1; i < points.length; i++) {
-    let d = Math.atan2(points[i].y - c.y, points[i].x - c.x) - Math.atan2(points[i - 1].y - c.y, points[i - 1].x - c.x);
-    while (d > Math.PI) d -= 2 * Math.PI;
-    while (d < -Math.PI) d += 2 * Math.PI;
-    sweep += d;
-  }
-  return {
-    center: { x: c.x, y: c.y }, r: c.r, sweep: Math.abs(sweep),
-    start: points[0], end: points[points.length - 1], mid: points[Math.floor(points.length / 2)],
-  };
-}
-
-// Many CAD exports flatten arcs into polylines before writing the PDF, so a
-// door swing arrives as a run of short straight segments. A run of at least
-// four segments of similar length, each turning the same way by a small
-// angle, that sits on a circle, is marked curved — as if it had been drawn
-// with Bézier curves.
-function markTessellatedArcs(pts, kinds) {
-  const n = pts.length - 1; // segments 1..n (segment i = pts[i-1] → pts[i])
-  if (n < 4) return kinds;
-  const dir = [], len = [];
-  for (let i = 1; i <= n; i++) {
-    dir[i] = Math.atan2(pts[i].y - pts[i - 1].y, pts[i].x - pts[i - 1].x);
-    len[i] = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-  }
-  const turn = (i) => {
-    let d = dir[i + 1] - dir[i];
-    while (d > Math.PI) d -= 2 * Math.PI;
-    while (d < -Math.PI) d += 2 * Math.PI;
-    return d;
-  };
-  const out = kinds.slice();
-  let s = 1;
-  while (s < n) {
-    let e = s;
-    const sign = Math.sign(turn(s));
-    while (e < n) {
-      const d = turn(e);
-      if (Math.sign(d) !== sign || Math.abs(d) < 0.5 * DEG || Math.abs(d) > 25 * DEG) break;
-      if (len[e + 1] > 2.5 * len[s] || len[e + 1] < len[s] / 2.5) break;
-      e++;
-    }
-    if (e - s + 1 >= 4) {
-      const arc = arcOf(pts.slice(s - 1, e + 1));
-      if (arc && arc.sweep > 20 * DEG) for (let i = s; i <= e; i++) out[i] = true;
-    }
-    s = e > s ? e + 1 : s + 1;
-  }
-  return out;
-}
-
 export function collectSegments(prims) {
-  const segments = [], arcs = [];
-  for (const path of prims.paths) {
+  const { segments, arcs } = drawingInk(prims);
+  return { segments, arcs };
+}
+
+function drawingInk(prims) {
+  prims = withoutGlyphs(prims, boundsOf);
+  const pale = lightWallFills(prims.paths, Math.max(prims.width || 0, prims.height || 0) || 1000);
+  const segments = [], arcs = [], visible = visibleInk(prims.paths, (p) => luminance(p.fill) < 245, boundsOf);
+  for (const [order, path] of prims.paths.entries()) {
     // a dash pattern only affects the stroke: dashed strokes (hidden or
     // overhead lines) are dropped, the fill of the same path is not
     const strokeInk = path.stroke && !path.dashed && luminance(path.stroke) < 235;
-    const fillInk = path.fill && luminance(path.fill) < 235;
+    // A verified pale wall band supplies faces as well as interior ink.
+    const band = pale(path);
+    const fillInk = path.fill && (luminance(path.fill) < 235 || band);
     if (!strokeInk && !fillInk) continue;
+    const penWidth = fillInk && !strokeInk ? bandThickness(path) : Infinity;
     for (const sp of path.subpaths) {
       const pts = sp.points;
       const kinds = sp.curvedSeg || pts.map((_, i) => i > 0 && !!sp.curved);
@@ -222,9 +166,10 @@ export function collectSegments(prims) {
         }
         endRun();
         if (!(Math.hypot(b.x - a.x, b.y - a.y) >= 0.2)) continue;
-        segments.push({
-          a, b,
+        for (const [p, q] of fillInk ? [[a, b]] : visible(a, b, order)) segments.push({
+          a: p, b: q,
           fill: fillInk ? path.fill : null,
+          band: !!band, penWidth,
           lineWidth: strokeInk ? path.lineWidth : 0,
           strokeInk: strokeInk ? luminance(path.stroke) : 255,
         });
@@ -232,99 +177,22 @@ export function collectSegments(prims) {
       endRun();
     }
   }
-  return { segments: chainArcs(segments, arcs), arcs };
-}
-
-// Some exporters go further and write every piece of a flattened arc as its
-// own two-point path. Chain stroked segments of one pen that meet end to end
-// (where exactly two meet) into polylines, and turn the arc-like runs of
-// those into arcs; everything else stays a segment.
-function chainArcs(segments, arcs) {
-  const key = (p) => Math.round(p.x * 20) + "," + Math.round(p.y * 20);
-  const ends = new Map();
-  segments.forEach((s, i) => {
-    if (!s.lineWidth || s.fill) return;
-    const L = Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y);
-    if (L > 40) return; // arc pieces are short
-    for (const p of [s.a, s.b]) {
-      const k = key(p);
-      if (!ends.has(k)) ends.set(k, []);
-      ends.get(k).push(i);
-    }
-  });
-  const consumed = new Set(), seen = new Set();
-  const pen = (s) => s.lineWidth.toFixed(2) + "/" + Math.round(s.strokeInk);
-  const next = (i, p) => {
-    const list = ends.get(key(p)) || [];
-    if (list.length !== 2) return -1;
-    const j = list[0] === i ? list[1] : list[0];
-    return j !== i && !seen.has(j) && pen(segments[j]) === pen(segments[i]) ? j : -1;
-  };
-  for (const [, list] of ends) {
-    for (const start of list) {
-      if (seen.has(start)) continue;
-      // grow a chain both ways from `start`
-      seen.add(start);
-      const s0 = segments[start];
-      let pts = [s0.a, s0.b], ids = [start];
-      for (const forward of [true, false]) {
-        let cur = start, tip = forward ? s0.b : s0.a;
-        for (let guard = 0; guard < 10000; guard++) {
-          const j = next(cur, tip);
-          if (j < 0) break;
-          seen.add(j);
-          const sj = segments[j];
-          const far = key(sj.a) === key(tip) ? sj.b : sj.a;
-          if (forward) {
-            pts.push(far);
-            ids.push(j);
-          } else {
-            pts.unshift(far);
-            ids.unshift(j);
-          }
-          cur = j;
-          tip = far;
-        }
-      }
-      if (ids.length < 4) continue;
-      const kinds = markTessellatedArcs(pts, pts.map(() => false));
-      let run = null;
-      const flush = () => {
-        if (run && run.ids.length >= 4) {
-          const arc = arcOf(run.pts);
-          if (arc) {
-            arcs.push(arc);
-            run.ids.forEach((id) => consumed.add(id));
-          }
-        }
-        run = null;
-      };
-      for (let i = 1; i < pts.length; i++) {
-        if (kinds[i]) {
-          if (!run) run = { pts: [pts[i - 1]], ids: [] };
-          run.pts.push(pts[i]);
-          run.ids.push(ids[i - 1]);
-        } else flush();
-      }
-      flush();
-    }
-  }
-  return consumed.size ? segments.filter((_, i) => !consumed.has(i)) : segments;
+  return { prims, pale, segments: chainArcs(segments, arcs), arcs };
 }
 
 // Dark fills (poché, or a hatch pattern): a pair of faces with fill between
 // them is almost certainly a wall. Each path is tested as a whole with its
 // own fill rule, so a wall ring around a room hole leaves the room empty.
-function fillIndex(prims) {
-  const fills = [];
+function fillIndex(prims, pale, bands = []) {
+  const fills = bands.map((ring) => ({ rings: [ring], tone: 0, ...boundsOf(ring) }));
   // pale wall fills count too, where the sheet draws walls in a pale band
-  const pale = lightWallFills(prims.paths, Math.max(prims.width || 0, prims.height || 0) || 1000);
   for (const path of prims.paths) {
     if (!path.fill || !(luminance(path.fill) < 200 || pale(path))) continue;
     const rings = path.subpaths.filter((sp) => sp.points.length >= 3).map((sp) => sp.points);
     if (!rings.length) continue;
-    fills.push({ rings, evenOdd: !!path.evenOdd, ...boundsOf(rings.flat()) });
+    fills.push({ rings, evenOdd: !!path.evenOdd, tone: luminance(path.fill), ...boundsOf(rings.flat()) });
   }
+  fills.forEach((f, i) => { f.order = i; });
   const insideFill = (p, f) => {
     let winding = 0, crossings = 0;
     for (const pts of f.rings) {
@@ -351,7 +219,19 @@ function fillIndex(prims) {
     }
   }
   const hit = (p, f) => p.x >= f.x0 && p.x <= f.x1 && p.y >= f.y0 && p.y <= f.y1 && insideFill(p, f);
-  return (p) => wide.some((f) => hit(p, f)) || (grid.get(Math.floor(p.x / CELL) + "," + Math.floor(p.y / CELL)) || []).some((f) => hit(p, f));
+  const near = (p) => grid.get(Math.floor(p.x / CELL) + "," + Math.floor(p.y / CELL)) || [];
+  const filled = (p) => wide.some((f) => hit(p, f)) || near(p).some((f) => hit(p, f));
+  // tone of the fill painted last at p, null on bare paper
+  filled.tone = (p) => {
+    let top = null;
+    for (const list of [wide, near(p)]) for (let i = list.length - 1; i >= 0; i--) {
+      const f = list[i];
+      if (top && f.order < top.order) break;
+      if (hit(p, f)) { top = f; break; }
+    }
+    return top && top.tone;
+  };
+  return filled;
 }
 
 // A line along the edge of a fill: on most samples one side is filled and
@@ -519,7 +399,7 @@ function principalAxis(lines) {
 // draw each layer in its own style, so walls share a few styles and
 // furniture, dimensions and glazing use others.
 export function styleKey(l) {
-  const fill = l.fill ? "F" + Math.round(luminance(l.fill) / 40) : "";
+  const fill = l.fill ? (luminance(l.fill) >= 235 ? "band" : "F" + Math.round(luminance(l.fill) / 40)) : "";
   const pen = l.lineWidth > 0 ? Math.round(l.lineWidth * 5) / 5 + ":" + Math.round(l.strokeInk / 40) : "";
   return fill + "|" + pen;
 }
@@ -547,10 +427,14 @@ export function mergeCollinear(lines, offTol = 0.3, gapTol = 0.6) {
       const c = run.reduce((s, l) => s + l.c * l.L, 0) / (run.reduce((s, l) => s + l.L, 0) || 1);
       let cur = null;
       for (const l of run) {
-        if (cur && l.t0 <= cur.t1 + gapTol) cur.t1 = Math.max(cur.t1, l.t1);
+        if (cur && l.t0 <= cur.t1 + gapTol) {
+          cur.t1 = Math.max(cur.t1, l.t1);
+          // a floor's edge running on into a wall's: the wall's breadth counts
+          cur.penWidth = Math.min(cur.penWidth, l.penWidth);
+        }
         else {
           if (cur) out.push(cur);
-          cur = { th: l.th, u: l.u, n: l.n, c, t0: l.t0, t1: l.t1, fill: l.fill, lineWidth: l.lineWidth, strokeInk: l.strokeInk };
+          cur = { th: l.th, u: l.u, n: l.n, c, t0: l.t0, t1: l.t1, fill: l.fill, penWidth: l.penWidth, lineWidth: l.lineWidth, strokeInk: l.strokeInk };
         }
       }
       if (cur) out.push(cur);
@@ -563,68 +447,6 @@ export function mergeCollinear(lines, offTol = 0.3, gapTol = 0.6) {
   }
   return out;
 }
-
-// ------------------------------------------------------------ 4. hatching
-
-// Hatching (and stair treads) are families of close parallels drawn in one
-// pen: lines are linked when they overlap, have similar lengths and lie
-// within `maxSpacing` of each other (hatch pitch is a few cm on any sheet; a
-// wall's two faces are one link, glazing makes four). A family of five or
-// more is removed whole. Families interleave freely — two hatch directions
-// that happen to be parallel near a 45° wall still form one family.
-export function removeHatching(lines, maxSpacing = Infinity) {
-  const uf = unionFind(lines.length);
-  const groups = new Map();
-  lines.forEach((l, i) => {
-    const key = l.th + "/" + styleKey(l);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(i);
-  });
-  for (const idx of groups.values()) {
-    if (idx.length < 5) continue;
-    idx.sort((p, q) => lines[p].c - lines[q].c);
-    const index = levelIndex(lines, idx);
-    for (const i of idx) {
-      const a = lines[i];
-      index.each(a.c + 0.3, a.c + Math.min(maxSpacing, 1.5 * a.L), a.t0, a.t1, (j) => {
-        const b = lines[j], gap = b.c - a.c;
-        if (Math.min(a.t1, b.t1) - Math.max(a.t0, b.t0) <= 0.3 * Math.min(a.L, b.L)) return;
-        if (Math.max(a.L, b.L) > 3 * Math.min(a.L, b.L) || gap > 1.5 * Math.min(a.L, b.L)) return;
-        uf.union(i, j);
-      });
-    }
-  }
-  // a family is hatching when it has 5+ distinct strokes: lines under 1 unit
-  // (a point of paper) apart are one stroke drawn more than once — a wall
-  // face doubled by its fill's edge or drawn as a hairline strip — and a
-  // stack of those is a layered wall, not a hatch. 8+ lines inside one such
-  // stroke is shading drawn as lines, which goes too. A hatch is also drawn
-  // at one pitch: most gaps between its strokes are near their median, where
-  // the faces of a layered wall (lining, leaf, cavity, cladding) are not
-  const offsets = new Map();
-  lines.forEach((l, i) => {
-    if (uf.size(i) < 5) return;
-    const r = uf.find(i);
-    if (!offsets.has(r)) offsets.set(r, []);
-    offsets.get(r).push(l.c);
-  });
-  const hatch = new Set();
-  for (const [r, cs] of offsets) {
-    cs.sort((p, q) => p - q);
-    let run = 1, dense = false;
-    const at = [cs[0]];
-    for (let i = 1; i < cs.length; i++) {
-      if (cs[i] - cs[i - 1] > 1) { at.push(cs[i]); run = 1; } else if (++run >= 8) dense = true;
-    }
-    const gaps = at.slice(1).map((c, i) => c - at[i]).sort((p, q) => p - q);
-    const median = gaps[gaps.length >> 1];
-    const even = gaps.filter((g) => Math.abs(g - median) <= 0.25 * median).length >= 0.6 * gaps.length;
-    if ((at.length >= 5 && even) || dense) hatch.add(r);
-  }
-  return lines.filter((_, i) => uf.size(i) < 5 || !hatch.has(uf.find(i)));
-}
-
-// --------------------------------------------------------------- 3. scale
 
 // ------------------------------------------------------------- intervals
 
@@ -652,11 +474,10 @@ const endpoint = (w, t) => ({ x: w.u.x * t + w.n.x * w.c, y: w.u.y * t + w.n.y *
 // Returns { walls, used } — used[i]: stretches of line i that bound a wall.
 // `faceOk(line)` limits which lines may be faces (all lines still block pairs
 // across them).
-function pairFaces(lines, groups, k, inFill, faceOk, strong = () => true) {
+function pairFaces(lines, groups, k, inFill, faceOk, strong = () => true, preferCut = false, solid = false) {
   const tMin = WALL_MIN_CM / k, tMax = WALL_MAX_CM / k, minLen = Math.max(1, 8 / k);
-  // A drawn face separates wall from air, so it bounds at most one wall —
-  // this is what stops a door leaf or a counter edge pairing with a wall's
-  // open side.
+  // A face normally bounds one wall. A door leaf or a counter edge
+  // must not pair with the open side of an occupied face.
   // Lines lying on top of each other (a fill edge, its outline, a hairline)
   // are one drawn face: they share one record of where they bound a wall.
   const faceOf = new Int32Array(lines.length);
@@ -670,7 +491,18 @@ function pairFaces(lines, groups, k, inFill, faceOk, strong = () => true) {
     }
   }
   const usedFace = Array.from({ length: faces }, () => []);
+  // A short hatched partition can abut a longer solid wall along part
+  // of its face. Keep both sections where the two fills meet. Record
+  // which side each interval used, so even a filled pair cannot claim
+  // the same side twice. Unfilled pairs still block both sides.
+  const mixed = lines.some((l) => l.hatched);
+  const occupied = (face, side, filled, hatch) => {
+    const spans = usedFace[face];
+    if (!mixed || !filled || !spans.length) return spans;
+    return spans.filter(([, , usedSide, wasHatch]) => usedSide !== -side || !(hatch || wasHatch));
+  };
   const eligible = lines.map((l) => !l.annotation && faceOk(l));
+  const pale = lines.map(l => !!l.fill && luminance(l.fill) >= 235);
   const candidates = [];
   const indexes = new Map();
   for (const [th, idx] of groups) {
@@ -687,17 +519,27 @@ function pairFaces(lines, groups, k, inFill, faceOk, strong = () => true) {
         const o0 = Math.max(li.t0, lj.t0), o1 = Math.min(li.t1, lj.t1);
         if (o1 - o0 < minLen) return;
         const mid = (li.c + lj.c) / 2, tm = (o0 + o1) / 2;
-        const filled = inFill({ x: li.u.x * tm + li.n.x * mid, y: li.u.y * tm + li.n.y * mid });
-        candidates.push({ lo: i, hi: j, d: lj.c - li.c, o0, o1, filled });
+        const filled = inFill({ x: li.u.x * tm + li.n.x * mid, y: li.u.y * tm + li.n.y * mid }) &&
+          !(inFill.tone && onFloor(li, mid, o0, o1, inFill.tone, 75 / k));
+        // A hairline fitting beside a pale band can borrow the wall face.
+        // Require a physical partition width before treating it as a wall.
+        if ((lj.c - li.c) * k < 6 && ((!lj.fill && pale[i]) || (!li.fill && pale[j]))) return;
+        // On mixed sheets the hatch outlines teach us the cut pen. A
+        // matching pair ending at the same jamb beats a closer fixture.
+        const cut = preferCut && strong(li) && strong(lj) && Math.abs(li.t0 - lj.t0) < 0.3 && Math.abs(li.t1 - lj.t1) < 0.3;
+        // A pale facing cannot take a filled wall's edge and leave a false opening.
+        candidates.push({ lo: i, hi: j, d: lj.c - li.c, o0, o1, filled, cut, facing: filled && (pale[i] || pale[j]) });
       });
     }
   }
-  // dark fill first, then thinnest: a face belongs to its nearest partner
-  candidates.sort((p, q) => (q.filled - p.filled) || p.d - q.d);
+  candidates.sort((p, q) => (q.filled - p.filled) || (q.cut - p.cut) || (p.facing - q.facing) || p.d - q.d);
   const walls = [];
   for (const cnd of candidates) {
     const L = lines[cnd.lo], H = lines[cnd.hi];
-    let spans = subtract(subtract([[cnd.o0, cnd.o1]], usedFace[faceOf[cnd.lo]]), usedFace[faceOf[cnd.hi]]);
+    const hatch = L.hatched || H.hatched;
+    const lo = faceOf[cnd.lo], hi = faceOf[cnd.hi];
+    let spans = subtract([[cnd.o0, cnd.o1]], occupied(lo, 1, cnd.filled, hatch));
+    spans = subtract(spans, occupied(hi, -1, cnd.filled, hatch));
     if (!spans.length) continue;
     // nothing parallel strictly between the faces
     indexes.get(L.th).each(L.c + 0.25, H.c - 0.25, cnd.o0, cnd.o1, (m) => {
@@ -707,9 +549,19 @@ function pairFaces(lines, groups, k, inFill, faceOk, strong = () => true) {
     });
     for (const [s0, s1] of spans) {
       if (s1 - s0 < Math.max(1, Math.min(0.5 * cnd.d, 10 / k))) continue;
-      usedFace[faceOf[cnd.lo]].push([s0, s1]);
-      usedFace[faceOf[cnd.hi]].push([s0, s1]);
-      walls.push({ th: L.th, u: L.u, n: L.n, c: (L.c + H.c) / 2, t0: s0, t1: s1, thickness: cnd.d, filled: cnd.filled, styles: [styleKey(L), styleKey(H)] });
+      let backed = cnd.filled;
+      // An outlined pen can be a face of an unfilled partition.
+      // Leave those for the junction test, just like stroked faces.
+      if (solid && Math.min(L.penWidth, H.penWidth) * k < 2) {
+        backed = spanHasInk(L, H, s0, s1, inFill);
+        // Two outlined pens with nothing between them can still be a
+        // partition, whole or in pieces beside a doorway. Once openings are
+        // joined it must meet walls at both ends, as every unfilled wall here.
+        if (!backed && (cnd.d * k < 7 || cnd.d * k > 16 || (s1 - s0) * k < 30)) continue;
+      }
+      usedFace[lo].push([s0, s1, backed ? 1 : 0, hatch]);
+      usedFace[hi].push([s0, s1, backed ? -1 : 0, hatch]);
+      walls.push({ th: L.th, u: L.u, n: L.n, c: (L.c + H.c) / 2, t0: s0, t1: s1, thickness: cnd.d, filled: backed, styles: [styleKey(L), styleKey(H)] });
     }
   }
   return { walls, used: lines.map((_, i) => usedFace[faceOf[i]]) };
@@ -718,8 +570,9 @@ function pairFaces(lines, groups, k, inFill, faceOk, strong = () => true) {
 // A line with dark fill on both sides is a seam inside the poché (between a
 // structure layer and an insulation layer, or two fill shapes meeting), not a
 // face: it neither bounds a wall nor blocks the pair of outer faces across it.
-function removeSeams(lines, inFill) {
+function removeSeams(lines, inFill, k) {
   return lines.filter((l) => {
+    if (floorEdge(l, inFill.tone, 75 / k)) return true;
     // fill on both sides along (nearly) the whole line — a face that runs
     // into a neighbouring wall's fill at a corner, for part of its length, is
     // still a face. Probed close by as well, so a seam a hair inside the
@@ -870,7 +723,7 @@ function pruneContained(walls) {
 // Wall lines: walls sharing one centreline and roughly one thickness.
 // Only pieces within `reach` of each other along the line are linked: further
 // apart, nothing between them is an opening anyway.
-function wallLines(walls, reach = Infinity) {
+function wallLines(walls, reach = Infinity, normalReach = reach) {
   const uf = unionFind(walls.length);
   for (const idx of byDirection(walls).values()) {
     const index = levelIndex(walls, idx);
@@ -878,6 +731,7 @@ function wallLines(walls, reach = Infinity) {
       const p = walls[i];
       index.each(p.c, p.c + 0.3 * p.thickness, p.t0 - reach, p.t1 + reach, (j) => {
         const q = walls[j];
+        if ((!p.filled || !q.filled) && Math.max(q.t0 - p.t1, p.t0 - q.t1) > normalReach) return;
         if (j === i || q.c - p.c > 0.3 * Math.min(p.thickness, q.thickness)) return;
         if (Math.abs(p.thickness - q.thickness) > 0.35 * Math.max(p.thickness, q.thickness)) return;
         uf.union(i, j);
@@ -897,7 +751,7 @@ function wallLines(walls, reach = Infinity) {
 // inside a window opening (and may chain from one window to the next along a
 // facade). Anything clearly thinner than a wall line, inside its band, with a
 // piece of that wall line before and after it, and no longer than an opening
-// can be, is that — not a wall.
+// can be, is that — not a wall. A filled one is a thinner wall: glass is not.
 function dropGlazingStacks(walls, k) {
   const drop = new Set();
   const groups = byDirection(walls);
@@ -907,7 +761,7 @@ function dropGlazingStacks(walls, k) {
     const c = line.reduce((s, w) => s + w.c, 0) / line.length;
     for (const i of groups.get(line[0].th) || []) {
       const w = walls[i];
-      if (w.thickness * 1.5 > T || Math.abs(w.c - c) > T / 2 || (w.t1 - w.t0) * k > OPENING_MAX_CM) continue;
+      if (w.filled || w.thickness * 1.5 > T || Math.abs(w.c - c) > T / 2 || (w.t1 - w.t0) * k > OPENING_MAX_CM) continue;
       let before = -Infinity, after = Infinity;
       for (const p of line) {
         if (p.t1 <= w.t0 + 0.5) before = Math.max(before, p.t1);
@@ -962,13 +816,23 @@ function classifyGap(th, c, T, g0, g1, groupLines, arcs, k) {
   return { type: door ? "door" : glazing >= 1 ? "window" : "passage", door, glazing };
 }
 
+function solidBetween(solids, a, b) {
+  const gap = b.t0 - a.t1, T = Math.max(a.thickness, b.thickness);
+  return !!solids && solids.some((w) => w !== a && w !== b && Math.abs(w.c - (a.c + b.c) / 2) < T / 2 &&
+    w.thickness >= 0.3 * T && Math.min(w.t1, b.t0) - Math.max(w.t0, a.t1) > 0.7 * gap);
+}
+
 // Walk each wall line in order; a gap of opening size between consecutive
 // pieces is classified and, if it is an opening, the pieces are joined with
 // the opening on the joined wall.
-function joinOpenings(walls, lines, lineGroups, arcs, k) {
+function joinOpenings(walls, lines, lineGroups, arcs, k, hatched) {
   const minGap = OPENING_MIN_CM / k, maxGap = OPENING_MAX_CM / k;
   const out = [], openings = [], gaps = [];
-  for (const line of wallLines(walls, maxGap)) {
+  // Long sliding banks need solid piers and two rails spanning the gap.
+  const bank = 600 / k;
+  const solids = new Map();
+  for (const w of walls) if (w.filled) solids.set(w.th, (solids.get(w.th) || []).concat(w));
+  for (const line of wallLines(walls, bank, maxGap)) {
     const groupLines = (lineGroups.get(line[0].th) || []).map((i) => lines[i]);
     let cur = { ...line[0] };
     for (let m = 1; m < line.length; m++) {
@@ -978,14 +842,18 @@ function joinOpenings(walls, lines, lineGroups, arcs, k) {
       // pieces are grouped transitively; only join neighbours that really
       // share a centreline, so offsets cannot drift along a chain
       if (Math.abs(q.c - cur.c) > 0.3 * Math.min(q.thickness, cur.thickness)) joined = false;
-      else if (gap <= 0) joined = true; // overlapping pieces of one wall
-      else if (gap >= minGap && gap <= maxGap) {
+      // A change of section (e.g. 30 to 20 cm) where two runs meet
+      // should not average their thicknesses across the entire facade.
+      else if (gap <= 0) joined = !hatched || gap < -0.3 || Math.min(cur.thickness, q.thickness) >= 0.75 * Math.max(cur.thickness, q.thickness);
+      // a thinner solid wall between two piers is no opening
+      else if (gap >= minGap && cur.filled && q.filled && solidBetween(solids.get(cur.th), cur, q)) joined = false;
+      else if (gap >= minGap && (gap <= maxGap || (gap <= bank && cur.filled && q.filled))) {
         const T = (cur.thickness + q.thickness) / 2, c = (cur.c + q.c) / 2;
         const info = classifyGap(cur.th, c, T, cur.t1, q.t0, groupLines, arcs, k);
         // a bare gap is only a passage when it is wall-like on both sides
         // (long enough to be wall, not a stub of something else)
         const bare = info.type === "passage" && (gap > 250 / k || cur.t1 - cur.t0 < cur.thickness || q.t1 - q.t0 < q.thickness);
-        if (!bare) {
+        if (!bare && (gap <= maxGap || info.glazing >= 2)) {
           openings.push({ type: info.type, th: cur.th, c, t: (cur.t1 + q.t0) / 2, width: gap, door: info.door, glazing: info.glazing });
           gaps.push({ th: cur.th, c, band: T, g0: cur.t1, g1: q.t0 });
           joined = true;
@@ -1097,8 +965,8 @@ function plausibility(result, extent) {
  * scale.source "none" means nothing on the sheet gave a scale: geometry is
  * right up to an assumed size and the caller should ask for a calibration.
  */
-export function recognizeVectorPlan(prims, options = {}) {
-  const { segments, arcs } = collectSegments(prims);
+export function recognizeVectorPlan(sheet, options = {}) {
+  const { prims, pale, segments, arcs } = drawingInk(sheet);
   let lines = snapAngles(segments.map(lineOf));
   const axis = principalAxis(lines);
   lines = mergeCollinear(lines);
@@ -1110,7 +978,7 @@ export function recognizeVectorPlan(prims, options = {}) {
   // with their bounding ticks / extension lines (found while reading the
   // scale), and the sheet border / title-block frame hugging the page edge.
   const annotation = new Set();
-  const inFill = fillIndex(prims);
+  const inFill = fillIndex(prims, pale);
   const W = prims.width || 0, H = prims.height || 0;
   if (W && H) {
     const nearEdge = (v, size) => v < 0.05 * size || v > 0.95 * size;
@@ -1122,7 +990,7 @@ export function recognizeVectorPlan(prims, options = {}) {
   }
 
   // ---- scale candidates
-  let candidates = [];
+  let candidates = [], measured = false;
   // the sheet's line work spans roughly 3–100 m
   const plausible = (k) => extent * k >= 300 && extent * k <= 10000;
   if (options.cmPerUnit > 0) candidates = [{ cmPerUnit: options.cmPerUnit, source: "given", support: 0, confidence: 1 }];
@@ -1134,6 +1002,7 @@ export function recognizeVectorPlan(prims, options = {}) {
     // the plan
     const notes = scaleNotes(prims.texts || []).filter((n) => plausible(n.cmPerUnit));
     if (dims && dims.support >= 2) {
+      measured = dims.measured;
       // a line with fill on one side is a wall face, even when a dimension
       // measures to it in the dimension's own pen
       dims.annotation.forEach((l) => { if (!bordersFill(l, inFill)) annotation.add(l); });
@@ -1147,8 +1016,26 @@ export function recognizeVectorPlan(prims, options = {}) {
       candidates = notes.map((n) => ({ cmPerUnit: n.cmPerUnit, source: "scale-note", support: 0, confidence: 0.7, note: n.text, at: n.at }));
     }
   }
+  if (!measured && candidates.length && candidates.every(c => c.source === "dimensions" && c.confidence < 0.9)) {
+    const sizes = bandLabelScale(prims.texts || [], segments.filter(l => l.band).map(lineOf));
+    // A stray chain can choose the wrong unit. Only replace weak chains
+    // contradicted by more independent room measurements.
+    if (sizes && plausible(sizes.cmPerUnit) && candidates.every(c =>
+      c.support < sizes.support && Math.abs(c.cmPerUnit / sizes.cmPerUnit - 1) > 0.1)) candidates = [sizes];
+  }
   if (!candidates.length) {
-    const fromArcs = arcScale(arcs);
+    const outlined = outlinedDoorScale(prims.paths, linesAll, arcOf);
+    const strokes = arcScale(arcs);
+    let fromArcs = strokes;
+    if (outlined && plausible(outlined.cmPerUnit)) {
+      if (!strokes || !plausible(strokes.cmPerUnit)) fromArcs = outlined;
+      else if (Math.abs(outlined.cmPerUnit / strokes.cmPerUnit - 1) > 0.15) {
+        // As within a single pen family, a much smaller repeated radius
+        // is probably furniture. Prefer strokes for comparable sizes.
+        const larger = strokes.cmPerUnit > 1.5 * outlined.cmPerUnit ? outlined : strokes;
+        fromArcs = { ...larger, confidence: 0.2 };
+      }
+    }
     candidates = [fromArcs || { cmPerUnit: ASSUMED_PLAN_CM / extent, source: "none", support: 0, confidence: 0 }];
   }
   // door swings as a check between competing readings: a believable scale
@@ -1157,7 +1044,14 @@ export function recognizeVectorPlan(prims, options = {}) {
   const doorFit = (k) => (swings.length < 2 ? 0 : swings.filter((a) => a.r * k >= 55 && a.r * k <= 110).length / swings.length);
 
   lines = lines.map((l) => (annotation.has(l) ? { ...l, annotation: true } : l));
-  const run = (scale) => recognizeAtScale(lines, arcs, scale, inFill, options);
+  const bands = hatchBands(lines);
+  const run = (scale) => {
+    const hatch = hatchEvidence(bands, lines, scale);
+    const inHatch = hatch.rings.length && fillIndex({ paths: [] }, pale, hatch.rings);
+    const filled = (p) => (inHatch && inHatch(p)) || inFill(p);
+    filled.tone = (p) => (inHatch && inHatch(p) ? 0 : inFill.tone(p));
+    return recognizeAtScale(hatch.lines, arcs, scale, filled, options, lines.length, prims.texts);
+  };
 
   // ambiguous units (mm vs cm labels): keep the reading with believable walls
   const runs = candidates.map((scale) => ({ scale, r: run(scale) }));
@@ -1167,7 +1061,8 @@ export function recognizeVectorPlan(prims, options = {}) {
   let rooms = options.cmPerUnit > 0 ? null : runsRoomScale(prims.texts || [], runs, axis);
   // bare sizes alone need five labels (three agree by chance too often), and
   // never displace a printed scale the dimensions confirmed
-  let roomsOk = !!rooms && rooms.support >= (rooms.sizesOnly ? 5 : 3) && plausible(rooms.cmPerUnit);
+  const usableRooms = s => !!s && s.support >= (s.sizesOnly ? 5 : 3) && plausible(s.cmPerUnit);
+  let roomsOk = usableRooms(rooms);
   const confirmed = candidates.some((c) => c.confidence >= 0.9);
   if (roomsOk && !confirmed && !runs.some((x) => Math.abs(x.scale.cmPerUnit / rooms.cmPerUnit - 1) < 0.03)) {
     const scale = { ...rooms, confidence: Math.min(1, rooms.support / 4) };
@@ -1218,7 +1113,7 @@ export function recognizeVectorPlan(prims, options = {}) {
   // the area-led runs may be the first to close the rooms
   if (seed && !roomsOk) {
     rooms = runsRoomScale(prims.texts || [], runs, axis);
-    roomsOk = !!rooms && rooms.support >= (rooms.sizesOnly ? 5 : 3) && plausible(rooms.cmPerUnit);
+    roomsOk = usableRooms(rooms);
     if (roomsOk && !runs.some((x) => Math.abs(x.scale.cmPerUnit / rooms.cmPerUnit - 1) < 0.03)) {
       const scale = { ...rooms, confidence: Math.min(1, rooms.support / 4) };
       runs.push({ scale, r: run(scale) });
@@ -1292,6 +1187,7 @@ export function recognizeVectorPlan(prims, options = {}) {
   result.diagnostics = { ...result.diagnostics, scaleRuns: scored, segments: segments.length, lines: linesAll.length, arcs: arcs.length, axisDeg: axis / DEG, images: prims.images || 0 };
   // a scanned sheet: the plan is a picture inside the PDF, so the caller
   // should rasterize the page and use the image recognizer instead
+  pruneFittings(result);
   result.rasterOnly = !result.walls.length && (prims.images || 0) > 0;
   return result;
 }
@@ -1315,14 +1211,24 @@ export function strongFaces(lines, k = 1) {
   let heaviest = 0;
   for (const [w, L] of byWidth) if (L >= 0.02 * total && w > heaviest) heaviest = w;
   const minPen = 0.75 * heaviest;
-  return (l) => !!l.fill || (l.lineWidth > 0 && l.lineWidth >= minPen);
+  return (l) => !!l.fill || !!l.hatched || (l.lineWidth > 0 && l.lineWidth >= minPen);
 }
 
-function recognizeAtScale(allLines, arcs, scale, inFill, options) {
+// The edge of a floor (a tiled balcony) is no wall face on a sheet of filled
+// walls: they have edges of their own. White walls may have no other face.
+function withoutFloors(lines, k) {
+  const breadth = (l) => (l.fill && isFinite(l.penWidth) ? l.penWidth * k : 0);
+  const faces = lines.reduce((s, l) => s + (breadth(l) >= 6 && breadth(l) <= WALL_MAX_CM && l.L * k >= 60 ? l.L * k : 0), 0);
+  if (faces < FILLED_FACES_MIN_CM) return lines;
+  return lines.filter((l) => l.lineWidth > 0 || breadth(l) <= FLOOR_MIN_CM);
+}
+
+function recognizeAtScale(allLines, arcs, scale, inFill, options, lineCount, texts) {
   const k = scale.cmPerUnit;
   // seams first: a wall drawn as several adjacent fill strips must lose its
   // inner edges before the hatch test counts lines
-  const lines = removeHatching(removeSeams(allLines, inFill), HATCH_PITCH_MAX_CM / k);
+  const lines = removeHatching(removeSeams(withoutFloors(allLines, k), inFill, k), HATCH_PITCH_MAX_CM / k);
+  const hatched = lines.some((l) => l.hatched);
   const groups = byDirection(lines);
   const strong = options.allFaces ? () => true : strongFaces(lines, k);
   const trace = options.debug ? [] : null;
@@ -1331,8 +1237,8 @@ function recognizeAtScale(allLines, arcs, scale, inFill, options) {
     return walls;
   };
   let strokeOnly = false;
-  const build = (faceOk, poche = false) => {
-    const paired = pairFaces(lines, groups, k, inFill, faceOk, strong);
+  const build = (faceOk, poche = false, preferCut = false) => {
+    const paired = pairFaces(lines, groups, k, inFill, faceOk, strong, preferCut, poche);
     const strokes = strokeWalls(lines, paired.used, k, faceOk, paired.walls.length === 0);
     strokeOnly = paired.walls.length === 0 && strokes.length > 0;
     let walls = snap("pairs", paired.walls.concat(strokes));
@@ -1343,8 +1249,12 @@ function recognizeAtScale(allLines, arcs, scale, inFill, options) {
     walls = snap("uncontained", pruneContained(walls));
     walls = snap("leaves", mergeLeaves(walls, k));
     walls = snap("no-glazing", dropGlazingStacks(walls, k));
-    const joined = joinOpenings(walls, lines, groups, arcs, k);
+    const joined = joinOpenings(walls, lines, groups, arcs, k, hatched);
     walls = snap("joined", mergeWalls(joined.walls, Math.max(1, 30 / k)));
+    if (poche) for (const w of glazedWalls(walls, lines, k, inFill.tone)) {
+      walls.push(w);
+      joined.openings.push({ type: "window", th: w.th, c: w.c, t: (w.t0 + w.t1) / 2, width: w.t1 - w.t0, door: null, glazing: 2 });
+    }
     // openings sit on the wall line they were found on
     for (const op of joined.openings) {
       op.wall = walls.find((w) => w.th === op.th && Math.abs(w.c - op.c) < 0.3 * w.thickness && op.t >= w.t0 && op.t <= w.t1) || null;
@@ -1353,29 +1263,44 @@ function recognizeAtScale(allLines, arcs, scale, inFill, options) {
     // a sheet that draws its walls as poché draws (nearly) all of them that
     // way: an unfilled wall there has to span between other walls, as a real
     // outline partition does; a sofa or a glazing pair touches at most one
-    if (poche) healed = snap("anchored", healed.filter((w) => w.filled || (anchored(w.a, w, healed, k) && anchored(w.b, w, healed, k))));
-    return { healed: snap("network", keepMainNetwork(healed, k)), openings: joined.openings };
+    if (poche) {
+      // A white wall mask can sit over a fully outlined furniture drawing.
+      // Unfilled contours there cannot vouch for one another.
+      const hosts = lines.some(l => l.fill && luminance(l.fill) >= 245) ? healed.filter(w => w.filled) : healed;
+      healed = snap("anchored", healed.filter(w => w.filled || (anchored(w.a, w, hosts, k) && anchored(w.b, w, hosts, k))));
+    }
+    return { healed: snap("network", keepMainNetwork(healed, k, arcs)), openings: joined.openings };
   };
-  const any = () => true;
-  const first = build(any);
+  const first = build(() => true);
   const styleLength = new Map();
   let total = 0, filledLength = 0;
   for (const w of first.healed) {
     const L = len(sub(w.b, w.a));
     total += L;
     if (w.filled) filledLength += L;
-    for (const key of new Set(w.line.styles || [])) styleLength.set(key, (styleLength.get(key) || 0) + L);
+    // A junction can stretch a short mark to the next centreline.
+    // Only the original run contributes to the sheet's pen weights.
+    const drawn = w.line.t1 - w.line.t0;
+    for (const key of new Set(w.line.styles || [])) styleLength.set(key, (styleLength.get(key) || 0) + drawn);
   }
   const top = Math.max(0, ...styleLength.values());
-  const wallStyles = new Set([...styleLength].filter(([, v]) => v >= 0.15 * top).map(([key]) => key));
-  // a sheet that draws its walls as poché draws all of them that way: an
-  // empty pair of lines there is furniture or glazing, not a wall. The first
-  // pass counts furniture as walls too, so a sales sheet with pale-filled
-  // walls shows only half its "walls" filled (gold set: 0.45 lifts eight
-  // such sheets, up to +10 points, and costs one 2)
-  const poche = total > 0 && filledLength >= 0.45 * total;
-  const second = wallStyles.size ? build((l) => wallStyles.has(styleKey(l)), poche) : first;
-  const { healed } = second;
+  // Hatch faces already qualify directly. Require more support before
+  // admitting a secondary pen everywhere (often a fixture or dimension).
+  const minSupport = (hatched ? 0.2 : 0.15) * top;
+  const wallStyles = new Set([...styleLength].filter(([, v]) => v >= minSupport).map(([key]) => key));
+  // Section hatching is often reserved for concrete only. Keep outline
+  // partitions unless the drawing is overwhelmingly filled.
+  const poche = total > 0 && filledLength >= (hatched ? 0.75 : 0.45) * total;
+  // A rare cut pen can mark just the outside edge of a glazed facade.
+  // Admit the individual stroke only where it bounds actual fill.
+  let cutWidth = 0;
+  if (poche) for (const l of lines) if (l.lineWidth > cutWidth && wallStyles.has(styleKey(l))) cutWidth = l.lineWidth;
+  const supported = l => l.hatched || wallStyles.has(styleKey(l)) ||
+    (poche && !l.fill && l.lineWidth > cutWidth && strong(l) && l.L * k >= 120 && bordersFill(l, inFill));
+  const second = wallStyles.size ? build(supported, poche, hatched) : first;
+  // Shading behind a heading stands alone; a tagged pier meets a wall.
+  const healed = distinctWalls(second.healed.filter(w => !textBand(w.line, texts) ||
+    anchored(w.a, w, second.healed, k) || anchored(w.b, w, second.healed, k)), k, wallStyles, ANGLE_TOL);
   const lineIndex = new Map(healed.map((w, i) => [w.line, i]));
   const openings = second.openings.filter((op) => op.wall && lineIndex.has(op.wall)).map((op) => ({
     type: op.type,
@@ -1393,7 +1318,7 @@ function recognizeAtScale(allLines, arcs, scale, inFill, options) {
     walls: healed.map((w) => ({ a: w.a, b: w.b, thickness: w.thickness * k, filled: w.filled, styles: w.line.styles || [] })),
     openings,
     trace,
-    diagnostics: { wallStyles: [...wallStyles], poche, strokeOnly, hatchRemoved: allLines.length - lines.length },
+    diagnostics: { wallStyles: [...wallStyles], poche, strokeOnly, hatchRemoved: lineCount - lines.length },
   };
 }
 
@@ -1404,12 +1329,12 @@ function recognizeAtScale(allLines, arcs, scale, inFill, options) {
  * scale, merged but before any pruning — the menu ground-truth annotation
  * (tools/plan_gt.mjs) picks real walls from. Sheet units; thickness in units.
  */
-export function wallCandidates(prims, cmPerUnit) {
+export function wallCandidates(sheet, cmPerUnit) {
   const k = cmPerUnit;
-  const { segments, arcs } = collectSegments(prims);
+  const { prims, pale, segments, arcs } = drawingInk(sheet);
   const lines = removeHatching(mergeCollinear(snapAngles(segments.map(lineOf))), HATCH_PITCH_MAX_CM / k);
   const groups = byDirection(lines);
-  const paired = pairFaces(lines, groups, k, fillIndex(prims), () => true);
+  const paired = pairFaces(lines, groups, k, fillIndex(prims, pale), () => true);
   const walls = mergeWalls(paired.walls.concat(strokeWalls(lines, paired.used, k, () => true, paired.walls.length === 0)), Math.max(1, 30 / k));
   return {
     walls: walls.map((w) => ({ a: endpoint(w, w.t0), b: endpoint(w, w.t1), thickness: w.thickness, filled: w.filled })),

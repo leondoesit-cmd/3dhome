@@ -598,7 +598,7 @@ function table(def, options = {}) {
     promptFields: async (title, fields) => (table.reply ? table.reply(title, fields) : null),
     /* The feature tree, as the sheet is allowed to see it: what each live hole
        is called, re-read on every build (see core/hole_callout.js). */
-    holeCallouts: () => holeCallouts(document).map((row) => ({ id: row.id, text: calloutText(row) })),
+    holeCallouts: () => holeCallouts(document).map((row) => ({ ...(options.fullHoleRows ? row : {}), id: row.id, text: calloutText(row) })),
     callouts: () => calloutTextById(document),
   };
   table.steps = () => steps.map((step) => step.label);
@@ -650,6 +650,31 @@ test("sheet setup writes the document the model saves with", () => {
   const status = controller.status();
   assert.equal(status.units, "cm");
   assert.equal(status.projection, "first");
+});
+
+test("Auto Dimension adds the missing axis and groups equal holes without moving existing marks", () => {
+  const features = [0, 1, 2].map(i => ({
+    id: "hole" + i, type: "hole",
+    params: { holeType: "simple", diameter: .6, depth: i === 2 ? .4 : 60,
+      endCondition: i === 2 ? "blind" : "through-all" },
+  }));
+  const rig = table({ parts: [BOX], features }, {fullHoleRows:true});
+  const { controller, document: {drawing} } = rig;
+  controller.autoDimension(true);
+  const manual = drawing.dims[0];
+  delete manual.auto;
+  manual.offset = -25;
+  controller.autoDimension(false);
+  assert.deepEqual(drawing.dims.map(measureDim).sort((a,b)=>a-b), [10,20,20]);
+  assert.equal(manual.offset,-25);
+  assert.equal(drawing.notes.length,2);
+  assert.match(drawing.notes[0].text,/2× Ø6 THRU/);
+  assert.match(drawing.notes[1].text,/Ø6 ↓4/);
+  assert.ok(drawing.notes.every(n=>n.leader?.viewId));
+  const saved = structuredClone(drawing);
+  controller.autoDimension(false);
+  assert.deepEqual(drawing,saved);
+  assert.equal(rig.steps().length,1);
 });
 
 test("automatic overall dimensions land on the primary view and measure it", () => {
@@ -1558,4 +1583,19 @@ test("circle quadrant anchors follow the projected ellipse", () => {
   assert.equal(resolveDimAnchor({ pid: "circle", kind: "edge", at: "qu+" }, edgeOn, basis), null);
   const vertical = resolveDimAnchor({ pid: "circle", kind: "edge", at: "qv+" }, edgeOn, basis);
   assert.ok(Math.abs(vertical.v - 10) < 1e-6);
+});
+
+test("a sheet opened before the part exists gets its views when the part does", () => {
+  const def = { name: "Plate", parts: [], features: [] };
+  assert.equal(ensureSheetDoc(def).views.length, 0);
+  def.parts.push({ id: "p" });
+  assert.deepEqual(ensureSheetDoc(def).views.map(view => view.dir), ["front", "top", "right", "iso"]);
+  def.drawing.views = [];
+  assert.equal(ensureSheetDoc(def).views.length, 0, "views taken off by hand stay off");
+});
+test("a view placed on an early sheet is not joined by the standard ones", () => {
+  const def = { name: "Plate", parts: [], features: [] };
+  ensureSheetDoc(def).views.push(createView("top"));
+  ensureSheetDoc(def); def.parts.push({ id: "p" });
+  assert.deepEqual(ensureSheetDoc(def).views.map(view => view.dir), ["top"]);
 });

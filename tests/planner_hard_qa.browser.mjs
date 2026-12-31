@@ -93,6 +93,40 @@ test("a wall drawn straight through a room divides it", opts, async () => {
   }
 });
 
+test("drawing a cabinet on a curved wall keeps the wall target and gives feedback", opts, async () => {
+  const page = await openPage({ width: 1280, height: 900, mobile: false, touch: false });
+  try {
+    await planner(page);
+    const result = await page.eval(async () => {
+      const { S, inter, plan2d, geom, ev, frame } = window.__qa;
+      const { makeArcFromThreePoints } = await import("/js/wall_curves.js");
+      const { fitText } = await import("/js/fit_cabinet_strings.js");
+      window.__setViewMode("plan");
+      const a = { x: 0, z: 0 }, b = { x: 300, z: 0 };
+      const arc = makeArcFromThreePoints(a, { x: 150, z: 70 }, b);
+      const w = { id: 101, a: 0, b: 1, thickness: 20, height: 270, geometry: arc };
+      S.nodes = [a, b]; S.walls = [w]; S.items = []; S.openings = []; S.roomMeta = {}; S.slabOpenings = [];
+      S.planRot = 0;
+      inter.setTool("fitcab");
+      plan2d.fitView(); plan2d.render2D();
+      await frame();
+      const p = geom.wallPointAt(w, geom.wallGeom(w).L / 2);
+      ev("pointerdown", p.x, p.z);
+      await frame();
+      const started = S.action === "fitcab";
+      ev("pointermove", p.x + 95, p.z - 55);
+      await frame();
+      ev("pointerup", p.x + 95, p.z - 55);
+      await frame();
+      const feedback = document.getElementById("toast-root")?.textContent.includes(fitText("straightWallOnly"));
+      return { started, placed: S.items.length, feedback };
+    });
+    assert.deepEqual(result, { started: true, placed: 0, feedback: true });
+  } finally {
+    await page.close();
+  }
+});
+
 test("one undo removes a drawn partition and both invisible host splits", opts, async () => {
   const page = await openPage({ width: 1280, height: 900, mobile: false, touch: false });
   try {
@@ -264,11 +298,16 @@ test("dismissing the room prompt declines the room, and still offers the next on
         await q.frame();
         const second = q.dialogOpen();
         const keys = q.geom.detectRoomCycles().map((r) => r.key);
-        return {
+        const result = {
           first, second,
           declined: keys.filter((k) => q.S.roomMeta[k] && q.S.roomMeta[k].noRoom).length,
           rooms: q.geom.detectRooms().length,
         };
+        // Finish the queue before the next run reuses these wall IDs. Replacing
+        // a still-open modal runs its dismissal handler against the live plan.
+        document.querySelector(".bp-overlay .bp-btnrow .btn-primary")?.click();
+        await q.frame();
+        return { ...result, finished: !q.dialogOpen(), named: keys.filter(k => q.S.roomMeta[k]?.name).length };
       };
       const escape = await run(() =>
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
@@ -283,6 +322,8 @@ test("dismissing the room prompt declines the room, and still offers the next on
       assert.equal(r.declined, 1, how + ": the dismissed enclosure was declined, not silently created");
       assert.equal(r.second, true, how + ": the second enclosure is still offered");
       assert.equal(r.rooms, 1, how + ": only the undecided one is drawn as a room");
+      assert.equal(r.finished, true, how + ": accepting the next enclosure ends the queue");
+      assert.equal(r.named, 1, how + ": the second room was named");
     }
   } finally {
     await page.close();
@@ -406,6 +447,79 @@ test("switching floor tabs keeps the project and visible Plan viewport", opts, a
     assert.equal(result.activeDuringRestore, true);
     assert.equal(result.id, 2);
     assert.equal(result.active, "upper");
+  } finally {
+    await page.close();
+  }
+});
+
+test("floor tabs preserve a useful rotated view and Fit frames a floor opening before its reference", opts, async () => {
+  const page = await openPage({ width: 1280, height: 900, mobile: false, touch: false });
+  try {
+    await planner2(page);
+    const result = await page.eval(async () => {
+      const { S, chrome, frame } = window.__qa2;
+      const { applyData } = await import("/js/ui.js");
+      const { wx } = await import("/js/plan_view.js");
+      const scene = (id, x, z, w = 145, d = 70) => ({
+        items: [{ id, type: "sofa", x, z, w, d, h: 80 }],
+      });
+      const pose = () => [S.SC, S.OX, S.OY, S.planRot];
+      const floor = (id, elevation, data) => ({ id, name: id, elevation, scene: data });
+      async function tab(name) {
+        [...document.querySelectorAll("#floor-tabs button")].find(button => button.textContent === name).click();
+        await frame();
+        if (S.workspace.activeFloor !== name) throw new Error("Floor did not switch");
+      }
+      async function fit() {
+        S.OX -= 195;
+        document.querySelector('[data-act="frame"]').click();
+        await frame();
+        return wx(S.CW / 2, S.CH / 2);
+      }
+
+      window.__setViewMode("plan");
+      await applyData(scene(1, 200, 160));
+      await frame();
+      const workspace = S.workspace;
+      Object.assign(S, { SC: 1, OX: S.CW / 2 - 200, OY: S.CH / 2 - 160, planRot: 35 });
+      const sliverX = 200 + S.CW / 2 + 140;
+      workspace.floors = [
+        floor("Ground", 0),
+        floor("Overlap", 300, scene(2, 220, 165)),
+        floor("Small", 600, scene(3, 175, 130, 30, 30)),
+        floor("Sliver", 900, scene(4, sliverX, 160, 400, 180)),
+        floor("Stairwell", 1200, { slabOpenings: [{ id: 80, x: 2450, z: 1100, w: 80, d: 200, rot: 25 }] }),
+        floor("Empty", 1500, {}),
+      ];
+      workspace.activeFloor = "Ground";
+      chrome.renderFloorTabs();
+      const before = pose();
+      await tab("Overlap");
+      const overlap = pose();
+      await tab("Small");
+      const small = pose();
+      S.planRot = 0;
+      const beforeSliver = pose();
+      await tab("Sliver");
+      const sliver = pose(), centeredSliver = wx(S.CW / 2, S.CH / 2);
+
+      await tab("Stairwell");
+      workspace.referenceFloor = "Sliver";
+      workspace.showReferenceFloor = true;
+      const centeredOpening = await fit();
+
+      await tab("Empty");
+      workspace.referenceFloor = "Sliver";
+      workspace.showReferenceFloor = true;
+      const centeredReference = await fit();
+      return { before, overlap, small, beforeSliver, sliver, sliverX, centeredSliver, centeredOpening, centeredReference };
+    });
+    assert.deepEqual(result.overlap, result.before);
+    assert.deepEqual(result.small, result.before);
+    assert.notDeepEqual(result.sliver, result.beforeSliver);
+    assert.ok(Math.abs(result.centeredSliver - result.sliverX) < 0.01);
+    assert.ok(Math.abs(result.centeredOpening - 2450) < 0.01);
+    assert.ok(Math.abs(result.centeredReference - result.sliverX) < 0.01);
   } finally {
     await page.close();
   }

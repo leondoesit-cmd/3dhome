@@ -1,3 +1,5 @@
+import { canTranslateAssembly, stackDropElevation } from "../js/item_surface_limits.js";
+import { itemVSpan } from "../js/furniture_api.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,7 +12,7 @@ registerHooks({ resolve(specifier, context, next) {
   if (specifier.startsWith("three/addons/")) return { url: new URL("../vendor/three/addons/" + specifier.slice(13), import.meta.url).href, shortCircuit: true };
   return next(specifier, context);
 } });
-const { S } = await import("../js/state.js");
+const { S, canEditPlan } = await import("../js/state.js");
 const { FURN, isLamp } = await import("../js/furniture.js");
 const { apartmentGenerateCommand } = await import("../js/generator.js");
 const { executeCommand } = await import("../js/commands/executor.js");
@@ -30,6 +32,7 @@ const noop = () => {};
 
 function checkUnitDrags(peers, env, pick, movePointer) {
   for (const unit of peers) {
+    if (unit.configuration?.cornerUnit || unit.mounted) continue; // boxed in on both walls; above another unit
     const rad = unit.rot * Math.PI / 180, points = [];
     for (const u of [0, -0.35, 0.35]) for (const v of [0, -0.35, 0.35]) {
       points.push({ x: unit.x + u * unit.w * Math.cos(rad) - v * unit.d * Math.sin(rad),
@@ -42,7 +45,9 @@ function checkUnitDrags(peers, env, pick, movePointer) {
     assert.equal(pick(0), true);
     assert.equal(S.sel.ref, unit);
     const pose = { ...unit }, others = peers.filter(it => it !== unit).map(it => [it, it.x, it.z]);
-    movePointer(hit.x + 45, hit.z + 55, false);
+    // out into the room, whichever wall the unit stands on
+    const front = { x: -Math.sin(rad), z: Math.cos(rad) };
+    movePointer(hit.x + front.x * 60 + front.z * 20, hit.z + front.z * 60 - front.x * 20, false);
     assert.ok(Math.hypot(unit.x - pose.x, unit.z - pose.z) > 1, unit.type + " should move in an ordinary drag");
     for (const [it, x, z] of others) assert.deepEqual([it.x, it.z], [x, z], it.type + " followed " + unit.type);
     delete unit.on; delete unit.elev;
@@ -51,8 +56,8 @@ function checkUnitDrags(peers, env, pick, movePointer) {
 }
 
 test("clicking and moving one generated unit leaves its set in place, explicit selection picks its visible peers", async () => {
-  const env = { S, ...groups, ...stack, stackAttach: stack.attach, stackDetach: stack.detach, stackReseat: stack.reseat,
-    wallSnapSegments, orientMode, applyAutoFace, prepareWallDrag, resolveItemDrag, wallPlaneDrag: () => false,
+  const env = { S, canEditPlan, ...groups, ...stack, stackAttach: stack.attach, stackDetach: stack.detach, stackReseat: stack.reseat,
+    canTranslateAssembly, stackDropElevation, itemVSpan, wallSnapSegments, orientMode, applyAutoFace, prepareWallDrag, resolveItemDrag, wallPlaneDrag: () => false,
     wallSnapMemo: null, wallSnapPrev: () => null, dragAim: () => null, snapMul: () => 1,
     flashSnap: noop, touchItem3D: noop, layerRank: name => name === "furniture" ? 0 : Infinity,
     hiddenSets: () => ({ items: {} }), itemUserUnpickable: () => false, refLocked, plannerInputView: () => null, inputIs3D: () => false,
@@ -71,10 +76,14 @@ test("clicking and moving one generated unit leaves its set in place, explicit s
   env.furniturePickAt = use("furniturePickAt", pointer, env);
   env.usedNodes = usedNodes;
   for (const name of ["halfExtents", "snapAxis", "alignItem"]) env[name] = use(name, hitTest, env);
+  env.noteDragStop = noop;
+  env.moveOneItem = use("moveOneItem", drag, env);
   env.moveItemTo = use("moveItemTo", drag, env);
   env.resolveFloorItemDrag = use("resolveFloorItemDrag", drag, env);
   env.groupWallMove = use("groupWallMove", drag, env);
   const planMove = read("interaction/plan_move.js");
+  Object.assign(env, { stillPressing: () => false, notePointer: noop }); // tests/press_slack.test.mjs
+  env.guardPlanMove = use("guardPlanMove", planMove, env);
   env.readPlanDragModifiers = use("readPlanDragModifiers", planMove, env);
   env.moveIndexedGroup = use("moveIndexedGroup", planMove, env);
   env.movePlanItemGroup = use("movePlanItemGroup", planMove, env);
@@ -101,7 +110,8 @@ test("clicking and moving one generated unit leaves its set in place, explicit s
       assert.equal(S.sel.ref, unit);
       const before = peers.filter(it => it !== unit).map(it => [it, it.x, it.z]);
       const start = [unit.x, unit.z];
-      movePointer(unit.x + 8, unit.z + 4);
+      const out = unit.rot * Math.PI / 180; // forward, off its wall
+      movePointer(unit.x - Math.sin(out) * 45, unit.z + Math.cos(out) * 45);
       assert.notDeepEqual([unit.x, unit.z], start);
       before.forEach(([it, x, z]) => assert.deepEqual([it.x, it.z], [x, z], it.type + " moved with " + unit.type));
       const hidden = peers.find(it => it !== unit);
@@ -132,7 +142,7 @@ test("clicking and moving one generated unit leaves its set in place, explicit s
       assert.equal(S.sel.kind, "items", "the visible 3D unit retains the explicit selection, even with a ceiling light above");
       assert.deepEqual(S.dragOrig.map(o => o.it.id).sort(), visible.map(it => it.id).sort(), "explicit set is ready for a group drag");
       const hiddenStart = [hidden.x, hidden.z];
-      movePointer(unit.x + 15, unit.z - 20);
+      movePointer(unit.x - Math.sin(out) * 40, unit.z + Math.cos(out) * 40);
       const first = S.dragOrig[0], dx = first.it.x - first.x, dz = first.it.z - first.z;
       assert.ok(Math.hypot(dx, dz) > 20);
       for (const o of S.dragOrig) {

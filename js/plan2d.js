@@ -1,4 +1,5 @@
 // 2D top-down floor plan: view transform + canvas rendering of rooms, walls, openings, items, overlays.
+import { drawDaylightMap } from "./quant/plan_daylight.js";
 import { S } from "./state.js";
 import {
   detectRooms, hiddenSets, wallBounds, wallGeom, wallById, contentBounds,
@@ -8,6 +9,7 @@ import "./wall_types.js";
 import { offsetGhost, touchDrawing } from "./wall_draw.js";
 import { pointAtWall, makeArcFromThreePoints, arcPaintSteps } from "./wall_curves.js";
 import { planFrameBounds } from "./plan2d/reference_floor.js";
+import { hasPlanFrameContent } from "./floors.js";
 import { FURN, itemVSpan, vspec } from "./furniture.js";
 import "./smarthome.js";
 import { planCab } from "./cabinet.js";
@@ -15,6 +17,7 @@ import { t } from "./i18n.js";
 import { SITE, llToLocalCm } from "./site.js";
 import { drawMEP, mepAliveCount } from "./mep.js";
 import { isElevation, drawElevation } from "./elevation.js";
+import { drawRoomFinishes } from "./plan2d/room_finish_plan.js";
 import "./touch_precision.js";
 import "./touch_precision_ui.js";
 import { itemCorners } from "./measure.js";
@@ -22,7 +25,7 @@ import { markers } from "./markers.js";
 import { planIndex } from "./spatial_index.js";
 import { activeWarnings } from "./constraint_engine.js";
 import "./wall_constraints.js";
-import { sx, sz, planRotRad, boundsInCanvas, toBasePx, fitPlanTransform, rememberModelViewport, modelViewportChanged } from "./plan_view.js";
+import { sx, sz, planRotRad, boundsInCanvas, rememberFit, viewIsFitted, toBasePx, fitPlanTransform, rememberModelViewport, modelViewportChanged } from "./plan_view.js";
 import { canvasToneIsDark, getGridPrefs, gridPalette, onGridChange, paintGrid } from "./plan_grid.js";
 import { blueprintBounds, drawBlueprintUnderlay, drawBlueprintLinework } from "./blueprint_trace.js";
 import "./slab_openings.js";
@@ -45,12 +48,14 @@ import "./room_summary.js";
 import "./state.js";
 import { beginPlanLabels, conHitTargets, keepModelPlanLabels, label, pickCon } from "./plan2d/constraints.js";
 import { drawLiveJointAngles } from "./plan2d/joint_angles.js";
+import { drawGhostRect, drawPlaceGhost } from "./plan2d/place_ghost.js";
 import { OVERALL_DIM_PX, drawDimChains, refreshDimChains } from "./plan2d/dim_chains.js";
-import { drawRoomLabels } from "./plan2d/room_labels.js";
+import { doorsReach } from "./plan2d/overall_offset.js";
+import { drawRoomLabels, layoutItemTags } from "./plan2d/room_labels.js";
 import { drawHUDWalls, drawPlanWalls, structurePaintKey } from "./plan2d/wall_ink_draw.js";
 import { rememberModelHover } from "./plan2d/select_hover.js";
 import {
-  doorsGlyph, drawCabinetPlanSwings, drawItem, drawPresentationRoomLabels,
+  doorsGlyph, drawCabinetPlanSwings, drawHoverTag, drawItem, drawPresentationRoomLabels,
   drawStairsUp, drawSymbolPrims, drawWallCons, gCirc, gStroke, itemInPlanView, warnLabel,
 } from "./plan2d/items.js";
 import {
@@ -60,7 +65,7 @@ import {
 } from "./plan2d/walls.js";
 import {
   bottomReservedPx,
-  drawAngleArc, drawFreeAnnotations, drawGhostWall, drawLen, drawMarkers,
+  drawAngleArc, drawFreeAnnotations, drawGhostWall, drawWallEditPreview, drawLen, drawMarkers,
   drawMeasureOverlay, drawOverallDims, drawPlanCursors, drawPreviewDims,
   drawRank, drawScale, drawSize, drawSlabOpenings, drawSnapMark,
   drawTouchGuide, drawWalker, markerCard, nodeCard, onAfterRender,
@@ -78,8 +83,8 @@ export { conHitTargets, pickCon };
 export { RELATION_CONS, conForLabel, conHits, conHot, conLabelOcc, pc };
 // for js/plan2d/items.js (live bindings: it sees every reassignment)
 export {
-  ERASE_COL, GLYPH, LN, chromeOn, labelMeasCache, rr, set_conForLabel,
-  set_conHits, set_conHot, set_conLabelOcc, set_labelMeasCache,
+  ERASE_COL, GLYPH, LN, chromeOn, rr, set_conForLabel,
+  set_conHits, set_conHot, set_conLabelOcc,
 };
 // for js/plan2d/walls.js (live bindings: it sees every reassignment)
 export {
@@ -220,6 +225,8 @@ function ensureWarnAnim() {
 }
 
 var fittingView = false;
+var fittingBlank = false;
+var fitWaiting = false; // asked to frame the plan while its pane was hidden
 
 export function sizeCanvas() {
   if (!plan || !mc) return;
@@ -237,10 +244,10 @@ export function sizeCanvas() {
      cut off at both edges; for them the pane is reframed. */
   var reframe = false;
   if (S.CW && S.CH && (W !== S.CW || H !== S.CH)) {
-    var wasWhole = !fittingView && boundsInCanvas(contentBounds());
+    var fitted = !fittingView && viewIsFitted(), wasWhole = !fittingView && boundsInCanvas(contentBounds());
     S.OX += (W - S.CW) / 2;
     S.OY += (H - S.CH) / 2;
-    reframe = wasWhole && !boundsInCanvas(contentBounds(), W, H);
+    reframe = fitted || (wasWhole && !boundsInCanvas(contentBounds(), W, H));
   }
 
   S.CW = W;
@@ -266,15 +273,17 @@ export function sizeCanvas() {
      canvas size is therefore also the recovery point. `fittingView` prevents
      the intentional sizeCanvas() call inside fitView() from recursing. */
   if (!fittingView && (!(S.SC > 0) || !isFinite(S.SC))) fitView();
-  else if (!fittingView && reframe) fitView();
+  else if (!fittingView && (reframe || fitWaiting)) fitView((fitted || fitWaiting) && fittingBlank);
 }
-export function fitView() {
+export function fitView(freshBlank = false) {
+  fittingBlank = freshBlank === true;
   fittingView = true;
   sizeCanvas();
   fittingView = false;
-  // A hidden/not-yet-laid-out pane must not overwrite a usable transform.
+  // A hidden/not-yet-laid-out pane must not overwrite a usable transform; it is framed when it shows.
+  fitWaiting = !(plan?.clientWidth > 0 && plan?.clientHeight > 0);
   if (!(S.CW > 0) || !(S.CH > 0)) return false;
-  var bb = planFrameBounds(),
+  var bb = planFrameBounds(fittingBlank),
     bp = blueprintBounds(),
     pad = 40;
   if (bp && S.blueprintTrace && S.blueprintTrace.visible !== false) {
@@ -282,7 +291,7 @@ export function fitView() {
     var maxx = Math.max(bb.maxx, bp.maxx), maxz = Math.max(bb.maxz, bp.maxz);
     // An otherwise-empty starter bounds is synthetic; framing a newly loaded
     // sheet should not reserve a mysterious 4×3 m blank block beside it.
-    if (!S.walls.length && !S.items.length) {
+    if (!hasPlanFrameContent()) {
       minx = bp.minx; minz = bp.minz; maxx = bp.maxx; maxz = bp.maxz;
     }
     bb = { minx: minx, minz: minz, maxx: maxx, maxz: maxz, w: maxx - minx, d: maxz - minz };
@@ -290,11 +299,13 @@ export function fitView() {
   /* The touch layouts float their tool dock over the canvas (a phone on its
      side, a tablet, an unfolded fold): framing the whole canvas put the
      plan's last wall underneath it. Frame the part above it. */
-  var tx = fitPlanTransform({ minx: bb.minx, minz: bb.minz, maxx: bb.maxx, maxz: bb.maxz }, S.CW, S.CH,
+  fittingBlank = fittingBlank && !!bb.emptyRecreation;
+  if (S.showDims) { const out = doorsReach(bb, hiddenSets(detectRooms()).walls); pad = Math.max(pad, out.top, out.left); }
+  var tx = fitPlanTransform(bb, S.CW, S.CH,
     // ...and a screen margin for the dimension chain and overall size outside it
     bottomReservedPx(), { worldPad: pad, minSpan: 50, pixelPad: S.showDims ? OVERALL_DIM_PX + 14 : 0 });
   if (!tx) return false;
-  S.SC = tx.sc; S.OX = tx.ox; S.OY = tx.oy;
+  S.SC = tx.sc; S.OX = tx.ox; S.OY = tx.oy; rememberFit();
   return S.SC > 0 && isFinite(S.SC);
 }
 
@@ -342,13 +353,13 @@ export function initPlanGizmo() {
   var el = document.createElement("div");
   el.className = "view-gizmo plan-gizmo";
   el.setAttribute("data-i18n-title", "gizmoHint2d");
-  el.title = "Click an axis to view that elevation · center = top (plan)";
+  el.title = t("gizmoHint2d");
   var svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", "0 0 84 84");
 
   var compass = document.createElementNS(NS, "g");
   compass.setAttribute("class", "gz-compass");
-  compass.setAttribute("title", "North (click to reset)");
+  compass.setAttribute("title", t("north_reset"));
 
   var ring = document.createElementNS(NS, "circle");
   ring.setAttribute("cx", C); ring.setAttribute("cy", C); ring.setAttribute("r", 35.5);
@@ -549,8 +560,21 @@ function drawSiteUnderlay() {
 export function render2DNow() {
   planIndex.invalidate();
   renderModel();
-  renderHUD();
+  finishPlanPaint(renderHUD());
+}
+
+/* Print CSS hides the HUD canvas, so while printing the room stamps go on top
+   of the model canvas instead of underneath the HUD chrome. */
+var printing = false;
+function finishPlanPaint(roomPass) {
   for (var ei = 0; ei < afterRender.length; ei++) afterRender[ei]();
+  if (!roomPass || isPresentation()) return;
+  pc = printing ? mc : hc;
+  pc.save(); pc.globalCompositeOperation = printing ? "source-over" : "destination-over";
+  var rotated = pushPlan();
+  band("annotations", () => drawRoomLabels(roomPass.rooms, roomPass.paintKey, roomPass.hid.items));
+  if (rotated) pc.restore();
+  pc.restore(); pc = mc;
 }
 
 /* ---- paint scheduling ----
@@ -559,9 +583,7 @@ export function render2DNow() {
    asked for 3.4 of those per pointermove; coalescing takes the same gesture to
    one model paint per frame. Level 2 repaints both canvases,
    level 1 only the HUD; a frame takes the highest level asked for since it
-   last ran. While a drag proxy holds the dragged object on the HUD, a level-2
-   request is served as a HUD repaint — that is what takes the model canvas
-   down to zero paints for a whole gesture. Level 3 is the model paint that
+   last ran. A drag proxy serves level-2 requests on the HUD. Level 3 is the model paint that
    ignores the proxy, and only setDragProxy/clearDragProxy ask for it: they
    bracket the gesture with the two paints that take the object off the model
    image and put it back. */
@@ -578,11 +600,12 @@ function schedulePaint(level, modelSame) {
     var lv = paintLevel;
     paintLevel = 0;
     // Showing the pane requests a full paint in syncSurfaces. Exports use render2DNow.
+    var roomPass;
     if (plan && plan.offsetParent !== null) {
       if (lv >= 3 || (lv >= 2 && !dragProxy) || (dragProxy && modelViewportChanged())) renderModel();
-      renderHUD();
+      roomPass = renderHUD();
     }
-    for (var ei = 0; ei < afterRender.length; ei++) afterRender[ei]();
+    finishPlanPaint(roomPass);
   };
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
   else setTimeout(run, 16);
@@ -725,7 +748,7 @@ export function mepOverlayOnHud() {
 
 /* ---- the model pass ---- */
 function renderModel() {
-  rememberModelHover(null);
+  rememberModelHover(false);
   if (!mc || !plan) return;
   rememberModelViewport();
   pc = mc;
@@ -766,17 +789,19 @@ function renderModel() {
   band("structure", function () {
     roomPass = drawCachedRooms();
     drawSlabOpenings();
+    drawDaylightMap(pc, sx, sz, S.SC);
   });
-  // an imported DXF's line work: over the room fills, under furniture and walls
-  band("underlay", function () { drawBlueprintLinework(pc, sx, sz); });
+  // the traced plan's lines: over the room fills, under furniture and walls
+  band("underlay", function () { drawBlueprintLinework(pc, sx, sz, roomPass?.rooms); });
   if (!roomPass) {
     var onlyRooms = detectRooms();
     roomPass = { rooms: onlyRooms, hid: hiddenSets(onlyRooms) };
   }
   lastRoomPass = roomPass;
   var hid = roomPass.hid;
-  const paintKey = structurePaintKey(hid.walls);
+  const paintKey = roomPass.paintKey = structurePaintKey(hid.walls);
   if (S.showDims) refreshDimChains(hid, roomPass.rooms, paintKey);
+  layoutItemTags(hid.items, it => proxied("item", it));
   // items: rugs/island first, lamps on top
   band("furniture", function () {
     S.items
@@ -797,28 +822,26 @@ function renderModel() {
     S.openings.forEach(function (o) {
       if (!hid.walls[o.wall] && !proxied("opening", o)) drawOpening(o);
     });
+    drawRoomFinishes(pc, sx, sz, roomPass.rooms, hid.walls);
     if (!isPresentation()) drawNodes(hid);
   });
   if (mepModelPass())
     band("mep", function () {
       drawMEP(pc, sx, sz, label, mepFlowPhase, planRotRad());
     });
-  var focused;
   band("annotations", function () {
     // placeholder points sit above everything they are measured against
     drawMarkers();
     drawFreeAnnotations();
     drawWallCons();
-    // room name + area labels
-    if (isPresentation()) { drawPresentationRoomLabels(roomPass.rooms); focused = null; }
-    else focused = drawRoomLabels(roomPass.rooms, paintKey);
+    if (isPresentation()) drawPresentationRoomLabels(roomPass.rooms);
     if (S.showDims) {
       var wb = wallBounds();
-      if (wb) { drawDimChains(wb); drawOverallDims(wb); }
+      if (wb) { drawDimChains(wb); drawOverallDims(wb, hid.walls); }
     }
   });
   keepModelPlanLabels();
-  rememberModelHover(roomPass.rooms, focused);
+  rememberModelHover(true);
   if (rotated) pc.restore(); // end plan rotation
   pc.restore(); // end screen-space clip
 }
@@ -950,6 +973,8 @@ function renderHUD() {
         if (S.items.indexOf(it) !== -1 && !hid.items[it.id]) drawItem(it);
       });
     });
+  if (S.hoverItem && S.items.indexOf(S.hoverItem) !== -1 && sel.item.indexOf(S.hoverItem) === -1)
+    band("furniture", () => drawHoverTag(S.hoverItem));
   if (sel.wall.length || sel.opening.length || sel.node.length)
     band("structure", function () {
       drawHUDWalls(sel.wall, hid.walls);
@@ -1062,15 +1087,16 @@ function renderHUD() {
     pc.restore();
   }
   drawWalker();
+  drawWallEditPreview();
   // wall-drawing rubber band — thickness-true ghost on the location line
   if (
     S.tool === "wall" &&
     S.drawing &&
     S.drawFrom != null &&
-    S.nodes[S.drawFrom] &&
+    (S.drawLanding || S.nodes[S.drawFrom]) &&
     S.previewPt
   ) {
-    var a = S.nodes[S.drawFrom];
+    var a = (S.drawLanding || S.nodes[S.drawFrom]);
     drawGhostWall(a.x, a.z, S.previewPt.x, S.previewPt.z);
     drawPreviewDims(a, S.previewPt);
     drawAngleArc(a, S.previewPt);
@@ -1105,15 +1131,12 @@ function renderHUD() {
       rz0 = Math.min(S.rectDraft.z, S.previewPt.z),
       rx1 = Math.max(S.rectDraft.x, S.previewPt.x),
       rz1 = Math.max(S.rectDraft.z, S.previewPt.z);
-    drawGhostWall(rx0, rz0, rx1, rz0);
-    drawGhostWall(rx1, rz0, rx1, rz1);
-    drawGhostWall(rx1, rz1, rx0, rz1);
-    drawGhostWall(rx0, rz1, rx0, rz0);
-    if (!touchDrawing())
+    const rect = drawGhostRect(rx0, rz0, rx1, rz1, pc);
+    if (rect && !touchDrawing())
       label(
-        (rx0 + rx1) / 2,
-        (rz0 + rz1) / 2,
-        drawSize(rx1 - rx0, rz1 - rz0),
+        (rect.x0 + rect.x1) / 2,
+        (rect.z0 + rect.z1) / 2,
+        drawSize(rect.width, rect.depth),
         S.tool === "slabvoid" ? "#c45c4a" : "#3f6b78",
       );
     }
@@ -1308,36 +1331,10 @@ function renderHUD() {
       }
     }
   }
-  if (S.placeType && S.previewPt && FURN[S.placeType]) {
-    var spec = FURN[S.placeType],
-      hw = (spec.w || 60) / 2,
-      hd = (spec.d || 60) / 2;
-    pc.save();
-    pc.strokeStyle = "rgba(79,70,229,.9)";
-    pc.fillStyle = "rgba(79,70,229,.12)";
-    pc.lineWidth = 2;
-    pc.setLineDash([4, 3]);
-    pc.beginPath();
-    pc.rect(
-      sx(S.previewPt.x - hw),
-      sz(S.previewPt.z - hd),
-      sx(S.previewPt.x + hw) - sx(S.previewPt.x - hw),
-      sz(S.previewPt.z + hd) - sz(S.previewPt.z - hd),
-    );
-    pc.fill();
-    pc.stroke();
-    pc.setLineDash([]);
-    pc.restore();
-  }
+  drawPlaceGhost(pc); // the piece or opening a click here would put down
   drawSnapMark();
-  // distance overlay drawn LAST so its labels sit above every other layer
   drawMeasureOverlay();
-  /* Resting the cursor on a point reads it out on the spot — the same numbers
-     the inspector prints, without spending the selection (so a wall or room you
-     were editing stays selected while you check a point). Dead last, after even
-     the measurement labels: a card that a room's area label prints through is
-     unreadable. Only while idle on the select tool — mid-drag it would trail
-     the cursor across the geometry being edited. */
+  // Marker and corner cards remain above the drawing while the pointer is idle.
   if (!S.action && S.tool === "select" && !S.placeType) {
     if (S.hoverMarker && markers().indexOf(S.hoverMarker) !== -1)
       markerCard(S.hoverMarker);
@@ -1348,9 +1345,13 @@ function renderHUD() {
   drawTouchGuide();
   pc.restore(); // end screen-space clip
   pc = mc;
+  return roomPass;
 }
 
 
+if (typeof window !== "undefined")
+  for (const type of ["beforeprint", "afterprint"])
+    window.addEventListener(type, () => { printing = type === "beforeprint"; render2DNow(); });
 if (typeof window !== "undefined")
   window.addEventListener("blueprint:render", function (e) {
     if (e.detail && e.detail.fit) fitView();
@@ -2008,8 +2009,6 @@ var GLYPH = {
 /* Presentation room labels: the name in bold capitals with its size under
    it, haloed so they read over any floor texture. Sizes go through the plan's
    length formatter, so a feet project reads 21'-6" X 16'-0". */
-var labelMeasCache = { key: "", byRoom: {} };
-function set_labelMeasCache(value) { return labelMeasCache = value; }
 
 /* Where each constraint's label ended up this frame, in SCREEN pixels, so a
    click can pick the constraint it belongs to.

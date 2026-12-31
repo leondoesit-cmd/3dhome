@@ -1,3 +1,6 @@
+import { treeIssueText as tx } from "./tree_issue_strings.js";
+import { getLang } from "./i18n.js";
+import { hebrewText } from "./modeler/hebrew_texts.js";
 const hosts=new WeakMap();
 export function dependencyTreeIndex(model){
   const index=new Map();
@@ -31,7 +34,9 @@ function redrawArrows(root,record){
   const visible=!!record.state&&!record.dismissed&&rowVisible(panel)&&!!focusAnchor;
   if(calls)calls.hidden=!visible;
   if(!visible)return;
-  if(panel&&calls){const box=panel.getBoundingClientRect(),width=Math.min(320,Math.max(120,window.innerWidth-16));calls.style.width=width+'px';calls.style.left=Math.max(8,Math.min(box.right+8,window.innerWidth-width-8))+'px';calls.style.top=Math.max(8,Math.min(box.top,window.innerHeight-196))+'px';}
+  if(panel&&calls){const box=panel.getBoundingClientRect(),width=Math.min(320,Math.max(120,window.innerWidth-16));calls.style.width=width+'px';calls.style.left=Math.max(8,Math.min(box.right+8,window.innerWidth-width-8))+'px';const dock=root.querySelector('.ps-dock')?.getBoundingClientRect();
+    // a phone's or tablet's task bar stays free
+    const floor=dock?.height?Math.min(dock.top,window.innerHeight):window.innerHeight;calls.style.top=Math.max(8,Math.min(box.top,floor-196))+'px';}
   const index=dependencyTreeIndex(record.model);
   for(const mount of root.querySelectorAll('.md-tree-mount')){
     const bounds=mount.getBoundingClientRect(),visible=new Map();
@@ -50,7 +55,7 @@ function redrawArrows(root,record){
     mount.appendChild(svg);
   }
 }
-export function renderDependencyPresentation(root,model,state,options,onOptions){
+export function renderDependencyPresentation(root,model,state,options,onOptions,nameOf){
   const host=root.querySelector('#mdParts');if(!host)return;
   let record=hosts.get(root);
   if(!record){record={};hosts.set(root,record);
@@ -71,9 +76,9 @@ export function renderDependencyPresentation(root,model,state,options,onOptions)
   if(record.state?.focus!==state?.focus)record.dismissed=false;
   Object.assign(record,{model,state});
   let panel=host.querySelector('.md-dependency-panel');
-  if(!panel){panel=element('div','md-dependency-panel');panel.setAttribute('aria-label','Dynamic reference visualization');
+  if(!panel){panel=element('div','md-dependency-panel');panel.setAttribute('aria-label',tx('depPanel'));
     const controls=element('div','md-dependency-controls');
-    for(const [key,name] of [['parents','Parent references'],['children','Child references']]){
+    for(const [key,name] of [['parents',tx('depParents')],['children',tx('depChildren')]]){
       const label=element('label'),input=element('input');input.type='checkbox';input.dataset.dependencyOption=key;input.setAttribute('aria-label',name);
       input.addEventListener('change',()=>onOptions(key,input.checked));label.append(input,element('span','',name));controls.appendChild(label);
     }
@@ -82,16 +87,21 @@ export function renderDependencyPresentation(root,model,state,options,onOptions)
   for(const input of panel.querySelectorAll('input'))input.checked=options[input.dataset.dependencyOption]!==false;
   let calls=root.querySelector('.md-dependency-callouts');if(!calls){calls=element('div','md-dependency-callouts');calls.setAttribute('role','status');root.appendChild(calls);}calls.replaceChildren();
   if(state){
-    const focus=state.graph.nodes.get(state.focus);calls.appendChild(element('strong','',focus.name));
-    const index=dependencyTreeIndex(model),visible=new Set([...root.querySelectorAll('[data-node-id]')].filter(rowVisible).map(n=>n.dataset.nodeId));
+    const index=dependencyTreeIndex(model);
+    // the names the tree itself shows, in the app's language
+    const treeName=node=>nameOf?nameOf(node):hebrewText(node.name);
+    const shown=item=>{const found=[...index.values()].find(({node})=>(node.dependencyId||node.targetId)===item.id);return found&&found.node.name===item.name?treeName(found.node):hebrewText(item.name);};
+    const he=getLang()==='he';calls.dir=he?'rtl':'ltr';
+    const focus=state.graph.nodes.get(state.focus);calls.appendChild(element('strong','',shown(focus)));
+    const visible=new Set([...root.querySelectorAll('[data-node-id]')].filter(rowVisible).map(n=>n.dataset.nodeId));
     for(const edge of state.relations){
       const from=state.graph.nodes.get(edge.from),to=state.graph.nodes.get(edge.to),line=element('div','md-dependency-reference');
-      line.appendChild(element('span','',from.name+' → '+to.name));
+      line.appendChild(element('span','',shown(from)+(he?' ← ':' → ')+shown(to)));
       const a=dependencyTreeAnchor(index,edge.from,visible),b=dependencyTreeAnchor(index,edge.to,visible);
-      const endpoints=[['Parent',from,a],['Child',to,b]].filter(([, ,anchor])=>!anchor||anchor.collapsed).map(([role,node,anchor])=>role+' '+node.name+': '+(anchor?'inside '+index.get(anchor.id).node.name:'outside visible tree'));
-      line.appendChild(element('small','',edge.label+(endpoints.length?' · '+endpoints.join(' · '):'')));calls.appendChild(line);
+      const endpoints=[[tx('depParent'),from,a],[tx('depChild'),to,b]].filter(([, ,anchor])=>!anchor||anchor.collapsed).map(([role,node,anchor])=>role+' '+shown(node)+': '+(anchor?tx('depInside')+' '+treeName(index.get(anchor.id).node):tx('depOutside')));
+      line.appendChild(element('small','',hebrewText(edge.label)+(endpoints.length?' · '+endpoints.join(' · '):'')));calls.appendChild(line);
     }
-    if(!state.relations.length)calls.appendChild(element('small','','No enabled authored references'));
+    if(!state.relations.length)calls.appendChild(element('small','',tx('depNone')));
   }
   redrawArrows(root,record);
 }

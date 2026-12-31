@@ -1,3 +1,4 @@
+import "./helpers/plain_hebrew_text.mjs";
 import { modelerFunctionTexts } from "./helpers/modeler_source.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,7 +55,8 @@ test('Form subassembly requires top-level multi-selection and does not publish i
 });
 test('grouped browser AP drawing BOM keeps eight leaf definitions while automatic explosion addresses all eleven leaf occurrences',()=>{
  const f=fixture();f.open();f.form.onApply({name:'Column'});
- const context={E:f.E,flattenAssembly,generateBOM,assemblyDrawingBOM,assemblyHasExplodedOffsets,defaultExplodeLayout,createExplodedView,addExplodeStep,applyExplodedView,explodeTargets,
+ const context={E:f.E,flattenAssembly,generateBOM,assemblyDrawingBOM,assemblyHasExplodedOffsets,defaultExplodeLayout,cadflowText:()=>"Exploded View",createExplodedView,addExplodeStep,applyExplodedView,explodeTargets,
+  componentDef:component=>component.def,activeParts:def=>def.parts||[],
   occurrenceWorldBounds:(component,placement)=>({x0:placement.origin.x-1,x1:placement.origin.x+1,y0:placement.origin.y-1,y1:placement.origin.y+1,z0:placement.origin.z-1,z1:placement.origin.z+1}),pushUndo(){},t:key=>key,refreshAll(){},fitPreview(){},flash(){},openExplodedPlayback(){}};
  const bom=new Function(...Object.keys(context),assemblyDrawingBOMRowsSource+';return assemblyDrawingBOMRows;')(...Object.values(context));
  const rows=bom();assert.equal(rows.length,8);assert.equal(rows.reduce((sum,row)=>sum+row.quantity,0),11);assert.equal(rows.find(row=>row.name.includes('AP03 Hex screw')).quantity,4);assert.equal(rows.some(row=>row.name==='Column'),false);

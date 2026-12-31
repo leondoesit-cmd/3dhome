@@ -28,3 +28,11 @@ export function renderWithHiddenCeilingShadows(root, shadowLayer, render) {
     }
   }
 }
+
+/* Are the ceilings drawn, or only casting shadows? Seen from outside they are
+   off unless the switch is on, so the rooms stay open to the camera. Somebody
+   walking stands under them: without one the room ended in open sky. Invisible
+   roof is the explicit way to look up at the sky from inside. */
+export function ceilingDrawn(state, walking) {
+  return !!state.showCeiling || (!!walking && !state.invisibleRoof);
+}

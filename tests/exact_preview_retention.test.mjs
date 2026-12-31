@@ -15,7 +15,7 @@ function fixture(){
   const scope={E,root:null,window:undefined,decoGroups:[],clearGroup:group=>{group.children.length=0;},
     syncRetainedExactPreviewStatus:()=>labels++,invalidateDrawing:()=>{},renderedParts:()=>[],committedRenderedParts:()=>E.def.parts,
     buildPart:(group,part)=>group.add({userData:{cadPartRoot:part.id},geometry:part.meshData || {version:'current fallback'}}),
-    addDocumentOverlays:()=>{},addAssemblyContextGhosts:()=>{},fillLivePreviewGroup:()=>{},applySectionClipping:()=>{},syncSectionHelper:()=>{},
+    addDocumentOverlays:()=>{},addReferenceMeshes:()=>{},addAssemblyContextGhosts:()=>{},fillLivePreviewGroup:()=>{},applySectionClipping:()=>{},syncSectionHelper:()=>{},
     THREE:{Group:class{constructor(){this.children=[];this.userData={};}}},
     pendingCutController:null,currentHistoryNode:()=>1,exactBuildTimers:new Map(),exactRebuildQueue:{reset(){}},cancelCadWorkerWork:()=>{},syncStatus:()=>{},
     cancelledExactPreview:null};

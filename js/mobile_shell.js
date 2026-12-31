@@ -24,6 +24,8 @@
    layout is untouched, and the same DOM/state classes (show-left, show-right,
    max-view-*) still drive it, so no other module has to know this exists. */
 
+import { watchCreationTips } from "./ui/creation_tips.js";
+import { projectTitle } from "./project_title.js";
 import { S } from "./state.js";
 import { t, onLangChange } from "./i18n.js";
 import { VIEW_MODES, currentViewMode, viewModeSelect, syncViewModeGroup } from "./view_modes.js";
@@ -34,15 +36,18 @@ import { onAfterRender, render2D, updatePlanGizmo } from "./plan2d.js";
 import { mountPagedMenu, releasePagedMenu } from "./mobile_pages.js";
 import { editorSwitchHTML, wireEditorSwitch } from "./pro_shell.js";
 import { detectRooms, roomName } from "./geometry.js";
+import { inRoom, roomsAtWall } from "./geometry/room_boundary.js";
 import { partCode } from "./part_codes.js";
 import { flabel } from "./furniture_meta.js";
-import { inside } from "./layout_analysis.js";
 import { proTools, proLabel } from "./pro_catalog.js";
 import { getLang } from "./i18n.js";
-import { fmtLen } from "./display_units.js";
+import { fmtLen, fmtSizeText, roomAreaLabel } from "./display_units.js";
+import { roomClearArea } from "./room_area.js";
 import { pickTitle, pushRecent } from "./compact_head.js";
 import { openHistoryPop } from "./history_pop.js";
 import { openWallsMenu, wallsNavSpec } from "./ui_wall_view.js";
+import { openViews } from "./camera_views_ui.js";
+import { photoText } from "./photo_strings.js";
 import { selActionList } from "./mobile_shell/sel_verbs.js";
 // for js/mobile_shell/sel_verbs.js (live bindings: it sees every reassignment)
 export { run, selKind, showSheet };
@@ -378,7 +383,7 @@ function syncTopSelection() {
    the name alone; this card adds the kind, the room and the id. */
 var KIND_ICON = { wall: "ph-wall", item: "ph-armchair", room: "ph-square", opening: "ph-door" };
 function roomsOfWall(id) {
-  return detectRooms().filter(function (r) { return String(r.key || "").split(",").indexOf(String(id)) >= 0; });
+  return roomsAtWall(detectRooms(), id);
 }
 function roomLabelOf(room) { return room ? roomName(room.key) : ""; }
 function cardFacts(sel) {
@@ -392,7 +397,7 @@ function cardFacts(sel) {
   } else if (sel.kind === "item") {
     var label = flabel(ref.type);
     if (ref.name && ref.name !== label) sub.push(label);
-    var at = detectRooms().find(function (r) { return r.pts && r.pts.length > 2 && inside({ x: ref.x, z: ref.z }, r.pts); });
+    var at = detectRooms().find(function (r) { return inRoom(r, ref.x, ref.z); });
     if (roomLabelOf(at)) sub.push(roomLabelOf(at));
   } else if (sel.kind === "opening") {
     icon = ref.type === "window" ? "ph-grid-four" : "ph-door";
@@ -401,7 +406,7 @@ function cardFacts(sel) {
   } else if (sel.kind === "room") {
     id = ""; // a room's key is its wall list, not a name anyone would read
     var room = detectRooms().find(function (r) { return String(r.key) === String(ref); });
-    if (room && room.area > 0) sub.push((room.area / 10000).toFixed(1) + " m²");
+    if (room && room.area > 0) sub.push(roomAreaLabel(room, roomClearArea(S, room)));
   }
   return { icon: icon, sub: sub, id: id };
 }
@@ -537,7 +542,7 @@ function ctxActions() {
        (or an offset is being set) this opens the same length / angle field. */
     if (proCompact() && ((S.drawing && S.drawFrom != null) || S.tool === "walloffset"))
       drawRow.push({ icon: "ph-ruler", label: t("m_length"), run: function () { openEntry(); } });
-    drawRow.push({ icon: "ph-x", label: t("m_endtool"), run: function () { setTool("select"); } });
+    drawRow.push({ icon: "ph-x", endsTool: true, label: t("m_endtool"), run: function () { setTool("select"); } });
     return drawRow;
   }
   if (selKind()) return selActions();
@@ -604,6 +609,7 @@ function navActions() {
   // Walls (Up / Cutaway / Down and how a cut wall looks) opens its own card
   var walls = wallsNavSpec();
   out.push({ icon: walls.icon, label: walls.label, run: openWallsMenu });
+  out.push({ icon: "ph-bookmark-simple", label: photoText("viewsButton"), run: function () { openViews(); } });
   // the 3D pane's own Draw and Dollhouse buttons float over the model on a desktop
   [["drawing3dBtn", "ph-pencil-line", "m_nav_draw"], ["dollhouseBtn", "ph-house", "m_nav_dollhouse"]].forEach(function (d) {
     var b = $(d[0]);
@@ -622,19 +628,20 @@ function headTitle() {
   if (sel && name && KIND_ICON[sel.kind]) {
     var facts = cardFacts(sel);
     if (facts.sub.length && name.toLowerCase().indexOf(String(facts.sub[0]).toLowerCase()) === 0 && sel.kind !== "item") facts.sub.shift();
-    // a piece says how big it is before where it stands
-    if (sel.kind === "item" && sel.ref && sel.ref.w > 0 && sel.ref.d > 0) facts.sub.unshift(fmtLen(sel.ref.w) + " × " + fmtLen(sel.ref.d));
+    // a piece says how big it is before where it stands; the header, too narrow
+    // for both, says where (the card below has the sizes)
+    if (sel.kind === "item" && facts.sub.length) o.selBrief = facts.sub.join(" · ");
+    if (sel.kind === "item" && sel.ref && sel.ref.w > 0 && sel.ref.d > 0) facts.sub.unshift(fmtSizeText(sel.ref.w, sel.ref.d, "furniture"));
     o.selName = name;
     o.selCode = facts.id;
     o.selSub = facts.sub.join(" · ");
   } else if (S.tool && S.tool !== "select") {
     var spec = toolSpec(S.tool);
     o.toolName = spec ? spec.label : S.tool;
-    var a = S.drawing && S.nodes && S.nodes[S.drawFrom], b = S.previewPt;
+    var a = S.drawing && S.nodes && (S.drawLanding || S.nodes[S.drawFrom]), b = S.previewPt;
     if (a && b) o.toolSub = fmtLen(Math.hypot(b.x - a.x, b.z - a.z));
   }
-  var chip = document.querySelector(".ps-project-btn");
-  o.project = (S.workspace && S.workspace.name) || (chip && chip.textContent.trim()) || "Home project";
+  o.project = projectTitle(S.workspace);
   var floor = document.querySelector("#floor-tabs > button.active");
   o.place = floor ? floor.textContent.trim() : "";
   return pickTitle(o);
@@ -657,6 +664,7 @@ function btn(spec) {
       '<i class="ph ' + spec.icon + '"></i>' +
       (spec.iconOnly ? "" : "<span>" + spec.label + "</span>");
   }
+  if (spec.endsTool) b.classList.add("m-ends-tool");
   if (spec.disabled) b.disabled = true;
   if (spec.pressed != null) b.setAttribute("aria-pressed", spec.pressed ? "true" : "false");
   if (spec.title) b.title = spec.title;
@@ -1328,7 +1336,7 @@ function buildMoreSheet() {
   sheetBody.appendChild(quickTitle);
   var quick = document.createElement("div");
   quick.className = "m-grid m-grid-5 m-icon-grid";
-  ["btn_settings", "themeToggle", "langBtn", "friendsBtn", "agentBtn"].forEach(function (id) {
+  ["btn_settings", "langBtn", "friendsBtn", "agentBtn"].forEach(function (id) {
     var b = quickAction(id);
     if (b) quick.appendChild(b);
   });
@@ -1544,7 +1552,7 @@ export function initMobileShell() {
   ctxBar = document.createElement("div");
   ctxBar.id = "m-ctx";
   ctxBar.setAttribute("role", "toolbar");
-  ctxBar.setAttribute("aria-label", "Context actions");
+  ctxBar.setAttribute("aria-label", t("mctx_aria"));
   document.body.appendChild(ctxBar);
 
   initNav();
@@ -1564,11 +1572,9 @@ export function initMobileShell() {
     rememberTool(S.tool);
     sync(true);
   });
-  // the 3D row's Walls entry names the switch's position
   window.addEventListener("walls3d:changed", function () {
     sync(true);
   });
-  // the Round-6 compact chrome (js/pro_compact.js) opens sheets and names the work
   window.__mobileShowSheet = function (key) { if (openSheet !== key) showSheet(key); };
   window.__mobileFindTool = findTool;
   window.__plannerHeadTitle = headTitle;
@@ -1592,8 +1598,6 @@ export function initMobileShell() {
     if (e.target && e.target.closest && e.target.closest("#plan-toolbar")) return;
     if (openSheet === "add" || openSheet === "props") closeSheet();
   });
-  /* Picking a library item arms placement; keeping the borrowed library panel
-     over the plan makes the next required tap impossible on a phone. */
   window.addEventListener("planner-place", function () {
     if (openSheet === "add" && S.placeType) closeSheet();
     sync(true);
@@ -1610,11 +1614,14 @@ export function initMobileShell() {
     onboardingStage = "room";
     hideCoach();
   });
+  watchCreationTips(window, () => onboardingActive && coachCopyKey?.endsWith("_done") && onboardingStage, stage => {
+    onboardingStage = stage;
+    coachCopyKey = "";
+    hideCoach();
+  });
   window.addEventListener("planner-room-created", function () {
     if (S.workspace?.guidance?.enabled) return;
     if (mobileFlowDone()) return;
-    /* Only the FIRST room opens the walkthrough. Re-arming on every room sent
-       someone who had already reached openings or furniture back to step one. */
     if (onboardingActive && onboardingStage !== "room") return;
     onboardingActive = true;
     onboardingStage = "door";

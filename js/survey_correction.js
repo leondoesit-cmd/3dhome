@@ -1,11 +1,12 @@
-import { S } from './state.js';
+import { canEditPlan, S } from './state.js';
 import { roomResizeCommand } from './commands/room_resize.js';
 import { roomMeasurements } from './room_summary.js';
 import { wallCurveGeom } from './wall_curves.js';
 import { detectRooms, setWallEnd, wallClearLength, wallGeom } from './geometry.js';
 import { isLayerLocked, layerOf } from './layers.js';
 import { fitWallClearLength } from './constraint_engine.js';
-import { solveWallCons, conSatisfied } from './wall_constraints.js';
+import { planWallEdit, commitWallEdit } from "./wall_solve_plan.js";
+import { conSatisfied } from './wall_constraints.js';
 import { surveyTarget, surveyScene, surveyValueCm } from './survey.js';
 
 const fields=['markers','nodes','walls','wallTypes','openings','items','roomMeta','wallCons','roomCons','planVars'];
@@ -32,7 +33,7 @@ function correctionSignature(state){
     state.structLocked,state.layers,state.workspace?.constraints]);
 }
 export function prepareSurveyCorrection(state,observation) {
-  if(state.workspace?.role==='viewer')return {ok:false,reason:'READ_ONLY'};
+  if(!canEditPlan(state))return {ok:false,reason:'READ_ONLY'};
   const target=observation.target,original=surveyTarget(state,target);
   // A pre-split reading describes the full former span, not its first fragment.
   if(target?.splitWallIds?.length)return {ok:false,reason:'SURVEY_MORE_MEASUREMENTS'};
@@ -50,7 +51,7 @@ export function prepareSurveyCorrection(state,observation) {
       const dimensions={...measurement.interior};
       dimensions[field]=value-(observation.reference==='center'?measurement[field==='width'?'referenceWidth':'referenceDepth']-dimensions[field]:0);
       const env={state:S,services:{detectRooms}};
-      const prepared=roomResizeCommand.prepare({roomKey:key,...dimensions,preserveContents:true},env);
+      const prepared=roomResizeCommand.prepare({roomKey:key,...dimensions,sideX:observation.sideX,sideZ:observation.sideZ,preserveContents:true},env);
       if(!prepared.ok)throw new Error(['ROOM_LOCKED','RESIZE_OPENING'].includes(prepared.reason)?(prepared.reason==='ROOM_LOCKED'?'SURVEY_LOCKED':'SURVEY_OPENING_CONFLICT'):'SURVEY_MORE_MEASUREMENTS');
       roomResizeCommand.apply(prepared.plan,env);
     }else if(target.kind==='wall'&&field==='length'){
@@ -58,7 +59,8 @@ export function prepareSurveyCorrection(state,observation) {
       const dimension=()=>observation.reference==='center'?wallGeom(obj).L:wallClearLength(obj);
       if(observation.reference==='center'){const g=wallGeom(obj);setWallEnd(obj,'b',{x:g.a.x+g.ux*value,z:g.a.z+g.uz*value});}
       else fitWallClearLength(obj,value,'b');
-      solveWallCons();
+      const plan = planWallEdit(S, { move: [{ node:obj.b, x:S.nodes[obj.b].x, z:S.nodes[obj.b].z }], activeWalls:[obj.id] });
+      if(!commitWallEdit(plan))throw new Error("SURVEY_CONSTRAINT_CONFLICT");
       if(Math.abs(dimension()-value)>.3)throw new Error('SURVEY_CONSTRAINT_CONFLICT');
     }else{
       const allowed={wall:['height','thickness'],opening:['width','height','sill','s'],item:['width','depth','height','elevation'],marker:['x','y','z']};

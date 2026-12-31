@@ -25,13 +25,18 @@ function layoutPartToEditor(part, stableId) {
     return { ...common, kind: "cyl", x: part.x - axis.x * part.hgt / 2, y: part.y - axis.y * part.hgt / 2, z: part.z - axis.z * part.hgt / 2, r: part.r, h: part.hgt, axis };
   }
   if (part.k === "sph") return { ...common, kind: "sph", x: part.x, y: part.y, z: part.z, r: part.r };
+  // a board cut to a slope or a scribe: an extrusion along x or z
+  if (part.k === "poly" && (part.axis === "x" || part.axis === "z")) {
+    const [from, to] = part.axis === "x" ? [part.x0, part.x1] : [part.z0, part.z1];
+    return { ...common, kind: "ext", axis: part.axis, from, to, pts: part.pts.map((point) => ({ u: point.u, v: point.v })) };
+  }
   if (part.k === "poly" && Array.isArray(part.pts)) {
     return { ...common, kind: "ext", axis: "y", from: part.y0, to: part.y1, pts: part.pts.map((point) => ({ u: point.x, v: point.z })) };
   }
   return null;
 }
 
-export function semanticCabinetParts(layout) {
+export function semanticCabinetPanelIds(layout) {
   const occurrences = new Map();
   return layout.parts.map((part) => {
     const role = safeId(part.role || part.mat || part.k);
@@ -39,8 +44,13 @@ export function semanticCabinetParts(layout) {
     const family = role + ":" + unit;
     const occurrence = (occurrences.get(family) || 0) + 1;
     occurrences.set(family, occurrence);
-    return layoutPartToEditor(part, "cabpart:" + family + ":" + occurrence);
-  }).filter(Boolean);
+    return "cabpart:" + family + ":" + occurrence;
+  });
+}
+
+export function semanticCabinetParts(layout) {
+  const ids = semanticCabinetPanelIds(layout);
+  return layout.parts.map((part, index) => layoutPartToEditor(part, ids[index])).filter(Boolean);
 }
 
 
@@ -61,6 +71,18 @@ export function cabinetLayoutParts(parts) {
       return { ...common, k: "poly", pts, y0: part.from, y1: part.to,
         bw: Math.max(...xs) - Math.min(...xs), bd: Math.max(...zs) - Math.min(...zs),
         x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) };
+    }
+    if (part.kind === "ext" && (part.axis === "x" || part.axis === "z") && !part.frame && source.board) {
+      const pts = (part.pts || []).map((point) => ({ u: point.u, v: point.v }));
+      const same = JSON.stringify(pts) === JSON.stringify(source.pts) && Math.abs(part.to - part.from - (part.axis === "x" ? source.x1 - source.x0 : source.z1 - source.z0)) < 1e-6;
+      const us = pts.map((point) => point.u), vs = pts.map((point) => point.v), bounds = { y0: Math.min(...vs), y1: Math.max(...vs) };
+      if (part.axis === "x") Object.assign(bounds, { x0: part.from, x1: part.to, z0: Math.min(...us), z1: Math.max(...us) });
+      else Object.assign(bounds, { z0: part.from, z1: part.to, x0: Math.min(...us), x1: Math.max(...us) });
+      const shaped = { ...common, k: "poly", axis: part.axis, pts, ...bounds };
+      if (same) return shaped;
+      // re-shaped in the model editor: the blank is measured again
+      const gl = bounds.y1 - bounds.y0, gw = Math.max(...us) - Math.min(...us), t = Math.abs(part.to - part.from);
+      return { ...shaped, bevel: 0, outline: true, board: { l: Math.max(gl, gw), w: Math.min(gl, gw), t, gl, gw } };
     }
     return { ...common, k: "authored", manufacturingIncomplete: true };
   });

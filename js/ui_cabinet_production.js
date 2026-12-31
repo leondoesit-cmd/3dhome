@@ -20,6 +20,7 @@ import {
   importCabinetProductionJob,
 } from './cabinet_production_workflow.js';
 
+import { shopCount } from './cabinet_shop_strings.js';
 const label = (en, he) => getLang() === 'he' ? he : en;
 const node = (tag, text) => { const el = document.createElement(tag); if (text != null) el.textContent = text; return el; };
 const states = {pass:['Pass','עבר'],fail:['Fail','נכשל'],'not-applicable':['Not applicable','לא חל'],'not-evaluated':['Not evaluated','לא נבדק']};
@@ -74,9 +75,9 @@ export function mountCabinetProduction(host, getItems, download, onChange, getRe
     for(const note of profile.notes)presetSummary.appendChild(node('p',note));
     for(const reference of profile.references){const p=node('p'),a=node('a',reference.label),href=safeHref(reference.url);if(href){a.href=href;a.target='_blank';a.rel='noopener noreferrer';}p.appendChild(a);presetSummary.appendChild(p);}
     const changed=value.changes.filter(change=>change.fields.length);
-    const heading=node('p',changed.length?changed.length+label(' cabinets would change.',' ארונות ישתנו.'):label('No model changes in this scope.','אין שינויי מודל בהיקף זה.'));heading.className='nz-preset-count';presetChanges.appendChild(heading);
+    const heading=node('p',changed.length?shopCount('wouldChange',changed.length):label('No model changes in this scope.','אין שינויי מודל בהיקף זה.'));heading.className='nz-preset-count';presetChanges.appendChild(heading);
     for(const change of changed){
-      const row=node('details');row.appendChild(node('summary',change.itemId+' · '+change.family+' · '+change.fields.length+label(' changes',' שינויים')));
+      const row=node('details');row.appendChild(node('summary',change.itemId+' · '+change.family+' · '+shopCount('changes',change.fields.length)));
       for(const field of change.fields)row.appendChild(node('p',field.field+': '+String(field.before??label('not recorded','לא תועד'))+' → '+String(field.after)+(field.units?' '+field.units:'')));
       presetChanges.appendChild(row);
     }
@@ -295,7 +296,7 @@ export function mountCabinetProduction(host, getItems, download, onChange, getRe
     session.job = transitionCabinetProductionJob(job,state,{items:getItems(),reviewer:reviewer.value,evidence:reviewRef.value,acknowledgedIssues:acknowledge.checked ? [...new Set(job.manifest.issues.map(i=>i.code))] : []}); showJob();
   },'nzProduction'+state);
   for (const [id,title,filename,mime,render] of [
-    ['CSV',label('Production parts CSV','חלקי ייצור CSV'),'cabinet-parts-review.csv','text/csv',cabinetProductionCSV],
+    ['CSV',label('Production parts CSV','חלקי ייצור CSV'),'cabinet-parts-review.csv','text/csv',job=>cabinetProductionCSV(job,getLang()==='en')],
     ['Labels',label('Printable part labels','תוויות חלקים להדפסה'),'cabinet-part-labels.html','text/html',job=>cabinetProductionHTML(job,{document:'labels'})],
     ['Traveler',label('Assembly travelers','דפי מעקב הרכבה'),'cabinet-assembly-travelers.html','text/html',job=>cabinetProductionHTML(job,{document:'traveler'})],
     ['Drawings',label('Dimensioned part drawings','שרטוטי חלקים עם מידות'),'cabinet-part-drawings.html','text/html',job=>cabinetProductionDrawingHTML(job,getItems(),{recipes:getRecipes()})],
@@ -390,7 +391,7 @@ export function mountCabinetProduction(host, getItems, download, onChange, getRe
     const selected = partSelect.value; partSelect.replaceChildren();
     options(partSelect,manifest.parts.map(p=>[p.id,p.itemId+' · '+p.partId+' · '+sizeText(p.finished)]));
     if (manifest.parts.some(p=>p.id===selected)) partSelect.value = selected;
-    status.textContent = manifest.parts.length + label(' physical parts · ',' חלקים · ') + manifest.issues.length + label(' review findings',' ממצאי בדיקה');
+    status.textContent = manifest.parts.length + label(' physical parts · ',' חלקים · ') + shopCount('findings',manifest.issues.length);
     if(shownSession!==session){
       const recorded=[...new Set(getItems().map(item=>item?.cab?.productionConvention?.presetId).filter(Boolean))];
       presetSelect.value=recorded.length===1&&CABINET_PRODUCTION_PRESETS.some(profile=>profile.id===recorded[0])?recorded[0]:'manual';
