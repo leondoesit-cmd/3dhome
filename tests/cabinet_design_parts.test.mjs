@@ -1,5 +1,6 @@
 /* Every design tool that changes a part must reach the cut list, the drilling,
    the nesting and the price. Each test measures those before and after. */
+import "./helpers/israel_region.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cabPrice, checkCab, cutList, drillPlan, hardwareList, layoutCab, makeSpec, normalizeSpec, cabRun } from "../js/cabinet.js";

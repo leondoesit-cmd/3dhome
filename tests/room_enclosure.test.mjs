@@ -1,3 +1,4 @@
+import "./helpers/israel_region.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applyRoomCreate, prepareRoomCreate, roomRequest, roomDraftBounds } from "../js/commands/room_create.js";

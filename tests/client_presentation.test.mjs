@@ -1,3 +1,4 @@
+import "./helpers/israel_region.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { clientSnapshot, capturePictures, heldSelection } from "../js/client_capture.js";

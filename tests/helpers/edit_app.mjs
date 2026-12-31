@@ -1,3 +1,4 @@
+import "./israel_region.mjs";
 import { registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import { sourceFunctionText } from "./source_function.mjs";

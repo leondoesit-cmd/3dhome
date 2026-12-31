@@ -1,5 +1,6 @@
 // Geometric oracle independent of room_body, wallLayerBands and the command's
 // graph-line choices. These fixtures use uniform slabs with known offsets.
+import "./helpers/israel_region.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {roomCyclesOf} from "../js/geometry.js";
