@@ -54,6 +54,9 @@ tools/textures/gen_log.json
 !/models/mirage/
 /models/mirage/*
 !/models/mirage/.gitkeep
+!/models/assistant/
+/models/assistant/*
+!/models/assistant/.gitkeep
 
 # Ultralytics training output and downloaded base weights
 /runs/

@@ -12,6 +12,16 @@ const plan={mode:'automatic',task:'rooms',image,width:1200,height:800};
 const bedroom={name:'ח. שינה',type:'bedroom',dims:'300 400',box:[100,250,600,750]};
 const modelId='Qwen4-35B-A3B';
 
+// the server's worked example is a private picture: these tests bring a made-up one
+async function exampleRoot(t){
+  const root=await mkdtemp(join(tmpdir(),'blueprint-example-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(join(root,'bench','out'),{recursive:true});
+  await writeFile(join(root,'bench','out','blueprint-room-example.json'),JSON.stringify(
+    {image,width:1000,height:500,rooms:[{name:'Bedroom',type:'bedroom',dims:'300 400',box:[200,100,600,300]}]}));
+  return root;
+}
+
 function fixture(root,{env={},healthy=true,models=[modelId],reply=()=>({rooms:[bedroom]})}={}){
   const calls=[];
   const run=createBlueprintVision({root,env,allowedOrigin:()=>true,readJsonBody:async request=>request.payload,
@@ -87,8 +97,8 @@ test('unhealthy, unlisted and disallowed Basalt configurations preserve the Inkl
   }
 });
 
-test('Qwen4 receives the worked example and plan in the benchmark request format',async()=>{
-  const f=fixture('.',{
+test('Qwen4 receives the worked example and plan in the benchmark request format',async t=>{
+  const f=fixture(await exampleRoot(t),{
     reply:()=>({rooms:[bedroom,{...bedroom,name:'Bad box',box:[800,900,700,960]}]}),
   });
   const {status,value}=await f.request();
@@ -110,17 +120,17 @@ test('Qwen4 receives the worked example and plan in the benchmark request format
   assert.deepEqual(target.content[0],{type:'image_url',image_url:{url:image}});
   assert.equal(example.content[1].text,target.content[1].text);
   assert.ok(target.content[1].text.includes('Give boxes on a 0–1000 grid: (0,0) is the image top-left and (1000,1000) the bottom-right.'));
-  assert.deepEqual(JSON.parse(answer.content).rooms[0].box,[339,111,568,340]);
+  assert.deepEqual(JSON.parse(answer.content).rooms[0].box,[200,200,600,600]);
 });
 
-test('a configured pixels-only Basalt model keeps both example and reply in image pixels',async()=>{
+test('a configured pixels-only Basalt model keeps both example and reply in image pixels',async t=>{
   const id='Inkling-2-Mini';
-  const f=fixture('.',{models:[id],env:{HOME3D_BLUEPRINT_MODEL:'basalt',HOME3D_BLUEPRINT_BASALT_MODEL:id,HOME3D_BLUEPRINT_BASALT_GRID:'pixels'}});
+  const f=fixture(await exampleRoot(t),{models:[id],env:{HOME3D_BLUEPRINT_MODEL:'basalt',HOME3D_BLUEPRINT_BASALT_MODEL:id,HOME3D_BLUEPRINT_BASALT_GRID:'pixels'}});
   const {value}=await f.request();
   assert.deepEqual(value.rooms[0].box,bedroom.box);
   const sent=JSON.parse(f.calls.at(-1).options.body);
   assert.equal(sent.model,id);
-  assert.deepEqual(JSON.parse(sent.messages[1].content).rooms[0].box,[407,113,682,345]);
+  assert.deepEqual(JSON.parse(sent.messages[1].content).rooms[0].box,[200,100,600,300]);
   assert.match(sent.messages[2].content[1].text,/1200 × 800 pixels/);
 });
 
